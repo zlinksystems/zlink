@@ -4686,6 +4686,7 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
         services.AddTransient<JoinCallbackSendHandler>();
         services.AddTransient<OrdinaryLocalSendHandler>();
         services.AddTransient<SealStagePushHandler>();
+        services.AddTransient<SealStageEntryPushHandler>();
         services.AddZLinkFramework(options =>
         {
             if (timeProvider is not null)
@@ -5134,7 +5135,7 @@ internal sealed class EntryBehaviorWorkHandler(RelocationBehaviorTrace trace, Be
         BehaviorAck
     >
 {
-    public ValueTask<BehaviorAck> HandleAsync(
+    public async ValueTask<BehaviorAck> HandleAsync(
         BehaviorEntrySpot spot,
         BehaviorActor actor,
         IZLinkMessageContext context,
@@ -5143,7 +5144,9 @@ internal sealed class EntryBehaviorWorkHandler(RelocationBehaviorTrace trace, Be
     )
     {
         trace.RecordDelivery(request.Marker, node.Name);
-        return ValueTask.FromResult(new BehaviorAck(request.Marker));
+        if (trace.BeforeTargetWorkReply is { } beforeReply)
+            await beforeReply(cancellationToken);
+        return new BehaviorAck(request.Marker);
     }
 }
 

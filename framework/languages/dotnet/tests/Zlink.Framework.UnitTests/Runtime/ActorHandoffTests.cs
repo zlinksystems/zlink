@@ -676,6 +676,34 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Blocked_bound_request_keeps_its_core_terminal_until_commit()
+    {
+        var actor = ActorRef("node-a", 1);
+        using var body = Message.From("request"u8);
+        using var original = Frame(body, actor, "session-a", ZlinkStreamMessageKind.Request);
+        var calls = 0;
+        var captured = ZLinkActorHandoffFrames.Capture(original, 1) with
+        {
+            RouteContext = original.RouteContext with { IsBoundSessionRoute = true },
+            BoundTerminal = parts =>
+            {
+                Assert.Empty(parts);
+                calls++;
+                return SubmitResult.Ok;
+            },
+        };
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var restored = ZLinkActorHandoffFrames.Restore(actor, [captured]);
+            Assert.Same(captured.BoundTerminal, restored[0].DirectReply);
+            captured = ZLinkActorHandoffFrames.Capture(restored[0], attempt + 2);
+            Assert.Equal(0, calls);
+        }
+        ZLinkActorHandoffFrames.CompleteBoundRequests([captured]);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void BoundSessionRequestDuringTargetReplay_IsCapturedWithExactBindingFence()
     {
         var state = new ZLinkActorRuntimeState("actor-1");
@@ -738,7 +766,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.Equal(1U, captured.Flags);
         Assert.Equal(binding, captured.BoundSessionSource);
         Assert.Equal(source, captured.RequestSource);
-        Assert.Equal((ulong)23, captured.RelocationReplyRouteId);
+        Assert.Equal((ulong)19, captured.RelocationReplyRouteId);
         Assert.Equal("request", DecodeBody(captured));
     }
 

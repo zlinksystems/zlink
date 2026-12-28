@@ -353,6 +353,13 @@ internal sealed class ZLinkActorMessageFollower
         return true;
     }
 
+    internal void CompleteBoundFollow(string actorId, ulong requestId, string capability)
+    {
+        var key = new DirectReplyKey(actorId, requestId, capability);
+        if (_directReplyCompletions.TryGet(key) is { } pending)
+            CompleteLocalDirectReply(key, pending, []);
+    }
+
     private SubmitResult CompleteLocalDirectReply(
         DirectReplyKey key,
         PendingDirectReply pending,

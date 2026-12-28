@@ -123,18 +123,25 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     )
     {
         var actorId = record.Actor.ActorId;
-        var admission = await _sessionBindings
-            .AdmitBoundSessionPushAsync(
-                new ZLinkSessionPushIdentity(
-                    actorId,
-                    record.Actor.ActorObjectGeneration,
-                    record.ExpectedBindingGeneration
-                ),
-                frame,
-                record.HasChannel ? checked((byte)record.Channel) : null,
-                sourceNodeRid
-            )
+        Task<ZLinkSessionOutboundAdmission>? queuedAdmission = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                queuedAdmission = _sessionBindings
+                    .AdmitBoundSessionPushAsync(
+                        new ZLinkSessionPushIdentity(
+                            actorId,
+                            record.Actor.ActorObjectGeneration,
+                            record.ExpectedBindingGeneration
+                        ),
+                        frame,
+                        record.HasChannel ? checked((byte)record.Channel) : null,
+                        sourceNodeRid
+                    )
+                    .AsTask();
+            })
             .ConfigureAwait(false);
+        var admission = await queuedAdmission!.ConfigureAwait(false);
         TraceRejectedSessionPush(actorId, sourceNodeRid, admission);
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
@@ -196,6 +203,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         RemoteRequestKey pendingKey = default;
         var actorRequestMatch = false;
         var capabilityMatch = false;
+        Task<ZLinkSessionActorBindingTable.ReplyEgressReservation?>? reservation = null;
         var claimed = RunState(() =>
         {
             pending = null;
@@ -256,6 +264,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             // claimed entry indexed until terminal cleanup so request-id reuse
             // cannot overtake the reply that owns the completion.
             pending.Claimed = true;
+            reservation = pending.ReplyReservation;
             return (Claimed: true, Pending: pending, Key: pendingKey);
         });
         if (!claimed.Claimed)
@@ -270,21 +279,83 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         return (
             true,
             new RemoteReplyClaim(
-                frame => DeliverClaimedRemoteSessionReply(actorId, pending.Binding, frame),
+                frame =>
+                    DeliverClaimedRemoteSessionReply(actorId, pending.Binding, frame, reservation),
                 () => CompleteRemoteSessionRequest(pendingKey, pending, allowClaimed: true)
             )
         );
     }
 
-    private RemotePushDelivery DeliverClaimedRemoteSessionReply(
+    private async Task ReserveRemoteSessionReplyAsync(PendingRemoteRequest pending)
+    {
+        var reservation = await _lane
+            .RunAsync(() =>
+            {
+                // A duplicate can finish while the first relay still retries STREAM admission.
+                pending.RelayCount++;
+                return pending.ReplyReservation ??= _sessionBindings
+                    .ReserveReplyAsync(pending.Binding.ActorRef.ActorId, pending.Binding)
+                    .AsTask();
+            })
+            .ConfigureAwait(false);
+        await reservation.ConfigureAwait(false);
+    }
+
+    private void ReleaseRemoteSessionReply(PendingRemoteRequest pending)
+    {
+        RunState(() =>
+        {
+            if (--pending.RelayCount != 0)
+                return;
+            var reservation = pending.ReplyReservation!;
+            pending.ReplyReservation = null;
+            _ = reservation.ContinueWith(
+                static ready => ready.Result?.Release(),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnRanToCompletion
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+        });
+    }
+
+    private async ValueTask<RemotePushDelivery> DeliverClaimedRemoteSessionReply(
         string actorId,
         ZLinkSessionBindingEntry expected,
-        byte[] frame
+        byte[] frame,
+        Task<ZLinkSessionActorBindingTable.ReplyEgressReservation?>? reservationTask
     )
     {
-        var admission = AwaitStateLane(
-            _sessionBindings.DeliverReplyAsync(actorId, expected, frame)
-        );
+        if (reservationTask is not null)
+        {
+            try
+            {
+                var reservation = await reservationTask.ConfigureAwait(false);
+                if (reservation is not null)
+                {
+                    var reserved = await reservation.DeliverAsync(frame).ConfigureAwait(false);
+                    return reserved.Kind switch
+                    {
+                        ZLinkSessionOutboundAdmissionKind.Immediate => MapOutboundDelivery(
+                            reserved.Delivery
+                        ),
+                        ZLinkSessionOutboundAdmissionKind.NoBinding => RemotePushDelivery.NoBinding,
+                        _ => RemotePushDelivery.WrongSession,
+                    };
+                }
+            }
+            catch (ZLinkFrameworkException failure)
+                when (failure.Kind
+                        is ZLinkFrameworkErrorKind.Unavailable
+                            or ZLinkFrameworkErrorKind.ShuttingDown
+                )
+            {
+                return RemotePushDelivery.WrongSession;
+            }
+        }
+        var admission = await _sessionBindings
+            .DeliverReplyAsync(actorId, expected, frame)
+            .ConfigureAwait(false);
         return admission.Kind switch
         {
             ZLinkSessionOutboundAdmissionKind.Immediate => MapOutboundDelivery(admission.Delivery),
@@ -402,11 +473,23 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         CancellationToken cancellationToken
     ) => _sessionBindings.SealRouteAsync(request, cancellationToken);
 
-    internal ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealCanonicalSessionRouteAsync(
+    internal async ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealCanonicalSessionRouteAsync(
         ZLinkServiceWireCodec.SessionRelocationSealRecord request,
         CancellationToken cancellationToken,
         Action? onSealInstalled = null
-    ) => _sessionBindings.SealCanonicalRouteAsync(request, cancellationToken, onSealInstalled);
+    )
+    {
+        Task<ZLinkServiceWireCodec.SessionRelocationSealedRecord?>? seal = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                seal = _sessionBindings
+                    .SealCanonicalRouteAsync(request, cancellationToken, onSealInstalled)
+                    .AsTask();
+            })
+            .ConfigureAwait(false);
+        return await seal!.ConfigureAwait(false);
+    }
 
     internal bool RouteCanonicalSession(
         ZLinkServiceWireCodec.SessionRelocationRouteRecord request,
@@ -492,6 +575,42 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         return pending.ReplyCapability;
     }
 
+    internal (
+        CancellationToken Lifetime,
+        Func<Task>? Reserve,
+        Action? Release
+    ) BoundRequestCallbacks(
+        string actorId,
+        ulong requestId,
+        string capability,
+        uint flags,
+        RoutingId responder
+    )
+    {
+        // Resolve the capability once at submission. The wire operation then holds the
+        // exact request even when its id is reused by another binding.
+        var pending = RunState(() =>
+        {
+            foreach (var (key, request) in _pendingRemoteRequests)
+                if (
+                    key.ActorId == actorId
+                    && key.RequestId == requestId
+                    && request.ReplyCapability == capability
+                )
+                    return request;
+            return (PendingRemoteRequest?)null;
+        });
+        if (pending is null)
+            return (new CancellationToken(canceled: true), null, null);
+        if (flags != ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind || responder.IsEmpty)
+            return (pending.Lifetime, null, null);
+        return (
+            pending.Lifetime,
+            () => ReserveRemoteSessionReplyAsync(pending),
+            () => ReleaseRemoteSessionReply(pending)
+        );
+    }
+
     public void CompleteRemoteSessionRequest(
         string actorId,
         ulong objectGeneration,
@@ -544,7 +663,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             await Task.Delay(
                     _registration.DefaultRequestTimeout,
                     _registration.TimeProvider,
-                    pending.Cancellation.Token
+                    pending.Lifetime
                 )
                 .ConfigureAwait(false);
         }
@@ -829,13 +948,15 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     {
         internal ZLinkSessionBindingEntry Binding { get; } = binding;
         internal string ReplyCapability { get; } = replyCapability;
-        internal CancellationTokenSource Cancellation { get; } = cancellation;
+        internal CancellationToken Lifetime { get; } = cancellation.Token;
         internal bool Claimed { get; set; }
+        internal int RelayCount { get; set; }
+        internal Task<ZLinkSessionActorBindingTable.ReplyEgressReservation?>? ReplyReservation { get; set; }
 
         public void Dispose()
         {
-            Cancellation.Cancel();
-            Cancellation.Dispose();
+            cancellation.Cancel();
+            cancellation.Dispose();
         }
     }
 
@@ -847,13 +968,13 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     );
 
     internal sealed class RemoteReplyClaim(
-        Func<byte[], RemotePushDelivery> deliver,
+        Func<byte[], ValueTask<RemotePushDelivery>> deliver,
         Action completePending
     ) : IDisposable
     {
         private int _completed;
 
-        internal RemotePushDelivery Deliver(byte[] frame) => deliver(frame);
+        internal ValueTask<RemotePushDelivery> DeliverAsync(byte[] frame) => deliver(frame);
 
         public void Dispose()
         {
@@ -1469,11 +1590,23 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         );
     }
 
-    internal ValueTask CloseSessionBindingAsync(
+    internal async ValueTask CloseSessionBindingAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
         Pb.BoundSessionClose request,
         CancellationToken cancellationToken
-    ) => _sessionBindings.CloseCurrentAsync(sessionOwner, request, cancellationToken);
+    )
+    {
+        Task? close = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                close = _sessionBindings
+                    .CloseCurrentAsync(sessionOwner, request, cancellationToken)
+                    .AsTask();
+            })
+            .ConfigureAwait(false);
+        await close!.ConfigureAwait(false);
+    }
 
     private IZLinkBackendSpotNode RequireNodeForMesh(
         string meshName,

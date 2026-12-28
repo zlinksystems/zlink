@@ -41,7 +41,8 @@ internal sealed class ZLinkMeshChannelSelection
                     entry.Value.Admitted,
                     entry.Value.PhysicalRoutingId,
                     entry.Value.LifecycleGeneration,
-                    entry.Value.Liveness
+                    entry.Value.Liveness,
+                    entry.Value.Connection
                 )
             )
         );
@@ -132,7 +133,8 @@ internal sealed record ZLinkMeshDirectPeer(
     bool Admitted,
     RoutingId PhysicalRoutingId,
     ulong LifecycleGeneration,
-    ZLinkServiceLiveness? Liveness
+    ZLinkServiceLiveness? Liveness,
+    CancellationToken Connection = default
 );
 
 internal sealed class ZLinkMeshChannelTarget

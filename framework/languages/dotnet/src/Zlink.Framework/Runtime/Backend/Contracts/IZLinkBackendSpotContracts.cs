@@ -323,7 +323,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         ulong correlation,
         TimeSpan timeout,
         Func<byte[]?, Exception?, ValueTask>? complete,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken? boundLifetime = null,
+        Func<Task>? reserveBoundReply = null,
+        Action? releaseBoundReplyReservation = null
     ) => throw new NotSupportedException("The backend does not support Actor packet submission.");
 
     ValueTask SendToActorAsync(

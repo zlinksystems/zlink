@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
@@ -685,6 +686,39 @@ internal sealed class ZLinkSpotRetireScheduler(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+                await Task.WhenAll(
+                        sealedSessionRoutes.Select(async pair =>
+                        {
+                            var route = pair.Value;
+                            var session = new ZLinkActorBoundSession(
+                                route.NodeRid,
+                                route.SessionRid!.Value,
+                                route.BindingToken!,
+                                route.BindingGeneration,
+                                route.ObjectGeneration,
+                                route.AuthorityOwnerGeneration,
+                                ZLinkMeshName.FromBoundary(route.MeshName!, nameof(route.MeshName)),
+                                route.TargetNodeGeneration,
+                                route.OwnerLeaseGeneration,
+                                route.SessionOwnerNodeGeneration,
+                                route.AcceptedHighWater,
+                                route.SessionOwnerId ?? string.Empty,
+                                route.SessionOwnerLeaseGeneration
+                            );
+                            await runtime
+                                .ConfirmSessionOrderAsync(
+                                    pair.Key.Value,
+                                    inventory.SourceNodeRid,
+                                    session,
+                                    sessionRelocationContext,
+                                    reservation.TargetDescriptor.Rid,
+                                    reservation.TargetDescriptorLifecycleGeneration,
+                                    sourceStopToken
+                                )
+                                .ConfigureAwait(false);
+                        })
+                    )
+                    .ConfigureAwait(false);
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"relocation_stage_begin spot={activation.SpotId} aggregate={aggregateId:N}"
                 );
@@ -1018,6 +1052,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                         .ConfigureAwait(false);
                     targetPublished = true;
                     metric.CompleteSource(ZLinkSourceSettlement.TargetCommitted);
+                    foreach (var capture in activeActorCaptures.Values)
+                        ZLinkActorHandoffFrames.CompleteBoundRequests(
+                            capture.CommitBoundary.Frames
+                        );
                 }
                 committed = true;
                 if (!sourceCompleted)

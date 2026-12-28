@@ -589,14 +589,8 @@ internal sealed class ZLinkActorHandoffState(
 
         if (!frame.RouteContext.IsDirectRoute)
         {
-            // A source-ingress request keeps its live reply route and must
-            // drain before the session route seal. A target-ingress
-            // request is already at the committed authority and can be
-            // retained in the target replay queue when its exact binding
-            // fence is valid. One-way work can cross either boundary
-            // because its accepted sequence is frozen.
-            if ((frame.Flags & 1U) != 0 && !capturesTargetIngress)
-                return ZLinkActorHandoffCaptureResult.NotSealed;
+            // A bound request carries the Session's reply route across capture.
+            // The source acknowledges ownership only after relay-ready (20).
             if (
                 !frame.RouteContext.IsBoundSessionRoute
                 || frame.RequestSource is not { } boundSource

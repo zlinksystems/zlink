@@ -4861,6 +4861,265 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(new byte[] { 7, 8, 9 }, payload.ToArray());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reconnect_replays_unacknowledged_reply_before_the_next_record(bool close)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = NewNode(context, "relay-source");
+        await using var target = NewNode(context, "relay-target");
+        var suffix = Guid.NewGuid().ToString("N");
+        var sourceEndpoint = $"inproc://relay-source-{suffix}";
+        var targetEndpoint = $"inproc://relay-target-{suffix}";
+        source.SetBind(sourceEndpoint);
+        target.SetBind(targetEndpoint);
+        source.ConnectPeer(targetEndpoint, target.RoutingId);
+        target.ConnectPeer(sourceEndpoint, source.RoutingId);
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "request-owner",
+            17,
+            target.RoutingId,
+            target.Status().LifecycleGeneration
+        );
+        target.SetLocalRequestSourceFence(requestSource);
+        var operation = target.AllocateOperationId();
+        var frames = new List<byte[]>();
+        using var lifetime = new CancellationTokenSource();
+        target.RegisterBoundRequest(
+            new Pb.ActorRequest
+            {
+                Operation = new() { High = operation.High, Low = operation.Low },
+                BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+            },
+            (frame, failure) =>
+            {
+                Assert.Null(failure);
+                frames.Add(Assert.IsType<byte[]>(frame));
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        var receiver = new DropFirstRelayAck(
+            new ZLinkRelocationReplyTarget(
+                (record, parts) => target.TryCompleteRelocationReply(record, parts, requestSource)
+            )
+        );
+        target.SetRelocationReplyRelayTarget(receiver);
+        var pushed = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        target.SetBoundSessionSendHandler(
+            (_, _, _) =>
+            {
+                pushed.TrySetResult(receiver.InvocationCount);
+                return ValueTask.CompletedTask;
+            }
+        );
+        target.SetBoundSessionCloseHandler(
+            (_, _) =>
+            {
+                pushed.TrySetResult(receiver.InvocationCount);
+                return ValueTask.CompletedTask;
+            }
+        );
+        source.Start();
+        target.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        async Task ReadyAsync()
+        {
+            while (source.Status().AdmittedPeerCount != 1 || target.Status().AdmittedPeerCount != 1)
+            {
+                token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+        }
+
+        await ReadyAsync();
+        var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
+            operation,
+            operation.Low,
+            new ZLinkServiceWireCodec.RelocationWireId(24, 25),
+            source.Status().LifecycleGeneration,
+            new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+                "coordinator",
+                26,
+                source.RoutingId,
+                source.Status().LifecycleGeneration,
+                "store-27"
+            ),
+            28,
+            29,
+            (uint)RequestResult.Ok,
+            Pb.FrameworkErrorCode.Unspecified
+        );
+        using var row = new ZLinkManagedMeshNode.BindingRelay(("actor", 5));
+        using var part = Message.From(new byte[] { 7, 8, 9 });
+        var delivery = source
+            .RelayRelocationReplyAsync(
+                target.RoutingId,
+                relay,
+                requestSource,
+                [part],
+                TimeSpan.FromSeconds(10),
+                token,
+                row
+            )
+            .AsTask();
+        await row.Submitted.Task.WaitAsync(token);
+        await receiver.Dropped.Task.WaitAsync(token);
+        Assert.Equal(new byte[] { 7, 8, 9 }, Assert.Single(frames));
+        Assert.False(delivery.IsCompleted);
+
+        var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var head = source.ScheduleBindingSubmissionAsync(
+            row.Binding,
+            ct => new ValueTask(barrier.Task.WaitAsync(ct)),
+            token
+        );
+        var send = BoundSessionSendFixture.Record(
+            "actor",
+            1,
+            source.RoutingId,
+            source.Status().LifecycleGeneration,
+            41,
+            51,
+            5
+        );
+        Task PushAsync() =>
+            source.SendBoundSessionDirectAsync(target.RoutingId, send, [42], token).AsTask();
+        var request = new Pb.BoundSessionClose
+        {
+            Correlation = 41,
+            ActorId = "actor",
+            ActorObjectGeneration = 1,
+            Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                target.RoutingId,
+                target.Status().LifecycleGeneration,
+                "request-owner",
+                17,
+                RoutingId.From("session"),
+                5
+            ),
+        };
+        Task CloseAsync() =>
+            source.CloseBoundSessionAsync(request, TimeSpan.FromSeconds(5), token).AsTask();
+        var completions = 0;
+        try
+        {
+            var previous = PushAsync();
+            var closing = CloseAsync();
+            var terminal = new TaskCompletionSource<IReadOnlyList<Message>>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            Assert.Equal(
+                SubmitResult.Ok,
+                source.SubmitBoundReply(
+                    target.RoutingId,
+                    target.Status().LifecycleGeneration,
+                    "actor",
+                    new(71, 72),
+                    new Pb.BoundSessionTail
+                    {
+                        SourceBindingGeneration = 5,
+                        SourceSessionSequence = 3,
+                    },
+                    () => [5],
+                    parts =>
+                    {
+                        Interlocked.Increment(ref completions);
+                        terminal.TrySetResult(parts);
+                        return SubmitResult.Ok;
+                    },
+                    token
+                )
+            );
+            await source.ScheduleBindingSubmissionAsync(
+                ("actor", 6),
+                _ => ValueTask.CompletedTask,
+                token
+            );
+            Assert.False(previous.IsCompleted);
+            Assert.False(closing.IsCompleted);
+            Assert.False(terminal.Task.IsCompleted);
+            source.DisconnectPeer(target.RoutingId);
+            target.DisconnectPeer(source.RoutingId);
+            var parts = await terminal.Task.WaitAsync(token);
+            Assert.Empty(parts);
+            var (result, code) = ZLinkManagedMeshNode.ResolveReplyTerminal(
+                parts,
+                RequestResult.Ok,
+                0
+            );
+            var error = ZLinkRequestFailureMapper.CreateCompletionException(
+                result,
+                (int)code,
+                "Bound Actor request"
+            );
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.Unavailable,
+                Assert.IsType<ZLinkFrameworkException>(error).Kind
+            );
+            foreach (var submission in new[] { previous, closing })
+            {
+                var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
+                    submission.WaitAsync(token)
+                );
+                Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, failure.Result);
+            }
+            Assert.False(token.IsCancellationRequested);
+            Assert.False(head.IsCompleted);
+            Assert.False(pushed.Task.IsCompleted);
+        }
+        finally
+        {
+            barrier.TrySetResult();
+        }
+        await head.WaitAsync(token);
+        source.ConnectPeer(targetEndpoint, target.RoutingId);
+        target.ConnectPeer(sourceEndpoint, source.RoutingId);
+        await ReadyAsync();
+        // The cancelled submissions must yield the same binding to the replay and its successor.
+        await (close ? CloseAsync() : PushAsync()).WaitAsync(token);
+        Assert.Equal(2, await pushed.Task.WaitAsync(token));
+        Assert.Equal(1, Volatile.Read(ref completions));
+        Assert.Equal(requestSource, (await delivery.WaitAsync(token)).RequestSource);
+        Assert.Equal(new byte[] { 7, 8, 9 }, Assert.Single(frames));
+    }
+
+    private sealed class DropFirstRelayAck(IRelocationReplyRelayTarget inner)
+        : IRelocationReplyRelayTarget
+    {
+        private int _calls;
+        internal int InvocationCount => Volatile.Read(ref _calls);
+        internal TaskCompletionSource Dropped { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<ZLinkServiceWireCodec.ReplyRelayAckRecord?> RelayAsync(
+            ZLinkServiceWireCodec.ReplyRelayRecord relay,
+            RoutingId sourceNodeRid,
+            ulong sourceNodeGeneration,
+            IReadOnlyList<Message> payload,
+            CancellationToken cancellationToken
+        )
+        {
+            var call = Interlocked.Increment(ref _calls);
+            var ack = await inner.RelayAsync(
+                relay,
+                sourceNodeRid,
+                sourceNodeGeneration,
+                payload,
+                cancellationToken
+            );
+            if (call != 1)
+                return ack;
+            Assert.NotNull(ack);
+            Dropped.SetResult();
+            return null;
+        }
+    }
+
     [Fact]
     public async Task RelocationReplyRelayUsesRawCommandsAndRetriesAfterAckLoss()
     {

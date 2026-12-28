@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
@@ -645,7 +646,8 @@ internal sealed class ZLinkSessionActorBindingTable
         private sealed record Held(
             Func<ZLinkSessionBindingEntry, Task> Submit,
             RoutingId? Source,
-            TaskCompletionSource? Close
+            TaskCompletionSource? Completion,
+            ZLinkServiceWireCodec.SessionRelocationSealRecord? Seal
         );
 
         internal ValueTask BeginAsync(RoutingId rid, ulong generation, string owner, ulong lease) =>
@@ -716,8 +718,29 @@ internal sealed class ZLinkSessionActorBindingTable
         internal void Hold(
             Func<ZLinkSessionBindingEntry, Task> submit,
             RoutingId? source = null,
-            TaskCompletionSource? close = null
-        ) => _items.Add(new(submit, source, close));
+            TaskCompletionSource? completion = null,
+            ZLinkServiceWireCodec.SessionRelocationSealRecord? seal = null
+        ) => _items.Add(new(submit, source, completion, seal));
+
+        internal bool AbortSeal(ZLinkServiceWireCodec.SessionRelocationRouteRecord abort)
+        {
+            var removed = false;
+            for (var index = _items.Count - 1; index >= 0; index--)
+            {
+                var item = _items[index];
+                if (
+                    item.Seal is not { } seal
+                    || seal.RelocationId != abort.RelocationId
+                    || seal.Actor.Actor != abort.Actor
+                    || seal.Session != abort.Session
+                )
+                    continue;
+                _items.RemoveAt(index);
+                item.Completion!.TrySetResult();
+                removed = true;
+            }
+            return removed;
+        }
 
         private void Remove()
         {
@@ -744,11 +767,11 @@ internal sealed class ZLinkSessionActorBindingTable
             try
             {
                 await item.Submit(entry).ConfigureAwait(false);
-                item.Close?.TrySetResult();
+                item.Completion?.TrySetResult();
             }
             catch (Exception error)
             {
-                if (item.Close is { } completion)
+                if (item.Completion is { } completion)
                     completion.TrySetException(error);
                 else
                     TraceDrop(item.Source, error);
@@ -773,7 +796,9 @@ internal sealed class ZLinkSessionActorBindingTable
             Remove();
             foreach (var item in _items)
             {
-                if (item.Close is { } completion)
+                if (item.Seal is not null)
+                    item.Completion!.TrySetResult();
+                else if (item.Completion is { } completion)
                     completion.TrySetException(
                         BindingEgressFailure(ZLinkMessageFlowReason.StaleTarget)
                     );
@@ -1109,6 +1134,141 @@ internal sealed class ZLinkSessionActorBindingTable
                 );
             }
         return result;
+    }
+
+    internal async ValueTask<ReplyEgressReservation?> ReserveReplyAsync(
+        string actorId,
+        ZLinkSessionBindingEntry expected
+    )
+    {
+        ReplyEgressReservation? reservation = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                var key = ZLinkSessionBindingKey.FromBoundary(actorId, expected.BindingToken);
+                if (
+                    !TryGetEntry(key, out var entry)
+                    || entry.ObjectGeneration != expected.ObjectGeneration
+                    || entry.BindingGeneration != expected.BindingGeneration
+                    || entry.Context.RoutingId != expected.Context.RoutingId
+                )
+                    return;
+
+                reservation = new ReplyEgressReservation(async bytes =>
+                {
+                    var delivery = await ZLinkSessionOutboundSubmission
+                        .SubmitAsync(
+                            entry.Context,
+                            ZLinkStreamActorFrames.WithActorSlot(bytes, entry.ActorRef.Slot),
+                            unreliableChannel: null,
+                            entry.WireBindingGeneration
+                        )
+                        .ConfigureAwait(false);
+                    return new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.Immediate,
+                        delivery
+                    );
+                });
+                var queued = QueueBindingEgress(entry, reservation.RunAsync);
+                _ = queued.ContinueWith(
+                    static (task, state) =>
+                    {
+                        var source = (ReplyEgressReservation)state!;
+                        if (task.IsFaulted)
+                            source.Fail(task.Exception!.InnerException!);
+                        else if (task.IsCanceled)
+                            source.Release();
+                    },
+                    reservation,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            })
+            .ConfigureAwait(false);
+        return reservation;
+    }
+
+    internal sealed class ReplyEgressReservation(
+        Func<byte[], ValueTask<ZLinkSessionOutboundAdmission>> submit
+    )
+    {
+        private readonly Channel<Attempt> _attempts = Channel.CreateUnbounded<Attempt>(
+            new UnboundedChannelOptions { AllowSynchronousContinuations = false }
+        );
+
+        internal async ValueTask<ZLinkSessionOutboundAdmission> DeliverAsync(byte[] bytes)
+        {
+            var completion = new TaskCompletionSource<ZLinkSessionOutboundAdmission>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            if (!_attempts.Writer.TryWrite(new Attempt(bytes, completion)))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "The reserved Session reply route is closed."
+                );
+            return await completion.Task.ConfigureAwait(false);
+        }
+
+        internal async ValueTask RunAsync()
+        {
+            try
+            {
+                await foreach (var attempt in _attempts.Reader.ReadAllAsync().ConfigureAwait(false))
+                {
+                    try
+                    {
+                        var result = await submit(attempt.Frame).ConfigureAwait(false);
+                        attempt.Completion.TrySetResult(result);
+                        if (
+                            result.Kind == ZLinkSessionOutboundAdmissionKind.NoBinding
+                            || result.Delivery == ZLinkSessionOutboundDelivery.Backpressured
+                        )
+                            continue;
+                        _attempts.Writer.TryComplete();
+                        return;
+                    }
+                    catch (Exception failure)
+                    {
+                        attempt.Completion.TrySetException(failure);
+                        Fail(failure);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                CompletePending();
+            }
+        }
+
+        internal void Release()
+        {
+            _attempts.Writer.TryComplete();
+            CompletePending();
+        }
+
+        internal void Fail(Exception failure)
+        {
+            _attempts.Writer.TryComplete(failure);
+            CompletePending(failure);
+        }
+
+        private void CompletePending(Exception? failure = null)
+        {
+            while (_attempts.Reader.TryRead(out var attempt))
+                if (failure is null)
+                    attempt.Completion.TrySetResult(
+                        new(ZLinkSessionOutboundAdmissionKind.WrongSession)
+                    );
+                else
+                    attempt.Completion.TrySetException(failure);
+        }
+
+        private sealed record Attempt(
+            byte[] Frame,
+            TaskCompletionSource<ZLinkSessionOutboundAdmission> Completion
+        );
     }
 
     private Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
@@ -1580,12 +1740,77 @@ internal sealed class ZLinkSessionActorBindingTable
         Action? onSealInstalled = null
     )
     {
-        var prepared = await _lane
-            .RunAsync(() => PrepareCanonicalRouteSeal(request))
+        // §5 places the seal between the records already held by this bind.
+        // Install it on the binding lane before publishing any later records.
+        CanonicalSealPreparation prepared = default;
+        Task? egressTurn = null;
+
+        void PrepareSeal()
+        {
+            prepared = PrepareCanonicalRouteSeal(request);
+            if (
+                prepared.Reply is { SealResult: Pb.SessionSealResult.Sealed }
+                && TryFindCanonicalBinding(
+                    request.Actor.Actor,
+                    request.Session,
+                    out _,
+                    out var entry
+                )
+            )
+                egressTurn = QueueBindingEgress(entry, static () => ValueTask.CompletedTask);
+        }
+
+        var published = await _lane
+            .RunAsync<Task>(() =>
+            {
+                var resultKey = SealResultKey(request);
+                if (
+                    _canonicalSealResults.TryGetValue(resultKey, out var recorded)
+                    && recorded.Closed
+                    && recorded.Request == request
+                )
+                {
+                    PrepareSeal();
+                    return Task.CompletedTask;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (PendingParticipant(request.Actor.Actor, request.Session) is not { } attempt)
+                {
+                    PrepareSeal();
+                    return Task.CompletedTask;
+                }
+                var ready = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                attempt.Hold(
+                    _ =>
+                    {
+                        PrepareSeal();
+                        return Task.CompletedTask;
+                    },
+                    completion: ready,
+                    seal: request
+                );
+                return ready.Task;
+            })
             .ConfigureAwait(false);
+        await published.WaitAsync(cancellationToken).ConfigureAwait(false);
         if (prepared.Reply is { SealResult: Pb.SessionSealResult.Sealed })
             onSealInstalled?.Invoke();
-        if (prepared.Complete)
+        if (egressTurn is not null)
+            try
+            {
+                await egressTurn.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ZLinkFrameworkException failure)
+                when (failure.Kind
+                        is ZLinkFrameworkErrorKind.Unavailable
+                            or ZLinkFrameworkErrorKind.ShuttingDown
+                )
+            {
+                return prepared.Reply;
+            }
+        if (prepared.Complete || prepared.Reply is null)
             return prepared.Reply;
         if (prepared.Drain is { } drain)
             await drain.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1610,11 +1835,38 @@ internal sealed class ZLinkSessionActorBindingTable
             .ConfigureAwait(false);
     }
 
-    private (
+    private PendingBinding? PendingParticipant(
+        ZLinkServiceWireCodec.SessionActorIdentityRecord actor,
+        ZLinkServiceWireCodec.SessionOwnerFenceRecord session
+    )
+    {
+        var attempt = FindPending(
+            new(actor.ActorId, actor.ObjectGeneration, session.BindingGeneration)
+        );
+        return
+            attempt is not null
+            && attempt.Matches(
+                new(
+                    session.SessionOwnerId,
+                    session.SessionOwnerLeaseGeneration,
+                    session.SessionOwnerNodeRid,
+                    session.SessionOwnerNodeGeneration
+                ),
+                session.SessionRid
+            )
+            ? attempt
+            : null;
+    }
+
+    private readonly record struct CanonicalSealPreparation(
         bool Complete,
         ZLinkServiceWireCodec.SessionRelocationSealedRecord? Reply,
         Task? Drain
-    ) PrepareCanonicalRouteSeal(ZLinkServiceWireCodec.SessionRelocationSealRecord request)
+    );
+
+    private CanonicalSealPreparation PrepareCanonicalRouteSeal(
+        ZLinkServiceWireCodec.SessionRelocationSealRecord request
+    )
     {
         var resultKey = SealResultKey(request);
         var now = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
@@ -1637,17 +1889,17 @@ internal sealed class ZLinkSessionActorBindingTable
                     request.Actor.Actor.ActorId,
                     request.RelocationId
                 );
-                return (true, null, null);
+                return new(true, null, null);
             }
             if (recorded.Result == Pb.SessionSealResult.BindingAbsent)
-                return (true, recorded.Reply, null);
+                return new(true, recorded.Reply, null);
             if (
                 TryGetCurrentEntry(
                     ZLinkActorId.FromBoundary(resultKey.ActorId, nameof(request)),
                     out var active
                 )
             )
-                return (active.ActiveFrames == 0, recorded.Reply, active.DrainSignal?.Task);
+                return new(active.ActiveFrames == 0, recorded.Reply, active.DrainSignal?.Task);
         }
 
         var reply = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
@@ -1664,7 +1916,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 resultKey,
                 new(request, reply.SealResult, now + _canonicalRelocationSealTimeout)
             );
-            return (true, reply, null);
+            return new(true, reply, null);
         }
         if (
             !TryFindCanonicalBinding(request.Actor.Actor, request.Session, out var key, out _)
@@ -1695,7 +1947,7 @@ internal sealed class ZLinkSessionActorBindingTable
             }
         );
         ArmCanonicalSealTimeout(key, request);
-        return (signal is null, reply, signal?.Task);
+        return new(signal is null, reply, signal?.Task);
     }
 
     internal async ValueTask<bool> RouteCanonicalAsync(
@@ -1708,6 +1960,11 @@ internal sealed class ZLinkSessionActorBindingTable
         var routed = await _lane
             .RunAsync(() =>
             {
+                if (
+                    request.Route.Action == ZLinkServiceWireCodec.SessionRelocationRouteAction.Abort
+                    && PendingParticipant(request.Actor, request.Session) is { } attempt
+                )
+                    return attempt.AbortSeal(request);
                 if (
                     _canonicalSealResults.TryGetValue(
                         new(request.RelocationId, request.Actor.ActorId),
@@ -2393,7 +2650,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 var completion = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                attempt.Hold(Submit, close: completion);
+                attempt.Hold(Submit, completion: completion);
                 queuedClose = completion.Task;
             })
             .ConfigureAwait(false);

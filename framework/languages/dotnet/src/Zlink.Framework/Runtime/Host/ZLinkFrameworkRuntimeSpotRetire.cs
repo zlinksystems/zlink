@@ -14,7 +14,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         ZLinkServiceWireCodec.RequestSourceFence expectedSource,
         IReadOnlyList<byte[]> payload,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkManagedMeshNode.BindingRelay? submitted = null
     )
     {
         var node = GetSpotNodeRuntime(relay.Coordinator.NodeRid);
@@ -25,13 +26,16 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkServiceWireCodec.ReplyRelayAckRecord ack;
         try
         {
-            ack = await node.RelayRelocationReplyAsync(
+            var transport = node.Node.RequestOperations;
+            ack = await transport
+                .RelayRelocationReplyAsync(
                     sourceNodeRid,
                     relay,
                     expectedSource,
                     messages,
                     node.Registration.DefaultRequestTimeout ?? Registration.DefaultRequestTimeout,
-                    cancellationToken
+                    cancellationToken,
+                    submitted
                 )
                 .ConfigureAwait(false);
         }
@@ -719,7 +723,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                                         stage,
                                         participant,
                                         job,
-                                        [reply.ToFrame(replay.Header)]
+                                        [reply.ToFrame(replay.Header)],
+                                        frame.BoundSessionSource
                                     );
                                     return ValueTask.CompletedTask;
                                 }

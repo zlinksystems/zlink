@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -11,6 +12,28 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StatefulServiceRuntimeTests
 {
+    [Fact]
+    public async Task PeerDisconnect_PublishesCancellationBeforeCallbacksReenterMeshState()
+    {
+        await using var lane = new ZLinkStateLane();
+        var peer = new ZLinkMeshPeer(1) { Admitted = true };
+        var connection = peer.Connection;
+        var callback = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var registration = connection.UnsafeRegister(
+            _ => callback.SetResult(lane.IsOnLane),
+            null
+        );
+
+        await lane.RunAsync(() =>
+        {
+            peer.Admitted = false;
+            Assert.True(connection.IsCancellationRequested);
+        });
+        Assert.False(await callback.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

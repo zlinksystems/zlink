@@ -360,6 +360,18 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 registration.ApplicationVersion,
                 absoluteDeadline
             );
+            if (sealedSession is { } participant)
+                await runtime
+                    .ConfirmSessionOrderAsync(
+                        actorState.ActorId,
+                        sourceRef.Value.NodeRid,
+                        participant,
+                        sessionRelocationContext,
+                        target.Rid,
+                        target.LifecycleGeneration,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             _ = await canonical
                 .PrepareCanonicalRelocationAsync(
                     target.Rid,
@@ -461,6 +473,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 );
             }
             committed = true;
+            ZLinkActorHandoffFrames.CompleteBoundRequests(commitBoundary.Frames);
             relocationMetric.CompleteSource(settlement.Outcome);
             await CompleteCommittedSourceAsync(
                     actor,
@@ -4128,7 +4141,14 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         actorState.Handoff.AbortCapture(
-            (frame, start) => AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
+            (frame, start) =>
+                AdmitActorHandoffFrame(
+                    actorState,
+                    frame,
+                    start,
+                    receiverMeshName,
+                    restoreSource: true
+                )
         );
         return ValueTask.CompletedTask;
     }

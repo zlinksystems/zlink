@@ -1046,6 +1046,18 @@ internal sealed class ZLinkActorRemoteJoiner(
             // ends before starting it; settlement retains its transaction deadline.
             return async () =>
             {
+                if (hasBoundSession)
+                    await runtime
+                        .ConfirmSessionOrderAsync(
+                            actor.Context.ActorId,
+                            actorRef.NodeRid,
+                            boundSession,
+                            sessionRelocationContext,
+                            targetNodeRid,
+                            targetReservation.TargetNodeGeneration,
+                            sourceCancellationToken
+                        )
+                        .ConfigureAwait(false);
                 _ = await canonical
                     .PrepareCanonicalRelocationAsync(
                         targetNodeRid,
@@ -1183,6 +1195,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                         .ConfigureAwait(false);
                     return settlement;
                 }
+                ZLinkActorHandoffFrames.CompleteBoundRequests(commitBoundary.Frames);
                 var resultActorRef = targetActor;
                 var trailingFrames = actorState.Handoff.CutoverCaptureToMessageFollow(
                     cutoverRecords.Length,

@@ -21,6 +21,38 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ZLinkActorMessageFollower ActorMessageFollower => _actorMessageFollower;
 
+    internal async ValueTask ConfirmSessionOrderAsync(
+        string actorId,
+        RoutingId source,
+        ZLinkActorBoundSession session,
+        ZLinkSessionRelocationContext context,
+        RoutingId target,
+        ulong targetGeneration,
+        CancellationToken cancellationToken
+    )
+    {
+        if (session.SessionNodeRid is not { } owner || owner == source)
+            return;
+        var seal = ZLinkSessionRelocationWire.CreateSeal(
+            actorId,
+            source,
+            session,
+            context,
+            target,
+            targetGeneration
+        );
+        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
+        node.RequestOperations.BeginSessionOrderCheck(owner, seal);
+        await node
+            .RequestOperations.SealSessionRelocationAsync(
+                owner,
+                seal,
+                Registration.Locations.SessionRelocationSealTimeoutAtStartup,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
     internal async ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord> SealSessionRelocationAsync(
         string meshName,
         RoutingId sessionOwnerNode,
@@ -2715,7 +2747,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorHandoffFrame frame,
         Task start,
         string receiverMeshName,
-        Func<ZLinkActorHandoffFrame, Task>? dispatch = null
+        Func<ZLinkActorHandoffFrame, Task>? dispatch = null,
+        bool restoreSource = false
     )
     {
         var hostQueue = GetOrStartState().ApplicationJobQueue;
@@ -2742,9 +2775,31 @@ internal sealed partial class ZLinkFrameworkRuntime
                         .DispatchOwnedActorFrameAsync(actorRef, frame, null, ShutdownToken)
                         .ConfigureAwait(false);
                 else
+                {
+                    // The source already accepted this work before sealing relocation.
+                    // Only admission can refuse it here. Dispatch owns all later failures.
+                    var lease = ZLinkRuntimeOperationLease.None;
+                    ZLinkFrameworkException? refusal = null;
+                    try
+                    {
+                        if (restoreSource)
+                            lease = (
+                                await AdmitOperationAsync(
+                                        boundExecution: true,
+                                        allowDuringRelocation: true
+                                    )
+                                    .ConfigureAwait(false)
+                            ).Enter();
+                    }
+                    catch (ZLinkFrameworkException error)
+                        when (frame.RequestId != 0 && (frame.Flags & 1U) != 0)
+                    {
+                        refusal = error;
+                    }
+                    using var operation = lease;
                     await new ZLinkActorInboundPipeline(
                         this,
-                        new ZLinkEntrySpotActorInboundEndpoint(this),
+                        new ZLinkEntrySpotActorInboundEndpoint(this, refusal),
                         receiverMeshName
                     )
                         .DispatchOwnedFrameAsync(
@@ -2753,6 +2808,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                             ShutdownToken
                         )
                         .ConfigureAwait(false);
+                }
             },
             async ct =>
             {
@@ -3959,6 +4015,42 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         try
         {
+            if (
+                correlation != 0
+                && tail is not null
+                && routeContext.MessageFollowHopCount == 0
+                && actor.NodeRid != node.RoutingId
+                && routeContext.ReplyCapability is { } route
+            )
+            {
+                var isSessionDisconnect =
+                    ZLinkStreamProtocolDefaults.DecodeHeader(header).Name
+                    == ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName;
+                var bound = isSessionDisconnect
+                    ? default
+                    : _actorBoundSessionCoordinator.BoundRequestCallbacks(
+                        actor.ActorId,
+                        replyRequestId,
+                        route,
+                        routeContext.ReplyFlags,
+                        actor.NodeRid
+                    );
+                await node.SubmitActorPacketAsync(
+                        actor.NodeRid,
+                        targetNodeGeneration,
+                        wire,
+                        parts,
+                        correlation,
+                        timeout,
+                        CompleteAsync,
+                        cancellationToken,
+                        isSessionDisconnect ? null : bound.Lifetime,
+                        bound.Reserve,
+                        bound.Release
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
             await node.SubmitActorPacketAsync(
                     actor.NodeRid,
                     targetNodeGeneration,
@@ -3980,6 +4072,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             if (routeContext.ReplyCapability is not { } capability)
                 return;
+            if (frame is { Length: 0 } && routeContext.BoundSession is not null)
+            {
+                _actorMessageFollower.CompleteBoundFollow(
+                    actor.ActorId,
+                    replyRequestId,
+                    capability
+                );
+                return;
+            }
             if (error is not null)
             {
                 var requestHeader = ZLinkStreamProtocolDefaults.DecodeHeader(header);
@@ -4609,7 +4710,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             while (true)
             {
-                var delivery = claim.Deliver(frame);
+                var delivery = await claim.DeliverAsync(frame).ConfigureAwait(false);
                 var retryable =
                     delivery
                     is ZLinkActorBoundSessionCoordinator.RemotePushDelivery.Backpressured

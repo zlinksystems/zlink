@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Google.Protobuf;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Messaging;
@@ -205,6 +206,316 @@ public sealed class ServiceWireSessionRelocationCodecTests
         );
         Assert.True(pending.TryComplete(response with { SealResult = later }));
         Assert.Equal(response, await pending.Completion.Task);
+    }
+
+    [Fact]
+    public async Task Order_check_rejects_delayed_43_after_same_rid_reconnect()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, "order");
+        var seal = Seal();
+        source.SetRoutingId(seal.Coordinator.NodeRid);
+        var owner = RoutingId.From("order-owner");
+        var address = $"inproc://source-{Guid.NewGuid():N}";
+        source.SetBind(address);
+        source.Start();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = limit.Token;
+        async Task ConnectAsync(ZLinkManagedMeshNode peer)
+        {
+            var endpoint = $"inproc://owner-{Guid.NewGuid():N}";
+            peer.SetRoutingId(owner);
+            peer.SetBind(endpoint);
+            peer.ConnectPeer(address, source.RoutingId);
+            source.ConnectPeer(endpoint, owner);
+            peer.Start();
+            while (source.Status().AdmittedPeerCount == 0 || peer.Status().AdmittedPeerCount == 0)
+            {
+                token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+        }
+
+        await using var original = new ZLinkManagedMeshNode(context, "order");
+        await ConnectAsync(original);
+        seal = seal with
+        {
+            Session = seal.Session with
+            {
+                SessionOwnerNodeRid = owner,
+                SessionOwnerNodeGeneration = original.Status().LifecycleGeneration,
+            },
+        };
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(owner, seal);
+        var reply = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
+            seal.RelocationId,
+            seal.Coordinator,
+            seal.Actor,
+            seal.Session,
+            Pb.SessionSealResult.Sealed
+        );
+        // A turn on the same binding completes only after the preceding 42 was submitted.
+        Task WaitForSubmissionAsync() =>
+            source.ScheduleBindingSubmissionAsync(
+                (seal.Actor.Actor.ActorId, seal.Session.BindingGeneration),
+                _ => ValueTask.CompletedTask,
+                token
+            );
+
+        // The raw peer has no Session handler. Supply only the first 43 and
+        // hold the second until a replacement connection owns the same RID.
+        var timeout = TimeSpan.FromSeconds(10);
+        var first = source.SealSessionRelocationAsync(owner, seal, timeout, token).AsTask();
+        await WaitForSubmissionAsync();
+        Assert.False(first.IsCompleted);
+        source.ProcessSessionRelocationSealed(owner, reply);
+        Assert.Equal(reply, await first);
+        source.BeginSessionOrderCheck(owner, seal);
+        var check = source.SealSessionRelocationAsync(owner, seal, timeout, token).AsTask();
+        await WaitForSubmissionAsync();
+        Assert.False(check.IsCompleted);
+        var connection = source.RequireDirectPeer(owner).Connection;
+        source.DisconnectPeer(owner);
+        Assert.True(connection.IsCancellationRequested);
+        original.DisconnectPeer(source.RoutingId);
+        await using var replacement = new ZLinkManagedMeshNode(context, "order");
+        await ConnectAsync(replacement);
+        Assert.NotEqual(connection, source.RequireDirectPeer(owner).Connection);
+        source.ProcessSessionRelocationSealed(owner, reply);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => check);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.False(token.IsCancellationRequested);
+        Assert.False(source._sessionRelocationSealReplyTerminals.ContainsKey(key));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Order_check_consumes_a_fresh_43(bool bindingAbsent)
+    {
+        var final = bindingAbsent
+            ? Pb.SessionSealResult.BindingAbsent
+            : Pb.SessionSealResult.Sealed;
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "session-order");
+        var request = Seal();
+        var source = request.Session.SessionOwnerNodeRid;
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(source, request);
+        var fingerprint = System.Security.Cryptography.SHA256.HashData(
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(request)
+        );
+        var first = new ZLinkManagedMeshNode.PendingSessionRelocationSeal(fingerprint, request);
+        var response = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
+            request.RelocationId,
+            request.Coordinator,
+            request.Actor,
+            request.Session,
+            Pb.SessionSealResult.Sealed
+        );
+        Assert.True(first.TryComplete(response));
+        Assert.True(node._sessionRelocationSealReplyTerminals.TryAdd(key, first));
+        node.BeginSessionOrderCheck(source, request);
+        Assert.False(node._sessionRelocationSealReplyTerminals.ContainsKey(key));
+        using var connection = new CancellationTokenSource();
+        var second = node.GetOrReplacePendingSessionRelocationSeal(
+            key,
+            fingerprint,
+            request,
+            connection.Token
+        );
+        var binding = (request.Actor.Actor.ActorId, request.Session.BindingGeneration);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = node.ScheduleBindingSubmissionAsync(
+            binding,
+            token => new ValueTask(release.Task.WaitAsync(token)),
+            CancellationToken.None
+        );
+        var submit = second.SubmitAsync(
+            node,
+            (_, submissionState) =>
+            {
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Submitting
+                );
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Accepted
+                );
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+        await node.ScheduleBindingSubmissionAsync(
+            (binding.ActorId, binding.BindingGeneration + 1),
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None
+        );
+        try
+        {
+            Assert.False(submit.IsCompleted);
+            node.ProcessSessionRelocationSealed(source, response);
+            Assert.False(second.Completion.Task.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await Task.WhenAll(held, submit);
+        node.ProcessSessionRelocationSealed(source, response with { SealResult = final });
+        Assert.Equal(final, (await second.Completion.Task).SealResult);
+        Assert.Equal(Pb.SessionSealResult.Sealed, (await first.Completion.Task).SealResult);
+    }
+
+    [Fact]
+    public async Task Order_check_discards_43_when_42_is_backpressured()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "session-order");
+        var request = Seal();
+        var source = request.Session.SessionOwnerNodeRid;
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(source, request);
+        using var connection = new CancellationTokenSource();
+        var pending = node.GetOrReplacePendingSessionRelocationSeal(
+            key,
+            System.Security.Cryptography.SHA256.HashData(
+                ZLinkServiceWireCodec.EncodeSessionRelocationSeal(request)
+            ),
+            request,
+            connection.Token
+        );
+        var response = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
+            request.RelocationId,
+            request.Coordinator,
+            request.Actor,
+            request.Session
+        );
+        var submission = pending.SubmitAsync(
+            node,
+            (_, submissionState) =>
+            {
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Submitting
+                );
+                node.ProcessSessionRelocationSealed(source, response);
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Rejected
+                );
+                return ValueTask.FromException(new InvalidOperationException("Backpressured."));
+            },
+            CancellationToken.None
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => submission);
+        Assert.False(pending.Completion.Task.IsCompleted);
+        Assert.False(node._sessionRelocationSealReplyTerminals.ContainsKey(key));
+    }
+
+    [Fact]
+    public async Task Order_check_accepts_43_buffered_during_accepted_42_submission()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "session-order");
+        var request = Seal();
+        var source = request.Session.SessionOwnerNodeRid;
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(source, request);
+        using var connection = new CancellationTokenSource();
+        var pending = node.GetOrReplacePendingSessionRelocationSeal(
+            key,
+            System.Security.Cryptography.SHA256.HashData(
+                ZLinkServiceWireCodec.EncodeSessionRelocationSeal(request)
+            ),
+            request,
+            connection.Token
+        );
+        var response = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
+            request.RelocationId,
+            request.Coordinator,
+            request.Actor,
+            request.Session
+        );
+        var submission = pending.SubmitAsync(
+            node,
+            (_, submissionState) =>
+            {
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Submitting
+                );
+                node.ProcessSessionRelocationSealed(source, response);
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Accepted
+                );
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+
+        await submission;
+        Assert.Equal(response, await pending.Completion.Task);
+    }
+
+    [Fact]
+    public async Task Order_check_replaces_pending_from_a_different_connection()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "session-order");
+        using var oldConnection = new CancellationTokenSource();
+        using var newConnection = new CancellationTokenSource();
+        var request = Seal();
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(
+            request.Session.SessionOwnerNodeRid,
+            request
+        );
+        var fingerprint = System.Security.Cryptography.SHA256.HashData(
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(request)
+        );
+        var oldPending = node.GetOrReplacePendingSessionRelocationSeal(
+            key,
+            fingerprint,
+            request,
+            oldConnection.Token
+        );
+        oldConnection.Cancel();
+        var newPending = node.GetOrReplacePendingSessionRelocationSeal(
+            key,
+            fingerprint,
+            request,
+            newConnection.Token
+        );
+        var response = new ZLinkServiceWireCodec.SessionRelocationSealedRecord(
+            request.RelocationId,
+            request.Coordinator,
+            request.Actor,
+            request.Session
+        );
+        var binding = (request.Actor.Actor.ActorId, request.Session.BindingGeneration);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = node.ScheduleBindingSubmissionAsync(
+            binding,
+            token => new ValueTask(release.Task.WaitAsync(token)),
+            CancellationToken.None
+        );
+        var submit = newPending.SubmitAsync(
+            node,
+            (_, submissionState) =>
+            {
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Submitting
+                );
+                submissionState(
+                    ZLinkManagedMeshNode.PendingSessionRelocationSeal.SubmissionState.Accepted
+                );
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+
+        Assert.NotSame(oldPending, newPending);
+        Assert.False(submit.IsCompleted);
+        node.ProcessSessionRelocationSealed(request.Session.SessionOwnerNodeRid, response);
+        Assert.False(newPending.Completion.Task.IsCompleted);
+        Assert.False(node._sessionRelocationSealReplyTerminals.ContainsKey(key));
+        release.TrySetResult();
+        await Task.WhenAll(held, submit);
+        Assert.False(newPending.Completion.Task.IsCompleted);
     }
 
     [Theory]

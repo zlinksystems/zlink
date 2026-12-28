@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Xunit;
 using Zlink.Framework.AspNetCore;
@@ -27,7 +26,20 @@ public sealed class BoundSessionRelayPushOrderTests
     public Task Discovery_preserves_the_inbound_route_for_remote_bind_and_push() =>
         RunRelayPushAsync(discoverAfterAdmission: true);
 
-    private static async Task RunRelayPushAsync(bool discoverAfterAdmission)
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task Next_turn_follows_the_remote_stream_reply(bool fail, bool close) =>
+        RunRelayPushAsync(false, nextTurn: true, fail: fail, close: close);
+
+    private static async Task RunRelayPushAsync(
+        bool discoverAfterAdmission,
+        bool nextTurn = false,
+        bool fail = false,
+        bool close = false
+    )
     {
         var locations = new ZLinkInMemoryProviderLocationStore();
         const string ownerRidPrefix = "a";
@@ -113,6 +125,55 @@ public sealed class BoundSessionRelayPushOrderTests
                     return ValueTask.CompletedTask;
                 }
             );
+            if (nextTurn)
+            {
+                var ended = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                using var monitor = client.OnDisconnected(
+                    (_, _) =>
+                    {
+                        ended.TrySetResult();
+                        return ValueTask.CompletedTask;
+                    }
+                );
+                var first = actor
+                    .Request(new RelayPushRequest(fail ? "error" : "ok"))
+                    .Async<Pong>()
+                    .AsTask();
+                await probe.FirstTurn.Task.WaitAsync(token);
+                var next = actor
+                    .Request(new RelayPushRequest(close ? "close" : "next"))
+                    .Async<Pong>()
+                    .AsTask();
+                try
+                {
+                    if (fail)
+                    {
+                        var error = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+                            first.WaitAsync(token)
+                        );
+                        Assert.Equal(ZlinkStreamErrorCode.RemoteError, error.Error.Code);
+                    }
+                    else
+                        Assert.NotNull(await first.WaitAsync(token));
+                    if (close)
+                    {
+                        await ended.Task.WaitAsync(token);
+                        await Assert.ThrowsAsync<ZlinkStreamException>(() => next.WaitAsync(token));
+                        Assert.False(push.Task.IsCompleted);
+                        return;
+                    }
+                    Assert.Equal("next", (await push.Task.WaitAsync(token)).Value);
+                    Assert.False(next.IsCompleted);
+                }
+                finally
+                {
+                    probe.ReleaseReply.TrySetResult();
+                }
+                Assert.NotNull(await next.WaitAsync(token));
+                return;
+            }
             var reply = actor.Request(new RelayPushRequest("probe")).Async<Pong>().AsTask();
             try
             {
@@ -198,6 +259,8 @@ public sealed record RelayPushNotice(string Value);
 
 public sealed class RelayPushProbe
 {
+    public TaskCompletionSource FirstTurn { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource PushSubmitted { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseReply { get; } =
@@ -231,6 +294,18 @@ public sealed class RelayPushHandler(RelayPushProbe probe)
         CancellationToken ct
     )
     {
+        if (request.Value is "ok" or "error")
+        {
+            probe.FirstTurn.TrySetResult();
+            if (request.Value == "error")
+                throw new InvalidOperationException("handler failed");
+            return new Pong();
+        }
+        if (request.Value == "close")
+        {
+            await actor.Context.BoundSession.DisconnectAsync(ct);
+            return new Pong();
+        }
         await actor.Context.BoundSession.Send(new RelayPushNotice(request.Value)).Async();
         probe.PushSubmitted.TrySetResult();
         await probe.ReleaseReply.Task.WaitAsync(ct);

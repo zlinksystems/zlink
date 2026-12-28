@@ -126,7 +126,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                 [reply.ToFrame(replay.Header)]
             );
             replyDeliveries.Add(
-                ScheduleRelocationReply(new(identity.AggregateId, writer, entry), relay)
+                ScheduleRelocationReply(
+                    new(identity.AggregateId, writer, entry),
+                    relay,
+                    accepted.BoundSessionSource
+                )
             );
             return ValueTask.CompletedTask;
         }
@@ -244,19 +248,44 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     private Task ScheduleRelocationReply(
         ZLinkRelocationReplyRow result,
-        ZLinkServiceWireCodec.ReplyRelayRecord relay
+        ZLinkServiceWireCodec.ReplyRelayRecord relay,
+        ZLinkActorBoundSessionHandoffFence? binding = null
     )
     {
         var completion = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        // Reserve during replay, before a subsequent turn can submit a push.
+        // Delivery retains ownership of the row after the first Core submission.
+        var submitted = binding is null
+            ? null
+            : new ZLinkManagedMeshNode.BindingRelay((binding.ActorId, binding.BindingGeneration));
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (binding is not null)
+        {
+            var node = GetSpotNodeRuntime(relay.Coordinator.NodeRid).Node.RequestOperations;
+            var queued = node.ScheduleBindingSubmissionAsync(
+                (binding.ActorId, binding.BindingGeneration),
+                async token =>
+                {
+                    start.TrySetResult();
+                    await submitted!.Submitted.Task.WaitAsync(token).ConfigureAwait(false);
+                },
+                ShutdownToken
+            );
+            _ = ReleaseOnShutdownAsync(queued);
+        }
+        else
+            start.TrySetResult();
+
         var started = TryRunDetached(
             "relocation reply delivery",
             async token =>
             {
                 try
                 {
-                    await PublishAndDeliverRelocationReplyAsync(result, relay, token)
+                    await start.Task.WaitAsync(token).ConfigureAwait(false);
+                    await PublishAndDeliverRelocationReplyAsync(result, relay, token, submitted)
                         .ConfigureAwait(false);
                     completion.TrySetResult();
                 }
@@ -265,17 +294,37 @@ internal sealed partial class ZLinkFrameworkRuntime
                     completion.TrySetException(failure);
                     throw;
                 }
+                finally
+                {
+                    submitted?.Dispose();
+                }
             }
         );
         if (!started)
+        {
+            submitted?.Dispose();
             completion.TrySetCanceled();
+        }
         return completion.Task;
+
+        async Task ReleaseOnShutdownAsync(Task queued)
+        {
+            try
+            {
+                await queued.ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                start.TrySetException(error);
+            }
+        }
     }
 
     private async ValueTask PublishAndDeliverRelocationReplyAsync(
         ZLinkRelocationReplyRow result,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkManagedMeshNode.BindingRelay? submitted
     )
     {
         var authorities = Registration.Locations.ResolveStore()!;
@@ -312,7 +361,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     return;
                 var evidence = await TryDeliverStoredRelocationReplyAsync(
                         pending,
-                        cancellationToken
+                        cancellationToken,
+                        submitted
                     )
                     .ConfigureAwait(false);
                 if (evidence != ZLinkRelocationCompletionDelivery.Pending)
@@ -337,7 +387,8 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     private async ValueTask<ZLinkRelocationCompletionDelivery> TryDeliverStoredRelocationReplyAsync(
         ZLinkRelocationReplyRow row,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkManagedMeshNode.BindingRelay? submitted
     )
     {
         var source = row.Entry.Source;
@@ -370,7 +421,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     relay,
                     sourceFence,
                     payload,
-                    cancellationToken
+                    cancellationToken,
+                    submitted
                 )
                 .ConfigureAwait(false);
             return acknowledgement switch

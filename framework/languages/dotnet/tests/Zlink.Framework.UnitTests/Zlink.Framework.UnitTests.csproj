@@ -417,6 +417,7 @@
         <Compile Include="Runtime/ServiceWireInstanceReadyCodecTests.cs"/>
         <Compile Include="Runtime/ServiceWireIngressTestDecoders.cs"/>
         <Compile Include="Runtime/ServiceWireRelocationCodecTests.cs"/>
+        <Compile Include="Runtime/RemoteBoundSessionOrderTests.cs"/>
         <Compile Include="Runtime/ServiceWireSessionRelocationCodecTests.cs"/>
         <Compile Include="Runtime/StatefulServiceRuntimeTests.cs"/>
         <Compile Include="Runtime/StatefulWireSchemaConformanceTests.cs"/>
@@ -431,6 +432,7 @@
         <Compile Include="Runtime/LocationStoreCanonicalFieldTests.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.CloseOrder.cs"/>
+        <Compile Include="Runtime/SessionActorCoordinatorTests.ReplyRelay.cs"/>
         <Compile Include="Runtime/StreamWireInteropTests.cs"/>
         <Compile Include="Runtime/StreamSessionLivenessTests.cs"/>
         <Compile Include="Runtime/StreamPermitLivenessTests.cs"/>
