@@ -407,6 +407,7 @@ proceeds with Message Follow cleanup. For a bound Actor, the target runtime
 notifies the Session owner of the target route application and seal
 release one-way.
 
+<a id="join-failed-kind"></a>
 The error kind delivered by `Failed` distinguishes the point of failure as
 follows. A result where the target's `OnActorJoin` callback normally
 declines isn't an error, so it's `Rejected`, not `Failed`.
@@ -528,6 +529,19 @@ sequenceDiagram
 So an Actor returning from a User Spot to an Entry Spot isn't a new Actor.
 The target Entry Spot doesn't call `OnCreateActor` or `OnActorJoin` — it
 only runs `OnJoinedActor`, while the source User Spot runs `OnLeaveActor`.
+
+<a id="leave-actor-completion"></a>
+**`LeaveActor` completes successfully once the membership commit to the Entry Spot is settled.** It doesn't wait
+for the Entry Spot's `OnJoinedActor` or the source User Spot's `OnLeaveActor`, which run afterward, and a failure of
+those callbacks doesn't change the result. When the commit can't be made, the Actor stays in the source User Spot,
+and the call ends with an error of the same kind as [Join's `Failed.Kind`](#join-failed-kind).
+
+- The call waits for the commit wherever it is made: a handler, a timer, or a lifecycle callback. While it waits, the
+  runtime releases the execution rights that the commit needs, and the caller continues afterward. A callback that
+  moves itself or another member out and waits therefore never deadlocks.
+- If the Actor is already in that node's Entry Spot, the call succeeds without changing anything. If the Actor is a
+  member of another User Spot, the call ends with `NotFound` and doesn't move it.
+- Cancellation by the caller ends only the wait. A commit that has started continues.
 
 ### 4.2 The Order for Joining an Actor to a Spot on a Different Node
 
@@ -1168,6 +1182,13 @@ The Session route contract is defined by
 - Message Follow only uses a committed route. Its relay queue has no
   relocation-specific item-count or byte bound, and it preserves
   [operation identity](../00-foundation/02-glossary.en.md#operation-identity).
+- `LeaveActor` completes successfully after the commit even while the Entry Spot's `OnJoinedActor` hasn't
+  finished. When the commit fails, it ends with an error and the Actor keeps receiving messages in the source
+  User Spot.
+- Waiting in a User Spot's `OnJoinedActor` for another member's `LeaveActor`, and in an Actor handler for its own
+  `LeaveActor`, completes in both `SpotWide` and `PerActor`.
+- `LeaveActor` for a member of another User Spot ends with `NotFound` and leaves that membership unchanged. For an
+  Actor already in the Entry Spot it succeeds and calls no callback.
 - A bound STREAM connection doesn't move. In one Session owner, current
   Session, binding generation, and relocation identity are checked, and
   only that Actor route and location snapshot change to the target.

@@ -337,6 +337,7 @@ Target은 queue 개방과 lifecycle 완료 뒤 source에 별도의 완료 reply�
 cutover를 one-way로 보낸 뒤 Message Follow 정리를 진행한다. Bound Actor라면 target runtime이
 Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 
+<a id="join-failed-kind"></a>
 `Failed`가 전달하는 error kind는 실패 지점을 다음과 같이 구분한다. Target의
 `OnActorJoin` callback이 정상적으로 거절한 결과는 오류가 아니므로 `Failed`가 아니라
 `Rejected`다.
@@ -446,6 +447,18 @@ sequenceDiagram
 따라서 User Spot에서 Entry Spot으로 복귀하는 Actor는 새 Actor가 아니다. Target
 Entry Spot에서 `OnCreateActor`와 `OnActorJoin`을 호출하지 않고 `OnJoinedActor`만 실행하며,
 source User Spot에서 `OnLeaveActor`를 실행한다.
+
+<a id="leave-actor-completion"></a>
+**`LeaveActor`는 Entry Spot으로의 membership commit이 확정되면 성공으로 끝난다.** 뒤에 실행할 Entry Spot의
+`OnJoinedActor`와 source User Spot의 `OnLeaveActor`는 기다리지 않으며, 이 callback의 실패는 결과를 바꾸지 않는다. Commit하지
+못하면 Actor는 source User Spot에 남고, 호출은 [Join의 `Failed.Kind`](#join-failed-kind)와 같은 종류의 오류로 끝난다.
+
+- Handler, timer와 lifecycle callback 어디서 부르든 commit을 기다린다. 기다리는 동안 runtime은 그 commit에 필요한 실행
+  권한을 반납하고, 끝나면 이어서 실행한다. 그래서 한 callback이 자신이나 다른 member를 내보내고 기다려도 서로 기다려
+  멈추지 않는다.
+- Actor가 이미 그 node의 Entry Spot에 있으면 아무것도 바꾸지 않고 성공으로 끝난다. 다른 User Spot의 member이면 옮기지
+  않고 `NotFound`로 끝난다.
+- 호출자가 취소하면 기다림만 끝난다. 이미 시작한 commit은 계속한다.
 
 ### 4.2 다른 node의 Spot으로 Actor를 Join하는 순서
 
@@ -948,6 +961,12 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
 - Message Follow는 commit된 route만 사용한다. Relay queue에는 relocation 전용 record 수나
   byte 상한을 두지 않으며, [operation identity](../00-foundation/02-glossary.ko.md#operation-identity)를
   그대로 보존한다.
+- `LeaveActor`는 Entry Spot의 `OnJoinedActor`가 끝나지 않아도 commit 뒤에 성공으로 끝난다. Commit이 실패하면 오류로 끝나고
+  Actor는 source User Spot에서 계속 message를 받는다.
+- User Spot의 `OnJoinedActor`에서 다른 member의 `LeaveActor`를, Actor handler에서 자신의 `LeaveActor`를 기다려도 `SpotWide`와
+  `PerActor` 모두에서 끝난다.
+- 다른 User Spot의 member에 `LeaveActor`를 부르면 `NotFound`이고 그 membership은 그대로다. 이미 Entry Spot에 있으면 성공이고
+  callback을 호출하지 않는다.
 - Bound STREAM connection은 이동하지 않는다. Session owner 한 곳에서 current Session, binding
   generation과 relocation identity를 확인하고 해당 Actor route와 location snapshot만 target으로
   바꾼다. ActorId·ObjectGeneration은 유지한다.
