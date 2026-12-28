@@ -645,7 +645,7 @@ void test_public_authority_store_adapter (test_context_t &test)
                     == relocation_authority_t::source_lease_expired,
                   "target commit then authority removal must end the source as expired owner");
     const auto missing_settlement =
-      adapter.settle_source_relocation (captured_fence, {read->source}, true);
+      adapter.settle_source_relocation (captured_fence, {read->source}, true).result ().value ();
     test.require (missing_settlement.outcome == relocation_authority_t::source_lease_expired,
                   "Missing must never attempt source Preserve");
     test.require (missing_settlement.authority_missing,

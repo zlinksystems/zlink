@@ -113,7 +113,7 @@ void memory_aggregate_authority_t::abort (aggregate_relocation_fence_t fence)
         prepared = false;
 }
 
-source_relocation_settlement_t
+zlink::framework::task_t<source_relocation_settlement_t>
 settlement_authority_t::settle_source_relocation (const relocation_authority_fence_t &fence,
                                                   const std::vector<object_ref_t> &participants,
                                                   bool preserve,
@@ -148,7 +148,7 @@ settlement_authority_t::settle_source_relocation (const relocation_authority_fen
         for (const auto &participant : participants)
             settled.follow_generations.emplace (std::pair{participant.kind, participant.key},
                                                 participant.authority_owner_generation);
-    return settled;
+    co_return settled;
 }
 
 authority_publish_result_t settlement_authority_t::publish (

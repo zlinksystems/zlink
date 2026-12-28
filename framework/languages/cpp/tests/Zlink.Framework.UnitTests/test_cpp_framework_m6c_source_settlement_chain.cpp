@@ -52,17 +52,20 @@ void test_source_settlement_preserve_and_members (test_context_t &test)
     store.snapshot = framework::authority_snapshot_t{"2", {}, 7, 11, {"source-owner", 1}, now};
     store.owner_lease_read =
       framework::owner_lease_found_t{{"source-owner", 1}, now + std::chrono::seconds{1}, now};
-    test.require (adapter.settle_source_relocation (fence, {actor}, false).outcome
-                    == outcome::source_preserved,
-                  "changed source StoreVersion requires a live lease before resuming");
+    test.require (
+      adapter.settle_source_relocation (fence, {actor}, false).result ().value ().outcome
+        == outcome::source_preserved,
+      "changed source StoreVersion requires a live lease before resuming");
     store.owner_lease_read = framework::owner_lease_missing_t{};
-    test.require (adapter.settle_source_relocation (fence, {actor}, false).outcome
-                    == outcome::source_lease_expired,
-                  "changed source StoreVersion cannot reopen an expired source");
+    test.require (
+      adapter.settle_source_relocation (fence, {actor}, false).result ().value ().outcome
+        == outcome::source_lease_expired,
+      "changed source StoreVersion cannot reopen an expired source");
     store.fail_owner_lease_read = true;
-    test.require (adapter.settle_source_relocation (fence, {actor}, false).outcome
-                    == outcome::unsettled,
-                  "indeterminate source lease must keep dispatch sealed");
+    test.require (
+      adapter.settle_source_relocation (fence, {actor}, false).result ().value ().outcome
+        == outcome::unsettled,
+      "indeterminate source lease must keep dispatch sealed");
     store.fail_owner_lease_read = false;
     store.owner_lease_read =
       framework::owner_lease_found_t{{"source-owner", 1}, now + std::chrono::seconds{1}, now};
@@ -70,7 +73,8 @@ void test_source_settlement_preserve_and_members (test_context_t &test)
     store.remaining_authority_conflicts = 1;
     store.conflict_snapshot =
       framework::authority_snapshot_t{"3", {}, 7, 29, {"next-owner", 3}, now};
-    const auto conflict = adapter.settle_source_relocation (fence, {actor}, true);
+    const auto conflict =
+      adapter.settle_source_relocation (fence, {actor}, true).result ().value ();
     test.require (
       conflict.outcome == outcome::target_committed && conflict.follow_generations.empty (),
       "Preserve conflict must confirm a later owner without inventing first-target Follow");
@@ -83,7 +87,8 @@ void test_source_settlement_preserve_and_members (test_context_t &test)
     store.authority_rows.emplace (
       framework::runtime::actor_authority_key (actor.key).value,
       framework::authority_snapshot_t{"5", {}, 7, 37, {"next-owner", 3}, now});
-    const auto aggregate = adapter.settle_source_relocation (whole, {actor, spot}, false);
+    const auto aggregate =
+      adapter.settle_source_relocation (whole, {actor, spot}, false).result ().value ();
     test.require (aggregate.outcome == outcome::target_committed
                     && aggregate.follow_generations.size () == 1
                     && aggregate.follow_generations.at ({spot.kind, spot.key}) == 31,

@@ -39,7 +39,7 @@ class committed_authority_fixture_t final : public runtime::stateful::authority_
     {
         throw std::logic_error ("confirmed authority fixture does not publish");
     }
-    runtime::stateful::source_relocation_settlement_t
+    task_t<runtime::stateful::source_relocation_settlement_t>
     settle_source_relocation (const runtime::stateful::relocation_authority_fence_t &,
                               const std::vector<runtime::stateful::object_ref_t> &,
                               bool,

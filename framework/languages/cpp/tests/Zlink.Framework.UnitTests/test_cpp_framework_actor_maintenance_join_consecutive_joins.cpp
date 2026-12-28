@@ -83,15 +83,19 @@ TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
 
     std::promise<void> settlement_finished;
     auto settlement_result = settlement_finished.get_future ();
-    handler_coroutine_executor ().post_native_continuation ([&] {
-        const stateful::object_ref_t source{.kind = stateful::object_kind_t::actor,
-                                             .key = "settlement-worker-probe",
-                                             .object_generation = 1,
-                                             .authority_owner_generation = 1};
-        (void) authority.settle_source_relocation (
-          stateful::relocation_authority_fence_t{}, {source}, false);
-        settlement_finished.set_value ();
-    });
+    const stateful::object_ref_t source{.kind = stateful::object_kind_t::actor,
+                                        .key = "settlement-worker-probe",
+                                        .object_generation = 1,
+                                        .authority_owner_generation = 1};
+    const stateful::relocation_authority_fence_t fence{};
+    const std::vector participants{source};
+    [[maybe_unused]] auto settlement = handler_coroutine_executor ().submit<void> (
+      [&authority, &settlement_finished, &fence,
+       &participants] () -> boost::asio::awaitable<fw::result_t<void>> {
+          (void) co_await authority.settle_source_relocation (fence, participants, false);
+          settlement_finished.set_value ();
+          co_return fw::result_t<void>::success ();
+      });
     ASSERT_TRUE (store.read_started.task ().result ());
 
     std::promise<void> queued_work_started;
@@ -99,13 +103,11 @@ TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
     handler_coroutine_executor ().post_native_continuation (
       [&] { queued_work_started.set_value (); });
     const bool queued_work_ran_before_store_reply =
-      queued_work.wait_for (250ms) == std::future_status::ready;
+      queued_work.wait_for (5s) == std::future_status::ready;
 
-    store.read_release.complete (
-      fw::result_t<fw::authority_read_result_t>::success (fw::authority_read_result_t{
-        fw::authority_missing_t{std::chrono::system_clock::now ()}}));
-    const bool settlement_completed =
-      settlement_result.wait_for (5s) == std::future_status::ready;
+    store.read_release.complete (fw::result_t<fw::authority_read_result_t>::success (
+      fw::authority_read_result_t{fw::authority_missing_t{std::chrono::system_clock::now ()}}));
+    const bool settlement_completed = settlement_result.wait_for (5s) == std::future_status::ready;
     EXPECT_TRUE (settlement_completed);
     if (!settlement_completed) {
         shutdown_handler_coroutine_executor ();

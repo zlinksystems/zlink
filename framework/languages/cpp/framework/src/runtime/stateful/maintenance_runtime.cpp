@@ -741,8 +741,8 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         const auto preserve =
           before_cutover || stop_at.has_value () || now >= state->context.restore_deadline;
         if (!missing_observed_at) {
-            const auto settled =
-              _authority->settle_source_relocation (fence, participants, preserve, cancellation);
+            const auto settled = co_await settlement_wait (
+              _authority->settle_source_relocation (fence, participants, preserve, cancellation));
             if (settled.outcome == relocation_authority_t::source_lease_expired
                 && settled.authority_missing && !before_cutover
                 && state->context.observe_target_actor_leave) {
@@ -755,7 +755,8 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         if (cancellation.stop_requested ())
             co_return source_relocation_settlement_t{};
         if (missing_observed_at) {
-            const auto lease = _authority->observe_owner_lease (fence.source_owner, cancellation);
+            const auto lease = co_await settlement_wait (
+              _authority->observe_owner_lease (fence.source_owner, cancellation));
             if (cancellation.stop_requested ())
                 co_return source_relocation_settlement_t{};
             if (lease.state == owner_lease_state_t::expired)

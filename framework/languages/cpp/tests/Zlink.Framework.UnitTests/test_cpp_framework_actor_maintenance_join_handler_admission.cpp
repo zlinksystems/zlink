@@ -507,13 +507,14 @@ TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHook
     };
     struct preserve_authority_t final : public st::authority_relocation_port_t
     {
-        st::source_relocation_settlement_t
+        fw::task_t<st::source_relocation_settlement_t>
         settle_source_relocation (const st::relocation_authority_fence_t &,
                                   const std::vector<st::object_ref_t> &,
                                   bool,
                                   fw::location_store_cancellation_t) override
         {
-            return {st::relocation_authority_t::source_preserved, {}, false};
+            co_return st::source_relocation_settlement_t{
+              st::relocation_authority_t::source_preserved, {}, false};
         }
         st::authority_publish_result_t publish (const st::object_ref_t &,
                                                 const st::object_ref_t &,

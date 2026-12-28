@@ -19,7 +19,7 @@ std::string authority_key (object_kind_t kind, const std::string &key)
     return std::to_string (static_cast<int> (kind)) + ":" + key;
 }
 
-zlink::framework::runtime::stateful::source_relocation_settlement_t
+zlink::framework::task_t<zlink::framework::runtime::stateful::source_relocation_settlement_t>
 memory_authority_store_t::settle_source_relocation (
   const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
   const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
@@ -36,7 +36,7 @@ memory_authority_store_t::settle_source_relocation (
                                                     current->target.authority_owner_generation);
         }
     }
-    return settled;
+    co_return settled;
 }
 
 authority_publish_result_t memory_authority_store_t::publish (
