@@ -576,7 +576,7 @@ The framework proceeds with destroy in the following order.
    in progress (the `GetOrCreate` wait is in [§6.5](#65-the-difference-between-create-and-getorcreate); the `Create` result is
    the `Closing` row of the result table in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot)).
 2. Cleans up in-progress lifecycle work.
-3. Removes the session binding.
+3. Removes the session binding and [tells the Session owner](../04-session/02-session-actor-binding.en.md#actor-destroy-unbound).
 4. Removes location ownership and the registry entry.
 
 | State | Destroy result |

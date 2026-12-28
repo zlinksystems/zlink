@@ -134,22 +134,10 @@ it. That terminal does not release the gate at the call. The turn ends when the 
 was not awaited is still pending.
 
 <a id="leave-actor-gate"></a>
-**Await the result where `LeaveActor` is called as well, and read the state again afterwards.** `LeaveActor` returns
-the Actor to the Entry Spot. In `SpotWide`, that work needs the gate the current handler holds. So that a handler
-waiting for the result and that work do not wait for each other, the runtime does one of the following, even when the
-application does not choose `Yield`.
-
-- **It releases the gate while the caller waits.** As with `Yield`, other turns can run first. The call completes with
-  the result of returning the Actor.
-- **It postpones the work until the current processing ends.** The gate is not released. Success means that the request
-  was accepted, and the Actor stays a member of this Spot until then. A failure while returning it later is not visible
-  through this call.
-
-In `SpotWide`, .NET, Java, and Node release the gate. .NET, however, postpones the work when an Actor removes itself
-while it handles a request from its bound session. C++ postpones it when the current turn is a turn of this Spot, of
-the Actor being removed, or of the Entry Spot. When a handler of one Actor removes another Actor in `PerActor`, the
-gates of the two Actors are independent, so C++ does not postpone the work either and waits for the result of returning
-the Actor.
+**Await the result where `LeaveActor` is called as well, and read the state again afterwards.** While the caller waits,
+the runtime releases the execution rights that the commit needs even when the application does not choose `Yield`, so
+other turns can run first, as with `Yield`. [Spot–Actor membership §4.1](../03-spot-actor/05-spot-actor-membership.en.md#leave-actor-completion)
+defines when the call completes and its result.
 
 **When a member Actor of a `SpotWide` User Spot calls `Yield`, only the
 shared Spot gate is returned — the Actor queue claim is held.**
@@ -229,7 +217,7 @@ cannot assume a value read before release is still valid after resuming —
 another request to the same Spot may have changed the state in between.
 This constraint affects the handler author, not the implementation.
 
-Release can only be used on a `SpotWide` User Spot or Instance Spot.
+The release that the application chooses (`Yield`) can only be used on a `SpotWide` User Spot or Instance Spot.
 Calling it anywhere else ends in failure before the remote request goes
 out, before the queue changes. If it fails after the request has gone out,
 only a side effect is left remotely and the caller receives a failure.
@@ -368,7 +356,8 @@ call that keeps the current turn while waiting for a result that requires
 the same gate, or an Actor waiting for a request it sent to itself, is
 rejected with `InvalidOperation` before submission. An eligible call on a
 `SpotWide` User Spot or Instance Spot that selects `Yield` first releases
-the current shared gate, so this is not reentrancy.
+the current shared gate, so this is not reentrancy. `LeaveActor` also releases it according to
+[§3](#leave-actor-gate), so it is not reentrancy either.
 
 The prohibition applies to public operations. The following table
 distinguishes exactly which are prohibited.
@@ -703,7 +692,7 @@ confirmation condition" and are not listed here.
   ordinary async terminal.
 - Actor join, send, publish, timer registration, close, and destroy do not offer `Yield`.
 - A handler that waits for the result of `LeaveActor` finishes. If the move succeeds, the Actor is a member of the Entry
-  Spot. For a call that postpones the move, this is checked after the handler ends ([§3](#leave-actor-gate)).
+  Spot ([§3](#leave-actor-gate)).
 - A `Yield` call outside an owner turn ends in `InvalidOperation` before submission or queue change.
 - Calling `Yield` on a second call in the same turn (for example, waiting on two `Yield` results together)
   ends in `InvalidOperation` before submission or queue change whether or not the first `Yield` released the

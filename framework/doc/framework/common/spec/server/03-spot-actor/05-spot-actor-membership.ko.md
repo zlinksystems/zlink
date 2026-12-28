@@ -337,6 +337,7 @@ Target은 queue 개방과 lifecycle 완료 뒤 source에 별도의 완료 reply�
 cutover를 one-way로 보낸 뒤 Message Follow 정리를 진행한다. Bound Actor라면 target runtime이
 Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 
+<a id="join-failed-kind"></a>
 `Failed`가 전달하는 error kind는 실패 지점을 다음과 같이 구분한다. Target의
 `OnActorJoin` callback이 정상적으로 거절한 결과는 오류가 아니므로 `Failed`가 아니라
 `Rejected`다.
@@ -446,6 +447,27 @@ sequenceDiagram
 따라서 User Spot에서 Entry Spot으로 복귀하는 Actor는 새 Actor가 아니다. Target
 Entry Spot에서 `OnCreateActor`와 `OnActorJoin`을 호출하지 않고 `OnJoinedActor`만 실행하며,
 source User Spot에서 `OnLeaveActor`를 실행한다.
+
+<a id="leave-actor-completion"></a>
+**`LeaveActor`는 Entry Spot으로의 membership commit이 확정되면 성공으로 끝난다.** 뒤에 실행할 Entry Spot의
+`OnJoinedActor`와 source User Spot의 `OnLeaveActor`는 기다리지 않으며, 이 callback의 실패는 결과를 바꾸지 않는다. Commit하지
+못한 것이 확인되면 Actor는 source User Spot에 남고, 호출은 [Join의 `Failed.Kind`](#join-failed-kind)와 같은 종류의 오류로
+끝난다. Store의 답이 불확정이면 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)에
+따라 확정될 때까지 기다리고, 그 전에 owner lease가 끝나면 `Unavailable`로 끝난다.
+
+- Handler, timer와 lifecycle callback 어디서 부르든 commit을 기다리며, 그동안 runtime은 commit에 필요한 실행 권한을
+  반납한다. Lifecycle callback이 부른 leave의 commit은 그 callback이 속한
+  [lifecycle lane](../01-execution/02-handler-turn-and-execution-gate.ko.md#execution-lanes) 항목 안에서 실행하며, 이 때문에 lane의
+  다음 항목을 시작하지는 않는다. 그래서 callback이 자신이나 다른 member를 내보내고 기다려도 서로 기다려 멈추지 않는다.
+- User Spot의 `OnJoinedActor`에서 방금 들어온 Actor를 내보낼 수 있다. 이 호출에는 그 Join의 "이동 중" 판정을 적용하지
+  않는다. Join의 결과는 `Accepted` 그대로이고, `OnJoinedActor`가 끝난 뒤 Entry Spot으로 옮긴 같은 Actor가 completion
+  callback으로 받는다. 이 completion callback과 Entry Spot의 `OnJoinedActor`가 모두 끝난 뒤에 Actor의 다음 message를 실행한다.
+- Commit 뒤 Entry Spot의 `OnJoinedActor`가 끝날 때까지 그 Actor의 다음 message를 실행하지 않으며, destroy의 정리는 이 callback보다
+  먼저 시작하지 않는다. Source User Spot의
+  `OnLeaveActor`는 그 Spot의 뒤이은 Close보다 먼저 실행한다.
+- Actor가 이미 그 node의 Entry Spot에 있으면 아무것도 바꾸지 않고 성공으로 끝난다. 다른 User Spot의 member이면 옮기지
+  않고 `NotFound`로 끝난다.
+- 호출자가 취소하면 기다림만 끝난다. 이미 시작한 commit은 계속한다.
 
 ### 4.2 다른 node의 Spot으로 Actor를 Join하는 순서
 
@@ -948,6 +970,14 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
 - Message Follow는 commit된 route만 사용한다. Relay queue에는 relocation 전용 record 수나
   byte 상한을 두지 않으며, [operation identity](../00-foundation/02-glossary.ko.md#operation-identity)를
   그대로 보존한다.
+- Entry Spot의 `OnJoinedActor`가 시작하지 못하게 막아도 `LeaveActor`는 commit 뒤에 성공으로 끝난다. `OnJoinedActor`가
+  시작한 뒤에도 끝나기 전에는 그 Actor의 다음 message가 실행되지 않는다.
+- Commit되지 않은 것이 확인되면 `LeaveActor`는 오류로 끝나고 Actor는 source User Spot에서 다시 message를 받는다.
+- User Spot의 `OnActorJoin`과 `OnJoinedActor`에서 다른 member의 `LeaveActor`를, `OnJoinedActor`에서 방금 들어온 Actor의
+  `LeaveActor`를, Actor handler에서 자신의 `LeaveActor`를 기다려도 `SpotWide`와 `PerActor` 모두에서 성공으로 끝난다.
+- 마지막 member의 `LeaveActor`를 기다린 뒤 바로 Close해도 `OnLeaveActor`가 `OnClosing`보다 먼저 실행된다.
+- 다른 User Spot의 member에 `LeaveActor`를 부르면 `NotFound`이고 그 membership은 그대로다. 이미 Entry Spot에 있으면 성공이고
+  callback을 호출하지 않는다.
 - Bound STREAM connection은 이동하지 않는다. Session owner 한 곳에서 current Session, binding
   generation과 relocation identity를 확인하고 해당 Actor route와 location snapshot만 target으로
   바꾼다. ActorId·ObjectGeneration은 유지한다.

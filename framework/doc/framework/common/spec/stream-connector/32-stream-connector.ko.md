@@ -412,6 +412,11 @@ protocol 연동을 위해 payload가 지정한 codec 번호를 그대로 사용�
 MessagePack payload의 형식은 [Framework API §12.1](../server/00-foundation/06-framework-api.ko.md#messagepack-payload)이
 정한다.
 
+**Protobuf codec은 값 자체가 Protobuf message일 때만 encode하고 decode한다.** 다른 값을 보내면 전송 전에
+`ValidationFailed`로 끝나며, JSON이나 다른 형식으로 바꿔 보내지 않는다. 받은 packet을 Protobuf message가 아닌
+type으로 읽으면 decode는 실패한다. Node.js는 codec에 지정한 message type에 맞는 plain object도 그 message로 encode하고, 맞지
+않는 값은 거부한다. Protobuf가 아닌 payload는 raw encoded payload로 주고받는다.
+
 TypeScript package root는 browser-safe `ZlinkStreamPayloadCodec`을 내보내며 connector를 만들 때
 `codec` option으로 주입한다. Node framework serializer 등록은 같은 package의 `./framework` subpath를
 사용한다. 두 진입점은 `stream-wire`가 소유하는 같은 codec 번호를 사용하지만 browser module graph가
@@ -929,6 +934,7 @@ Unity WebGL UPM package는 새 wire runtime을 만들지 않는다. npm package 
 | 항목 | 검증 |
 |---|---|
 | transport frame | frame·header 인코딩·디코딩이 §4를 따른다 |
+| Protobuf codec의 값 | Protobuf message가 아닌 값의 send와 request는 전송 전에 `ValidationFailed`로 끝나고 상대가 받는 packet이 없다. Protobuf message가 아닌 type으로 읽으면 decode가 실패한다(§5.4) |
 | **환경별 transport 가용성** | **TypeScript package root가 `tcp://`·`tls://`를 구성 오류로 거부한다** |
 | **브라우저 번들** | **TypeScript package root 번들에 플랫폼 전용 소켓 module이 포함되지 않는다** |
 | typed request/reply | correlation과 매칭 규칙이 §5.2를 따른다 |
