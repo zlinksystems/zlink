@@ -1240,6 +1240,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
     task_t<void> complete_bound_session_send (std::shared_ptr<application_claim_batch_t> batch,
                                               std::size_t index,
+                                              task_t<bool> delivery,
                                               std::shared_ptr<void> reservation);
 
     host_options_t _options;

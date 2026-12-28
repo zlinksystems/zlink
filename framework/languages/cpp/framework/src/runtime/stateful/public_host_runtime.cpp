@@ -847,16 +847,11 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
 task_t<void> public_host_runtime_t::complete_bound_session_send (
   std::shared_ptr<application_claim_batch_t> batch,
   std::size_t index,
+  task_t<bool> delivery,
   std::shared_ptr<void> reservation)
 {
     try {
-        auto &record = *batch->entries[index].original;
-        auto permit = std::exchange (record.application_permit, std::nullopt);
-        auto submitted = dispatch_bound_session_send (record);
-        // Admission runs before the first suspension. A pending binding owns
-        // the frame outside the application queue's receive budget.
-        permit.reset ();
-        (void) co_await submitted;
+        (void) co_await delivery;
     }
     catch (...) {
         fail_application_claim (batch, std::current_exception (), {}, index);
@@ -2027,11 +2022,17 @@ public_host_runtime_t::dispatch_application_claim (
             if (wire.kind == protocol::service_command_t::kBoundSessionSend) {
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
+                mailbox_record.application_permit.reset ();
                 if (auto reservation = reserve_owned_infrastructure_task ()) {
-                    observe_owned_infrastructure_task (
-                      complete_bound_session_send (batch, index, std::move (reservation)));
+                    auto delivery = dispatch_bound_session_send (mailbox_record);
+                    if (delivery.await_ready ()) {
+                        (void) delivery.result ().value ();
+                    } else {
+                        // Only a push that still waits leaves its claim (Session-Actor binding §5).
+                        observe_owned_infrastructure_task (complete_bound_session_send (
+                          batch, index, std::move (delivery), std::move (reservation)));
+                    }
                 } else {
-                    mailbox_record.application_permit.reset ();
                     detail::message_flow_tracer_t tracer (_options.mesh.dispatch);
                     tracer.trace (message_flow_outcome_t::dropped, [&] {
                         return message_flow_event_t{
