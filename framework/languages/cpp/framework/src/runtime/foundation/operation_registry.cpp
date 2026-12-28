@@ -33,8 +33,10 @@ deadline_scheduler_t::instance ()
     return *scheduler;
 }
 
-deadline_scheduler_t::deadline_scheduler_t () :
-    _worker (runtime::framework_thread_entry ([this] (std::stop_token stop) { run (stop); }))
+deadline_scheduler_t::deadline_scheduler_t () : _worker ([this] (std::stop_token stop) {
+    runtime::framework_thread_scope_t framework_thread;
+    run (stop);
+})
 {
 }
 
