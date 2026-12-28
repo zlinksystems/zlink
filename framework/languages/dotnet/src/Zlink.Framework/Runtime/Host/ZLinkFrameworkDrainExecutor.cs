@@ -16,7 +16,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline;
-    private readonly CancellationTokenSource _shutdownRequested = new();
+    private readonly TaskCompletionSource _shutdownRequested = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly object _shutdownGate = new();
     private (DateTimeOffset WallTime, TimeSpan MonotonicTime)? _shutdownAt;
     private IDisposable? _shutdownDeadlineTimer;
@@ -156,7 +158,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     OnShutdownDeadlineExpired
                 );
         }
-        _shutdownRequested.Cancel();
+        _shutdownRequested.TrySetResult();
         return true;
     }
 
@@ -201,7 +203,6 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
     public void Dispose()
     {
         FinishShutdownDeadline();
-        _shutdownRequested.Dispose();
     }
 
     public ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
@@ -309,10 +310,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 //  빼도록 요구한다. Shutdown 경로는 serving weight를 내리며 함께
                 //  게시하지만 Relocate는 그 경로를 타지 않는다.
                 _operations.PublishDrainingToPeers();
-                using var pollStop = CancellationTokenSource.CreateLinkedTokenSource(
-                    deadlineToken,
-                    _shutdownRequested.Token
-                );
+                using var pollStop = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
                 while (true)
                 {
                     if (ShutdownRequested())
@@ -358,9 +356,16 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                         var wakeAt = nextPoll < monotonicDeadline ? nextPoll : monotonicDeadline;
                         try
                         {
-                            await ZLinkDeadlineDelay
-                                .WaitAsync(wakeAt, _timeProvider, pollStop.Token)
+                            var pollDelay = ZLinkDeadlineDelay.WaitAsync(
+                                wakeAt,
+                                _timeProvider,
+                                pollStop.Token
+                            );
+                            await Task.WhenAny(pollDelay, _shutdownRequested.Task)
                                 .ConfigureAwait(false);
+                            if (!pollDelay.IsCompleted)
+                                pollStop.Cancel();
+                            await pollDelay.ConfigureAwait(false);
                             if (!IsDeadlineExpired(pollStop.Token, monotonicDeadline))
                                 continue;
                         }
