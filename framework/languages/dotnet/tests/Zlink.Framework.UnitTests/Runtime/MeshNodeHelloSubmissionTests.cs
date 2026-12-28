@@ -1312,10 +1312,12 @@ public sealed class MeshNodeHelloSubmissionTests
             node.RemovePeerConnection(intent);
             node.ConnectPeer(endpoint, knownRoutingId ? peerRid : null);
             // Core selects the replacement before its sole observer resumes.
-            // The new admission starts after that observer sees the changed route.
+            // The submitted HELLO still uses the observed epoch's descriptor.
             ManagementTurn(node);
             await CompleteSubmissions(node);
-            AssertNoHello(peer);
+            var beforeObservation = ReceiveAdmission(peer, poller);
+            Assert.Equal(WireCommand.Hello, beforeObservation.Command);
+            Assert.Equal(first.Bytes, beforeObservation.Bytes);
             Assert.Equal(observed, node.ObservePeerRoute(peerRid).SelectedGeneration);
             Assert.NotEqual(
                 route.RouteGeneration,
