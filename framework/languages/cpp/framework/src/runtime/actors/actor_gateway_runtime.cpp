@@ -3,26 +3,26 @@
 #include "actor_gateway_routes_internal.hpp"
 #include "actor_ref_access.hpp"
 
-#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
-#include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
-#include "runtime/streams/stream_runtime.hpp"
+#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/streams/stream_header_codec.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <limits>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -69,7 +69,8 @@ result_t<void> drain_bound_session_sends (
                 if (queue.suspended_by == 0) {
                     for (const auto &entry : queue.entries) {
                         if (!entry->dispatch) {
-                            // A sink invocation must return before the next invocation starts.
+                            // A sink invocation must return before the next invocation
+                            // starts.
                             if (entry->barrier || !entry->running)
                                 break;
                             continue;
@@ -434,11 +435,13 @@ std::string join_completion_delivery_key (const actor_ref_t &actor_ref)
            + std::to_string (actor_ref.object_generation ());
 }
 
-//  `reason` is what a reader has to go on: message-flow tracing §3 fixes the value set, and
-//  `stage`/`result` are emitted only at `detailed`. Reporting an unavailable delivery executor as
-//  `target_closed` therefore read as "the client's session went away" in every errors-mode log,
-//  which is a different defect with a different fix. Observability §3 keeps `backpressure` for a
-//  send path or queue that is momentarily short of capacity, so let the caller pick.
+//  `reason` is what a reader has to go on: message-flow tracing §3 fixes the
+//  value set, and `stage`/`result` are emitted only at `detailed`. Reporting an
+//  unavailable delivery executor as `target_closed` therefore read as "the
+//  client's session went away" in every errors-mode log, which is a different
+//  defect with a different fix. Observability §3 keeps `backpressure` for a
+//  send path or queue that is momentarily short of capacity, so let the caller
+//  pick.
 void trace_detached_bound_session_send_failure (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const std::string &actor_id,
@@ -584,6 +587,17 @@ actor_gateway_runtime_t::reserve_relocation_reply (const std::string &actor_id,
                                                    std::uint64_t binding_generation,
                                                    std::function<void ()> on_admission) const
 {
+    return reserve_bound_session_reply (actor_id, object_generation, session_rid,
+                                        binding_generation, std::move (on_admission));
+}
+
+std::function<bool ()>
+actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_id,
+                                                      std::uint64_t object_generation,
+                                                      const zlink::routing_id_t &session_rid,
+                                                      std::uint64_t binding_generation,
+                                                      std::function<void ()> on_admission) const
+{
     using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
     const auto key = _state->sync ([&] () -> std::optional<key_t> {
         const auto found = _state->actors_by_id.find (actor_id);
@@ -599,7 +613,8 @@ actor_gateway_runtime_t::reserve_relocation_reply (const std::string &actor_id,
     if (!key)
         return {};
 
-    // The terminal registration owns this barrier until first submission or retirement.
+    // The terminal registration owns this barrier until first submission or
+    // retirement.
     struct reservation_t
     {
         std::atomic_bool admitted{false};
@@ -647,7 +662,8 @@ actor_gateway_runtime_t::reserve_relocation_reply (const std::string &actor_id,
 
 namespace
 {
-// Service command correlation owns Actor replies; STREAM requires a nonzero sequence.
+// Service command correlation owns Actor replies; STREAM requires a nonzero
+// sequence.
 constexpr std::uint64_t actor_wire_request_sequence = 1;
 
 struct stream_relay_dispatch_state_t
@@ -666,7 +682,7 @@ stream_header_t actor_relay_header (stream_message_kind_t kind,
                             stream_header_flags_t::none, std::nullopt, std::move (packet_name));
 }
 
-}
+} // namespace
 
 runtime::messaging::message_parts_t
 encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink::message_t body)
@@ -1042,7 +1058,8 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
         std::uint64_t transfer_to = 0;
         std::vector<std::uint64_t> superseded;
         if (committed) {
-            // Committing this binding also makes every older provisional fallback obsolete.
+            // Committing this binding also makes every older provisional fallback
+            // obsolete.
             auto child = binding_token;
             for (auto parent = previous;
                  parent != bindings.end () && parent->second.successor == child;
@@ -1051,7 +1068,8 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
                 superseded.push_back (child);
             }
         } else if (next != bindings.end ()) {
-            // The successor can still roll back. Pass it both the snapshot and its FIFO.
+            // The successor can still roll back. Pass it both the snapshot and its
+            // FIFO.
             next->second.previous = std::move (binding.previous);
             transfer_to = next->first;
         } else if (context_live && binding.previous) {
@@ -1177,7 +1195,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
-              // Session–Actor binding §5 refuses a missing unreliable route at submit.
+              // Session–Actor binding §5 refuses a missing unreliable route at
+              // submit.
               return task_t<void> (result_t<void>::failure (
                 channel ? framework_error_kind_t::invalid_operation
                         : framework_error_kind_t::not_configured,
@@ -1707,13 +1726,35 @@ task_t<void> session_actor_t::relay_internal (
         return task_t<void> (std::move (*rejected));
 
     const auto actor_id = std::string (_ref.actor_id ().value ());
+    auto relay_guard = reply_submission ? reply_submission->begin_relay ()
+                                        : detail::stream_reply_submission_t::relay_guard_t{};
+    if (reply_submission && relay_source) {
+        const auto object_generation = _ref.object_generation ();
+        const auto session_rid = relay_source->session_rid;
+        const auto binding_generation = relay_source->binding_generation;
+        reply_submission->reply_reservation (
+          [weak_state = std::weak_ptr (_state), actor_id, object_generation, session_rid,
+           binding_generation] (std::function<void ()> on_admission) -> std::shared_ptr<void> {
+              const auto state = weak_state.lock ();
+              if (!state)
+                  return {};
+              auto reservation = actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                actor_id, object_generation, session_rid, binding_generation,
+                std::move (on_admission));
+              if (!reservation)
+                  return {};
+              return std::make_shared<std::function<bool ()>> (std::move (reservation));
+          });
+    }
+
     const auto packet_name = std::string (relay_header.packet_name ());
     auto actor_context = std::make_shared<actor_context_t> (context ());
     return enqueue_session_relay (
       _state, actor_id, packet_name,
       [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
        actor_context = std::move (actor_context), relay_header = std::move (relay_header), payload,
-       relay_source = std::move (relay_source)] () mutable -> task_t<void> {
+       relay_source = std::move (relay_source),
+       relay_guard = std::move (relay_guard)] () mutable -> task_t<void> {
           bool offload_session_relay = false;
           offload_session_relay = state->sync ([&] { return state->offload_session_relay; });
           if (!offload_session_relay) {
@@ -1730,7 +1771,7 @@ task_t<void> session_actor_t::relay_internal (
           auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
             [dispatcher = std::move (dispatcher), actor = std::move (actor),
              actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-             payload,
+             payload, relay_guard = std::move (relay_guard),
              relay_source =
                std::move (relay_source)] () mutable -> boost::asio::awaitable<result_t<void>> {
                 const auto dispatched = co_await runtime::await_task_result (
@@ -1890,16 +1931,43 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
     });
     if (rejected)
         return request_task_t<message_t> (std::move (*rejected));
+
+    const auto actor_id = std::string (_ref.actor_id ().value ());
+    auto relay_guard = reply_submission ? reply_submission->begin_relay ()
+                                        : detail::stream_reply_submission_t::relay_guard_t{};
+    if (reply_submission && relay_source) {
+        const auto object_generation = _ref.object_generation ();
+        const auto session_rid = relay_source->session_rid;
+        const auto binding_generation = relay_source->binding_generation;
+        reply_submission->reply_reservation (
+          [weak_state = std::weak_ptr (_state), actor_id, object_generation, session_rid,
+           binding_generation] (std::function<void ()> on_admission) -> std::shared_ptr<void> {
+              const auto state = weak_state.lock ();
+              if (!state)
+                  return {};
+              auto reservation = actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                actor_id, object_generation, session_rid, binding_generation,
+                std::move (on_admission));
+              if (!reservation)
+                  return {};
+              return std::make_shared<std::function<bool ()>> (std::move (reservation));
+          });
+    }
     const auto project_reply = [serializers = _state->serializers] (zlink::message_t reply) {
         return message_t::from_raw (std::move (reply), serializers);
     };
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     if (!offload_session_relay) {
-        return request_task_t<message_t> (
-          complete_session_actor_relay_request (
-            _state, std::move (dispatcher), _ref, context (), std::move (relay_header), payload,
-            std::move (relay_source), timeout, project_reply, admitted),
-          admitted);
+        auto relay_task = complete_session_actor_relay_request (
+          _state, std::move (dispatcher), _ref, context (), std::move (relay_header), payload,
+          std::move (relay_source), timeout, project_reply, admitted);
+        auto relay_guard_owner =
+          std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (
+            std::move (relay_guard));
+        detail::observe_task_terminal (
+          relay_task,
+          [relay_guard_owner] (const result_t<message_t> &) { (void) relay_guard_owner; });
+        return request_task_t<message_t> (std::move (relay_task), admitted);
     }
     auto actor_context = std::make_shared<actor_context_t> (context ());
     return request_task_t<message_t> (
@@ -1907,7 +1975,10 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
         [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
          actor_context = std::move (actor_context), relay_header = std::move (relay_header),
          payload, relay_source = std::move (relay_source), timeout, admitted,
+         relay_guard = std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (
+           std::move (relay_guard)),
          project_reply] () mutable -> boost::asio::awaitable<result_t<message_t>> {
+            (void) relay_guard;
             co_return co_await runtime::await_task_result (complete_session_actor_relay_request (
               std::move (state), std::move (dispatcher), std::move (actor),
               std::move (*actor_context), std::move (relay_header), payload,

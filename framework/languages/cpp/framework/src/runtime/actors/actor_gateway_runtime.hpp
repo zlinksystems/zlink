@@ -5,21 +5,21 @@
 
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/actors/bound_session_relay_source.hpp"
-#include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/state_lane.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include <zlink/framework/contracts/channels/channel.hpp>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
-#include <functional>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
-#include <set>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -31,14 +31,14 @@ struct bound_session_replaced_t;
 struct bound_session_send_t;
 struct actor_route_fence_t;
 struct session_relocation_route_t;
-}
+} // namespace zlink::framework::runtime::protocol
 
 namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
 class stream_session_registry_t;
 struct stream_push_diagnostics_t;
-}
+} // namespace zlink::framework::runtime::stateful
 
 namespace zlink::framework::runtime::host
 {
@@ -576,6 +576,12 @@ class actor_gateway_runtime_t
     record_bound_session_route_transition (const actor_ref_t &actor_ref,
                                            actor_bound_session_route_t route,
                                            std::function<void ()> publish = {});
+    std::function<bool ()>
+    reserve_bound_session_reply (const std::string &actor_id,
+                                 std::uint64_t object_generation,
+                                 const zlink::routing_id_t &session_rid,
+                                 std::uint64_t binding_generation,
+                                 std::function<void ()> on_admission = {}) const;
     std::function<bool ()>
     reserve_relocation_reply (const std::string &actor_id,
                               std::uint64_t object_generation,

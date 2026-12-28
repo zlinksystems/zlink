@@ -9,8 +9,10 @@
 #include <zlink/framework/contracts/streams/stream.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -108,16 +110,39 @@ class stream_state_t
     std::shared_ptr<const stream_compression_codec_t> compression_codec;
 };
 
-class stream_reply_submission_t
+class stream_reply_submission_t : public std::enable_shared_from_this<stream_reply_submission_t>
 {
   public:
+    using reply_reservation_t = std::function<std::shared_ptr<void> (std::function<void ()>)>;
+
+    class relay_guard_t
+    {
+      public:
+        relay_guard_t () = default;
+        explicit relay_guard_t (std::shared_ptr<stream_reply_submission_t> owner) :
+            _owner (std::move (owner))
+        {
+        }
+        relay_guard_t (relay_guard_t &&other) noexcept = default;
+        relay_guard_t &operator= (relay_guard_t &&other) noexcept;
+        relay_guard_t (const relay_guard_t &) = delete;
+        relay_guard_t &operator= (const relay_guard_t &) = delete;
+        ~relay_guard_t ();
+
+      private:
+        std::shared_ptr<stream_reply_submission_t> _owner;
+    };
+
     stream_reply_submission_t () = default;
     stream_reply_submission_t (std::shared_ptr<void> admission_lease, std::stop_token closed);
 
     bool try_claim () noexcept { return _submission.try_claim (); }
     bool claimed () const noexcept { return _submission.claimed (); }
     task_t<void> terminal () const { return _terminal.task (); }
-    void complete () { _terminal.complete (result_t<void>::success ()); }
+    void complete ();
+    void reply_reservation (reply_reservation_t reservation);
+    relay_guard_t begin_relay ();
+    bool reserve_reply (std::function<void ()> on_admission);
     bool admission_limited () const noexcept { return _cancel.has_value (); }
     void complete_at_dispatch_end ()
     {
@@ -126,6 +151,7 @@ class stream_reply_submission_t
     }
 
   private:
+    void end_relay () noexcept;
     struct cancel_t
     {
         stream_reply_submission_t *owner;
@@ -135,6 +161,13 @@ class stream_reply_submission_t
     submit_once_t _submission;
     task_completion_source_t<void> _terminal;
     std::optional<std::stop_callback<cancel_t>> _cancel;
+    std::mutex _relay_mutex;
+    std::size_t _in_flight_relays = 0;
+    bool _terminal_completed = false;
+    bool _reply_slot_pending = false;
+    std::shared_ptr<void> _reply_slot;
+    std::shared_ptr<std::atomic_int> _reply_admission_state;
+    reply_reservation_t _reply_reservation;
 };
 
 class stream_runtime_state_t

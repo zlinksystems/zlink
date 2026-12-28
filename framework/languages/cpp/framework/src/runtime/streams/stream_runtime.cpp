@@ -2,36 +2,36 @@
 
 #include "../utils/available_processor_count.hpp"
 
-#include "stream_runtime.hpp"
 #include "stream_header_codec.hpp"
+#include "stream_runtime.hpp"
 
-#include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/detail/stream_packet_name.hpp>
+#include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
-#include "runtime/channels/channel_runtime.hpp"
-#include "runtime/diagnostics/flow_context.hpp"
-#include "runtime/diagnostics/dispatch_error_reporter.hpp"
-#include "runtime/diagnostics/diagnostic_stderr.hpp"
-#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/channels/channel_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
-#include "runtime/streams/connect_token_verification.hpp"
-#include "runtime/transport/endpoint_notation.hpp"
-#include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
+#include "runtime/streams/connect_token_verification.hpp"
+#include "runtime/streams/session_serial_executor.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cassert>
-#include <cstring>
-#include <span>
 #include <chrono>
 #include <cstddef>
-#include <limits>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -119,6 +119,115 @@ stream_reply_submission_t::stream_reply_submission_t (std::shared_ptr<void> admi
     _cancel.emplace (closed, cancel_t{this});
 }
 
+stream_reply_submission_t::relay_guard_t &
+stream_reply_submission_t::relay_guard_t::operator= (relay_guard_t &&other) noexcept
+{
+    if (this != &other) {
+        if (_owner)
+            _owner->end_relay ();
+        _owner = std::move (other._owner);
+    }
+    return *this;
+}
+
+stream_reply_submission_t::relay_guard_t::~relay_guard_t ()
+{
+    if (_owner)
+        _owner->end_relay ();
+}
+
+void stream_reply_submission_t::complete ()
+{
+    std::shared_ptr<void> reply_slot;
+    {
+        std::lock_guard lock (_relay_mutex);
+        _terminal_completed = true;
+        _reply_slot_pending = false;
+        if (_reply_admission_state)
+            _reply_admission_state->store (4, std::memory_order_release);
+        _reply_admission_state.reset ();
+        reply_slot = std::move (_reply_slot);
+    }
+    _terminal.complete (result_t<void>::success ());
+    reply_slot.reset ();
+}
+
+void stream_reply_submission_t::reply_reservation (reply_reservation_t reservation)
+{
+    std::lock_guard lock (_relay_mutex);
+    if (!_terminal_completed)
+        _reply_reservation = std::move (reservation);
+}
+
+stream_reply_submission_t::relay_guard_t stream_reply_submission_t::begin_relay ()
+{
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_terminal_completed)
+            return {};
+        ++_in_flight_relays;
+    }
+    return relay_guard_t (shared_from_this ());
+}
+
+bool stream_reply_submission_t::reserve_reply (std::function<void ()> on_admission)
+{
+    auto admission_state = std::make_shared<std::atomic_int> (0);
+    auto deliver = std::make_shared<std::function<void ()>> (std::move (on_admission));
+    const auto admitted = [admission_state, deliver] {
+        int state = 0;
+        if (admission_state->compare_exchange_strong (state, 1, std::memory_order_acq_rel))
+            return;
+        state = 2;
+        if (admission_state->compare_exchange_strong (state, 3, std::memory_order_acq_rel)
+            && *deliver)
+            (*deliver) ();
+    };
+    struct pending_reset_t
+    {
+        stream_reply_submission_t *owner;
+        ~pending_reset_t ()
+        {
+            if (!owner)
+                return;
+            std::lock_guard lock (owner->_relay_mutex);
+            owner->_reply_slot_pending = false;
+        }
+    } pending_reset{this};
+    std::shared_ptr<void> reply_slot;
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_terminal_completed || _in_flight_relays == 0 || _reply_slot_pending || _reply_slot)
+            return false;
+        _reply_slot_pending = true;
+        reply_slot = _reply_reservation ? _reply_reservation (admitted) : std::shared_ptr<void>{};
+        if (_terminal_completed || !reply_slot) {
+            admission_state->store (4, std::memory_order_release);
+            _reply_slot_pending = false;
+            pending_reset.owner = nullptr;
+            return false;
+        }
+        _reply_slot = std::move (reply_slot);
+        _reply_admission_state = admission_state;
+        _reply_slot_pending = false;
+        pending_reset.owner = nullptr;
+    }
+    int state = 0;
+    if (admission_state->compare_exchange_strong (state, 2, std::memory_order_acq_rel))
+        return true;
+    state = 1;
+    if (admission_state->compare_exchange_strong (state, 3, std::memory_order_acq_rel) && *deliver)
+        (*deliver) ();
+    return true;
+}
+
+void stream_reply_submission_t::end_relay () noexcept
+{
+    std::lock_guard lock (_relay_mutex);
+    if (_in_flight_relays != 0)
+        --_in_flight_relays;
+}
+
 stream_codec_t stream_codec_from_content_type (std::string_view content_type) noexcept
 {
     if (content_type == "application/json")
@@ -196,7 +305,6 @@ class stream_write_call_state_t
         if (_header)
             _header->unreliable = stream_unreliable_t{channel, no_actor_binding_generation};
     }
-
 
     void reply_submission (std::shared_ptr<stream_reply_submission_t> submission)
     {
@@ -497,8 +605,9 @@ class stream_session_dispatcher_t
     stream_state_t &_stream;
 };
 
-// The STREAM session message-flow event of one inbound packet (spec 26 §2.1). Callers build it only
-// inside a tracer gate, so a trace-off dispatch allocates nothing here.
+// The STREAM session message-flow event of one inbound packet (spec 26 §2.1).
+// Callers build it only inside a tracer gate, so a trace-off dispatch allocates
+// nothing here.
 message_flow_event_t stream_packet_flow_event (message_flow_outcome_t outcome,
                                                const stream_header_t &header)
 {
@@ -1009,7 +1118,7 @@ task_t<void> await_stream_connection_closed (std::shared_ptr<detail::stream_stat
 {
     co_await state->connection_closed.task ();
 }
-}
+} // namespace
 
 connect_tokens_t stream_t::connect_tokens () const
 {
@@ -1095,7 +1204,8 @@ task_t<void> stream_runtime_t::submit_stream_write (
             admission_reply->complete ();
         return task_t<void> (result_t<void>::success ());
     };
-    // One captured reference keeps the std::function in its small buffer: no allocation per push.
+    // One captured reference keeps the std::function in its small buffer: no
+    // allocation per push.
     const auto submit = [&write] (const stream_header_t &header, const zlink::message_t &payload) {
         return write (header, payload);
     };

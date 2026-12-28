@@ -599,18 +599,18 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                     result ? result_t<void>::success ()
                            : detail::propagate_failure<void> (result, "spot handler failed");
                   if (turn && reply_submission) {
-                      completion->complete (std::move (result));
-                      auto reply_terminal =
-                        std::make_shared<task_t<void>> (reply_submission->terminal ());
-                      detail::observe_task_completion (
-                        *reply_terminal, [reply_terminal, admission_terminal, complete,
-                                          terminal] (const result_t<void> &) mutable {
-                            (void) reply_terminal;
-                            complete ([admission_terminal, terminal] {
-                                settle_handler_admission_once (admission_terminal);
-                                terminal.value ();
-                            });
+                      auto deferred_result =
+                        std::make_shared<result_t<zlink::message_t>> (std::move (result));
+                      const bool reserved =
+                        reply_submission->reserve_reply ([completion, deferred_result] () mutable {
+                            completion->complete (std::move (*deferred_result));
                         });
+                      if (!reserved)
+                          completion->complete (std::move (*deferred_result));
+                      complete ([admission_terminal, terminal] {
+                          settle_handler_admission_once (admission_terminal);
+                          terminal.value ();
+                      });
                       return;
                   }
                   complete ([completion, admission_terminal, turn, terminal,

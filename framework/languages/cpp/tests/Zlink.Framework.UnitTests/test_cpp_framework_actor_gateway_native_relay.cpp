@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_gateway_cases.hpp"
-#include "../support/allocation_counter.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/actor_gateway_task_result.hpp"
+#include "../support/allocation_counter.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -13,12 +13,10 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
-#include "runtime/streams/stream_runtime.hpp"
-#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
-#include <zlink/framework/contracts/configuration/logging.hpp>
-#include <zlink/framework/contracts/dispatch/task.hpp>
+#include "runtime/streams/stream_runtime.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -36,6 +34,8 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
+#include <zlink/framework/contracts/configuration/logging.hpp>
+#include <zlink/framework/contracts/dispatch/task.hpp>
 
 namespace zlink::framework::test::actor_gateway
 {
@@ -126,8 +126,8 @@ struct native_actor_relay_fixture_t
         return record;
     }
 
-    // Returns once the record is handed to its owner. The future becomes ready at the
-    // terminal, and is already ready when the dispatch did not defer one.
+    // Returns once the record is handed to its owner. The future becomes ready at
+    // the terminal, and is already ready when the dispatch did not defer one.
     std::optional<std::future<void>>
     start_dispatch_parts (zlink::framework::detail::spot_node_runtime_t &spots,
                           const zlink::framework::runtime::host::receive_record_t &record,
@@ -218,8 +218,8 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
     const std::array handoff_keys{std::string_view (actor_handoff_source_node_key),
                                   actor_handoff_parking_node_key, actor_handoff_operation_high_key,
                                   actor_handoff_operation_low_key, actor_handoff_reply_route_key};
-    // Calibrate the allocation sizes on this standard library. The measured payload
-    // and its ordinary metadata fit in short strings.
+    // Calibrate the allocation sizes on this standard library. The measured
+    // payload and its ordinary metadata fit in short strings.
     std::array<allocations::allocation_event_t, handoff_keys.size ()> key_events{};
     allocations::allocation_event_log_t keys{key_events.data (), key_events.size ()};
     std::array<std::string, handoff_keys.size ()> strings;
@@ -248,9 +248,10 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
         auto received_handoff_keys = std::make_shared<std::atomic_uint> (0);
         auto handler_entered = std::make_shared<std::promise<bool>> ();
         auto entry = handler_entered->get_future ();
-        // The thread that completes a request also builds its deduplication key, whose size
-        // matches a handoff key. Holding the handler until the measurement ends keeps that
-        // work on the owner worker; the handoff lookups all run before the handler is queued.
+        // The thread that completes a request also builds its deduplication key,
+        // whose size matches a handoff key. Holding the handler until the
+        // measurement ends keeps that work on the owner worker; the handoff lookups
+        // all run before the handler is queued.
         std::promise<void> measurement_ended;
         const auto handler_released = measurement_ended.get_future ().share ();
         install_native_relay_handler (
@@ -261,7 +262,8 @@ int stable_actor_dispatch_skips_handoff_metadata_allocations ()
                            const zlink::message_t &payload,
                            const spot_inbound_message_t &metadata) -> task_t<zlink::message_t> {
               if (handler_released.wait_for (wait_limit) != std::future_status::ready) {
-                  std::cerr << "handler was not released: the measurement did not end in time\n";
+                  std::cerr << "handler was not released: the measurement did not "
+                               "end in time\n";
                   co_return result_t<zlink::message_t>::failure (
                     framework_error_kind_t::internal_failure, "handler was not released");
               }
@@ -590,11 +592,11 @@ int local_turn_registers_reply_before_followup_push ()
     namespace host = runtime::host;
 
     const auto run = [] (user_spot_execution_mode_t mode, bool fail_reply, bool disconnect,
-                         bool entry_spot) {
+                         bool entry_spot, int relay_scenario) {
         const auto fail = [&] (std::string_view stage) {
             std::cerr << "reply_order stage=" << stage << " mode=" << static_cast<int> (mode)
                       << " entry=" << entry_spot << " error=" << fail_reply
-                      << " disconnect=" << disconnect << '\n';
+                      << " disconnect=" << disconnect << " relays=" << relay_scenario << '\n';
             return false;
         };
         auto node = runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
@@ -641,6 +643,23 @@ int local_turn_registers_reply_before_followup_push ()
         auto closed = std::make_shared<std::stop_source> ();
         auto reply_submission = std::make_shared<stream_reply_submission_t> (
           std::shared_ptr<void>{}, closed->get_token ());
+        auto admit_reply = std::make_shared<std::function<void ()>> ();
+        auto slot_reserved = std::make_shared<std::promise<void>> ();
+        auto slot_reserved_future = slot_reserved->get_future ();
+        reply_submission->reply_reservation (
+          [admit_reply, slot_reserved] (std::function<void ()> on_admission) {
+              *admit_reply = std::move (on_admission);
+              slot_reserved->set_value ();
+              return std::static_pointer_cast<void> (std::make_shared<int> (0));
+          });
+        auto relay_guard = reply_submission->begin_relay ();
+        stream_reply_submission_t::relay_guard_t overlapping_relay_guard;
+        if (relay_scenario == 1) {
+            relay_guard = {};
+            overlapping_relay_guard = reply_submission->begin_relay ();
+        } else if (relay_scenario == 2) {
+            overlapping_relay_guard = reply_submission->begin_relay ();
+        }
         auto request =
           fixture.request_record (zlink::routing_id_t::from ("session-owner"), {17, 19}, 23);
         request.reply_token.stream_reply_submission = reply_submission;
@@ -651,16 +670,10 @@ int local_turn_registers_reply_before_followup_push ()
           encode_actor_packet (request_header, zlink::message_t::from ("request")).take_items ();
         auto request_terminal = fixture.start_dispatch_parts (spots, request, request_parts);
         if (!request_terminal
-            || fixture.reply.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
+            || slot_reserved_future.wait_for (std::chrono::seconds (2)) != std::future_status::ready
+            || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
+                 == std::future_status::ready)
             return fail ("reply-submit");
-        const auto response =
-          decode_actor_reply (runtime::messaging::message_parts_t (fixture.reply.get ()));
-        if (fixture.probe->calls.load (std::memory_order_acquire) != 1
-            || (fail_reply
-                  ? response || response.error_kind () != framework_error_kind_t::invalid_operation
-                  : !response || !response.value ()
-                      || response.value ()->to_string () != "request"))
-            return fail ("reply-payload");
 
         host::receive_record_t followup{.kind = host::record_kind_t::actor_send,
                                         .domain = host::ready_domain_t::application};
@@ -674,12 +687,30 @@ int local_turn_registers_reply_before_followup_push ()
           request_terminal->wait_for (std::chrono::milliseconds (100)) == std::future_status::ready;
         const bool push_started = push_entered_future.wait_for (std::chrono::milliseconds::zero ())
                                   == std::future_status::ready;
-        if (!push_terminal || request_done || push_started) {
-            std::cerr << "reply_order held request_done=" << request_done
+        if (!push_terminal || !request_done || !push_started
+            || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
+                 == std::future_status::ready) {
+            std::cerr << "reply_order released request_done=" << request_done
                       << " push_started=" << push_started
                       << " token_claimed=" << reply_submission->claimed () << '\n';
-            return fail ("turn-held");
+            return fail ("turn-release");
         }
+
+        relay_guard = {};
+        overlapping_relay_guard = {};
+        if (!*admit_reply)
+            return fail ("reply-slot");
+        (*admit_reply) ();
+        if (fixture.reply.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
+            return fail ("reply-admission");
+        const auto response =
+          decode_actor_reply (runtime::messaging::message_parts_t (fixture.reply.get ()));
+        if (fixture.probe->calls.load (std::memory_order_acquire) != 1
+            || (fail_reply
+                  ? response || response.error_kind () != framework_error_kind_t::invalid_operation
+                  : !response || !response.value ()
+                      || response.value ()->to_string () != "request"))
+            return fail ("reply-payload");
 
         if (disconnect)
             closed->request_stop ();
@@ -700,14 +731,21 @@ int local_turn_registers_reply_before_followup_push ()
     for (const auto mode :
          {user_spot_execution_mode_t::per_actor, user_spot_execution_mode_t::spot_wide}) {
         for (const bool fail_reply : {false, true}) {
-            if (!run (mode, fail_reply, false, false) || !run (mode, fail_reply, true, false))
-                return 1;
+            for (int relay_scenario = 0; relay_scenario < 3; ++relay_scenario) {
+                if (!run (mode, fail_reply, false, false, relay_scenario)
+                    || !run (mode, fail_reply, true, false, relay_scenario))
+                    return 1;
+            }
         }
     }
     for (const bool fail_reply : {false, true}) {
-        if (!run (user_spot_execution_mode_t::spot_wide, fail_reply, false, true)
-            || !run (user_spot_execution_mode_t::spot_wide, fail_reply, true, true))
-            return 2;
+        for (int relay_scenario = 0; relay_scenario < 3; ++relay_scenario) {
+            if (!run (user_spot_execution_mode_t::spot_wide, fail_reply, false, true,
+                      relay_scenario)
+                || !run (user_spot_execution_mode_t::spot_wide, fail_reply, true, true,
+                         relay_scenario))
+                return 2;
+        }
     }
     return 0;
 }
@@ -1006,7 +1044,8 @@ int local_relay_preserves_handoff_request_route (bool has_original_operation,
         send_record.reply_token = {};
         if (!fixture.dispatch (spots, send_record, send_header, "send-payload"))
             return 9;
-        // The follow handler can run after an early return, so it owns its flag and fence.
+        // The follow handler can run after an early return, so it owns its flag and
+        // fence.
         auto replay_preserved_route = std::make_shared<std::atomic_bool> (false);
         auto replay_preserved_identity = std::make_shared<std::atomic_bool> (false);
         spots.on_actor_message_follow (
