@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDefaultWorkerBudget;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 
 import java.util.*;
@@ -553,6 +554,154 @@ final class ZLinkApplicationExecutionSchedulerTest {
             }
             assertEquals(1, first.idle.size());
             assertEquals(1, second.idle.size());
+        }
+    }
+
+    @Test
+    void twoIndependentGatesRunConcurrentlyAtTwoCpuDefaultBudget() throws Exception {
+        int workers =
+                ZLinkDefaultWorkerBudget.defaultMaxThreads(
+                        2, ZLinkDefaultWorkerBudget.DEFAULT_CORE_IO_THREADS);
+        try (var executor = Executors.newFixedThreadPool(workers)) {
+            var scheduler = new ZLinkApplicationExecutionScheduler(executor, workers);
+            var firstOwner = scheduler.register();
+            var secondOwner = scheduler.register();
+            var bothEntered = new CountDownLatch(2);
+            Supplier<CompletionStage<Void>> waitForPeer =
+                    () -> {
+                        bothEntered.countDown();
+                        try {
+                            assertTrue(
+                                    bothEntered.await(2, TimeUnit.SECONDS),
+                                    "two independent gates must run concurrently at 2-CPU default"
+                                            + " budget (workers="
+                                            + workers
+                                            + ")");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            fail(e);
+                        }
+                        return DONE;
+                    };
+            var firstDone = firstOwner.enqueue(waitForPeer, null).toCompletableFuture();
+            var secondDone = secondOwner.enqueue(waitForPeer, null).toCompletableFuture();
+            firstDone.get(5, TimeUnit.SECONDS);
+            secondDone.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void offerClientServerBatchOnSecondOwnerWakesIdleWorkerWhileFirstOwnerBlocks()
+            throws Exception {
+        try (var executor = Executors.newFixedThreadPool(4)) {
+            var scheduler = new ZLinkApplicationExecutionScheduler(executor, 4);
+            var firstOwner = scheduler.register();
+            var secondOwner = scheduler.register();
+            var firstEntered = new CountDownLatch(1);
+            var releaseFirst = new CountDownLatch(1);
+            var secondEntered = new CountDownLatch(1);
+
+            firstOwner.offerClientServerBatch(
+                    List.of(
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    executor,
+                                    r -> {
+                                        firstEntered.countDown();
+                                        try {
+                                            releaseFirst.await(5, TimeUnit.SECONDS);
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                        return DONE;
+                                    },
+                                    null)));
+            assertTrue(firstEntered.await(2, TimeUnit.SECONDS), "first owner must occupy 1 worker");
+
+            // While 1 worker is blocked in firstOwner and 3 workers are idle, a batch on
+            // secondOwner must wake an idle worker without waiting for firstOwner to finish.
+            secondOwner.offerClientServerBatch(
+                    List.of(
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    executor,
+                                    r -> {
+                                        secondEntered.countDown();
+                                        return DONE;
+                                    },
+                                    null),
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null, null, null, null, executor, r -> DONE, null)));
+            try {
+                assertTrue(
+                        secondEntered.await(1, TimeUnit.SECONDS),
+                        "secondOwner batch must wake an idle worker while firstOwner is blocked");
+            } finally {
+                releaseFirst.countDown();
+            }
+        }
+    }
+
+    @Test
+    void offerClientServerBatchOnSameOwnerWakesIdleWorkerWhileFirstRecordBlocks() throws Exception {
+        try (var executor = Executors.newFixedThreadPool(4)) {
+            var scheduler = new ZLinkApplicationExecutionScheduler(executor, 4);
+            var owner = scheduler.register();
+            var firstEntered = new CountDownLatch(1);
+            var releaseFirst = new CountDownLatch(1);
+            var secondEntered = new CountDownLatch(1);
+
+            owner.offerClientServerBatch(
+                    List.of(
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    executor,
+                                    r -> {
+                                        firstEntered.countDown();
+                                        try {
+                                            releaseFirst.await(5, TimeUnit.SECONDS);
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                        return DONE;
+                                    },
+                                    null)));
+            assertTrue(
+                    firstEntered.await(2, TimeUnit.SECONDS), "first record must occupy 1 worker");
+
+            // Gate-free ChannelName owner allows concurrent records across idle workers.
+            owner.offerClientServerBatch(
+                    List.of(
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    executor,
+                                    r -> {
+                                        secondEntered.countDown();
+                                        return DONE;
+                                    },
+                                    null),
+                            new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                    null, null, null, null, executor, r -> DONE, null)));
+            try {
+                assertTrue(
+                        secondEntered.await(1, TimeUnit.SECONDS),
+                        "same gate-free owner batch must wake an idle worker while first record"
+                                + " blocks");
+            } finally {
+                releaseFirst.countDown();
+            }
         }
     }
 

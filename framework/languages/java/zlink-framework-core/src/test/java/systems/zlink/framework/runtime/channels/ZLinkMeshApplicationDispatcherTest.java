@@ -316,6 +316,8 @@ final class ZLinkMeshApplicationDispatcherTest {
         var options =
                 new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
         options.useHandlerExecutor(executor);
+        // One turn for each channel: two stay occupied while the third runs.
+        options.registration().workers().maxThreads(3);
         return new ZLinkMeshApplicationDispatcher(
                 mesh,
                 new ZLinkStringMessageSerializer(),
