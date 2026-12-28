@@ -9,6 +9,7 @@ import systems.zlink.framework.channels.ZLinkPublishMessageContext;
 import systems.zlink.framework.channels.ZLinkRouteMessageContext;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker.PreparedMethod;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
@@ -424,15 +425,17 @@ final class ZLinkChannelHandlerInvoker {
         }
     }
 
-    private static PayloadDecodeDispatchException payloadDecodeFailure(
+    private static RuntimeException payloadDecodeFailure(
             String channelName, String packetName, RuntimeException cause) {
-        return new PayloadDecodeDispatchException(
+        String message =
                 "PayloadDecodeFailed: failed to decode payload for '"
                         + channelName
                         + ":"
                         + packetName
-                        + "'.",
-                cause);
+                        + "'.";
+        return cause instanceof ZLinkJsonDiagnostic
+                ? new FrameworkPayloadDecodeException(message, cause)
+                : new PayloadDecodeDispatchException(message, cause);
     }
 
     private String contentTypeFor(Class<?> payloadType) {

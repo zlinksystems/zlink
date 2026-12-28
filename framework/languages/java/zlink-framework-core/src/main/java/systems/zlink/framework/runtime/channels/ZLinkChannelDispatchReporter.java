@@ -374,7 +374,9 @@ final class ZLinkChannelDispatchReporter {
     }
 
     static ZLinkDispatchErrorReason reasonFrom(Throwable error) {
-        return unwrap(error) instanceof PayloadDecodeDispatchException
+        Throwable cause = unwrap(error);
+        return cause instanceof PayloadDecodeDispatchException
+                        || cause instanceof FrameworkPayloadDecodeException
                 ? ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED
                 : systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter.reasonFrom(
                         frameworkErrorKind(error));

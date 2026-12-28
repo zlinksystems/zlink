@@ -163,11 +163,11 @@ final class ZLinkClientServerHandlerFailureTest {
     void replyEncodingFailureFailsTheRequest() throws Exception {
         body = () -> CompletableFuture.completedFuture(UNENCODABLE);
         assertEquals("IllegalStateException(encode-fail)", requestStageFailure());
-        assertEquals("internal_failure|encode-fail", dispatchRequest(false));
+        assertEquals("internal_failure|The request failed.", dispatchRequest(false));
 
         body = () -> CompletableFuture.completedFuture(UNENCODABLE_ERROR);
         assertEquals("AssertionError(encode-error)", requestStageFailure());
-        assertEquals("internal_failure|encode-error", dispatchRequest(false));
+        assertEquals("internal_failure|The request failed.", dispatchRequest(false));
     }
 
     private static CompletionException nested(ZLinkFrameworkErrorKind kind) {

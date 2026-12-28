@@ -1323,7 +1323,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                         ZLinkStreamErrorPayload.decode(reply.body()).frameworkKind());
                 assertEquals(
-                        "The request failed.",
+                        "STREAM session creation failed",
                         ZLinkStreamErrorPayload.decode(reply.body()).message());
             } else {
                 assertTrue(failureTraces.isEmpty());

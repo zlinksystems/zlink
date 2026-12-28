@@ -7,6 +7,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -32,6 +33,9 @@ public final class ZLinkFrameworkErrorReply {
     public static String remoteErrorMessage(Throwable failure) {
         Throwable error = unwrap(failure);
         if (!(error instanceof ZLinkFrameworkException frameworkError)) {
+            if (error instanceof ZLinkJsonDiagnostic diagnostic) {
+                return diagnostic.getMessage();
+            }
             return GENERIC_REMOTE_ERROR;
         }
         int causeCode = ZLinkRequestFailureMapping.causeCode(frameworkError);
