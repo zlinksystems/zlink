@@ -71,6 +71,7 @@ struct ordinary_spot_observation_t
 {
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> release;
+    int held_value = 1;
     std::vector<int> handled;
 };
 struct actor_relocation_gate_t
