@@ -385,6 +385,10 @@ record는 `BODY_TOO_LARGE`(`0x04`)로 실패하며 payload를 application queue�
 WEIGHT가 §4에서 정의한 더 좁은 consume-and-ignore 규칙처럼 control type별 실패 경계를 둘 수
 있지만 구조적 header 검증과 4096 byte 상한은 약화하지 않는다.
 
+받는 쪽의 HWM을 넘긴 Application record가
+[상한](../systems/06-auto-hwm.ko.md#oversize-record-limit)을 넘어도 `BODY_TOO_LARGE`로 실패한다.
+`ZLINK_OPT_MAXMSGSIZE`가 `0`이어도 적용한다.
+
 검증 실패는 `EPROTO`로 connection을 종료하고 해당 frame을 application queue나 completion에 전달하지
 않는다. 이 frame 자체가 pending request를 완료하지 않으며, pair 종료로 기존 pending request가
 disconnect 결과를 받는 규칙은 유지한다.
@@ -561,7 +565,8 @@ test 하나로 이어진다.
 - 양수 `ZLINK_OPT_MAXMSGSIZE`를 10 byte보다 작게 설정해도 READY, FLOWSTATE와 고정 10 byte
   WEIGHT CONTROL은 막히지 않으며, 설정값을 넘은 Application body는 계속 거부된다.
 - `ZLINK_OPT_MAXMSGSIZE=0`은 Application part와 non-special multipart 합에 option 상한을
-  적용하지 않는다. Wire의 32-bit payload-size 범위와 CONTROL 4096 byte 상한은 그대로 적용한다.
+  적용하지 않는다. Wire의 32-bit payload-size 범위, CONTROL 4096 byte 상한과
+  [HWM을 넘긴 record의 상한](../systems/06-auto-hwm.ko.md#oversize-record-limit)은 그대로 적용한다.
 - Non-special Application multipart는 각 part와 모든 part body 합이 `ZLINK_OPT_MAXMSGSIZE` 안일
   때만 전달된다. 누적 body가 제한을 넘으면 `BODY_TOO_LARGE`(`0x04`)로 pair가 종료되고
   application queue나 public receive에 payload가 나타나지 않는다.

@@ -423,6 +423,10 @@ protocol rejection, not an unlimited control allocation path, and the body is no
 Application receive. Type-specific controls can define a narrower consume-and-ignore rule, as WEIGHT
 does in §4, without weakening the structural header and 4096-byte checks.
 
+An Application record beyond the receiver's HWM also fails with `BODY_TOO_LARGE` when it exceeds
+[its limit](../systems/06-auto-hwm.en.md#oversize-record-limit). This applies even when
+`ZLINK_OPT_MAXMSGSIZE` is `0`.
+
 A validation failure terminates the connection with `EPROTO` and does not deliver the frame to an
 application queue or completion. The frame itself does not complete a pending request; existing
 pending requests retain the established disconnect result when the pair is torn down.
@@ -638,7 +642,8 @@ and request-reply completion is verified through public `zlink_router_recv`,
 - Setting a positive `ZLINK_OPT_MAXMSGSIZE` below 10 bytes does not block READY, FLOWSTATE, or the
   fixed 10-byte WEIGHT CONTROL, but an Application body above the configured maximum remains rejected.
 - `ZLINK_OPT_MAXMSGSIZE=0` adds no option-derived limit to an Application part or a non-special
-  multipart aggregate. The wire's 32-bit payload-size range and the 4096-byte CONTROL limit still
+  multipart aggregate. The wire's 32-bit payload-size range, the 4096-byte CONTROL limit, and
+  [the limit for a record beyond the HWM](../systems/06-auto-hwm.en.md#oversize-record-limit) still
   apply.
 - A non-special Application multipart is delivered only when every part and the sum of all part
   bodies are within `ZLINK_OPT_MAXMSGSIZE`. If its cumulative body exceeds that limit, the pair

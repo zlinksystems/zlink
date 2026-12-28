@@ -444,13 +444,12 @@ limit에 도달하면 receiver가 충분한 byte credit을
 accounted 크기가 HWM보다 큰 message 한 건을 허용할 수 있다. 따라서 유효한 큰
 message를 HWM이 작다는 이유만으로 모두 거절하지 않는다. 이 message도
 `ZLINK_OPT_MAXMSGSIZE`를 만족해야 하며, 한 건을 허용한 뒤에는 이후 write가 대기한다.
-`ZLINK_OPT_MAXMSGSIZE`가 무제한인 방향에서도 admission 시점에 전체 accounted 크기를 아는
-complete message 한 건, 즉 single-part 또는 total-known message에만 이 예외를 적용한다.
 Multipart record는 한 번의 호출로 제출되므로 caller가 나눠 보내며 쌓이는 public 조립 buffer는
 없다. Core는 그 record 전체가 byte HWM 안에 들면 한 번에 pipe에 admission할 수 있고, 아니면 frame 단위로
-판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). frame 단위로 판정하는 record에는 앞의
-message가 모두 빠져 그 record만 남았을 때 마지막 frame에 이 예외를 적용한다. 가운데 frame까지의 합이
-받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 받는 쪽의 HWM을 키운다. 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
+판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). Frame 단위로 판정하는 record에도 앞의
+message가 모두 빠져 그 record만 남으면 이 예외를 적용한다. 보내는 쪽과 받는 쪽의 규칙이 같다. HWM을 넘긴
+record에는 `ZLINK_OPT_MAXMSGSIZE`가 무제한이어도 [상한](../systems/06-auto-hwm.ko.md#oversize-record-limit)이
+있어 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
 추가하지 않는다.
 
 PAIR·DEALER·ROUTER·STREAM에서 message의 accounted 크기만큼 자리가 없으면, 그 자리가 날 때까지

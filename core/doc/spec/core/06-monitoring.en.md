@@ -126,6 +126,7 @@ values are as follows.
 | `DISCONNECT_REASON_HANDSHAKE_FAILED` | `3` | Handshake failure |
 | `DISCONNECT_REASON_TRANSPORT_ERROR` | `4` | Transport error |
 | `DISCONNECT_REASON_CTX_TERM` | `5` | Context termination |
+| `DISCONNECT_REASON_MESSAGE_TOO_LARGE` | `6` | An Application message received on a ready ZMP connection exceeded a size limit ([ZMP §7](protocol/01-zmp.en.md#7-decode-validation)) |
 | `PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO` | `0x10000013` | Malformed HELLO |
 | `PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_READY` | `0x10000016` | Malformed READY metadata or paired-lane topology |
 | `MONITOR_TRANSPORT_LANE_APPLICATION` | `0` | Application connection |
@@ -364,13 +365,15 @@ typedef enum zlink_disconnect_reason_t {   // Value of a DISCONNECTED event (§3
   ZLINK_DISCONNECT_REASON_UNKNOWN          = 0,
   ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED = 3,
   ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR  = 4,
-  ZLINK_DISCONNECT_REASON_CTX_TERM         = 5
+  ZLINK_DISCONNECT_REASON_CTX_TERM         = 5,
+  ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE = 6
 } zlink_disconnect_reason_t;
 
 #define ZLINK_DISCONNECT_UNKNOWN ZLINK_DISCONNECT_REASON_UNKNOWN
 #define ZLINK_DISCONNECT_HANDSHAKE_FAILED ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED
 #define ZLINK_DISCONNECT_TRANSPORT_ERROR ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR
 #define ZLINK_DISCONNECT_CTX_TERM ZLINK_DISCONNECT_REASON_CTX_TERM
+#define ZLINK_DISCONNECT_MESSAGE_TOO_LARGE ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE
 
 typedef enum zlink_protocol_error_t {      // Value of a HANDSHAKE_FAILED_PROTOCOL event (§3.2)
   ZLINK_PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO = 0x10000013,
@@ -603,6 +606,12 @@ and errno. Each item maps to one test.
   `HANDSHAKE_FAILED_PROTOCOL` is a `zlink_protocol_error_t` value, the `value` of
   `PEER_WEIGHT_CHANGED` is the new `0..10000` weight, and the `value` of another
   failure event is the errno for that failure.
+- When an Application part or record received on a ready ZMP connection exceeds
+  `ZLINK_OPT_MAXMSGSIZE` or
+  [the limit for a record beyond the HWM](systems/06-auto-hwm.en.md#oversize-record-limit), the
+  receiving side reports `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE` as the `value` of that
+  connection's `DISCONNECTED`. When the receiving side is the connecting side, `last_failure.disconnect_reason`
+  in its connection state has the same value.
 - A malformed HELLO reports `ZLINK_PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO`. A READY protocol
   error as defined by 01-zmp (missing, wrong-length, or wrong-value `Zlink-Lane-Count` or
   `Zlink-Lane`, a count mismatch, lane `1` on count `1`, a duplicate or missing lane on count

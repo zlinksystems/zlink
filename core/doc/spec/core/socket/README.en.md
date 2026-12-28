@@ -472,17 +472,15 @@ limiting behavior is [backpressure](../glossary.en.md#backpressure). An
 empty pipe may admit one message whose accounted size is larger than its HWM,
 so a finite HWM does not reject every legal large message. The message must
 still satisfy `ZLINK_OPT_MAXMSGSIZE`. This exception admits at most one such
-message before further writes wait. Even when `ZLINK_OPT_MAXMSGSIZE` is
-unlimited, the exception applies only to one complete message whose total
-accounted size is known at admission: a single-part or total-known message. An
+message before further writes wait. A
 multipart record arrives in one call, so no public assembly buffer can grow as the caller submits
 separate parts. When the whole record fits the byte HWM, Core can admit it to the pipe at once;
 otherwise it applies the HWM one frame at a time
 ([Auto HWM](../systems/06-auto-hwm.en.md#message-processing-sequence)). A record admitted one
-frame at a time gets this exception at its final frame, once every earlier message has left the pipe
-and only that record remains. When the frames before the final one already exceed the receiver's
-HWM in total, the receiver never receives the record even though the sender reported success. Send it as
-one part or raise the receiver's HWM. Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
+frame at a time also gets this exception once every earlier message has left the pipe and only that
+record remains. The sending and the receiving side follow the same rule. A record beyond the HWM has
+[a limit](../systems/06-auto-hwm.en.md#oversize-record-limit) even when `ZLINK_OPT_MAXMSGSIZE` is
+unlimited, so frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
 On PAIR, DEALER, ROUTER, and STREAM, when there is no room for a message's accounted size, later
