@@ -96,20 +96,25 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
 
     @RepeatTest(40)
     void twoSealedActorBindingsFollowParticipantOrderThroughReadyAndCommit() throws Exception {
-        exerciseSessionRoutes(false, false);
+        exerciseSessionRoutes(false, 0);
     }
 
     @RepeatTest(20)
     void boundSessionRoutesAreReleasedBeforeProgressClearCompletes() throws Exception {
-        exerciseSessionRoutes(true, false);
+        exerciseSessionRoutes(true, 0);
     }
 
     @Test
-    void lostCommand42FailsAtSealDeadlineAndAbortsConfirmedParticipant() throws Exception {
-        exerciseSessionRoutes(false, true);
+    void lostSecondParticipantsFirstCommand43FailsAtSealDeadline() throws Exception {
+        exerciseSessionRoutes(false, 2);
     }
 
-    private void exerciseSessionRoutes(boolean abort, boolean dropSecondSeal) throws Exception {
+    @Test
+    void lostSecondParticipantsSecondCommand43FailsAtSealDeadline() throws Exception {
+        exerciseSessionRoutes(false, 4);
+    }
+
+    private void exerciseSessionRoutes(boolean abort, int droppedSealCommand) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var gate = new ZLinkProgressClearGate(locations, ZLinkAuthorityKeyCodec.spot(SPOT_ID));
         var repository = new ZLinkProviderLocationRepository(abort ? gate : locations);
@@ -124,12 +129,13 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         var targetCommitted = new AtomicReference<>(false);
 
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            var sealDeadline = dropSecondSeal ? Duration.ofMillis(1500) : Duration.ofSeconds(3);
+            var sealDeadline =
+                    droppedSealCommand != 0 ? Duration.ofMillis(1500) : Duration.ofSeconds(3);
             var dropStarted = new AtomicLong();
             var restoreObserved = new CompletableFuture<Void>();
             var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(host);
             Supplier<CompletionStage<Void>> beforeAbort =
-                    dropSecondSeal
+                    droppedSealCommand != 0
                             ? () ->
                                     repository
                                             .read(ZLinkAuthorityKeyCodec.spot(SPOT_ID), NEVER)
@@ -170,8 +176,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                             seals,
                             routes,
                             sealCommands,
-                            abort || dropSecondSeal ? host : null,
-                            dropSecondSeal,
+                            abort || droppedSealCommand != 0 ? host : null,
+                            droppedSealCommand,
                             dropStarted,
                             beforeAbort);
             var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
@@ -250,7 +256,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                         NEVER,
                                         new CompletableFuture<>())
                                 .toCompletableFuture();
-                if (dropSecondSeal) {
+                if (droppedSealCommand != 0) {
                     var failure =
                             preparation
                                     .handle(
@@ -260,7 +266,9 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                             })
                                     .get(15, TimeUnit.SECONDS);
                     assertEquals(
-                            4, sealCommands.size(), "two command 42 submissions per participant");
+                            droppedSealCommand,
+                            sealCommands.size(),
+                            "command 42 submissions stop at the deliberately lost command 43");
                     var requestFailure =
                             failure instanceof CompletionException completion
                                     ? completion.getCause()
@@ -269,8 +277,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             assertInstanceOf(ZLinkFrameworkException.class, requestFailure).kind());
                     assertTrue(System.nanoTime() - dropStarted.get() >= sealDeadline.toNanos());
-                    assertEquals(3, seals.size());
-                    assertEquals(2, routes.size());
+                    assertEquals(droppedSealCommand - 1, seals.size());
+                    assertEquals(droppedSealCommand == 2 ? 1 : 2, routes.size());
                     var route = routes.getFirst().command();
                     assertEquals(
                             ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT,
@@ -627,7 +635,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
             List<SubmittedRoute> routes,
             List<ZLinkServiceM6BWireCodec.SessionRelocationSeal> sealCommands,
             ZLinkFrameworkRuntime sessionHost,
-            boolean dropSecondSeal,
+            int droppedSealCommand,
             AtomicLong dropStarted,
             Supplier<CompletionStage<Void>> beforeAbort) {
         return (ZLinkInternalMeshNode)
@@ -641,7 +649,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                                 arguments[1];
                                 if (sessionHost != null) {
                                     sealCommands.add(seal);
-                                    if (dropSecondSeal && sealCommands.size() == 4) {
+                                    if (droppedSealCommand != 0
+                                            && sealCommands.size() == droppedSealCommand) {
                                         dropStarted.set(System.nanoTime());
                                         var timeout = (Duration) arguments[2];
                                         return CompletableFuture.supplyAsync(

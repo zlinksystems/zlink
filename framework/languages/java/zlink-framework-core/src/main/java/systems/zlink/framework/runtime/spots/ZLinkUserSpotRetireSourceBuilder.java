@@ -724,21 +724,24 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                         });
                     }
                     return chain.thenApply(
-                            ignored ->
-                                    new Captured(
-                                            inventory,
-                                            new ZLinkUserSpotAggregateStagingOwner.Request(
-                                                    inventory.unit().kind(),
-                                                    inventory.unit().spotType(),
-                                                    inventory.spot().stableType(),
-                                                    inventory.spot().id(),
-                                                    inventory.spot().snapshot().objectGeneration(),
-                                                    state,
-                                                    isSnapshot(inventory.spot().policy()),
-                                                    seal.timerEnvelope(),
-                                                    participants,
-                                                    seal.capturedRecords()),
-                                            sessionRoutes(inventory, seal.capturedRecords())));
+                            ignored -> {
+                                long barrierStarted = System.nanoTime();
+                                return new Captured(
+                                        inventory,
+                                        new ZLinkUserSpotAggregateStagingOwner.Request(
+                                                inventory.unit().kind(),
+                                                inventory.unit().spotType(),
+                                                inventory.spot().stableType(),
+                                                inventory.spot().id(),
+                                                inventory.spot().snapshot().objectGeneration(),
+                                                state,
+                                                isSnapshot(inventory.spot().policy()),
+                                                seal.timerEnvelope(),
+                                                participants,
+                                                seal.capturedRecords()),
+                                        sessionRoutes(inventory, seal.capturedRecords()),
+                                        barrierStarted);
+                            });
                 });
     }
 
@@ -821,7 +824,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             "Bound-Session User Spot relocation requires the "
                                     + "command 42/43 seal barrier"));
         }
-        long barrierStarted = System.nanoTime();
+        long barrierStarted = captured.barrierStartedNanos();
         List<SealedSessionRoute> sealedResult = new ArrayList<>();
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (ZLinkSpotRetireControl.SessionRouteFence route : captured.sessionRoutes()) {
@@ -2086,13 +2089,14 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private record Captured(
             Inventory inventory,
             ZLinkUserSpotAggregateStagingOwner.Request staging,
-            List<ZLinkSpotRetireControl.SessionRouteFence> sessionRoutes) {
+            List<ZLinkSpotRetireControl.SessionRouteFence> sessionRoutes,
+            long barrierStartedNanos) {
         private Captured {
             sessionRoutes = List.copyOf(sessionRoutes);
         }
 
         private Captured withSessionRoutes(List<ZLinkSpotRetireControl.SessionRouteFence> exact) {
-            return new Captured(inventory, staging, exact);
+            return new Captured(inventory, staging, exact, barrierStartedNanos);
         }
     }
 

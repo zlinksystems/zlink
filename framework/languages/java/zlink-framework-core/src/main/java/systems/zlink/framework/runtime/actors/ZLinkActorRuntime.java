@@ -3225,18 +3225,22 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     CompletionStage<Void> closeNativeSessionBinding(
             ZLinkActor actor, ZLinkInternalSpotNode node, Duration timeout) {
         return closeNativeSessionBinding(
-                () -> node.closeActorBoundSessionAsync(actorRefForBoundSession(actor), timeout));
+                timeout,
+                remaining ->
+                        node.closeActorBoundSessionAsync(
+                                actorRefForBoundSession(actor), remaining));
     }
 
     CompletionStage<Void> closeNativeSessionBindingForDestroy(
             ZLinkActor actor, ZLinkInternalSpotNode node, Duration timeout) {
         return closeNativeSessionBinding(
-                () -> {
+                timeout,
+                remaining -> {
                     var actorRef = requireContext(actor).actorRef();
                     var requested =
                             node.closeActorBoundSessionAsync(
                                     actorRef,
-                                    timeout,
+                                    remaining,
                                     () -> CompletableFuture.completedFuture(null));
                     var terminal =
                             requested.exceptionallyCompose(
@@ -3257,9 +3261,20 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 });
     }
 
-    private CompletionStage<Void> closeNativeSessionBinding(Supplier<CompletionStage<Void>> close) {
-        var started = inOwnerTurn(close);
+    private CompletionStage<Void> closeNativeSessionBinding(
+            Duration timeout, Function<Duration, CompletionStage<Void>> close) {
+        long startedAt = System.nanoTime();
+        CompletionStage<CompletionStage<Void>> started =
+                this.<CompletionStage<Void>>inOwnerTurn(
+                        () -> {
+                            var remaining = timeout.minusNanos(System.nanoTime() - startedAt);
+                            if (remaining.isNegative() || remaining.isZero())
+                                return CompletableFuture.<Void>failedFuture(
+                                        new TimeoutException("Session close deadline expired"));
+                            return close.apply(remaining);
+                        });
         var terminal = started.thenCompose(request -> request).toCompletableFuture();
+        ZLinkExecutionSubmission.orTimeout(terminal, timeout.toNanos(), TimeUnit.NANOSECONDS);
         systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
                 terminal, started);
         started.thenAccept(

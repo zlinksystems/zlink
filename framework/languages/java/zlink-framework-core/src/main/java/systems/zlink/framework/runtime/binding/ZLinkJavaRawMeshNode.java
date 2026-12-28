@@ -4976,8 +4976,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         (ignored, failure) -> {
                             if (failure != null) submitted.completeExceptionally(failure);
                         });
+        var deadlineBoundSubmitted =
+                ZLinkExecutionSubmission.orTimeout(
+                        submitted, timeout.toNanos(), TimeUnit.NANOSECONDS);
         var terminal =
-                submitted.thenApply(
+                deadlineBoundSubmitted.thenApply(
                         frames -> {
                             final ZLinkServiceM6AWireCodec.Reply reply;
                             try {

@@ -459,6 +459,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                     new byte[0]));
                             return captured.thenApply(
                                             state -> {
+                                                long barrierStarted = System.nanoTime();
                                                 byte[] applicationState =
                                                         Objects.requireNonNull(
                                                                         state,
@@ -588,7 +589,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 ? 0L
                                                                 : directJoin
                                                                         .advertisedReceiveChunkLimitBytes();
-                                                long barrierStarted = System.nanoTime();
                                                 var sealedRoute =
                                                         sealSessionRoute(
                                                                 admission.owned(),

@@ -400,6 +400,51 @@ public final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
+    @Test
+    void remoteBoundCloseDeadlineExpiresWhileEarlierBindingPlaceIsBlocked() throws Exception {
+        try (var fixture = new Fixture(false, true)) {
+            fixture.admitRoute();
+            var sessionRid = RoutingId.from("close-deadline-session");
+            var reservation = fixture.node.reserveSessionReply(fixture.peerRid, sessionRid, 1);
+            var releaseEarlier = new CompletableFuture<Void>();
+            var earlier =
+                    ZLinkBindingSubmissions.submitRelay(
+                            reservation,
+                            (accepted, current) -> {
+                                releaseEarlier.whenComplete(
+                                        (ignored, failure) -> {
+                                            if (failure == null) accepted.complete(null);
+                                            else accepted.completeExceptionally(failure);
+                                        });
+                                return accepted;
+                            });
+            var close =
+                    fixture.node
+                            .requestBoundSessionClose(
+                                    new ZLinkServiceM6BWireCodec.BoundSessionClose(
+                                            10,
+                                            "actor",
+                                            1,
+                                            new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                                    fixture.peerRid, 1, "owner", 1, sessionRid, 1)),
+                                    Duration.ofMillis(150))
+                            .toCompletableFuture();
+            try {
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> close.get(2, TimeUnit.SECONDS),
+                        "close must finish by its deadline while its earlier place is held");
+                releaseEarlier.complete(null);
+                earlier.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(
+                        fixture.peerPort.waitForReadable(fixture.peer, Duration.ofMillis(150)),
+                        "an expired queued close must not send command 54 when its turn arrives");
+            } finally {
+                releaseEarlier.complete(null);
+            }
+        }
+    }
+
     private static ZLinkServiceM6BWireCodec.SessionRelocationSeal seal(Fixture fixture) {
         var actor = new ZLinkBackendActorRef(fixture.localRid, "actor", 6);
         return new ZLinkServiceM6BWireCodec.SessionRelocationSeal(

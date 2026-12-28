@@ -6325,6 +6325,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean actorTurnEntered) {
         if (isRemoteBoundActorRequest(packetHeader, headerPart)) {
             Throwable terminal = actorTurnEntered ? error : new ZLinkPreTurnRequestException(error);
+            headerPart.close();
             return CompletableFuture.failedFuture(terminal);
         }
         return replyActorDispatch(

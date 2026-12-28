@@ -3409,8 +3409,13 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             var reservation = node.reserveSessionReply(nodeRid, sessionRid, 5);
             var events = new CopyOnWriteArrayList<String>();
+            var acceptedBySession = new CompletableFuture<Void>();
+            var acceptedSubmission = new AtomicReference<CompletableFuture<Void>>();
+            var acceptedAtPush = new AtomicBoolean();
             node.setBoundSessionSendHandler(
                     (source, sourceGeneration, command, payload, traceDrops) -> {
+                        var accepted = acceptedSubmission.get();
+                        acceptedAtPush.set(accepted != null && accepted.isDone());
                         events.add("36 push");
                         return CompletableFuture.completedFuture(true);
                     });
@@ -3464,11 +3469,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 RequestResult.OK.value(),
                                 FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
                 var stored = new ZLinkServiceRelocationWireCodec.StoredReply(relay, null, null);
-                var acceptedBySession = new CompletableFuture<Void>();
                 var delivery =
                         ZLinkBindingSubmissions.submitRelay(
                                 reservation,
                                 (accepted, current) -> {
+                                    acceptedSubmission.set(accepted);
                                     accepted.whenComplete(
                                             (ignored, failure) -> {
                                                 if (failure == null) {
@@ -3514,6 +3519,9 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
 
             assertEquals(3, events.size());
+            assertTrue(
+                    acceptedAtPush.get(),
+                    "command 33 must reach the Session state lane before command 36");
             assertTrue(
                     events.containsAll(List.of("33 accepted by Session", "36 push", "54 close")));
         }
