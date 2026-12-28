@@ -483,8 +483,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool withdraw_record_credit_wait (uint64_t owner_id_);
     //  Records the active submission (or merges a non-blocking refusal size)
     //  when a record credit wait is already blocking this pipe.
-    void record_blocked_credit_wait (uint64_t fallback_record_bytes_,
-                                     bool allow_empty_pipe_exception_);
+    void record_blocked_credit_wait (uint64_t fallback_record_bytes_);
 
     // Paired transports expose the Application route before both physical
     // lanes finish their handshake so a blocking send can wait on EAGAIN.
@@ -834,19 +833,15 @@ class pipe_t ZLINK_FINAL : public object_t,
       pipe_message_admission_t *admission_out_);
     bool hwm_credit_ready_unlocked (
       pipe_message_admission_t *admission_out_);
-    void arm_hwm_credit_wait_unlocked (uint64_t record_bytes_ = 0,
-                                       bool allow_empty_pipe_exception_ = false);
+    void arm_hwm_credit_wait_unlocked (uint64_t record_bytes_ = 0);
     void upsert_owner_credit_wait_unlocked (
       pipe_record_credit_wait_owner_t *owner_,
-      uint64_t record_bytes_,
-      bool allow_empty_pipe_exception_);
-    void merge_sticky_credit_wait_unlocked (uint64_t record_bytes_,
-                                            bool allow_empty_pipe_exception_);
+      uint64_t record_bytes_);
+    void merge_sticky_credit_wait_unlocked (uint64_t record_bytes_);
     bool remove_owner_credit_wait_unlocked (uint64_t owner_id_);
     void recompute_effective_record_credit_wait_unlocked ();
     void clear_record_credit_wait_sources_unlocked ();
-    bool wait_for_record_credit_unlocked (uint64_t record_bytes_,
-                                          bool allow_empty_pipe_exception_);
+    bool wait_for_record_credit_unlocked (uint64_t record_bytes_);
     void publish_credit_wait_unlocked ();
     void discard_credit_wait_unlocked ();
     bool credit_wait_ready_unlocked () const;
@@ -1029,16 +1024,13 @@ class pipe_t ZLINK_FINAL : public object_t,
     {
         uint64_t owner_id;
         uint64_t record_bytes;
-        bool allow_empty_pipe_exception;
     };
     struct byte_credit_wait_t
     {
         byte_credit_wait_t () :
             required (credit_wait_none),
             record_bytes (0),
-            allow_empty_pipe_exception (false),
             sticky_record_bytes (0),
-            sticky_allow_empty_pipe_exception (false),
             owner_wait_count (0)
         {
         }
@@ -1048,10 +1040,8 @@ class pipe_t ZLINK_FINAL : public object_t,
         std::atomic<uint64_t> required;
         // Effective strictest wait currently driving `required`.
         uint64_t record_bytes;
-        bool allow_empty_pipe_exception;
         // Sticky wait from a DONTWAIT / SNDTIMEO=0 refusal.
         uint64_t sticky_record_bytes;
-        bool sticky_allow_empty_pipe_exception;
         // Active waits owned by still-waiting NONE submissions.
         std::vector<owned_byte_credit_wait_t> owner_waits;
         // Fast atomic mirror of owner_waits.size() so withdraw skips _out_sync.

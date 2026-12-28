@@ -265,9 +265,7 @@ void zlink::asio_zmp_engine_t::error (error_reason_t reason_,
             if (defer_terminal_error (reason_))
                 return;
             const uint8_t code = _last_error_code ? _last_error_code : zmp_error_internal;
-            const int decode_errno = errno;
             send_error_frame (code, _last_error_reason.c_str ());
-            errno = decode_errno;
         }
     }
 

@@ -10,6 +10,7 @@
 #endif
 
 #include <string>
+#include <thread>
 #include <vector>
 
 SETUP_TEARDOWN_TESTCONTEXT
@@ -213,6 +214,10 @@ void test_ready_oversize_application_header_is_message_too_large ()
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
       &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready));
 
+    const unsigned char queued_payload[] = {0x41};
+    const std::vector<unsigned char> queued = test_zmp_wire::make_zmp_wire_frame (
+      0, test_zmp_wire::zmp_kind_data, 0, queued_payload, sizeof (queued_payload));
+    net::write (peer, net::buffer (queued));
     const unsigned char payload[11] = {};
     const std::vector<unsigned char> frame = test_zmp_wire::make_zmp_wire_frame (
       0, test_zmp_wire::zmp_kind_data, 0, payload, sizeof (payload));
@@ -222,6 +227,227 @@ void test_ready_oversize_application_header_is_message_too_large ()
                               disconnected.value);
     boost::system::error_code ignored;
     peer.close (ignored);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close (server);
+}
+
+void test_ready_oversize_control_header_is_transport_error ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (server);
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      server, ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, "tcp://127.0.0.1:*"));
+    char endpoint[MAX_SOCKET_STRING];
+    size_t endpoint_size = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_size));
+    unsigned int port = 0;
+    TEST_ASSERT_EQUAL_INT (1, sscanf (endpoint, "tcp://127.0.0.1:%u", &port));
+
+    net::io_context io;
+    tcp_t::socket peer (io);
+    peer.connect (tcp_t::endpoint (net::ip::address_v4::loopback (), port));
+    complete_pair_handshake (peer);
+    int ready = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready));
+
+    const unsigned char payload[4097] = {};
+    const std::vector<unsigned char> frame = test_zmp_wire::make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_control, test_zmp_wire::zmp_kind_data, 0,
+      payload, sizeof (payload));
+    net::write (peer, net::buffer (frame.data (), test_zmp_wire::zmp_header_size));
+    const zlink_monitor_event_t disconnected = wait_disconnect (&probe, ready + 1);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_TRANSPORT_ERROR,
+                              disconnected.value);
+    boost::system::error_code ignored;
+    peer.close (ignored);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close (server);
+}
+
+void test_wire_record_charge_boundary_then_one_byte_over ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (server);
+    const int64_t max_message_size = 4096;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (server, ZLINK_OPT_MAXMSGSIZE, &max_message_size,
+                        sizeof (max_message_size)));
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      server, ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, "tcp://127.0.0.1:*"));
+    char endpoint[MAX_SOCKET_STRING];
+    size_t endpoint_size = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_size));
+    unsigned int port = 0;
+    TEST_ASSERT_EQUAL_INT (1, sscanf (endpoint, "tcp://127.0.0.1:%u", &port));
+
+    net::io_context io;
+    tcp_t::socket peer (io);
+    peer.connect (tcp_t::endpoint (net::ip::address_v4::loopback (), port));
+    complete_pair_handshake (peer);
+    int ready = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready));
+
+    zlink_monitor_status_t status = {};
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    status.struct_size = sizeof (status);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (monitor, &status));
+    const uint64_t frame_charge = status.minimum_core_message_charge_bytes;
+    TEST_ASSERT_TRUE (frame_charge > 0);
+    const uint64_t record_charge_limit =
+      static_cast<uint64_t> (max_message_size) + 1048576;
+    const size_t frame_count = static_cast<size_t> (record_charge_limit / frame_charge);
+    const size_t payload_size = static_cast<size_t> (record_charge_limit % frame_charge);
+    TEST_ASSERT_TRUE (frame_count > 0);
+    TEST_ASSERT_TRUE (payload_size + 1 <= static_cast<size_t> (max_message_size));
+
+    const auto make_boundary_record = [&] (size_t final_payload_size_) {
+        std::vector<unsigned char> wire;
+        const std::vector<unsigned char> final_payload (final_payload_size_, 0x5a);
+        for (size_t i = 0; i < frame_count; ++i) {
+            const bool final = i + 1 == frame_count;
+            std::vector<unsigned char> frame = test_zmp_wire::make_zmp_wire_frame (
+              final ? 0 : test_zmp_wire::zmp_flag_more,
+              test_zmp_wire::zmp_kind_data, 0,
+              final && !final_payload.empty () ? final_payload.data () : NULL,
+              final ? final_payload_size_ : 0);
+            test_zmp_wire::append_wire_frame (&wire, frame);
+        }
+        return wire;
+    };
+    const std::vector<unsigned char> exact = make_boundary_record (payload_size);
+    net::write (peer, net::buffer (exact));
+    std::vector<zlink_msg_t> parts (frame_count);
+    size_t received_count = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
+                           zlink_recv (server, NULL, parts.data (), parts.size (),
+                                       &received_count, 0));
+    TEST_ASSERT_EQUAL_UINT64 (frame_count, received_count);
+    TEST_ASSERT_EQUAL_UINT64 (payload_size,
+                              zlink_msg_size (&parts[received_count - 1]));
+    zlink_multipart_close (parts.data (), received_count);
+
+    const std::vector<unsigned char> oversized =
+      make_boundary_record (payload_size + 1);
+    net::write (peer, net::buffer (oversized));
+    const zlink_monitor_event_t disconnected = wait_disconnect (&probe, ready + 1);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_MESSAGE_TOO_LARGE,
+                              disconnected.value);
+    boost::system::error_code ignored;
+    peer.close (ignored);
+    close_test_monitor_probe (&monitor, &probe);
+    test_context_socket_close (server);
+}
+
+void test_receive_hwm_shrink_preserves_open_multipart_after_previous_recv ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (server);
+    const uint64_t initial_hwm = 2 * 1024 * 1024;
+    const uint64_t reduced_hwm = 128;
+    const int64_t max_message_size = 2 * 1024 * 1024;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_option (server, ZLINK_OPT_RCVHWM,
+                                             &initial_hwm, sizeof (initial_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (server, ZLINK_OPT_MAXMSGSIZE, &max_message_size,
+                        sizeof (max_message_size)));
+    test_monitor_probe_t probe;
+    void *monitor = open_test_monitor_probe (
+      server, ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, &probe);
+    TEST_ASSERT_NOT_NULL (monitor);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, "tcp://127.0.0.1:*"));
+    char endpoint[MAX_SOCKET_STRING];
+    size_t endpoint_size = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_size));
+    unsigned int port = 0;
+    TEST_ASSERT_EQUAL_INT (1, sscanf (endpoint, "tcp://127.0.0.1:%u", &port));
+
+    net::io_context io;
+    tcp_t::socket peer (io);
+    peer.connect (tcp_t::endpoint (net::ip::address_v4::loopback (), port));
+    complete_pair_handshake (peer);
+    int ready = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready));
+
+    const unsigned char prior_payload[] = {0x50};
+    std::vector<unsigned char> prior = test_zmp_wire::make_zmp_wire_frame (
+      0, test_zmp_wire::zmp_kind_data, 0, prior_payload, sizeof (prior_payload));
+    const std::vector<unsigned char> middle_payload (256 * 1024, 0x4d);
+    const std::vector<unsigned char> middle = test_zmp_wire::make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_data, 0,
+      middle_payload.data (), middle_payload.size ());
+    std::vector<unsigned char> prefix = prior;
+    test_zmp_wire::append_wire_frame (&prefix, middle);
+    net::write (peer, net::buffer (prefix));
+
+    zlink_monitor_status_t status = {};
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    status.struct_size = sizeof (status);
+    do {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (monitor, &status));
+        if (status.rcv_bytes_in_flight >= middle_payload.size ())
+            break;
+        std::this_thread::yield ();
+    } while (true);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_option (server, ZLINK_OPT_RCVHWM,
+                                             &reduced_hwm, sizeof (reduced_hwm)));
+
+    const std::vector<unsigned char> second_middle_payload (256 * 1024, 0x53);
+    const std::vector<unsigned char> second_middle = test_zmp_wire::make_zmp_wire_frame (
+      test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_data, 0,
+      second_middle_payload.data (), second_middle_payload.size ());
+    const std::vector<unsigned char> final_payload (256 * 1024, 0x46);
+    const std::vector<unsigned char> final = test_zmp_wire::make_zmp_wire_frame (
+      0, test_zmp_wire::zmp_kind_data, 0,
+      final_payload.data (), final_payload.size ());
+    std::vector<unsigned char> tail = second_middle;
+    test_zmp_wire::append_wire_frame (&tail, final);
+    boost::system::error_code write_error;
+    net::write (peer, net::buffer (tail), write_error);
+
+    zlink_msg_t prior_out[1];
+    size_t prior_count = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
+                           zlink_recv (server, NULL, prior_out, 1, &prior_count, 0));
+    TEST_ASSERT_EQUAL_UINT64 (1, prior_count);
+    TEST_ASSERT_EQUAL_UINT64 (sizeof (prior_payload), zlink_msg_size (&prior_out[0]));
+    zlink_multipart_close (prior_out, prior_count);
+
+    zlink_msg_t multipart_out[3];
+    size_t multipart_count = 0;
+    zlink_recv_result_t multipart_result = ZLINK_RECV_NO_DATA;
+    for (size_t attempt = 0; attempt < 100000
+         && multipart_result == ZLINK_RECV_NO_DATA; ++attempt) {
+        multipart_result = zlink_recv (server, NULL, multipart_out, 3,
+                                       &multipart_count,
+                                       ZLINK_RECV_FLAGS_DONTWAIT);
+        if (multipart_result == ZLINK_RECV_NO_DATA)
+            std::this_thread::yield ();
+    }
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, multipart_result);
+    TEST_ASSERT_EQUAL_UINT64 (3, multipart_count);
+    TEST_ASSERT_EQUAL_UINT64 (middle_payload.size (),
+                              zlink_msg_size (&multipart_out[0]));
+    TEST_ASSERT_EQUAL_UINT64 (second_middle_payload.size (),
+                              zlink_msg_size (&multipart_out[1]));
+    TEST_ASSERT_EQUAL_UINT64 (final_payload.size (),
+                              zlink_msg_size (&multipart_out[2]));
+    zlink_multipart_close (multipart_out, multipart_count);
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close (server);
 }
@@ -264,7 +490,8 @@ void test_record_charge_limit_rejects_empty_frames_after_queued_message ()
       test_zmp_wire::zmp_flag_more, test_zmp_wire::zmp_kind_data, 0, NULL, 0);
     for (size_t i = 0; i < 50000; ++i)
         empty_more.insert (empty_more.end (), empty_frame.begin (), empty_frame.end ());
-    net::write (peer, net::buffer (empty_more));
+    boost::system::error_code write_error;
+    net::write (peer, net::buffer (empty_more), write_error);
 
     const zlink_monitor_event_t disconnected = wait_disconnect (&probe, ready + 1);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_MESSAGE_TOO_LARGE,
@@ -370,6 +597,9 @@ int main (int argc, char **argv)
     RUN_TEST (test_bad_handshake_header_is_handshake_failed);
     RUN_TEST (test_ready_invalid_header_is_transport_error);
     RUN_TEST (test_ready_oversize_application_header_is_message_too_large);
+    RUN_TEST (test_ready_oversize_control_header_is_transport_error);
+    RUN_TEST (test_wire_record_charge_boundary_then_one_byte_over);
+    RUN_TEST (test_receive_hwm_shrink_preserves_open_multipart_after_previous_recv);
     RUN_TEST (test_record_charge_limit_rejects_empty_frames_after_queued_message);
     RUN_TEST (test_incomplete_handshake_emits_no_detail_and_reason_3);
     RUN_TEST (test_incomplete_frame_after_ready_reconnects_active_intent);

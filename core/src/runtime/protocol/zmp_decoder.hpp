@@ -26,6 +26,10 @@ class zmp_decoder_t ZLINK_FINAL
 
     msg_t *msg () { return &_in_progress; }
     uint8_t error_code () const { return _error_code; }
+    bool application_body_too_large () const
+    {
+        return _application_body_too_large;
+    }
     void set_frame_admission_handler (frame_admission_handler_t handler_,
                                       frame_reservation_release_handler_t release_handler_,
                                       void *subject_);
@@ -59,6 +63,7 @@ class zmp_decoder_t ZLINK_FINAL
     unsigned char _wire_kind;
     uint64_t _request_sequence;
     uint8_t _error_code;
+    bool _application_body_too_large;
     msg_t _in_progress;
     const uint32_t _max_msg_size_effective;
     const uint64_t _max_application_message_size;

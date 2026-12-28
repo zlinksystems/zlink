@@ -400,16 +400,35 @@ void test_concurrent_complete_records_share_one_empty_exception ()
     close_pair (pair);
 }
 
-void test_record_charge_limit_rejects_empty_parts_with_unlimited_hwm ()
+void test_record_charge_limit_boundary_and_one_byte_over_with_hwm_zero ()
 {
-    router_pair_t pair = make_pair (0, 1);
+    const int64_t max_message_size = 4096;
+    router_pair_t pair = make_pair (0, max_message_size);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (
                                               pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING));
     wait_flow (pair, false);
-    const record_t oversized (50000, std::string ());
+
+    zlink_monitor_status_t status = {};
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    status.struct_size = sizeof (status);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (pair.monitor, &status));
+    const uint64_t frame_charge = status.minimum_core_message_charge_bytes;
+    TEST_ASSERT_TRUE (frame_charge > 0);
+    const uint64_t record_charge_limit =
+      static_cast<uint64_t> (max_message_size) + 1048576;
+    const size_t part_count = static_cast<size_t> (record_charge_limit / frame_charge);
+    const size_t payload_size = static_cast<size_t> (record_charge_limit % frame_charge);
+    TEST_ASSERT_TRUE (part_count > 0);
+    TEST_ASSERT_TRUE (payload_size + 1 <= static_cast<size_t> (max_message_size));
+    record_t exact (part_count, std::string ());
+    exact.back () = std::string (payload_size, 'e');
     zlink_completion_id_t token = 0;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT,
-                           submit (pair, oversized, &token));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (pair, exact, &token));
+    receive_record (pair, exact);
+
+    record_t oversized = exact;
+    oversized.back ().push_back ('x');
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, submit (pair, oversized, &token));
     TEST_ASSERT_EQUAL_INT (EMSGSIZE, errno);
     TEST_ASSERT_EQUAL_UINT64 (0, token);
 
@@ -433,6 +452,6 @@ int main ()
     RUN_TEST (test_second_oversize_record_waits_for_first_dequeue);
     RUN_TEST (test_nonempty_queue_refuses_final_without_delivering_prefix);
     RUN_TEST (test_concurrent_complete_records_share_one_empty_exception);
-    RUN_TEST (test_record_charge_limit_rejects_empty_parts_with_unlimited_hwm);
+    RUN_TEST (test_record_charge_limit_boundary_and_one_byte_over_with_hwm_zero);
     return UNITY_END ();
 }

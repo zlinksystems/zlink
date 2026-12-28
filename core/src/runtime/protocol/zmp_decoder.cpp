@@ -41,6 +41,7 @@ zlink::zmp_decoder_t::zmp_decoder_t (size_t bufsize_, int64_t maxmsgsize_) :
     _wire_kind (zmp_kind_data),
     _request_sequence (0),
     _error_code (0),
+    _application_body_too_large (false),
     _max_msg_size_effective (compute_effective_max (maxmsgsize_)),
     _max_application_message_size (
       compute_application_message_max (maxmsgsize_)),
@@ -226,6 +227,7 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
         : _max_msg_size_effective;
     if (unlikely (msg_size_ > frame_limit)) {
         _error_code = zmp_error_body_too_large;
+        _application_body_too_large = (_msg_flags & msg_t::command) == 0;
         errno = EMSGSIZE;
         return -1;
     }
@@ -238,6 +240,7 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
               msg_size_
               > UINT64_MAX - _application_multipart_payload_size)) {
             _error_code = zmp_error_body_too_large;
+            _application_body_too_large = true;
             errno = EMSGSIZE;
             return -1;
         }
@@ -246,6 +249,7 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
         if (unlikely (candidate_payload_size
                       > _max_application_message_size)) {
             _error_code = zmp_error_body_too_large;
+            _application_body_too_large = true;
             errno = EMSGSIZE;
             return -1;
         }
@@ -257,6 +261,7 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
             || _application_multipart_charge + frame_charge
                  > _max_application_record_charge) {
             _error_code = zmp_error_body_too_large;
+            _application_body_too_large = true;
             errno = EMSGSIZE;
             return -1;
         }
@@ -268,6 +273,7 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
 
     if (unlikely (msg_size_ != static_cast<size_t> (msg_size_))) {
         _error_code = zmp_error_body_too_large;
+        _application_body_too_large = (_msg_flags & msg_t::command) == 0;
         errno = EMSGSIZE;
         return -1;
     }
@@ -287,6 +293,8 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
             _allocation_backpressured = false;
             if (errno == EMSGSIZE)
                 _error_code = zmp_error_body_too_large;
+            if (errno == EMSGSIZE)
+                _application_body_too_large = true;
         }
         return -1;
     }
