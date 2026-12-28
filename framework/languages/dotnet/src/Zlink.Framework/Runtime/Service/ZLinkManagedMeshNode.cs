@@ -12619,12 +12619,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             // The physical receiver owns its codec independently of the retired C1 entry.
             replyParts = await physical.ConfigureAwait(false);
-            receiveAdmission?.RecordReceived();
-            reply = decode(new ManagedRequestCompletion(RequestResult.Ok, replyParts));
+        }
+        catch (ZlinkRequestException error)
+        {
+            physicalFailure = new ZlinkRequestException(
+                (ZlinkRequestException.ErrorCode)(int)
+                    NormalizeNativeRequestFailure(error.Result, AcceptsApplicationOperations)
+            );
         }
         catch (Exception error)
         {
             physicalFailure = error;
+        }
+        if (physicalFailure is null)
+        {
+            try
+            {
+                receiveAdmission?.RecordReceived();
+                reply = decode(new ManagedRequestCompletion(RequestResult.Ok, replyParts));
+            }
+            catch (Exception error)
+            {
+                physicalFailure = error;
+            }
         }
         try
         {
@@ -13385,6 +13402,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         bool sourceAcceptsApplicationOperations
     )
     {
+        if (result == ZlinkRequestException.ErrorCode.NotFound)
+            return RequestResult.NotConnected;
+
         if (
             result == ZlinkRequestException.ErrorCode.Terminated
             && sourceAcceptsApplicationOperations

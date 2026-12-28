@@ -140,7 +140,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 record.OperationId == operation && record.Kind == MeshRecordKind.Completion
         );
         Assert.Equal(
-            (int)(ownerDisconnects ? RequestResult.NotFound : RequestResult.NotConnected),
+            (int)RequestResult.NotConnected,
             completion.TerminalResult
         );
         Assert.Equal(1, Volatile.Read(ref replySubmissions));
