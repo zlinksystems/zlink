@@ -85,7 +85,7 @@ export function submitRoutedActorJoinError(
       received.reply(),
       encodeChannelErrorReplyParts(
         requireRoutedActorJoinEnvelope(decoded).header,
-        error instanceof Error ? error.message : String(error)
+        error
       )
     )
   );

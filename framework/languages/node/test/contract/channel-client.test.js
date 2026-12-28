@@ -3848,7 +3848,9 @@ test('DERR-007 ZLinkFrameworkRuntimeHost replies error and reports provider reco
           .requestToChannel('play', typedPacket('ThrowReq', { value: 'boom' }))
           .timeout(1000)
           .submit(),
-      /DERR-007 handler exception/
+      (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        error.message === 'The request failed.'
     );
 
     await telemetry.observed();

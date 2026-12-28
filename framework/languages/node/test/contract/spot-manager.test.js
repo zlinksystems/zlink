@@ -2664,7 +2664,7 @@ test('ZLinkSpotManager replies formal Mesh actor handler exceptions as HandlerEx
       streamProtocol.ZLinkStreamMessageKind.Error
     );
     assert.deepEqual(JSON.parse(Buffer.from(replyFrame.payload).toString()), {
-      message: 'handler boom',
+      message: 'The request failed.',
       code: 'internal_failure'
     });
     await telemetry.observed();
@@ -2672,6 +2672,7 @@ test('ZLinkSpotManager replies formal Mesh actor handler exceptions as HandlerEx
     assert.equal(errorEvents.length, 1);
     assert.equal(errorEvents[0].reason, 'handler_exception');
     assert.equal(errorEvents[0].action, 'reply_error');
+    assert.equal(errorEvents[0].errorMessage, 'handler boom');
   } finally {
     for (const part of parts) {
       part.close();

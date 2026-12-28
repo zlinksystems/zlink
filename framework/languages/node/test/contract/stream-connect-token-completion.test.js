@@ -97,9 +97,10 @@ for (const ending of [
         } else {
           await done;
           if (ending === 'rejection') assert.deepEqual(first.errors, []);
-          if (ending === 'exception') assert.match(first.errors[0].message, /handler failed/);
+          if (ending === 'exception')
+            assert.equal(first.errors[0].message, 'The request failed.');
           if (ending === 'exception after reply')
-            assert.match(first.errors[0].message, /handler failed after reply/);
+            assert.equal(first.errors[0].message, 'The request failed.');
           if (ending === 'cancellation') assert.equal(first.errors[0].name, 'AbortError');
           if (ending === 'bind failure') assert.match(first.errors[0].message, /binding failed/);
         }

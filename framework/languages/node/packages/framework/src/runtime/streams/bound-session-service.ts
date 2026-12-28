@@ -298,7 +298,7 @@ export class ZLinkBoundSessionService {
       metadata,
       false,
       requestSeq,
-      boundSessionErrorPayload(error),
+      boundSessionErrorPayload(error, false),
       'error response'
     );
   }
