@@ -61,6 +61,7 @@ import {
   type RawServicePumpResult
 } from './raw-service-mesh-runtime';
 import { decodeRouteMeshIngress } from './route-mesh-service-wire';
+import type { ApplicationJobRecordLease } from '../application-jobs/application-ingress-record-owner';
 import { partsByteLength, type ServiceMailboxRecord } from './service-mailbox';
 import { type ServiceMetadataWire } from './service-metadata-codec';
 import { serviceApplicationPayload, type ServiceWireValue } from './service-wire-protobuf';
@@ -144,6 +145,14 @@ import {
 
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
+
+function writeTerminalErrorReply(
+  owner: { close(): void } | undefined,
+  writeReply: () => void
+): void {
+  owner?.close();
+  writeReply();
+}
 
 export interface ServiceSpotMessageFollowSeal {
   readonly key: string;
@@ -2671,7 +2680,9 @@ export class ServiceStatefulRuntime {
         const correlation = statefulCorrelation(decoded);
         if (correlation !== undefined) {
           const result = failure(error);
-          this.replyWire(record, correlation, result.terminalResult, result.failureCode);
+          writeTerminalErrorReply(record.applicationJobOwner, () =>
+            this.replyWire(record, correlation, result.terminalResult, result.failureCode)
+          );
           return 'infrastructure';
         }
         const kind =
@@ -2813,11 +2824,13 @@ export class ServiceStatefulRuntime {
                 });
               }
               const result = failure(error);
-              this.replyWire(
-                ingress,
-                record.correlation!,
-                result.terminalResult,
-                result.failureCode
+              writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+                this.replyWire(
+                  ingress,
+                  record.correlation!,
+                  result.terminalResult,
+                  result.failureCode
+                )
               );
               return 'infrastructure';
             }
@@ -4879,7 +4892,8 @@ export class ServiceStatefulRuntime {
   private prepareRequestSource(
     ingress: RawServiceIngressRecord,
     stateful: ServiceStatefulMailboxData,
-    signal: AbortSignal
+    signal: AbortSignal,
+    applicationJob?: ApplicationJobRecordLease
   ): boolean | Promise<boolean> {
     const spotSend = stateful.receiveKind === ReceiveKind.SpotSend;
     const actorSend = stateful.receiveKind === ReceiveKind.ActorSend;
@@ -4913,7 +4927,9 @@ export class ServiceStatefulRuntime {
         }
       } else if (stateful.reply !== undefined) {
         const result = failure(error);
-        stateful.reply(result.terminalResult, result.failureCode);
+        writeTerminalErrorReply(applicationJob, () =>
+          stateful.reply!(result.terminalResult, result.failureCode)
+        );
       }
       return false;
     };
@@ -4966,7 +4982,8 @@ export class ServiceStatefulRuntime {
     return this.prepareRequestSource(
       record.ingress!,
       record.stateful as ServiceStatefulMailboxData,
-      signal
+      signal,
+      record.applicationJob
     );
   }
 
@@ -4974,9 +4991,10 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     owner: string,
     payloadFrame: Buffer,
-    stateful: ServiceStatefulMailboxData
+    stateful: ServiceStatefulMailboxData,
+    onAccepted?: (applicationJob: ApplicationJobRecordLease) => void
   ): RawServicePumpResult {
-    return this.enqueueFrame('application', ingress, owner, payloadFrame, stateful);
+    return this.enqueueFrame('application', ingress, owner, payloadFrame, stateful, onAccepted);
   }
 
   private enqueueLifecycleFrame(
@@ -4993,7 +5011,8 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     owner: string,
     payloadFrame: Buffer,
-    stateful: ServiceStatefulMailboxData
+    stateful: ServiceStatefulMailboxData,
+    onAccepted?: (applicationJob: ApplicationJobRecordLease) => void
   ): RawServicePumpResult {
     const applicationJob = requireApplicationJobOwner(ingress).takeInitial(domain);
     const payloadDescriptor = statefulIngressBody(ingress)
@@ -5036,10 +5055,10 @@ export class ServiceStatefulRuntime {
       applicationJob
     });
     if (accepted) {
+      onAccepted?.(applicationJob);
       if (stateful.spotTargetAdmission === undefined) ingress.onAdmitted?.();
       return domain;
     }
-    applicationJob.close();
     if (stateful.reply !== undefined) {
       const result = failure(
         createInternalFrameworkException(
@@ -5047,9 +5066,12 @@ export class ServiceStatefulRuntime {
           `Mailbox owner '${owner}' no longer accepts work on this runtime.`
         )
       );
-      stateful.reply(result.terminalResult, result.failureCode);
+      writeTerminalErrorReply(applicationJob, () =>
+        stateful.reply!(result.terminalResult, result.failureCode)
+      );
       return 'infrastructure';
     }
+    applicationJob.close();
     return 'protocolError';
   }
 
@@ -5279,14 +5301,18 @@ export class ServiceStatefulRuntime {
     const result = failure(error);
     try {
       if (localReply !== undefined) {
-        localReply(result.terminalResult, result.failureCode);
+        writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+          localReply(result.terminalResult, result.failureCode)
+        );
       } else if (
         // The closed connection already ended the request of its sender.
         !this.closed &&
         ingress.requestSequence !== undefined &&
         correlation !== undefined
       ) {
-        this.replyWire(ingress, correlation, result.terminalResult, result.failureCode);
+        writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+          this.replyWire(ingress, correlation, result.terminalResult, result.failureCode)
+        );
       }
     } catch (replyError) {
       this.reportRelocationAdmissionError(ingress, replyError);
@@ -5318,7 +5344,9 @@ export class ServiceStatefulRuntime {
           ? ZLinkFrameworkInternalErrorKind.ActorLocationStale
           : ZLinkFrameworkInternalErrorKind.SpotMoving
       );
-      this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode);
+      writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+        this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode)
+      );
       return 'infrastructure';
     }
     const operationKey = [
@@ -5338,11 +5366,13 @@ export class ServiceStatefulRuntime {
     }
     if (admitted === undefined) {
       if (record.deadlineUnixMs < BigInt(Date.now())) {
-        this.replyWire(
-          ingress,
-          record.correlation,
-          RequestResult.TimedOut,
-          ServiceWireFrameworkErrorCode.none
+        writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+          this.replyWire(
+            ingress,
+            record.correlation,
+            RequestResult.TimedOut,
+            ServiceWireFrameworkErrorCode.none
+          )
         );
         return 'infrastructure';
       }
@@ -5350,11 +5380,13 @@ export class ServiceStatefulRuntime {
         this.releaseExpiredUserSpotOperations();
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
-        this.replyWire(
-          ingress,
-          record.correlation,
-          RequestResult.Busy,
-          ServiceWireFrameworkErrorCode.none
+        writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+          this.replyWire(
+            ingress,
+            record.correlation,
+            RequestResult.Busy,
+            ServiceWireFrameworkErrorCode.none
+          )
         );
         return 'infrastructure';
       }
@@ -6437,7 +6469,9 @@ export class ServiceStatefulRuntime {
         return;
       }
       const terminal = failure(error);
-      reply(terminal.terminalResult, terminal.failureCode);
+      writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+        reply(terminal.terminalResult, terminal.failureCode)
+      );
       if (
         route !== this.actorJoinIngressRouter &&
         error instanceof Error &&
@@ -6510,13 +6544,16 @@ export class ServiceStatefulRuntime {
           const result = internalFrameworkWireReply(
             ZLinkFrameworkInternalErrorKind.ActorLocationStale
           );
-          localReply(result.terminalResult, result.failureCode);
+          writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+            localReply(result.terminalResult, result.failureCode)
+          );
           return 'infrastructure';
         }
         target = current;
       }
       this.validateDirectSpotFence(target);
     }
+    let applicationJob: ApplicationJobRecordLease | undefined;
     const queued = this.enqueueApplicationFrame(
       ingress,
       `spot:${target.spot.spotId}`,
@@ -6536,6 +6573,9 @@ export class ServiceStatefulRuntime {
               }
             }
           : {})
+      },
+      (acceptedApplicationJob) => {
+        applicationJob = acceptedApplicationJob;
       }
     );
     if (admission?.kind === 'spot' && confirmation !== undefined && queued === 'application') {
@@ -6544,7 +6584,9 @@ export class ServiceStatefulRuntime {
           localReply === undefined
             ? internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.SpotGenerationStale)
             : internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.RequestTargetNotFound);
-        reply?.(terminal.terminalResult, terminal.failureCode);
+        writeTerminalErrorReply(applicationJob, () =>
+          reply?.(terminal.terminalResult, terminal.failureCode)
+        );
         if (error !== undefined || !request)
           this.reportRelocationAdmissionError(ingress, error, undefined, request);
         return false;
