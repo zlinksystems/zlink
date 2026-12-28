@@ -105,6 +105,7 @@ class settlement_authority_t final : public authority_relocation_port_t
     std::mutex mutex;
     std::optional<relocation_authority_fence_t> observed;
     relocation_authority_t observed_authority = relocation_authority_t::unsettled;
+    bool authority_missing = false;
     relocation_authority_t preserved_authority = relocation_authority_t::unsettled;
     int preserve_calls = 0;
     int observe_calls = 0;

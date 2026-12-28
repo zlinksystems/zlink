@@ -46,8 +46,7 @@ template <typename T> class settlement_wait_task_t
 
     bool await_ready () const noexcept { return _task.await_ready (); }
 
-    template <typename TPromise>
-    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    template <typename TPromise> void await_suspend (std::coroutine_handle<TPromise> continuation)
     {
         // Store settlement outlives the handler turn. Release it before binding
         // the wait, then resume through its scheduler into a new turn.
@@ -62,12 +61,11 @@ template <typename T> class settlement_wait_task_t
         }
 #endif
         auto turn = ::zlink::framework::detail::capture_current_serial_turn ();
-        auto scheduler =
-          turn && !turn->released ()
-            ? ::zlink::framework::detail::release_serial_turn_for_resume (*turn)
-            : ::zlink::framework::detail::task_scheduler_t{};
-        _task = ::zlink::framework::detail::with_task_resume_scheduler (
-          std::move (_task), std::move (scheduler));
+        auto scheduler = turn && !turn->released ()
+                           ? ::zlink::framework::detail::release_serial_turn_for_resume (*turn)
+                           : ::zlink::framework::detail::task_scheduler_t{};
+        _task = ::zlink::framework::detail::with_task_resume_scheduler (std::move (_task),
+                                                                        std::move (scheduler));
         auto previous_turn = ::zlink::framework::detail::exchange_current_serial_turn ({});
         auto previous = ::zlink::framework::detail::exchange_wait_owner ({});
         try {
@@ -91,7 +89,13 @@ template <typename T> class settlement_wait_task_t
 #endif
     }
 
-    decltype (auto) await_resume () { return _task.await_resume (); }
+    decltype (auto) await_resume ()
+    {
+        // The serial turn only schedules this continuation; its loss does not
+        // decide source settlement. The Store task and its own deadline do.
+        (void) ::zlink::framework::detail::take_serial_resume_failure ();
+        return _task.await_resume ();
+    }
 
   private:
     task_t<T> _task;
@@ -784,8 +788,7 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
             state->submitted_route_generation = route.first;
             if (co_await settlement_wait (
                   send_boundary_records (state->context, *state->records, state->batch)))
-                co_await settlement_wait (
-                  submit_cutover (state->context, *state->cutover_record));
+                co_await settlement_wait (submit_cutover (state->context, *state->cutover_record));
         }
         try {
             co_await settlement_wait (::zlink::framework::detail::delay (

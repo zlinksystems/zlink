@@ -143,7 +143,7 @@ settlement_authority_t::settle_source_relocation (const relocation_authority_fen
         else
             outcome = observed_authority;
     }
-    source_relocation_settlement_t settled{outcome, {}};
+    source_relocation_settlement_t settled{outcome, {}, authority_missing};
     if (outcome == relocation_authority_t::target_committed)
         for (const auto &participant : participants)
             settled.follow_generations.emplace (std::pair{participant.kind, participant.key},

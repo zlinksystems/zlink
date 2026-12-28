@@ -143,6 +143,11 @@ int main (int argc, char **argv)
         std::cerr << "Source authority turn wait cases=1 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-serial-queue-close") {
+        test_source_relocation_wait_survives_closed_serial_queue (test);
+        std::cerr << "Source serial queue close cases=2 failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--source-management-cancel") {
         test_source_relocation_settles_by_authority (test, true);
         std::cerr << "Source management cancellation cases=3 failures=" << test.failures << '\n';
