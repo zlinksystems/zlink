@@ -709,18 +709,21 @@ int verify_channel_dispatch (
         || !observed_dispatch_errors[0].exception
         || observed_dispatch_errors[0].error_type.value_or ("").empty ()
         || observed_dispatch_errors[0].error_message.value_or ("").empty ()
+        || malformed_reply_header.value ().error_message.value_or ("") != "The request failed."
         || observed_dispatch_errors[0].error_message
-             != malformed_reply_header.value ().error_message) {
+             == malformed_reply_header.value ().error_message) {
         return 110;
     }
     try {
         std::rethrow_exception (observed_dispatch_errors[0].exception);
     }
-    catch (const zlink::framework::framework_exception_t &error) {
-        if (error.kind () != zlink::framework::framework_error_kind_t::protocol_error
-            || observed_dispatch_errors[0].error_type.value_or ("") != typeid (error).name ()
+    catch (const std::invalid_argument &error) {
+        if (observed_dispatch_errors[0].error_type.value_or ("") != typeid (error).name ()
             || observed_dispatch_errors[0].error_message.value_or ("") != error.what ())
             return 110;
+    }
+    catch (...) {
+        return 110;
     }
     clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
 
