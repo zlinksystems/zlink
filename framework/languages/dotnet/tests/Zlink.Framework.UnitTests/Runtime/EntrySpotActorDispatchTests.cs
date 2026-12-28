@@ -6897,12 +6897,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     [InlineData(1, 0, true, 1)]
     [InlineData(2, 2, false, 0)]
     [InlineData(0, 1, true, 0, true)]
+    [InlineData(2, 2, false, 0, false, true)]
     public async Task Spot_retire_scheduler_reconciles_uncertain_stage_boundary(
         int publishModeValue,
         int expectedKnowledgeValue,
         bool expectedSourceTerminalized,
         int expectedAbortCalls,
-        bool stageReturnsWithoutCutover = false
+        bool stageReturnsWithoutCutover = false,
+        bool holdAcceptedWorkBeforeFreeze = false
     )
     {
         var publishMode = (SchedulerProbePublishMode)publishModeValue;
@@ -6957,6 +6959,20 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 AdapterInvoker: null
             );
             Assert.Single(runtime.GetSpotNodeRuntime("entry").Spots);
+            var activation = runtime.GetSpotNodeRuntime("entry").Spots.Single();
+            if (holdAcceptedWorkBeforeFreeze)
+            {
+                target.BeforeFreezeBoundary = () =>
+                    Assert.Equal(
+                        ZLinkAcceptedWorkAdmission.Accepted,
+                        activation._serial.QueueAccepted(
+                            ReadOnlyMemory<byte>.Empty,
+                            static (_, _) => ValueTask.CompletedTask,
+                            static () => { },
+                            out _
+                        )
+                    );
+            }
             Assert.Equal(
                 ZLinkUserSpotExecutionMode.SpotWide,
                 runtime.GetSpotNodeRuntime("entry").Spots.Single().ExecutionMode
@@ -6998,6 +7014,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal(1, target.PublishCalls);
             Assert.Equal(expectedAbortCalls, target.AbortCalls);
             Assert.Empty(interruptionSamples);
+            if (holdAcceptedWorkBeforeFreeze)
+                Assert.Null(activation._serial.ApplicationDrainedForHostShutdown);
         }
         finally
         {
@@ -15305,6 +15323,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         private ZLinkPreparedSpotRetireStaging? _staging;
 
+        internal Action? BeforeFreezeBoundary { get; set; }
         internal int StageCalls { get; private set; }
         internal int PublishCalls { get; private set; }
         internal int AbortCalls { get; private set; }
@@ -15346,9 +15365,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         )
         {
             _ = reservation;
+            StageCalls++;
+            BeforeFreezeBoundary?.Invoke();
             await freezeBoundary();
             _staging = relocation;
-            StageCalls++;
             if (stageReturnsWithoutCutover)
                 return;
             // An indeterminate Stage result requires authority reconciliation.
