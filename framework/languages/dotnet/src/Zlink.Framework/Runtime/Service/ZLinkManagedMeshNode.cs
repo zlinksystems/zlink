@@ -784,6 +784,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void RetirePeerConnectionIntent(RoutingId target, ref Action? cleanup)
     {
+        // An unresolved intent has no target RID here, but it may still own a
+        // HELLO keyed by the RID Core selected for its endpoint. Retire every
+        // such exchange with the existing owner checks before any early return.
+        var unregisteredTargets = RunInboundOperationState(() =>
+            _controlSends
+                .Keys.Where(key => key.Command == WireCommand.Hello)
+                .Select(key => key.Target)
+                .Distinct()
+                .ToArray()
+        );
+        foreach (var routingId in unregisteredTargets)
+            if (
+                !_peersByRid.ContainsKey(routingId)
+                && !_peerExpectations.ContainsKey(routingId)
+                && !_peersByIntent.Values.Any(intent =>
+                    IsHelloOwnedByIntentUnderLock(intent, routingId)
+                )
+            )
+                RetireHelloSubmissions(routingId);
+
         if (target.IsEmpty)
             return;
         var routeRemains = _selectedRoutes.GenerationOf(target) != 0;
@@ -821,24 +841,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (routeRemains)
             return;
 
-        // A removed unresolved endpoint can own a HELLO before any descriptor
-        // identifies its RID. Registered inbound peers retain their own exchange.
-        var unregisteredTargets = RunInboundOperationState(() =>
-            _controlSends
-                .Keys.Where(key => key.Command == WireCommand.Hello)
-                .Select(key => key.Target)
-                .Distinct()
-                .ToArray()
-        );
-        foreach (var routingId in unregisteredTargets)
-            if (
-                !_peersByRid.ContainsKey(routingId)
-                && !_peerExpectations.ContainsKey(routingId)
-                && !_peersByIntent.Values.Any(intent =>
-                    IsHelloOwnedByIntentUnderLock(intent, routingId)
-                )
-            )
-                RetireHelloSubmissions(routingId);
         RetireHelloSubmissions(target);
         // A selected Core route keeps this peer alive. Once the route observer
         // reports that no route remains, this is the single terminal path.
