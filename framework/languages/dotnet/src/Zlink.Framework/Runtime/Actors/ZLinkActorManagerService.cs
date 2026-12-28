@@ -378,8 +378,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
     {
         using var lease = runtime.DrainAdmission.EnterActorAdmission();
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
-        var acceptedCreationTerm = runtime.LocationLifecycle is { } locationLifecycle
-            ? locationLifecycle.CaptureOwnerExecutionTerm()
+        var acceptedCreationTerm = runtime.LocationLifecycle is { } acceptedLocationLifecycle
+            ? acceptedLocationLifecycle.CaptureOwnerExecutionTerm()
             : runtime.CurrentLocationExecutionTerm;
         var source = runtime.ResolveActorCreationSource(meshName);
         var store =
@@ -540,8 +540,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             {
                 try
                 {
-                    if (runtime.LocationLifecycle is { } locationLifecycle)
-                        await locationLifecycle
+                    if (acceptedLocationLifecycle is not null)
+                        await acceptedLocationLifecycle
                             .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken)
                             .ConfigureAwait(false);
                 }
