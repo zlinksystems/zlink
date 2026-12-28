@@ -954,7 +954,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     {
         var failures = new ZLinkFailureCollector();
         await failures
-            .CaptureAsync(() => _spots.CloseLifecycleAsync(deadline))
+            .CaptureAsync(() => _spots.CloseLifecycleAsync(deadline, forceStopToken))
             .ConfigureAwait(false);
         if (_entrySpotActivation is { } activation)
             await failures

@@ -12,6 +12,71 @@ namespace Zlink.Framework.UnitTests;
 public sealed class SpotShutdownExecutionTests
 {
     [Fact]
+    public async Task Forced_stop_skips_user_spot_closing_after_active_handler_is_cancelled()
+    {
+        var probe = new Probe { WaitForCancellation = true };
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(probe);
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh("forced-stop-closing")
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddSpotFactory<Target>("target", factory => factory.DisableRelocation())
+                        .AddSpotFactory<Source>("source", factory => factory.DisableRelocation());
+                });
+            })
+            .Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+        var closeReached = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var continueClose = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Task? stopping = null;
+        try
+        {
+            probe.Target = (await spots.Create("target").InMesh("forced-stop-closing").Async())
+                .Spot
+                .SpotId;
+            await spots.Create("source").InMesh("forced-stop-closing").Async();
+            await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            runtime.GetSpotNodeRuntime("forced-stop-closing").Catalog.BeforeShutdownCloseForTest =
+                _ =>
+                {
+                    closeReached.TrySetResult();
+                    return new ValueTask(continueClose.Task);
+                };
+            using var forceStop = new CancellationTokenSource();
+            stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+            await closeReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            forceStop.Cancel();
+            await probe.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            continueClose.TrySetResult();
+            await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, probe.ClosingCount);
+        }
+        finally
+        {
+            continueClose.TrySetResult();
+            probe.Release.TrySetResult("late reply");
+            if (stopping is not null)
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    stopping.WaitAsync(TimeSpan.FromSeconds(10))
+                );
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Forced_stop_respects_deadline_and_defers_spot_disposal_until_closing_ends()
     {
         var probe = new Probe { HoldClosing = true };
@@ -294,6 +359,7 @@ public sealed class SpotShutdownExecutionTests
         public TaskCompletionSource EntryDisposed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool HoldClosing { get; init; }
+        public bool WaitForCancellation { get; init; }
         public TaskCompletionSource ClosingEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseClosing { get; } =
@@ -308,6 +374,7 @@ public sealed class SpotShutdownExecutionTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<string> Events { get; } = new();
         public int RequestTerminals;
+        public int ClosingCount;
         public Task? TimerCancelled;
     }
 
@@ -348,6 +415,7 @@ public sealed class SpotShutdownExecutionTests
             CancellationToken cancellationToken
         )
         {
+            Interlocked.Increment(ref probe.ClosingCount);
             if (!probe.HoldClosing)
                 Assert.Equal("target-ended", probe.Events.Last());
             probe.Events.Enqueue("target-closing");
@@ -390,14 +458,28 @@ public sealed class SpotShutdownExecutionTests
         {
             probe.Events.Enqueue("target-started");
             probe.Entered.TrySetResult();
-            var reply = await probe.Release.Task;
-            probe.Events.Enqueue("target-ended");
-            return reply;
+            try
+            {
+                if (probe.WaitForCancellation)
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                else
+                    return await probe.Release.Task;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            finally
+            {
+                probe.Events.Enqueue("target-ended");
+                probe.Completed.TrySetResult();
+            }
+            return "cancelled";
         }
 
         public ValueTask DisposeAsync()
         {
-            Assert.Equal("target-closing", probe.Events.Last());
+            Assert.Equal(
+                probe.WaitForCancellation ? "target-ended" : "target-closing",
+                probe.Events.Last()
+            );
             probe.Events.Enqueue("target-disposed");
             probe.Disposed.TrySetResult();
             return ValueTask.CompletedTask;
