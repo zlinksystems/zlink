@@ -1064,9 +1064,14 @@ internal sealed class ZLinkActorHandoffState(
         return AwaitStateLane(
             _lane.RunAsync(() =>
             {
+                if (!string.Equals(_handoffId, handoffId, StringComparison.Ordinal))
+                    // A joined callback can finish a newer handoff before the older
+                    // committed join submits its source leave. On receipt,
+                    // ZLinkActorSessionRegistry.ObserveSourceMembership consumes the
+                    // matching notice once for that older handoff.
+                    return true;
                 if (
-                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
-                    || _sourceMembershipLeaveSubmitted
+                    _sourceMembershipLeaveSubmitted
                     || _targetPhase == ZLinkActorTargetHandoffPhase.Failed
                 )
                     return false;
