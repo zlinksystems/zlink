@@ -5,7 +5,8 @@ import {
 } from './framework-errors-internal';
 
 /** Returns the message allowed in a remote error response. */
-export function remoteErrorMessage(error: unknown): string {
+export function remoteErrorMessage(error: unknown, frameworkGenerated = false): string {
+  if (frameworkGenerated) return error instanceof Error ? error.message : String(error);
   if (!(error instanceof ZLinkFrameworkException)) return 'The request failed.';
   const internalKind = internalFrameworkErrorKind(error);
   if (

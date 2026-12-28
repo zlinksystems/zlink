@@ -41,7 +41,6 @@ import {
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { decodeActorRequestDeadlineUnixMs, decodeStreamHeader } from '../streams/protocol';
 import { RELOCATION_REPLY_RETENTION_MS } from '../locations/relocation-reply-store';
-import { remoteErrorMessage } from '../remote-error';
 import {
   actorMessageFollowContext,
   actorMessageFollowPayloadChecksum,
@@ -2030,7 +2029,7 @@ export function handoffFailure(index: number, error: unknown): ZLinkActorHandoff
   return {
     index,
     ok: false,
-    error: remoteErrorMessage(error),
+    error: error instanceof Error ? error.message : String(error),
     errorKind:
       error instanceof ZLinkFrameworkException
         ? (internalFrameworkErrorKind(error) ?? error.kind)

@@ -6049,7 +6049,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
   const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-backpressured-error');
-  assert.match(replyEnvelope.header.errorMessage, /deterministic handler failure/);
+  assert.equal(replyEnvelope.header.errorMessage, 'The request failed.');
 });
 
 test('self-RID RouteMesh waits on the shared application job queue without local backpressure', async () => {

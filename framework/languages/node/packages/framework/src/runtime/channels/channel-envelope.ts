@@ -393,7 +393,10 @@ export function encodeChannelErrorReplyParts(
   const errorCode = channelErrorCodeName(
     error instanceof ZLinkFrameworkException ? error.kind : ZLinkFrameworkErrorKind.InternalFailure
   );
-  const errorMessage = remoteErrorMessage(error);
+  const errorMessage = remoteErrorMessage(
+    error,
+    metadata[ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY] === ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+  );
   return writeChannelParts(
     ZLinkChannelMessageKind.Error,
     request.channelName,
