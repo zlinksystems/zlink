@@ -118,7 +118,7 @@ class KotlinMessagePackCodecRoundTripTest {
 
     data class KotlinNames(val xValue: String, val isReady: Boolean)
 
-    data class KotlinPrimitives(val count: Int, val ready: Boolean)
+    data class KotlinPrimitives(val count: Int = 0, val ready: Boolean = false)
 
     data class KotlinRequired(val name: String)
 

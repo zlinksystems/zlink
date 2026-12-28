@@ -170,10 +170,6 @@ public final class ZLinkFrameworkJsonProfile {
                         ? Boolean.FALSE
                         : !isJavaRecordOptionalComponent(parameter);
             }
-            if (KotlinAwareLowerCamelCaseStrategy.isKotlinClass(parameter.getDeclaringClass())
-                    && parameter.getRawType().isPrimitive()) {
-                return Boolean.FALSE;
-            }
             Boolean optional = isKotlinOptionalParameter(parameter);
             return optional != null ? !optional : Boolean.TRUE;
         }
