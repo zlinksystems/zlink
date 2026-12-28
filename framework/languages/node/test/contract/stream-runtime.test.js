@@ -8351,6 +8351,85 @@ test('runtime host awaits routed actor disconnect notification before session cl
   assert.equal(disconnectCompleted, true);
 });
 
+test('bound Session errors preserve Framework messages and hide ordinary exceptions', async () => {
+  const { encodeRemoteBoundSessionErrorPayload } = require('../../packages/framework/dist/runtime/actors/bound-session-wire');
+  const stream = recordingStream('handler-errors', 'session-node');
+  const runtime = new framework.ZLinkStreamBindingRuntime({
+    messageFactory: binaryMessageFactory()
+  });
+  const context = runtime.createSessionContext(stream);
+  const actorId = 'actor-bound-error';
+  const actor = await context.actors.bind({ nodeRid: 'node-a', actorId, generation: 1 });
+  const relay = new ZLinkRemoteBoundSessionRelay({
+    updateRemoteActorPacketTarget: async () => {},
+    streamBindingRuntime: () => runtime
+  });
+  let requestSeq = 0n;
+  const packetName = 'HandlerErrorPacket';
+  framework.ZLinkPacket(packetName, {
+    payload: { type: 'object', properties: { value: { type: 'string' } } }
+  })(class HandlerErrorPacket {});
+  for (const [rejected, handler] of [
+    [false, () => { throw new Error('private handler detail'); }],
+    [false, async () => {
+      await Promise.resolve();
+      throw new Error('private coroutine detail');
+    }],
+    [true, () => {
+      throw new framework.ZLinkFrameworkException(framework.ZLinkFrameworkErrorKind.Rejected, 'Join denied');
+    }]
+  ]) {
+    for (const remote of [false, true]) {
+      requestSeq++;
+      const metadata = new Map();
+      if (remote) {
+        const error = await Promise.resolve().then(handler).catch((failure) => failure);
+        assert.ok(error instanceof Error);
+        const payload = encodeRemoteBoundSessionErrorPayload({
+          actorId, boundPacketName: packetName, requestSeq, error, metadata
+        });
+        assert.deepEqual(await relay.receiveRemoteBoundSessionError(payload), { ok: true });
+      } else {
+        let terminal;
+        const local = new ZLinkActorPacketRelay({
+          meshRouters: {},
+          actorManager: () => ({ getState: () => ({ nativeActorRef: actor.ref }) }),
+          streamBindingRuntime: () => ({
+            captureBoundSessionResponseTarget: async () => undefined,
+            sendLocalBoundSessionError: (...args) => runtime.sendLocalBoundSessionError(...args)
+          }),
+          spotNodeRuntime: () => ({
+            dispatchEntryActorPacket: () => Promise.resolve().then(handler)
+          }),
+          applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
+          detachedTaskRunner: { runDetached(_name, work) { terminal = work(); } }
+        });
+        const payload = zlink.Message.from(Buffer.from('{}'));
+        try {
+          assert.equal(await local.relayLocalActorPacket(actor, {
+            kind: streamProtocol.ZLinkStreamMessageKind.Request,
+            codec: streamProtocol.ZLinkStreamCodec.Json,
+            flags: streamProtocol.ZLinkStreamHeaderFlags.HasRequestSeq,
+            requestSeq, name: packetName, metadata
+          }, payload), true);
+          assert.ok(terminal);
+          await terminal;
+        } finally {
+          payload.close();
+        }
+      }
+      assert.equal(stream.writes.length, Number(requestSeq));
+      const frame = decodeFrame(stream.writes.at(-1).bytes);
+      assert.equal(frame.header.requestSeq, requestSeq);
+      assert.equal(frame.header.kind, connector.ZlinkStreamMessageKind.Error);
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(frame.payload)),
+        rejected
+          ? { code: 'rejected', message: 'Join denied' }
+          : { code: 'internal_failure', message: 'The request failed.' });
+    }
+  }
+});
+
 test('local bound session error response preserves request sequence and error payload', async () => {
   const stream = recordingStream('session-error-response', 'rid-error-response');
   const runtime = new framework.ZLinkStreamBindingRuntime({
@@ -8384,7 +8463,21 @@ test('local bound session error response preserves request sequence and error pa
   assert.equal(frame.header.requestSeq, requestSeq);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(frame.payload)), {
     code: 'internal_failure',
-    message: 'remote actor failed'
+    message: 'The request failed.'
+  });
+
+  const rejection = new framework.ZLinkFrameworkException(
+    framework.ZLinkFrameworkErrorKind.Rejected,
+    'Join denied'
+  );
+  await runtime.sendLocalBoundSessionError(
+    'actor-error', 'ErrorContractPacket', requestSeq, rejection, new Map()
+  );
+  const rejected = decodeFrame(stream.writes[1].bytes);
+  assert.equal(rejected.header.requestSeq, requestSeq);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(rejected.payload)), {
+    code: 'rejected',
+    message: 'Join denied'
   });
 });
 

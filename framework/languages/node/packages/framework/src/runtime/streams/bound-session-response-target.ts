@@ -112,8 +112,7 @@ export class DefaultZLinkBoundSessionResponseTarget implements ZLinkBoundSession
 }
 
 export function boundSessionErrorPayload(
-  error: unknown,
-  remote = true
+  error: unknown
 ): {
   readonly code: string;
   readonly message: string;
@@ -126,6 +125,6 @@ export function boundSessionErrorPayload(
           ? ZLinkFrameworkErrorKind.Unavailable
           : ZLinkFrameworkErrorKind.InternalFailure
     ),
-    message: remoteErrorMessage(error, !remote)
+    message: remoteErrorMessage(error)
   };
 }
