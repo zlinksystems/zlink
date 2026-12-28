@@ -133,7 +133,8 @@ internal static class ZLinkDurableRequest
                             );
                             var ready = terminal is null
                                 ? await Task.WhenAny(wait, draining.Task).ConfigureAwait(false)
-                                : await Task.WhenAny(wait, terminal, draining.Task).ConfigureAwait(false);
+                                : await Task.WhenAny(wait, terminal, draining.Task)
+                                    .ConfigureAwait(false);
                             if (terminal is not null && ReferenceEquals(ready, terminal))
                                 throw new OperationCanceledException(cancellationToken);
                             if (ReferenceEquals(ready, wait))

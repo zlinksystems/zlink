@@ -477,8 +477,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         await admitted.ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
-                        when (
-                            submissionCancellation.IsCancellationRequested
+                        when (submissionCancellation.IsCancellationRequested
                             && !cancellationToken.IsCancellationRequested
                         ) { }
                     return true;

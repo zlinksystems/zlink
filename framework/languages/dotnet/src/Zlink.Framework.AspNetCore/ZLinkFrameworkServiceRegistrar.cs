@@ -101,8 +101,8 @@ internal static class ZLinkFrameworkServiceRegistrar
     {
         services.AddSingleton(_ => registration.CreateHostRegistration());
         services.TryAddSingleton<ZLinkDrainAdmissionGate>();
-        services.TryAddSingleton<IZLinkBackendAdapterFactory>(provider =>
-            new ZLinkDotNetBackendAdapterFactory(
+        services.TryAddSingleton<IZLinkBackendAdapterFactory>(
+            provider => new ZLinkDotNetBackendAdapterFactory(
                 provider.GetService<ILoggerFactory>(),
                 provider.GetService<ZLinkTelemetrySubmission>(),
                 provider.GetRequiredService<ZLinkDrainAdmissionGate>()
