@@ -332,9 +332,9 @@ static void verify_aggregate_session_publication (test_context_t &test,
     source.configure_bound_session_relocation_resolver (
       [&binding] (const auto &actor)
         -> framework::task_t<std::optional<detail::bound_session_relocation_route_t>> {
-          if (actor.kind == object_kind_t::actor)
-              co_return binding;
-          co_return std::nullopt;
+          return framework::task_t<std::optional<detail::bound_session_relocation_route_t>> (
+            framework::result_t<std::optional<detail::bound_session_relocation_route_t>>::success (
+              actor.kind == object_kind_t::actor ? binding : std::nullopt));
       });
     configure_aggregate_session_target (target);
     source.start ().result ().value ();

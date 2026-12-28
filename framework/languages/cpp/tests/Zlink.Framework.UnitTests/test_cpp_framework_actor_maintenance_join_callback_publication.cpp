@@ -86,6 +86,14 @@ std::string request_outcome (fw::task_t<probe_t> &request)
                                 : "failed");
 }
 
+fw::task_t<void> hold_joined_publication (std::shared_ptr<publication_observation_t> publication)
+{
+    EXPECT_EQ (publication->routes, 1);
+    EXPECT_EQ (publication->leaves, 0);
+    publication->joined.complete (fw::result_t<void>::success ());
+    co_await publication->release_joined.task ();
+}
+
 class ActorJoinCallbackPublication
     : public testing::TestWithParam<std::tuple<bool, bool, bool, bool>>
 {
@@ -172,10 +180,7 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
             };
         });
         evidence->joined_view = [publication] (auto) -> fw::task_t<void> {
-            EXPECT_EQ (publication->routes, 1);
-            EXPECT_EQ (publication->leaves, 0);
-            publication->joined.complete (fw::result_t<void>::success ());
-            co_await publication->release_joined.task ();
+            return hold_joined_publication (publication);
         };
     }
     const auto key = fw::runtime::actor_authority_key (actor_id);
