@@ -2162,10 +2162,15 @@ void public_host_runtime_t::fail_application_claim (
   mesh::service_mailbox_settlement_t release_mailbox_reservation,
   std::optional<std::size_t> failed_index)
 {
-    const auto &claim = batch->claim;
     const auto index = failed_index ? *failed_index : batch->index;
-    const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
     auto &entry = batch->entries[index];
+    const auto take_original = [&] {
+        // A detached push already owns its record when finish() retires the claim.
+        if (!entry.original) {
+            const mesh::service_mailbox_t::claim_handle_t slot{batch->claim, index};
+            entry.original = _transport->mailbox ().take (slot);
+        }
+    };
     std::variant<std::monostate, messaging::request_wire_failure_t, std::exception_ptr> rejection;
     try {
         std::rethrow_exception (error);
@@ -2176,8 +2181,7 @@ void public_host_runtime_t::fail_application_claim (
           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
-        if (!entry.original)
-            entry.original = _transport->mailbox ().take (slot);
+        take_original ();
         const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (error);
         if (failure && entry.original && !entry.retained.load (std::memory_order_acquire))
             rejection = *failure;
@@ -2194,8 +2198,7 @@ void public_host_runtime_t::fail_application_claim (
         if (failure)
             rejection = *failure;
     }
-    if (!entry.original)
-        entry.original = _transport->mailbox ().take (slot);
+    take_original ();
     if (!entry.original)
         return;
     auto &mailbox_record = *entry.original;

@@ -250,6 +250,8 @@ TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_s
     auto operations = session_test_operations ();
     operations.send = [calls] (const auto &, const auto &, auto frame, auto *) {
         EXPECT_EQ (frame.first.kind (), stream_message_kind_t::send);
+        if (frame.first.packet_name () == "RejectedPush")
+            throw protocol::service_wire_error_t ("invalid push after binding");
         calls->push_back (std::string (frame.first.packet_name ()));
         return task_t<void> (result_t<void>::success ());
     };
@@ -383,6 +385,25 @@ TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_s
     ASSERT_EQ (error, stateful::stateful_error_t::none);
     ASSERT_TRUE (live.result_for (2s).value ());
     expected.push_back ("close-session-a");
+    EXPECT_EQ (*calls, expected);
+
+    const auto c = open (zlink::routing_id_t::from ("session-c"));
+    const stateful::object_ref_t actor_c{
+      stateful::object_kind_t::actor, "player-c", 7, 11, "player", remote.to_string ()};
+    ASSERT_EQ (sessions.begin_bind (c, actor_c.key, actor_c.object_generation, 33),
+               stateful::stateful_error_t::none);
+    enqueue (actor_c, 33, "RejectedPush");
+    auto rejected = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+    ASSERT_TRUE (rejected);
+    auto admitted = host::public_host_runtime_test_access_t::dispatch_claim (*owner, rejected);
+    ASSERT_TRUE (admitted.await_ready ());
+    ASSERT_TRUE (admitted.result ());
+    ASSERT_EQ (rejected->outstanding (), 0u);
+    ASSERT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 1u);
+    ASSERT_EQ (sessions.bind_remote (c, actor_c, 13, 17, {}, 33).first,
+               stateful::stateful_error_t::none);
+    EXPECT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 0u);
+    EXPECT_EQ (rejected->outstanding (), 0u);
     EXPECT_EQ (*calls, expected);
     host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
     enqueue (actor_b, 32);
