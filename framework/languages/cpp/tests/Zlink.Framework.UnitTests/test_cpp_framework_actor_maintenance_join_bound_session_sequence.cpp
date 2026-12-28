@@ -332,6 +332,7 @@ TEST (SessionActorBinding, OwnedInfrastructureTaskReservationDrainsOnClose)
       host::host_options_t{runtime::mesh::raw_mesh_node_options_t{
         .descriptor = {"owned-infrastructure-drain", {'a'}, 1, 1, "tcp://127.0.0.1:0", {}},
         .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    host_runtime->start ();
     auto reservation = host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (
       *host_runtime);
     ASSERT_TRUE (reservation);

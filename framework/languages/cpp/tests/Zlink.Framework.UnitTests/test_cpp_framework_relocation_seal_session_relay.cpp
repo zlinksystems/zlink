@@ -811,11 +811,11 @@ TEST (FrameworkRelocationSealContract, bound_session_close_compares_the_current_
     const location_owner_token_t descriptor_owner{"session-host-7f3a", 6};
     session_owner->configure_session_route_owner (
       [descriptor_owner] { return std::optional<location_owner_token_t> (descriptor_owner); });
-    int physical_closes = 0;
+    std::atomic_int physical_closes = 0;
     const auto session_rid = zlink::routing_id_t::from ("close-session-rid");
     const auto connection =
       session_owner->sessions ().open (session_rid.to_hex (), {}, {}, 0, [&] () -> task_t<void> {
-          ++physical_closes;
+          physical_closes.fetch_add (1, std::memory_order_relaxed);
           co_return;
       });
     const stateful::object_ref_t session_actor{
@@ -844,7 +844,11 @@ TEST (FrameworkRelocationSealContract, bound_session_close_compares_the_current_
 
     close ("session-host-other", 6);
     close ("session-host-7f3a", local.lifecycle_generation ());
-    EXPECT_EQ (physical_closes, 0);
+    EXPECT_EQ (physical_closes.load (std::memory_order_relaxed), 0);
     close ("session-host-7f3a", 6);
-    EXPECT_EQ (physical_closes, 1);
+    const auto close_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    while (physical_closes.load (std::memory_order_relaxed) == 0
+           && std::chrono::steady_clock::now () < close_deadline)
+        std::this_thread::yield ();
+    EXPECT_EQ (physical_closes.load (std::memory_order_relaxed), 1);
 }
