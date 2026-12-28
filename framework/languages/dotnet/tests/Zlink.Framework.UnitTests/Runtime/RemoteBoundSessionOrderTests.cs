@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Systems.Zlink;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -548,19 +549,23 @@ public sealed class RemoteBoundSessionOrderTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var node = new ZLinkManagedMeshNode(context, "reply-order");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var owner = new ZLinkManagedMeshNode(context, "reply-order");
+        var suffix = Guid.NewGuid().ToString("N");
+        var sessionAddress = $"inproc://session-{suffix}";
+        var ownerAddress = $"inproc://owner-{suffix}";
+        node.SetRoutingId(RoutingId.From("session"));
+        owner.SetRoutingId(RoutingId.From("owner"));
+        node.SetBind(sessionAddress);
+        owner.SetBind(ownerAddress);
+        node.ConnectPeer(ownerAddress, owner.RoutingId);
+        owner.ConnectPeer(sessionAddress, node.RoutingId);
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = lifetime.Token;
+        var order = new ConcurrentQueue<int>();
         var relayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var order = new List<int>();
-        node.SetRelocationReplyRelayTarget(
-            new OrderedReplyRelayTarget(() =>
-            {
-                order.Add(33);
-                relayed.TrySetResult();
-            })
-        );
-        using var lifetime = new CancellationTokenSource();
+        node.SetRelocationReplyRelayTarget(new OrderedReplyRelayTarget(() => relayed.SetResult()));
+        node.SetBoundSessionSendHandler((_, _, _) => Record(36));
+        node.SetBoundSessionCloseHandler((_, _) => Record(54));
         var request = new Pb.ActorRequest
         {
             Operation = new() { High = 9, Low = (ulong)priorCommand },
@@ -568,47 +573,142 @@ public sealed class RemoteBoundSessionOrderTests
         };
         node.RegisterBoundRequest(
             request,
-            static (_, _) => ValueTask.CompletedTask,
-            lifetime.Token,
+            (_, _) => Record(56),
+            token,
             () =>
             {
-                reserved.TrySetResult();
+                order.Enqueue(33);
                 return Task.CompletedTask;
             }
         );
-        var prior = node.ScheduleBindingSubmissionAsync(
-            ("actor", 5),
-            async token =>
+        node.Start();
+        owner.Start();
+        while (node.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.SetBoundSessionReplacedNotificationHandler((_, _) => received.TrySetResult());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var blocker = Task.Factory.StartNew(
+            () =>
             {
-                order.Add(priorCommand);
-                entered.TrySetResult();
-                await release.Task.WaitAsync(token);
+                entered.SetResult();
+                release.Wait(token);
             },
-            CancellationToken.None
+            token,
+            TaskCreationOptions.None,
+            node._routedSubmitScheduler.ExclusiveScheduler
         );
-        await entered.Task;
-        node.ProcessReplyRelay(
-            RoutingId.From("source"),
-            1,
-            new ZLinkServiceWireCodec.ReplyRelayRecord(
-                new(9, (ulong)priorCommand),
-                11,
-                new(4, 7),
-                2,
-                new("owner", 1, RoutingId.From("target"), 2, "store"),
-                1,
-                1,
-                (uint)RequestResult.Ok,
+        Task close = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(token);
+            if (priorCommand == 36)
+            {
+                var send = BoundSessionSendFixture.Record(
+                    "actor",
+                    1,
+                    owner.RoutingId,
+                    owner.Status().LifecycleGeneration,
+                    41,
+                    51,
+                    5
+                );
+                await owner.SendBoundSessionDirectAsync(node.RoutingId, send, [42], token);
+            }
+            else if (priorCommand == 54)
+            {
+                var command = new Pb.BoundSessionClose
+                {
+                    Correlation = 41,
+                    ActorId = "actor",
+                    ActorObjectGeneration = 1,
+                    Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                        node.RoutingId,
+                        node.Status().LifecycleGeneration,
+                        "owner",
+                        17,
+                        RoutingId.From("session"),
+                        5
+                    ),
+                };
+                close = owner
+                    .CloseBoundSessionAsync(command, TimeSpan.FromSeconds(5), token)
+                    .AsTask();
+            }
+            else
+            {
+                Assert.Equal(
+                    SubmitResult.Ok,
+                    owner.SubmitBoundReply(
+                        node.RoutingId,
+                        node.Status().LifecycleGeneration,
+                        "actor",
+                        new(9, (ulong)priorCommand),
+                        request.BoundSessionTail,
+                        () => [5],
+                        _ => SubmitResult.Ok,
+                        token
+                    )
+                );
+            }
+
+            // The same peer sends this fence after the prior submission. Its notification
+            // runs on the receive loop, so it can acknowledge ingress while routing is held.
+            await owner.ScheduleBindingSubmissionAsync(
+                ("actor", 5),
+                _ => ValueTask.CompletedTask,
+                token
+            );
+            var fence = new ZLinkServiceWireCodec.BoundSessionReplacedRecord(
+                new("actor", 1, owner.RoutingId, owner.Status().LifecycleGeneration, 41, 51),
+                new(
+                    node.RoutingId,
+                    node.Status().LifecycleGeneration,
+                    "owner",
+                    17,
+                    RoutingId.From("session"),
+                    5
+                )
+            );
+            Assert.True(owner.TrySendBoundSessionReplacedNotification(node.RoutingId, fence));
+            await received.Task.WaitAsync(token);
+            node.ProcessReplyRelay(
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                new ZLinkServiceWireCodec.ReplyRelayRecord(
+                    new(9, (ulong)priorCommand),
+                    11,
+                    new(4, 7),
+                    2,
+                    new("owner", 1, RoutingId.From("target"), 2, "store"),
+                    1,
+                    1,
+                    (uint)RequestResult.Ok,
+                    default
+                ),
                 default
-            ),
-            default
-        );
-        Assert.False(reserved.Task.IsCompleted);
-        release.TrySetResult();
-        await prior;
-        await relayed.Task;
-        Assert.True(reserved.Task.IsCompleted);
-        Assert.Equal(new[] { priorCommand, 33 }, order);
+            );
+            Assert.Empty(order);
+        }
+        finally
+        {
+            release.Set();
+            await blocker;
+        }
+        await close.WaitAsync(token);
+        await relayed.Task.WaitAsync(token);
+        Assert.Equal(new[] { priorCommand, 33 }, order.ToArray());
+
+        ValueTask Record(int command)
+        {
+            order.Enqueue(command);
+            return ValueTask.CompletedTask;
+        }
     }
 
     [Fact]
