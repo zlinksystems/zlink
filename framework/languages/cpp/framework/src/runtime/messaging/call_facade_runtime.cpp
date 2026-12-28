@@ -38,24 +38,6 @@ blocking_call_executor_state_t &blocking_call_executor_state ()
     return runtime::process_lifetime_storage<blocking_call_executor_state_t> ();
 }
 
-std::shared_ptr<runtime::offload_executor_t> blocking_call_executor ()
-{
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    if (blocking_call_executor_for_tests)
-        return {std::shared_ptr<void>{}, blocking_call_executor_for_tests};
-#endif
-    auto &state = blocking_call_executor_state ();
-    std::lock_guard lock (state.mutex);
-    if (!state.executor) {
-        state.executor = std::make_shared<runtime::offload_executor_t> (
-          0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
-          ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-call",
-          ::zlink::framework::runtime::default_channel_handler_worker_count (),
-          ::zlink::framework::runtime::default_application_worker_budget ());
-    }
-    return state.executor;
-}
-
 result_t<void> terminal_result (const result_t<void> &result)
 {
     if (result)
@@ -82,7 +64,28 @@ bool submit_blocking_call (std::function<void ()> work)
     if (!work)
         return false;
     try {
-        return blocking_call_executor ()->try_submit (std::move (work));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (blocking_call_executor_for_tests) {
+            std::shared_ptr<runtime::offload_executor_t> executor (
+              std::shared_ptr<void>{}, blocking_call_executor_for_tests);
+            return executor->try_submit (std::move (work));
+        }
+#endif
+        auto &state = blocking_call_executor_state ();
+        runtime::offload_executor_t::retired_worker_joiner_t retired;
+        bool submitted;
+        {
+            std::lock_guard lock (state.mutex);
+            if (!state.executor) {
+                state.executor = std::make_shared<runtime::offload_executor_t> (
+                  0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
+                  ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-call",
+                  ::zlink::framework::runtime::default_channel_handler_worker_count (),
+                  ::zlink::framework::runtime::default_application_worker_budget ());
+            }
+            submitted = state.executor->try_submit (std::move (work), retired);
+        }
+        return submitted;
     }
     catch (...) {
         return false;

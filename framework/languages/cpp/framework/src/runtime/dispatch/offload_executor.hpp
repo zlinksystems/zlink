@@ -58,6 +58,9 @@ std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ();
 
 class offload_executor_t
 {
+  private:
+    struct worker_t;
+
   public:
     using turns_t = std::vector<std::function<void ()>>;
     class role_t
@@ -154,11 +157,14 @@ class offload_executor_t
         offload_executor_t *_previous;
     };
 
+    class retired_worker_joiner_t;
     bool try_submit (std::function<void ()> work);
+    bool try_submit (std::function<void ()> work, retired_worker_joiner_t &retired);
     bool try_submit_cancellable (std::function<void (std::stop_token)> work);
     // Internal scheduling retains its separate entry point because shutdown
     // handling differs from public worker submission.
     virtual bool try_submit_internal (std::function<void ()> work);
+    bool try_submit_internal (std::function<void ()> work, retired_worker_joiner_t &retired);
     // Native continuations: an escaping exception is a delivery defect and
     // terminates, as the former noexcept pool post did. The batch form queues
     // each item separately under one lock and clears the vector on success.
@@ -183,6 +189,20 @@ class offload_executor_t
         explicit retained_work_t (offload_executor_t &executor) noexcept;
         offload_executor_t *_executor = nullptr;
     };
+    // Lets an owner serialize executor admission with detachment while keeping
+    // retired worker joins outside the owner's lock.
+    class retired_worker_joiner_t
+    {
+      public:
+        retired_worker_joiner_t () = default;
+        retired_worker_joiner_t (const retired_worker_joiner_t &) = delete;
+        retired_worker_joiner_t &operator= (const retired_worker_joiner_t &) = delete;
+        ~retired_worker_joiner_t ();
+
+      private:
+        friend class offload_executor_t;
+        std::vector<std::shared_ptr<worker_t>> workers;
+    };
     retained_work_t retain_internal_work () noexcept;
     // Initial placement uses the workers already created by the constructor.
     bool start_role (std::shared_ptr<role_t> role);
@@ -192,6 +212,7 @@ class offload_executor_t
     // progressing.
     void drain_application ();
     void submit (std::function<void ()> work);
+    void submit (std::function<void ()> work, retired_worker_joiner_t &retired);
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
@@ -265,13 +286,8 @@ class offload_executor_t
         worker_t *next_idle = nullptr;
         bool budget_claimed = false;
     };
-    struct retired_worker_joiner_t
-    {
-        std::vector<std::shared_ptr<worker_t>> workers;
-        ~retired_worker_joiner_t ();
-    };
     static thread_local offload_executor_t *_publishing_executor;
-    bool try_submit_application (work_t work);
+    bool try_submit_application (work_t work, retired_worker_joiner_t &retired);
     bool publishing_role () const noexcept;
     bool idle_workers_exceed_locked (std::size_t count) const noexcept;
     void add_idle_locked (worker_t &worker) noexcept;

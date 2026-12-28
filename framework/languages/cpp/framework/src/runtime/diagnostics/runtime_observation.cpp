@@ -31,21 +31,20 @@ runtime_observation_dispatcher_state_t &runtime_observation_dispatcher_state ()
     return runtime::process_lifetime_storage<runtime_observation_dispatcher_state_t> ();
 }
 
-std::shared_ptr<runtime::offload_executor_t> runtime_observation_dispatcher ()
+runtime::offload_executor_t &runtime_observation_dispatcher_locked (
+  runtime_observation_dispatcher_state_t &state)
 {
     constexpr unsigned minimum_worker_count = 2;
     constexpr std::size_t maximum_worker_count = 8;
     const auto processors = std::max<std::size_t> (
       minimum_worker_count, ::zlink::framework::runtime::default_channel_handler_worker_count ());
     const auto maximum = std::min<std::size_t> (maximum_worker_count, processors);
-    auto &state = runtime_observation_dispatcher_state ();
-    std::lock_guard lock (state.mutex);
     if (!state.executor) {
         state.executor = std::make_shared<runtime::offload_executor_t> (
           minimum_worker_count, maximum, runtime::default_worker_idle_timeout, "zlink-observation",
           maximum);
     }
-    return state.executor;
+    return *state.executor;
 }
 
 } // namespace
@@ -53,7 +52,15 @@ std::shared_ptr<runtime::offload_executor_t> runtime_observation_dispatcher ()
 bool schedule_runtime_observation_work (std::function<void ()> work) noexcept
 {
     try {
-        return runtime_observation_dispatcher ()->try_submit_internal (std::move (work));
+        auto &state = runtime_observation_dispatcher_state ();
+        runtime::offload_executor_t::retired_worker_joiner_t retired;
+        bool submitted;
+        {
+            std::lock_guard lock (state.mutex);
+            submitted = runtime_observation_dispatcher_locked (state).try_submit_internal (
+              std::move (work), retired);
+        }
+        return submitted;
     }
     catch (...) {
         return false;

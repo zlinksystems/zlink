@@ -320,16 +320,17 @@ void cancel_handler_waits (handler_registry_t &registry) noexcept
     registry._state->wait_stop.request_stop ();
 }
 
+std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor_locked ();
+
 void acquire_handler_invocation_executor_host ()
 {
-    (void) handler_invocation_executor ();
     std::lock_guard lock (handler_invocation_executor_mutex ());
+    (void) handler_invocation_executor_locked ();
     ++handler_invocation_executor_host_owners ();
 }
 
-std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
+std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor_locked ()
 {
-    std::lock_guard lock (handler_invocation_executor_mutex ());
     if (!handler_invocation_executor_ref ()) {
         struct execution_resources_t
         {
@@ -349,6 +350,12 @@ std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
           std::shared_ptr<runtime::offload_executor_t> (resources, &resources->application);
     }
     return handler_invocation_executor_ref ();
+}
+
+std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
+{
+    std::lock_guard lock (handler_invocation_executor_mutex ());
+    return handler_invocation_executor_locked ();
 }
 
 void shutdown_handler_invocation_executor () noexcept
@@ -503,14 +510,19 @@ handler_registry_t::invoke (std::string_view channel_name,
     auto completion = std::make_shared<task_completion_source_t<zlink::message_t>> ();
     auto task = completion->task ();
     try {
-        auto executor = detail::handler_invocation_executor ();
-        if (!executor) {
-            return detail::boundary_failure<zlink::message_t> (
-              detail::boundary_error_t::shutdown, "handler invocation executor is not running");
+        runtime::offload_executor_t::retired_worker_joiner_t retired;
+        {
+            std::lock_guard lock (detail::handler_invocation_executor_mutex ());
+            auto executor = detail::handler_invocation_executor_locked ();
+            if (!executor) {
+                return detail::boundary_failure<zlink::message_t> (
+                  detail::boundary_error_t::shutdown,
+                  "handler invocation executor is not running");
+            }
+            executor->submit ([completion, invoke_body = std::move (invoke_body)] () mutable {
+                completion->complete (invoke_body ());
+            }, retired);
         }
-        executor->submit ([completion, invoke_body = std::move (invoke_body)] () mutable {
-            completion->complete (invoke_body ());
-        });
     }
     catch (const std::exception &error) {
         completion->complete (result_t<zlink::message_t>::failure (

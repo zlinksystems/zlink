@@ -115,15 +115,36 @@ void offload_executor_t::submit (std::function<void ()> work)
     }
 }
 
+void offload_executor_t::submit (std::function<void ()> work,
+                                 retired_worker_joiner_t &retired)
+{
+    if (!try_submit (std::move (work), retired)) {
+        throw std::runtime_error ("offload executor is stopped");
+    }
+}
+
 bool offload_executor_t::try_submit (std::function<void ()> work)
 {
-    return try_submit_application (std::move (work));
+    retired_worker_joiner_t retired;
+    return try_submit (std::move (work), retired);
+}
+
+bool offload_executor_t::try_submit (std::function<void ()> work,
+                                     retired_worker_joiner_t &retired)
+{
+    return try_submit_application (work_t{std::move (work)}, retired);
 }
 
 bool offload_executor_t::try_submit_internal (std::function<void ()> work)
 {
+    retired_worker_joiner_t retired;
+    return try_submit_internal (std::move (work), retired);
+}
+
+bool offload_executor_t::try_submit_internal (std::function<void ()> work,
+                                              retired_worker_joiner_t &retired)
+{
     {
-        retired_worker_joiner_t retired;
         std::lock_guard lock (_mutex);
         // Already-admitted owner queues keep draining through scheduler
         // continuations. Teardown closes this path only after quiescence;
@@ -283,13 +304,14 @@ offload_executor_t::retained_work_t offload_executor_t::retain_internal_work () 
 
 bool offload_executor_t::try_submit_cancellable (std::function<void (std::stop_token)> work)
 {
-    return try_submit_application (std::move (work));
+    retired_worker_joiner_t retired;
+    return try_submit_application (work_t{std::move (work)}, retired);
 }
 
-bool offload_executor_t::try_submit_application (work_t work)
+bool offload_executor_t::try_submit_application (work_t work,
+                                                 retired_worker_joiner_t &retired)
 {
     {
-        retired_worker_joiner_t retired;
         std::lock_guard lock (_mutex);
         if (_stopping) {
             return false;
