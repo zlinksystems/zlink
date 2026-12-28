@@ -403,6 +403,12 @@ therefore change places with a push or close submitted before or after it.
   sent only after the row write finishes, so later records of the same binding wait in the line until then. The place is given up when
   command 33 is first submitted, when it is decided that the result will not be used or the row cannot be read, or when the writer
   lease ends. While the outcome of the write is unknown or there is no route for a while, the place is kept. Command 46 is not awaited.
+- **The original Core request of a Request moved by relocation.** After the source confirms that the target has become the owner, it
+  ends the original Core request of each such Request that has an `accepted` row with a command 20 that carries only the
+  `boundSessionReplied` tail. It does not end it before that confirmation, because the source runs the Request again if the
+  relocation is cancelled. If the source cannot confirm the change of owner, it does not send this command 20 and does not end the
+  Core request with a failure instead. After receiving this command 20, the Session owner does not end the Request when the
+  connection to the source ends, and keeps waiting for command 33.
 - **When the connection comes back.** When the connection to the Session owner ends, commands 36, 54 and 56 in the line end as failed
   submissions. When a new connection is made, the binding's commands 33 that have not received command 46 are sent again first, and
   new records are sent after them. A source that runs again after a failed relocation continues to use the same line.
@@ -413,8 +419,8 @@ therefore change places with a push or close submitted before or after it.
 - **End of a Request at the Session owner.** A Request ends once, by whichever is settled first: the result in command 56 or 33, a
   rejection carried by command 20, failure of the original Core request, the deadline, or cancellation. Command 56 applies only to an
   unfinished Request whose `OperationId`, binding generation and Session sequence all match, and is dropped if there is none.
-  `boundSessionReplied` ends only the Core request. A Request that has no result by then waits for command 56, and from then on
-  also ends by its original deadline or cancellation. No timer is added for this wait.
+  `boundSessionReplied` means that the result comes separately as command 56 or 33, and ends only the Core request. A Request that
+  has no result by then waits for command 56 or 33, and from then on also ends by its original deadline or cancellation. No timer is added for this wait.
 - **Same process.** When the Session owner and the Actor owner are in the same process, the same order enters the STREAM
   submission order without commands.
 
@@ -551,7 +557,7 @@ The control commands this section and §8.2 use are as follows.
 |---|---|---|---|
 | 38 | `boundSessionBind` | Session owner → Actor owner: bind request; §6 owns the duplicate-bind content decision | request/reply, terminal once |
 | 24 | `actorSend` | Session owner → Actor owner: session→Actor one-way (includes bound-session tail) | send |
-| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request (includes bound-session tail) | request — the result is command 56; the existing correlation/deadline contract as-is |
+| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request (includes bound-session tail) | request — §5 defines which command carries the result; the existing correlation/deadline contract as-is |
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 56 | `boundSessionReply` | Actor owner → Session owner: the result of a relayed Request an Actor turn finished | send, once per Request |
 | 51 | `boundSessionReplaced` | Actor owner → previous Session owner: binding-replacement notification | one-way, at most once |
@@ -1339,8 +1345,12 @@ here.
   before the seal timeout releases the seal. The physical session stays open in both cases.
 - When the connection that carried command 33 broke and the result did not arrive, the result goes out before the later pushes and
   closes on the connection made next.
-- When the order-check command 43 does not arrive, the relocation fails, and the records of the turns the source runs again go out
-  after the records it sent before.
+- When the relocation fails because the order-check command 43 does not arrive, and the matching command 44 abort arrives before the
+  seal timeout, the records of the turns the source runs again go out after the records it sent before. If the seal timeout ends
+  first, the physical Session closes, and those records do not go to another Session.
+- For a Request moved by relocation, when the source host shuts down after the Session owner received `boundSessionReplied`, and the
+  Session owner then receives command 33 before the original deadline or cancellation, the result the target produced goes out to the
+  client once.
 - The orders above are the same when the Session owner and the Actor owner use different languages.
 - While a record waits for a bind to finish, pushes and replies of other bindings on the same Session do not wait.
 - Even after a timeout/cancellation following request submission, the same

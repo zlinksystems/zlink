@@ -322,6 +322,10 @@ connection 사이의 도착 순서는 정해지지 않는다. 그래서 relay한
   binding이 가리키는 Session owner identity를 기록한다. Row 기록이 끝나야 보낼 수 있으므로 같은 binding의 뒤 record는 그때까지 줄에서
   기다린다. 자리는 command 33을 처음 제출했을 때, 그 결과를 쓰지 않기로 판정했거나 row를 읽을 수 없을 때, writer lease가 끝났을 때 비운다.
   기록 결과를 아직 모르거나 route가 잠시 없는 동안에는 자리를 유지한다. Command 46은 기다리지 않는다.
+- **이전으로 옮겨진 Request의 원래 Core request.** Source는 target의 owner 확정을 확인한 뒤, `accepted` row를 만든 이 Request의 원래
+  Core request를 `boundSessionReplied` tail만 담은 command 20으로 끝낸다. 확인하기 전에는 끝내지 않는다. 이전이 취소되면 source가 그
+  Request를 다시 실행하기 때문이다. 확정을 확인하지 못했으면 command 20을 보내지 않고, 실패로 대신 끝내지도 않는다. 이 command 20을
+  받은 Session owner는 그 뒤 source와의 connection이 끝나도 Request를 끝내지 않고 command 33을 기다린다.
 - **연결이 다시 이어졌을 때.** Session owner와의 connection이 끝나면 줄에 있던 command 36·54·56은 제출 실패로 끝난다. 새 connection이
   이어지면 아직 command 46을 받지 못한 그 binding의 command 33을 먼저 다시 보내고, 그 뒤에 새 record를 보낸다. 이전에 실패해 다시
   실행하는 source도 같은 줄을 이어서 쓴다.
@@ -330,8 +334,8 @@ connection 사이의 도착 순서는 정해지지 않는다. 그래서 relay한
   순서에 넣거나 버리기로 판정한 뒤에 처리한다. 그래서 command 43은 그 앞의 record가 모두 처리됐다는 뜻이기도 하다.
 - **Session owner에서 Request의 끝.** Request는 command 56이나 33의 결과, command 20이 실은 거절, 원래 Core request의 실패, deadline, 취소
   가운데 먼저 확정된 하나로 한 번 끝난다. Command 56은 `OperationId`, binding generation, Session sequence가 모두 맞는 아직 끝나지 않은
-  Request에만 적용하고, 없으면 버린다. `boundSessionReplied`는 Core request만 끝낸다. 그때 결과를 아직 받지 못한 Request는 command 56을
-  기다리며, 그 뒤에는 원래 deadline이나 취소로도 끝난다. 이 기다림을 위한 새 timer는 두지 않는다.
+  Request에만 적용하고, 없으면 버린다. `boundSessionReplied`는 결과가 command 56이나 33으로 따로 온다는 뜻이며 Core request만 끝낸다. 그때
+  결과를 아직 받지 못한 Request는 command 56이나 33을 기다리며, 그 뒤에는 원래 deadline이나 취소로도 끝난다. 이 기다림을 위한 새 timer는 두지 않는다.
 - **같은 process.** Session owner와 Actor owner가 같은 process에 있으면 command 없이 같은 순서로 STREAM 제출 순서에 넣는다.
 
 비신뢰 push(`channel`이 있는 command 36)는 이 순서에 들지 않는다. 신뢰 전송과의 순서를 보장하지 않고 채널마다 최신 한 건만 남기
@@ -454,7 +458,7 @@ application payload를 싣지 않는다. Payload가 있는 close reply는 protoc
 |---|---|---|---|
 | 38 | `boundSessionBind` | Session owner → Actor owner: bind 요청, 중복 bind의 콘텐츠 판정은 §6 | request/reply, terminal 1회 |
 | 24 | `actorSend` | Session owner → Actor owner: session→Actor one-way(bound-session tail 포함) | send |
-| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request(bound-session tail 포함) | request — 결과는 command 56, 기존 correlation·deadline 계약 그대로 |
+| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request(bound-session tail 포함) | request — 결과를 전하는 command는 §5를 따른다. 기존 correlation·deadline 계약 그대로 |
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 56 | `boundSessionReply` | Actor owner → Session owner: Actor turn이 끝낸 relay Request의 결과 | send, Request마다 1회 |
 | 51 | `boundSessionReplaced` | Actor owner → 이전 Session owner: binding 교체 통지 | one-way, 최대 1회 |
@@ -1088,7 +1092,10 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
   기다리는 중에 matching command 44 abort를 받았을 때 command 42를 버리고, bind가 먼저 성공해 seal을 설치했으면 seal timeout 전에 도착한
   matching command 44 abort로 seal을 해제한다. 두 경우 모두 physical session은 유지된다.
 - Command 33을 보낸 connection이 끊겨 결과가 도착하지 않았으면, 다시 이어진 connection에서 그 결과가 뒤의 push·close보다 먼저 나간다.
-- 순서 확인 command 43을 받지 못하면 이전은 실패하고, source가 다시 실행하는 turn의 record는 앞서 보낸 record 뒤에 나간다.
+- 순서 확인 command 43을 받지 못해 이전이 실패하고 matching command 44 abort가 seal timeout 전에 도착하면, source가 다시 실행하는 turn의
+  record는 앞서 보낸 record 뒤에 나간다. 그 전에 seal timeout이 끝나면 physical Session이 닫히고, 그 record는 다른 Session에 가지 않는다.
+- 이전으로 옮겨진 Request에서 Session owner가 `boundSessionReplied`를 받은 뒤 source host가 종료하고, 원래 deadline이나 취소보다 먼저
+  command 33을 받으면, target이 실행한 결과가 client에 한 번 나간다.
 - 위 순서는 Session owner와 Actor owner의 언어가 달라도 같다.
 - Bind가 끝나기를 기다리는 record가 있는 동안 같은 Session의 다른 binding으로 가는 push와 reply는 기다리지 않는다.
 - Request 제출 뒤 timeout·cancellation이 나도 같은 request가 다른 Actor·owner·MeshNode로 다시
