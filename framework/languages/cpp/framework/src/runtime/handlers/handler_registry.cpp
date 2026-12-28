@@ -9,6 +9,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/messaging/application_failure.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -474,13 +475,13 @@ handler_registry_t::invoke (std::string_view channel_name,
         catch (const framework_exception_t &) {
             result = detail::current_exception_result<zlink::message_t> ();
         }
-        catch (const std::exception &error) {
-            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                          error.what ());
+        catch (const std::exception &) {
+            result = detail::result_access_t::failure<zlink::message_t> (
+              runtime::messaging::application_failure_from_current_exception ());
         }
         catch (...) {
-            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                          "handler threw an exception");
+            result = detail::result_access_t::failure<zlink::message_t> (
+              runtime::messaging::application_failure_from_current_exception ());
         }
         if (!result && result.error () != nullptr) {
             emit_failure (entry->descriptor, *result.error ());
@@ -553,8 +554,8 @@ result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t>
         return detail::current_exception_result<zlink::message_t> ();
     }
     catch (...) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                    "handler threw an exception");
+        return detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::application_failure_from_current_exception ());
     }
 }
 
@@ -602,8 +603,8 @@ task_t<zlink::message_t> await_handler_outcome (
         outcome.emplace (detail::current_exception_result<zlink::message_t> ());
     }
     catch (...) {
-        outcome.emplace (result_t<zlink::message_t>::failure (
-          framework_error_kind_t::internal_failure, "handler threw an exception"));
+        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::application_failure_from_current_exception ()));
     }
     // The frame outlives the published result, so an entry that never happened is settled here.
     if (filtered)
@@ -677,8 +678,8 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
         outcome.emplace (detail::current_exception_result<zlink::message_t> ());
     }
     catch (...) {
-        outcome.emplace (result_t<zlink::message_t>::failure (
-          framework_error_kind_t::internal_failure, "handler threw an exception"));
+        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::application_failure_from_current_exception ()));
     }
     if (!*outcome && outcome->error () != nullptr)
         emit_failure (entry->descriptor, *outcome->error ());

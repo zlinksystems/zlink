@@ -235,8 +235,7 @@ class route_channel_builder_t
               }
               catch (...) {
                   return task_t<zlink::message_t> (
-                    result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                         "routed send handler threw an exception"));
+                    detail::current_exception_result<zlink::message_t> ());
               }
           }});
     }
@@ -269,8 +268,7 @@ class route_channel_builder_t
               }
               catch (...) {
                   return task_t<zlink::message_t> (
-                    result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                         "routed send handler threw an exception"));
+                    detail::current_exception_result<zlink::message_t> ());
               }
           }});
     }
@@ -300,9 +298,7 @@ class route_channel_builder_t
                   co_return detail::result_access_t::failure<zlink::message_t> (error);
               }
               catch (...) {
-                  co_return result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "routed send handler threw an exception");
+                  co_return detail::current_exception_result<zlink::message_t> ();
               }
           }});
     }
@@ -335,9 +331,8 @@ class route_channel_builder_t
                     detail::result_access_t::failure<zlink::message_t> (error));
               }
               catch (...) {
-                  return task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "routed request handler threw an exception"));
+                  return task_t<zlink::message_t> (
+                    detail::current_exception_result<zlink::message_t> ());
               }
           }});
     }
@@ -369,9 +364,8 @@ class route_channel_builder_t
                     detail::result_access_t::failure<zlink::message_t> (error));
               }
               catch (...) {
-                  return task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "routed request handler threw an exception"));
+                  return task_t<zlink::message_t> (
+                    detail::current_exception_result<zlink::message_t> ());
               }
           }});
     }
@@ -403,9 +397,7 @@ class route_channel_builder_t
                   co_return detail::result_access_t::failure<zlink::message_t> (error);
               }
               catch (...) {
-                  co_return result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "routed request handler threw an exception");
+                  co_return detail::current_exception_result<zlink::message_t> ();
               }
           }});
     }

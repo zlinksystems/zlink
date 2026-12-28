@@ -696,7 +696,7 @@ int verify_channel_dispatch (
              != zlink::framework::runtime::messaging::message_kind_t::error
         || throwing_reply_header.value ().error_code.value_or ("") != "internal_failure"
         || throwing_reply_header.value ().error_message.value_or ("")
-             != "DERR-007 handler exception"
+             != "The request failed."
         || request_deserialize_count.load (std::memory_order_relaxed) != 1) {
         return 106;
     }

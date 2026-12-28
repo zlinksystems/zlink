@@ -14,6 +14,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
@@ -91,7 +92,8 @@ zlink::message_t stream_error_payload (const result_t<void> &error)
     const auto *failure = error.error ();
     return stream_error_payload (
       stream_error_code (failure ? failure->kind () : framework_error_kind_t::internal_failure),
-      failure ? failure->what () : "STREAM request failed");
+      std::string (failure ? runtime::messaging::remote_failure_message (*failure)
+                           : runtime::messaging::remote_application_failure_message));
 }
 
 std::string_view stream_content_type (stream_codec_t codec) noexcept

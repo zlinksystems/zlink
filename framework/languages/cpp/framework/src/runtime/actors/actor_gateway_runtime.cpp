@@ -17,6 +17,7 @@
 #include "runtime/streams/stream_header_codec.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -323,9 +324,9 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
             });
             completion->complete (detail::result_access_t::failure<void> (error));
         }
-        catch (const std::exception &error) {
-            const framework_exception_t failure (framework_error_kind_t::internal_failure,
-                                                 error.what ());
+        catch (const std::exception &) {
+            const framework_exception_t failure =
+              runtime::messaging::application_failure_from_current_exception ();
             detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
                 return message_dispatch_error_event_t{
                   .surface = dispatch_error_surface_t::spot_actor,
@@ -336,8 +337,7 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .actor_id = actor_id,
                   .exception = std::make_exception_ptr (failure)};
             });
-            completion->complete (
-              result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            completion->complete (detail::result_access_t::failure<void> (failure));
         }
         catch (...) {
             const auto exception = std::current_exception ();
@@ -351,9 +351,8 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .actor_id = actor_id,
                   .exception = exception};
             });
-            completion->complete (
-              result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                       "actor session relay threw a non-standard exception"));
+            completion->complete (detail::result_access_t::failure<void> (
+              runtime::messaging::application_failure_from_current_exception ()));
         }
     }
 }

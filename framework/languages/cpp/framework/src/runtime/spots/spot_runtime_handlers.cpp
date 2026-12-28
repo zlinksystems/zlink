@@ -5,6 +5,7 @@
 #include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -375,14 +376,14 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                 settle_handler_admission_once (admission_terminal);
                 completion->complete (detail::result_access_t::failure<zlink::message_t> (error));
             }
-            catch (const std::exception &error) {
+            catch (const std::exception &) {
                 report_actor_dispatch_stage_trace (
                   state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                   trace_packet_name, trace_spot_id, trace_actor_id,
                   "invoke_erased.application_handler", "result=finished success=false");
                 settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, error.what ()));
+                completion->complete (detail::result_access_t::failure<zlink::message_t> (
+                  runtime::messaging::application_failure_from_current_exception ()));
             }
             catch (...) {
                 report_actor_dispatch_stage_trace (
@@ -390,8 +391,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                   trace_packet_name, trace_spot_id, trace_actor_id,
                   "invoke_erased.application_handler", "result=finished success=false");
                 settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, "spot handler threw an exception"));
+                completion->complete (detail::result_access_t::failure<zlink::message_t> (
+                  runtime::messaging::application_failure_from_current_exception ()));
             }
             return task;
         }
@@ -654,21 +655,21 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                     "invoke_erased.application_handler", "result=finished success=false");
                   finish_handler (detail::result_access_t::failure<zlink::message_t> (error));
               }
-              catch (const std::exception &error) {
+              catch (const std::exception &) {
                   report_actor_dispatch_stage_trace (
                     state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                     trace_packet_name, trace_spot_id, trace_actor_id,
                     "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, error.what ()));
+                  finish_handler (detail::result_access_t::failure<zlink::message_t> (
+                    runtime::messaging::application_failure_from_current_exception ()));
               }
               catch (...) {
                   report_actor_dispatch_stage_trace (
                     state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                     trace_packet_name, trace_spot_id, trace_actor_id,
                     "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, "spot handler threw an exception"));
+                  finish_handler (detail::result_access_t::failure<zlink::message_t> (
+                    runtime::messaging::application_failure_from_current_exception ()));
               }
           };
         work_options.completion = [admission_terminal] (result_t<void> terminal) {

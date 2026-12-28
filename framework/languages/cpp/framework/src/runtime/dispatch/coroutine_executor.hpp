@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/messaging/application_failure.hpp"
 
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -223,8 +224,8 @@ class coroutine_executor_t
             result = detail::result_access_t::failure<TResult> (error);
         }
         catch (...) {
-            result = result_t<TResult>::failure (framework_error_kind_t::internal_failure,
-                                                 "coroutine handler threw an exception");
+            result = detail::result_access_t::failure<TResult> (
+              runtime::messaging::application_failure_from_current_exception ());
         }
         work = nullptr;
         completion.complete (std::move (result));

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/http/http_request_pipeline.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/configuration/service_scope.hpp"
 
 #include <zlink/json_profile.hpp>
@@ -59,9 +60,8 @@ class http_route_invoker_access_t
                   co_return detail::result_access_t::failure<http_response_t> (error);
               }
               catch (...) {
-                  co_return result_t<http_response_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "HTTP route handler threw an exception");
+                  co_return detail::result_access_t::failure<http_response_t> (
+                    runtime::messaging::application_failure_from_current_exception ());
               }
           });
     }
