@@ -480,7 +480,7 @@ otherwise it applies the HWM one frame at a time
 frame at a time also gets this exception once every earlier message has left the pipe and only that
 record remains. The sending and the receiving side follow the same rule. One record has
 [a limit](../systems/06-auto-hwm.en.md#record-limit) even when `ZLINK_OPT_MAXMSGSIZE` is
-unlimited, so frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
+unlimited, so the frames of one record cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
 On PAIR, DEALER, ROUTER, and STREAM, when there is no room for a message's accounted size, later
