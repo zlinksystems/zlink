@@ -526,6 +526,10 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 });
     }
 
+    synchronized boolean ownedByDisconnect() {
+        return disconnect != null || currentBinding.getAsBoolean();
+    }
+
     @Override
     public CompletionStage<Void> notifyDisconnected() {
         return notifyDisconnected(ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT);

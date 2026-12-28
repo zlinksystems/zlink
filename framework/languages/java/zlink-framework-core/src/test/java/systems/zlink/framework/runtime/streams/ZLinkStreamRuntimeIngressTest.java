@@ -4123,9 +4123,13 @@ final class ZLinkStreamRuntimeIngressTest {
                 }
 
                 @Override
-                public CompletionStage<Void> submit(Duration timeout, Runnable validate) {
+                public CompletionStage<Void> submit(
+                        Duration timeout,
+                        Runnable validate,
+                        Consumer<CompletionStage<?>> trackPending) {
                     validate.run();
                     if (PEER_B.equals(sessionRid)) return CompletableFuture.completedFuture(null);
+                    trackPending.accept(installation);
                     acknowledged.complete(null);
                     return installation;
                 }

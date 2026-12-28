@@ -3052,9 +3052,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkActor actor,
             ZLinkBoundSession boundSession,
             RoutingId sourceNodeRid,
-            RoutingId sourceSessionRid) {
+            RoutingId sourceSessionRid,
+            Runnable validate) {
         return inOwnerTurn(
-                () -> bindSessionOnLane(actor, boundSession, sourceNodeRid, sourceSessionRid));
+                () -> {
+                    validate.run();
+                    return bindSessionOnLane(actor, boundSession, sourceNodeRid, sourceSessionRid);
+                });
     }
 
     private long bindSessionOnLane(

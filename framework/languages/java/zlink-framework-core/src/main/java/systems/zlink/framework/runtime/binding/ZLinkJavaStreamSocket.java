@@ -49,6 +49,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -957,27 +958,35 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             }
 
             @Override
-            public CompletionStage<Void> submit(Duration timeout, Runnable validate) {
-                return bindExactSessionRoute(
-                                sessionRid, actor, generation, actorSlot, udpGeneration, timeout)
-                        .thenAccept(
-                                candidate -> {
-                                    SessionBinding winner =
-                                            bindings.compute(
-                                                    key,
-                                                    (ignored, current) -> {
-                                                        validate.run();
-                                                        if (current == null
-                                                                || current.generation()
-                                                                        < generation) {
-                                                            return candidate;
-                                                        }
-                                                        return current;
-                                                    });
-                                    if (winner != candidate) {
-                                        throw new IllegalStateException("Binding was superseded");
-                                    }
-                                });
+            public CompletionStage<Void> submit(
+                    Duration timeout,
+                    Runnable validate,
+                    Consumer<CompletionStage<?>> trackPending) {
+                var pending =
+                        bindExactSessionRoute(
+                                sessionRid, actor, generation, actorSlot, udpGeneration, timeout);
+                trackPending.accept(pending);
+                return pending.thenCompose(
+                        candidate -> {
+                            try {
+                                bindings.compute(
+                                        key,
+                                        (ignored, current) -> {
+                                            validate.run();
+                                            if (current != null
+                                                    && current.generation() >= generation) {
+                                                throw new IllegalStateException(
+                                                        "Binding was superseded");
+                                            }
+                                            return candidate;
+                                        });
+                                return CompletableFuture.completedFuture(null);
+                            } catch (RuntimeException failure) {
+                                return unbindBinding(sessionRid, candidate, timeout, null)
+                                        .thenCompose(
+                                                ignored -> CompletableFuture.failedFuture(failure));
+                            }
+                        });
             }
         };
     }
