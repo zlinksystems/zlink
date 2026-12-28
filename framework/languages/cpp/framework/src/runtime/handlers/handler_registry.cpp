@@ -512,7 +512,7 @@ handler_registry_t::invoke (std::string_view channel_name,
     try {
         runtime::offload_executor_t::retired_worker_joiner_t retired;
         {
-            std::lock_guard lock (detail::handler_invocation_executor_mutex ());
+            std::lock_guard lock (handler_invocation_executor_mutex ());
             auto executor = detail::handler_invocation_executor_locked ();
             if (!executor) {
                 return detail::boundary_failure<zlink::message_t> (
