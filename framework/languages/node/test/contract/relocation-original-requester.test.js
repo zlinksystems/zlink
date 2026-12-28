@@ -1,5 +1,10 @@
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
-const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeServiceWireFields
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeRouteMeshIngress
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { replyFixture } = require('./helpers/relocation-reply');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
@@ -8,6 +13,18 @@ const test = require('node:test');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+const { Message } = require('@zlink-systems/zlink');
+const { createRelayMeshHost } = require('./fixtures/relay-host');
+const {
+  ZLinkManagedStream
+} = require('../../packages/framework/dist/runtime/streams/managed-stream');
+const {
+  ZLinkMeshCompletionTable
+} = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
+const {
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkInternalErrorKind,
@@ -24,29 +41,56 @@ const {
   SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
-const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
+const readMaintenanceAck = (bytes) =>
+  wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
 
 function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
-  return runtime.tryHandleControl('mesh', relocationControlIngress({
-    sourceNodeRid,
-    sourceNodeGeneration,
-    parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
-      data: () => Buffer.from(frame),
-      close() {}
-    }))
-  }));
+  return runtime.tryHandleControl(
+    'mesh',
+    relocationControlIngress({
+      sourceNodeRid,
+      sourceNodeGeneration,
+      parts: (Array.isArray(frames) ? frames : [frames]).map((frame) => ({
+        data: () => Buffer.from(frame),
+        close() {}
+      }))
+    })
+  );
 }
 
-async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEnabled = false) {
+async function fixture(
+  targetRid = 'C',
+  expired = false,
+  sourceRid = 'A',
+  flowEnabled = false,
+  streamClient
+) {
+  let boundSession;
   let submission;
   const requester = new ServiceStatefulRuntime(
     {
       setServiceIngress() {},
       isPeerRouteReady: () => true,
       peerLifecycleGeneration: (rid) => (rid === 'B' ? 8n : undefined),
-      requestService(_rid, parts) {
-        return new Promise((reply) => {
-          submission = { parts, reply };
+      observePeerRoute: () => ({ generation: 8n, ready: true }),
+      observePeerRouteChanged: () => () => {},
+      observePeerConnectionIntentRemoved: () => () => {},
+      requestService(_rid, parts, _timeout, admitted) {
+        if (streamClient !== undefined) {
+          const record = wire.decodeStatefulHeader(decodeServiceWireFields(parts).value);
+          if (record.kind === 'boundSessionBind') {
+            return Promise.resolve([
+              wire.encodeStatefulReply(record.correlation, RequestResult.Ok, 0, {
+                kind: 'streamBind',
+                bindingGeneration: record.binding.generation,
+                authorityOwnerGeneration: record.actor.authorityOwnerGeneration
+              })
+            ]);
+          }
+        }
+        admitted?.();
+        return new Promise((reply, fail) => {
+          submission = { parts, reply, fail };
         });
       }
     },
@@ -69,6 +113,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
       { packetName: 'Probe', contentType: 'application/json', payload: Buffer.from('{}') },
       1000,
       undefined,
+      boundSession,
       undefined,
       undefined,
       {
@@ -82,10 +127,21 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     return {
       pending,
       operation: wire.decodeStatefulHeader(decodeServiceWireFields(parts).value).operation,
-      replyDirectly: () => reply([wire.encodeStatefulReply(pending.id, RequestResult.Ok, 0)])
+      replyDirectly: () =>
+        reply([
+          wire.encodeStatefulReply(
+            pending.id,
+            RequestResult.Ok,
+            0,
+            boundSession === undefined ? undefined : { kind: 'boundSessionReplied' }
+          )
+        ])
     };
   }
-  const { pending, operation, replyDirectly } = startRequest();
+  const stream =
+    streamClient === undefined ? undefined : await openStream(requester, header, streamClient);
+  if (stream !== undefined) boundSession = stream.boundSession;
+  const { pending, operation, replyDirectly } = stream ?? startRequest();
   const source = {
     ownerId: 'owner-A',
     leaseGeneration: 9n,
@@ -202,6 +258,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
         operation.high.toString(16).padStart(16, '0') + operation.low.toString(16).padStart(16, '0')
     },
     messageFollowOrigin: {
+      boundSession,
       sourceNodeRid: sourceRid,
       originalOperation: operation,
       originalReplyRouteId: pending.id,
@@ -232,9 +289,11 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
   });
   return {
     requester,
+    stream,
     requesterOwner,
     startRequest,
     replyDirectly,
+    submission,
     replies,
     targetStore,
     targetOptions,
@@ -252,6 +311,287 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     leaseReads
   };
 }
+
+async function openStream(requester, header, client) {
+  const framework = require('../../packages/framework/dist/internal');
+  const { host, relay, meshRuntime } = createRelayMeshHost({
+    registration: framework.createFrameworkRegistration({
+      locations: { useInMemoryStores: true },
+      routeChannels: ['mesh']
+    })
+  });
+  const completions = new ZLinkMeshCompletionTable();
+  const sessions = host.streamBindingRuntime;
+  const stream = new ZLinkManagedStream(
+    {
+      async submit(_rid, message) {
+        const frame = protocol.decodeStreamFrame(message.data());
+        const h = protocol.decodeStreamHeader(frame.header);
+        if (h.kind === protocol.ZLinkStreamMessageKind.Response) {
+          assert.equal(h.requestSeq, 55n);
+          client.push(JSON.parse(Buffer.from(frame.payload).toString()).answer);
+        } else if (h.kind === protocol.ZLinkStreamMessageKind.Send) {
+          client.push(h.name);
+        } else if (h.kind === protocol.ZLinkStreamMessageKind.Error) {
+          client.push('error');
+        }
+      }
+    },
+    'stream'
+  );
+  const context = sessions.createSessionContext(stream);
+  const actor = { actorId: 'actor', nodeRid: 'B', generation: 1n };
+  const fence = {
+    targetNodeGeneration: 8n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 3n
+  };
+  requester.setSessionOwnerDescriptors({
+    local: () => ({ ownerId: 'owner-A', leaseGeneration: 9n }),
+    peer: async () => ({ ownerId: 'owner-B', leaseGeneration: 3n })
+  });
+  const bind = await requester.bindSession(
+    'stream',
+    actor,
+    10000,
+    (_rid, message) => sessions.sendLocalBoundSessionFrame('actor', Buffer.from(message.payload)),
+    undefined,
+    fence
+  ).promise;
+  assert.equal(bind.terminalResult, RequestResult.Ok);
+  const [binding] = requester.sessionBindings('stream');
+  const ref = { actorId: 'actor', nodeRid: 'B', objectGeneration: 1n, meshName: 'mesh' };
+  const remote = { actorId: 'actor', ref };
+  await sessions.routes.bind(context, remote, 'binding', {
+    ownerNodeGeneration: 8n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 3n
+  });
+  client.length = 0;
+  let pending;
+  let boundSession;
+  let delivery;
+  meshRuntime.meshCompletionTable = () => completions;
+  meshRuntime.meshNode = () => ({
+    status: () => ({ routingId: 'A' }),
+    requestToActor(target, parts, options) {
+      boundSession = { ...options.boundSession, sequence: 1n };
+      pending = requester.requestToActor(
+        target,
+        {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+          payload: multipart.encodeMultipartPayload(parts)
+        },
+        options.timeoutMs,
+        undefined,
+        boundSession,
+        options.submitted,
+        options.onAdmitted,
+        options.routeFence ?? { ...fence, actor: target }
+      );
+      const operationId = { high: 7n, low: pending.id };
+      const complete = (result, parts) => {
+        completions.complete({
+          operationId,
+          operationKind: framework.OperationKind.ActorRequest,
+          terminalResult: result.terminalResult,
+          failureCode: result.failureCode,
+          kindData: null,
+          parts
+        });
+      };
+      const completion = pending.promise.then(
+        (result) => {
+          const messages = multipart.decodeMultipartParts(
+            result.payload.payload,
+            (bytes) => Message.from(bytes),
+            () => {}
+          );
+          try {
+            complete(result, messages);
+          } finally {
+            for (const part of messages) part.close();
+          }
+        },
+        () => complete({ terminalResult: RequestResult.NotConnected, failureCode: 0 }, [])
+      );
+      delivery = options.submitted ?? completion;
+      return operationId;
+    }
+  });
+  const payload = Message.from('{}');
+  try {
+    assert.equal(
+      await relay.actorPackets.relayRemoteActorPacket(
+        remote,
+        protocol.decodeStreamHeader(header),
+        payload,
+        binding
+      ),
+      true
+    );
+  } finally {
+    payload.close();
+  }
+  return {
+    pending,
+    binding,
+    boundSession,
+    operation: requester.operations.context(pending.id),
+    delivery
+  };
+}
+
+test('Core failure before 20 sends one STREAM error and suppresses a late 33', async (t) => {
+  const client = [];
+  const f = await fixture('C', false, 'A', false, client);
+  t.after(() => f.requester.close());
+  t.after(() => f.target.dispose());
+  const lost = new Error('source disconnected before 20');
+  const failed = assert.rejects(f.pending.promise, (error) => error === lost);
+  f.submission.fail(lost);
+  await failed;
+  await f.stream.delivery;
+  assert.deepEqual(client, ['error']);
+  await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+    index: 0,
+    ok: true,
+    response: { answer: 42 }
+  });
+  assert.equal(f.acks[0].status, 'alreadyTerminal');
+  assert.deepEqual(client, ['error']);
+  assert.equal(f.requester.pendingOperationCount, 0);
+});
+
+test('a bound request survives the source and reserves 33 before result CAS', async () => {
+  const order = [];
+  const client = [];
+  const f = await fixture('C', false, 'A', false, client);
+  const { delivery } = f.stream;
+  let accepted;
+  const previous = new ServiceStatefulRuntime(
+    {
+      setServiceIngress() {},
+      mailbox: {
+        tryEnqueue(record) {
+          accepted = record.stateful.messageFollowOrigin;
+          return true;
+        }
+      },
+      replyService(_record, parts) {
+        const ack = wire.decodeStatefulReply(parts, f.pending.id, 'actorRequest');
+        assert.deepEqual(ack.tail, { kind: 'boundSessionReplied' });
+        f.submission.reply(parts);
+      }
+    },
+    'B',
+    8n
+  );
+  const target = new ServiceStatefulRuntime(
+    {
+      setServiceIngress() {},
+      async sendApplication(rid, parts) {
+        assert.equal(rid, 'A');
+        const record = decodeRouteMeshIngress(parts, false);
+        order.push(record.command);
+        const outcome = await f.requester.ingress({
+          ...record,
+          sourceRoutingId: 'C',
+          sourceNodeGeneration: 11n,
+          parts
+        });
+        return outcome === 'application';
+      }
+    },
+    'C',
+    11n
+  );
+  f.targetNode.sessionOrder = target.sessionOrder;
+  const actor = target.createActor('actor').ref;
+  const binding = { ...f.stream.binding, actor };
+  target.registry.installSessionBinding(binding);
+  let entered;
+  const writing = new Promise((resolve) => {
+    entered = resolve;
+  });
+  let release;
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
+  const original = f.replies.store.complete.bind(f.replies.store);
+  f.replies.store.complete = async (...args) => {
+    entered();
+    await blocked;
+    return original(...args);
+  };
+  const submit = f.targetNode.sendInfrastructureControlFrames;
+  f.targetNode.sendInfrastructureControlFrames = (rid, parts) => {
+    order.push(33);
+    return submit(rid, parts);
+  };
+  try {
+    const sourceActor = previous.createActor('actor').ref;
+    previous.registry.installSessionBinding({ ...binding, actor: sourceActor });
+    const request = decodeRouteMeshIngress(f.submission.parts, true);
+    const ingress = await previous.ingress({
+      ...request,
+      sourceRoutingId: 'A',
+      sourceNodeGeneration: 7n,
+      requestSequence: 1n,
+      applicationJobOwner: { takeInitial: () => ({ close() {} }), close() {} },
+      parts: f.submission.parts
+    });
+    assert.equal(ingress, 'application');
+    assert.equal(f.pending.isPending(), true);
+    accepted.acknowledgeBoundRequest();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.pending.isPending(), true);
+    previous.close();
+    f.submission.fail(new Error('source disconnected after 20'));
+    assert.equal(f.pending.isPending(), true);
+    const result = f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    const push = target.sendBoundSession(actor, binding.bindingGeneration, {
+      packetName: 'push',
+      contentType: 'application/octet-stream',
+      payload: protocol.encodeStreamFrame(
+        {
+          kind: protocol.ZLinkStreamMessageKind.Send,
+          codec: protocol.ZLinkStreamCodec.Json,
+          flags: protocol.ZLinkStreamHeaderFlags.None,
+          name: 'push',
+          metadata: new Map()
+        },
+        Buffer.from('{}')
+      )
+    });
+    const close = target.sessionOrder.submit(binding, async () => order.push(54));
+    await writing;
+    assert.deepEqual(order, []);
+    assert.equal((await f.replies.rows())[0].state, 'accepted');
+    release();
+    await Promise.all([result, delivery, close]);
+    assert.equal(await push, SubmitResult.Ok);
+    assert.deepEqual(order, [33, 36, 54]);
+    assert.deepEqual(client, [42, 'push']);
+    assert.equal((await f.pending.promise).terminalResult, RequestResult.Ok);
+    assert.equal(f.acks[0].status, 'terminalReceived');
+    await deliver(f.receiver, 'C', wire.encodeMaintenanceReplyRelay(f.relays[0]));
+    assert.equal(f.acks[1].status, 'alreadyTerminal');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(client, [42, 'push']);
+    assert.equal(f.requester.pendingOperationCount, 0);
+    assert.equal(target.sessionOrder.retained.size, 0);
+  } finally {
+    release();
+    target.close();
+    f.requester.close();
+  }
+});
 
 test('unreadable stored terminal reply fails with DataLost without delivery', async () => {
   const f = await fixture();

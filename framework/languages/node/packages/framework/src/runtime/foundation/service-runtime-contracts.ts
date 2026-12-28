@@ -210,6 +210,7 @@ export interface ReceiveRequirements {
 }
 
 export interface ZLinkMessageFollowOrigin {
+  readonly acknowledgeBoundRequest?: () => void;
   readonly requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
   readonly sourceNodeRid: RoutingId;
   readonly originalOperation: MeshOperationId;

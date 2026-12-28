@@ -95,11 +95,16 @@ export interface ZLinkBackendMeshNode {
    */
   readonly acceptsPackedChannelFrames?: true;
   setRequestRuntime?(requests: RequestRuntime): void;
+  deferBindingSeal?(
+    request: import('../../foundation/service-stateful-wire-codec').ServiceSessionRelocationSeal,
+    resume: () => void
+  ): boolean;
+  readonly sessionOrder?: import('../../foundation/bound-session-order').BoundSessionOrder;
   acceptRelocatedActorTerminal?(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,
     result: import('../../foundation/service-stateful-runtime').ServiceStatefulResult
-  ): 'terminalReceived' | 'alreadyTerminal' | undefined;
+  ): Promise<'terminalReceived'> | 'terminalReceived' | 'alreadyTerminal' | undefined;
   readonly routingId?: RoutingId;
   cancelPendingOperations?(reason: unknown): void;
   completeClosedInstance?(spotId: string, objectGeneration: bigint): void;
@@ -496,6 +501,7 @@ export interface ZLinkBackendMeshNode {
       readonly requestOperation?: PendingOperation<unknown>;
       applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
+      submitted?: Promise<void>;
       preSubmitAbortSignal?: AbortSignal;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
       boundSession?: Omit<

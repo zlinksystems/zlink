@@ -2,8 +2,14 @@ import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
+import { RELOCATED_REQUEST_OWNED_BY_REQUESTER } from '../actors/actor-handoff';
 import { readActorCompletion } from '../actors/actor-client';
-import { type ZLinkBackendMeshNode, type ZLinkMeshCompletion } from '../backend';
+import { RequestResult } from '../backend/runtime-values';
+import {
+  closeMeshCompletion,
+  type ZLinkBackendMeshNode,
+  type ZLinkMeshCompletion
+} from '../backend';
 import type { PendingOperation } from '../foundation/operation-registry';
 import type { ServiceActorRouteFence } from '../foundation/service-stateful-wire-codec';
 import type { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
@@ -240,7 +246,10 @@ export class ZLinkActorPacketRelay {
             authorityOwnerGeneration: authority.authorityOwnerGeneration,
             ownerLeaseGeneration: authority.ownerLeaseGeneration
           };
-    const boundSession = {
+    const boundSession: {
+      sessionRid: RoutingId;
+      bindingGeneration: bigint;
+    } = {
       sessionRid: binding.sessionRid,
       bindingGeneration: binding.bindingGeneration
     };
@@ -257,36 +266,53 @@ export class ZLinkActorPacketRelay {
     const admission = new Promise<void>((resolve) => {
       onAdmitted = resolve;
     });
+    let submitted: (() => void) | undefined;
+    let submission: Promise<void> | undefined;
+    if (!routingIdsEqual(binding.sessionOwnerNodeRid, target.nodeRid)) {
+      submission = new Promise<void>((resolve) => {
+        submitted = resolve;
+      });
+    }
     const terminal = this.submitActorRequest(ref.meshName, node, target, parts, {
       routeFence,
       boundSession,
-      onAdmitted
+      onAdmitted,
+      ...(submission === undefined ? {} : { submitted: submission })
     });
-    await Promise.race([admission, terminal]);
+    try {
+      await Promise.race([admission, terminal]);
+    } catch (error) {
+      submitted?.();
+      throw error;
+    }
     const { name, requestSeq, metadata } = frameHeader;
     const responseMetadata = streamMetadataMap(metadata);
     this.options.detachedTaskRunner.runDetached('remote bound Session Actor request', async () => {
-      const sent = await terminal.then(
-        (response) =>
-          this.sendCapturedOrCurrentBoundSessionResponse(
-            responseTarget,
-            actor.actorId,
-            name,
-            requestSeq,
-            response,
-            responseMetadata
-          ),
-        (error) =>
-          this.sendCapturedOrCurrentBoundSessionError(
-            responseTarget,
-            actor.actorId,
-            name,
-            requestSeq,
-            error,
-            responseMetadata
-          )
-      );
-      if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
+      try {
+        const sent = await terminal.then(
+          (response) =>
+            this.sendCapturedOrCurrentBoundSessionResponse(
+              responseTarget,
+              actor.actorId,
+              name,
+              requestSeq,
+              response,
+              responseMetadata
+            ),
+          (error) =>
+            this.sendCapturedOrCurrentBoundSessionError(
+              responseTarget,
+              actor.actorId,
+              name,
+              requestSeq,
+              error,
+              responseMetadata
+            )
+        );
+        if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
+      } finally {
+        submitted?.();
+      }
     });
     return true;
   }
@@ -317,6 +343,26 @@ export class ZLinkActorPacketRelay {
     requireOneWayCompletion(classifySubmitResult(result, 'Actor relay'), 'Actor relay');
   }
 
+  private submitActorRequest(
+    meshName: string,
+    node: ZLinkBackendMeshNode,
+    target: ServiceActorRouteFence['actor'],
+    parts: readonly Uint8Array[],
+    options: NonNullable<Parameters<ZLinkBackendMeshNode['requestToActor']>[2]> & {
+      readonly relay?: undefined;
+    },
+    requestOperation?: PendingOperation<unknown>,
+    signal?: AbortSignal
+  ): Promise<ZLinkEncodedActorReply>;
+  private submitActorRequest(
+    meshName: string,
+    node: ZLinkBackendMeshNode,
+    target: ServiceActorRouteFence['actor'],
+    parts: readonly Uint8Array[],
+    options: NonNullable<Parameters<ZLinkBackendMeshNode['requestToActor']>[2]>,
+    requestOperation?: PendingOperation<unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown>;
   private async submitActorRequest(
     meshName: string,
     node: ZLinkBackendMeshNode,
@@ -325,7 +371,7 @@ export class ZLinkActorPacketRelay {
     options: NonNullable<Parameters<ZLinkBackendMeshNode['requestToActor']>[2]>,
     requestOperation?: PendingOperation<unknown>,
     signal?: AbortSignal
-  ): Promise<ZLinkEncodedActorReply> {
+  ): Promise<unknown> {
     const completions = this.requireSpotNodeRuntime().meshCompletionTable(meshName);
     if (completions === undefined) {
       throw new ZLinkConfigurationException('Actor relay requires a MeshNode completion table.');
@@ -351,6 +397,15 @@ export class ZLinkActorPacketRelay {
               operationFailed: (_id, error) => reject(error)
             });
           });
+    if (
+      options.relay !== undefined &&
+      options.boundSession !== undefined &&
+      terminal.terminalResult === RequestResult.Ok &&
+      terminal.parts.length === 0
+    ) {
+      closeMeshCompletion(terminal);
+      return RELOCATED_REQUEST_OWNED_BY_REQUESTER;
+    }
     return readActorCompletion(terminal, options.relay !== undefined);
   }
 

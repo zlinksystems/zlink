@@ -1439,7 +1439,18 @@ test('Actor direct physical receiver uses real backend and original terminal', a
   let submits = 0;
   const raw = { mailbox: new ServiceMailbox(), close() { this.mailbox.close(); } };
   const stateful = {
-    requestToActor(_actor, _payload, _timeout, _source, _session, admitted, _fence, operation, receiver) {
+    requestToActor(
+      _actor,
+      _payload,
+      _timeout,
+      _source,
+      _session,
+      _submitted,
+      admitted,
+      _fence,
+      operation,
+      receiver
+    ) {
       submits++;
       admitted?.();
       queueMicrotask(() => {
@@ -1477,7 +1488,18 @@ test('Actor direct physical receiver decodes late reply after original cancellat
   let submits = 0; let deserializeCalls = 0; let deliver; const controller = new AbortController();
   const raw = { mailbox: new ServiceMailbox(), close() { this.mailbox.close(); } };
   const stateful = {
-    requestToActor(_actor, _payload, _timeout, _source, _session, admitted, _fence, operation, receiver) {
+    requestToActor(
+      _actor,
+      _payload,
+      _timeout,
+      _source,
+      _session,
+      _submitted,
+      admitted,
+      _fence,
+      operation,
+      receiver
+    ) {
       submits++;
       admitted?.();
       deliver = () => {
@@ -1619,7 +1641,18 @@ test(`Actor real direct late physical/${terminal}/${codec}`, async (t) => {
   });
   const raw = { mailbox: new ServiceMailbox(), close() { this.mailbox.close(); } };
   const stateful = {
-    requestToActor(_actor, _payload, _timeout, _source, _session, admitted, _fence, operation, receiver) {
+    requestToActor(
+      _actor,
+      _payload,
+      _timeout,
+      _source,
+      _session,
+      _submitted,
+      admitted,
+      _fence,
+      operation,
+      receiver
+    ) {
       submits++;
       admitted?.();
       deliver = () => {

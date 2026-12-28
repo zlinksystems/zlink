@@ -934,20 +934,25 @@ export class ZLinkActorTransferRuntime {
       },
       session
     };
-    const response = await serviceWire.requestSessionRelocationSeal(
-      target.routerChannelId,
-      target.targetNodeRid,
-      request,
-      signal
-    );
-    if (response.sealResult === 'bindingAbsent') return undefined;
-    return {
+    const sealed = {
       ...target,
       previousAuthorityOwnerGeneration: authority.authorityOwnerGeneration,
       previousOwnerLeaseGeneration: authority.ownerLeaseGeneration,
       relocationSealId: serviceSessionRelocationIdentityKey(request),
-      serviceWireRelocation: { relocation, coordinator, session }
+      serviceWireRelocation: { relocation, coordinator, session, seal: request }
     };
+    try {
+      const response = await serviceWire.requestSessionRelocationSeal(
+        target.routerChannelId,
+        target.targetNodeRid,
+        request,
+        signal
+      );
+      return response.sealResult === 'bindingAbsent' ? undefined : sealed;
+    } catch (error) {
+      await this.observeBoundSessionSealAbort(actor, state, sealed);
+      throw error;
+    }
   }
 
   async abortBoundSessionRouteSeal(

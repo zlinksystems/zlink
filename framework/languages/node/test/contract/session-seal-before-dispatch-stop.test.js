@@ -192,10 +192,10 @@ test('maintenance rollback after the dispatch stop restores the source and relea
   assert.equal(handoff.begun, false);
 });
 
-test('a failed Session seal leaves the source dispatching', async () => {
+test('a missing 43 releases the submitted seal and leaves the source dispatching', async () => {
   const events = [];
   const source = boundSource('seal-order-seal-failure');
-  const failure = new Error('Session owner rejected command 42');
+  const failure = new Error('Session seal deadline expired before command 43');
   const { runtime, handoff } = sourceRuntime(source, events, { sealFailure: failure });
 
   await assert.rejects(
@@ -205,7 +205,7 @@ test('a failed Session seal leaves the source dispatching', async () => {
     }),
     (error) => error === failure
   );
-  assert.deepEqual(events, ['session:seal moving=false handoff=idle']);
+  assert.deepEqual(events, ['session:seal moving=false handoff=idle', 'session:route abort']);
   assert.equal(source.state.isMoving, false);
   assert.equal(handoff.begun, false);
 });

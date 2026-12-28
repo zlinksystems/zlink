@@ -508,7 +508,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           }
         }
       },
-      onPeerDisconnected: (_nodeRoutingId, endpoint) => {
+      onPeerDisconnected: (nodeRoutingId, endpoint) => {
+        this.stateful?.sessionOrder.disconnected(nodeRoutingId);
         for (const handler of this.peerDisconnectedHandlers) handler(endpoint);
       }
     });
@@ -1839,6 +1840,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
           undefined,
           options?.boundSession,
+          options?.submitted,
           options?.onAdmitted,
           options?.routeFence,
           options?.requestOperation,
@@ -1850,11 +1852,22 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
   }
 
+  deferBindingSeal(
+    request: import('../../foundation/service-stateful-wire-codec').ServiceSessionRelocationSeal,
+    resume: () => void
+  ): boolean {
+    return this.requireStateful().deferBindingSeal(request, resume);
+  }
+
+  get sessionOrder() {
+    return this.requireStateful().sessionOrder;
+  }
+
   acceptRelocatedActorTerminal(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,
     result: import('../../foundation/service-stateful-runtime').ServiceStatefulResult
-  ): 'terminalReceived' | 'alreadyTerminal' | undefined {
+  ) {
     return this.requireStateful().acceptRelocatedActorTerminal(operation, replyRouteId, result);
   }
 
@@ -1886,6 +1899,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         encodeMultipart(parts),
         options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
         source,
+        undefined,
         undefined,
         options?.onAdmitted,
         undefined,

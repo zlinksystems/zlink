@@ -195,6 +195,7 @@ export interface ServiceWireSavedWorkAttachment {
 }
 
 export interface ServiceWireFrozenRecord {
+  readonly boundSession?: ServiceBoundSessionSource;
   readonly source: ServiceWireRequestSourceFence;
   readonly messageFollowHopCount?: number;
   readonly operationId: ServiceWireOperationId;
@@ -617,6 +618,8 @@ export interface ServiceRetiredBoundSessionRouteFence {
 }
 
 export interface ServiceBoundSessionSource {
+  /** The requesting Session signals when the terminal has entered STREAM submission. */
+  readonly submitted?: Promise<void>;
   readonly sessionRid: string;
   readonly bindingGeneration: bigint;
   readonly sequence: bigint;
@@ -774,6 +777,14 @@ export type ServiceStatefulWireRecord =
       readonly target: ServiceSpotRouteFence;
     }
   | {
+      readonly kind: 'boundSessionReply';
+      readonly operation: ServiceWireOperationId;
+      readonly bindingGeneration: bigint;
+      readonly sequence: bigint;
+      readonly terminalResult: number;
+      readonly failureCode: number;
+    }
+  | {
       readonly kind: 'boundSessionSend';
       readonly actor: ServiceActorRouteFence;
       readonly expectedBindingGeneration: bigint;
@@ -832,6 +843,7 @@ export type ServiceStatefulWireRecord =
   | ServiceMessageFollowRecord;
 
 export type ServiceStatefulReplyTail =
+  | { readonly kind: 'boundSessionReplied' }
   | {
       readonly kind: 'actorJoin';
       readonly joinResult: 0 | 1;
@@ -1050,6 +1062,26 @@ export function encodeActorJoin(
         : { packetName: payload.packetName, contentType: payload.contentType }
   });
   return payload === undefined ? [head] : [head, payloadBuffer(payload.payload)];
+}
+
+export function encodeBoundSessionReplyHeader(
+  operation: ServiceWireOperationId,
+  source: ServiceBoundSessionSource,
+  terminalResult: number,
+  failureCode: number,
+  payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
+): Buffer {
+  return encodeServiceRecord(serviceWireCase(COMMANDS.bound_session_reply), {
+    operation,
+    sourceBindingGeneration: source.bindingGeneration,
+    sourceSessionSequence: source.sequence,
+    terminalResult: toWireTerminalResult(terminalResult),
+    failureCode: toWireFailureCode(failureCode),
+    payloadDescriptor:
+      payload === undefined
+        ? undefined
+        : { packetName: payload.packetName, contentType: payload.contentType }
+  });
 }
 
 export function encodeBoundSessionSendHeader(
@@ -1475,6 +1507,15 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>),
         entry: body.entry as boolean,
         target: fromGeneratedSpotFence(body.targetSpot as ReturnType<typeof generatedSpotFence>)
+      };
+    case 'boundSessionReply':
+      return {
+        kind,
+        operation: operationId(body.operation),
+        bindingGeneration: body.sourceBindingGeneration as bigint,
+        sequence: body.sourceSessionSequence as bigint,
+        terminalResult: fromWireTerminalResult(body.terminalResult as number),
+        failureCode: fromWireFailureCode(body.failureCode as number | undefined)
       };
     case 'boundSessionSend': {
       const channel = body.channel as number | undefined;
@@ -2064,6 +2105,9 @@ export function decodeStatefulReply(
   const body = value[replyCommand] as ServiceWireValue;
   if (body.correlation !== expectedCorrelation) fail('Stateful reply correlation mismatch.');
   const tail = decodeReplyTail(body.tail as ServiceWireValue, targetNodeRid);
+  if (tail?.kind === 'boundSessionReplied' && operationKind !== 'actorRequest') {
+    fail('The bound Session reply tail requires an Actor request.');
+  }
   return {
     correlation: expectedCorrelation,
     terminalResult: fromWireTerminalResult(body.terminalResult as number),
@@ -2093,6 +2137,9 @@ function decodeReplyTail(
 ): ServiceStatefulReplyTail | undefined {
   const selectedCase = body.selectedCase as string;
   const tail = body[selectedCase] as ServiceWireValue;
+  if (selectedCase === 'otherwiseCase' && tail.boundSessionReplied !== undefined) {
+    return { kind: 'boundSessionReplied' };
+  }
   switch (selectedCase) {
     case 'case_2': {
       const join = tail.join as {
@@ -2195,6 +2242,8 @@ export function sessionBindingFromWire(
 
 function encodeReplyTail(tail: ServiceStatefulReplyTail | undefined): ServiceWireValue {
   switch (tail?.kind) {
+    case 'boundSessionReplied':
+      return { otherwiseCase: { boundSessionReplied: {} } };
     case 'actorJoin': {
       const spot =
         tail.spot === undefined
@@ -2360,7 +2409,7 @@ function projectFrozenRecord(
   recordBytes?: Uint8Array,
   attachment?: ServiceWireSavedWorkAttachment
 ): ServiceWireFrozenRecord {
-  const [, sourceValue] = firstWireCase(wire.source as ServiceWireValue);
+  const [sourceCase, sourceValue] = firstWireCase(wire.source as ServiceWireValue);
   const source = fromGeneratedRequestSourceFence(
     sourceValue as unknown as GeneratedRequestSourceFence
   );
@@ -2413,6 +2462,15 @@ function projectFrozenRecord(
   }
   return {
     source,
+    ...(sourceCase === 'case_4'
+      ? {
+          boundSession: {
+            sessionRid: fromGeneratedRoutingId(sourceValue.sourceSessionRid as Uint8Array),
+            bindingGeneration: sourceValue.sourceBindingGeneration as bigint,
+            sequence: sourceValue.sourceSessionSequence as bigint
+          }
+        }
+      : {}),
     ...(metadata === undefined ? {} : { metadataFrame: metadata }),
     ...(followHop === undefined ? {} : { messageFollowHopCount: Number(followHop.value) }),
     operationId,
@@ -2440,6 +2498,7 @@ function projectFrozenRecord(
 }
 
 export function encodeServiceWireFrozenActorApplicationRecord(input: {
+  readonly boundSession?: ServiceBoundSessionSource;
   readonly source: ServiceWireRequestSourceFence;
   readonly target: {
     readonly actorId: string;
@@ -2457,7 +2516,19 @@ export function encodeServiceWireFrozenActorApplicationRecord(input: {
   const { target, payload } = input;
   return projectFrozenRecord(
     {
-      source: { case_1: toGeneratedRequestSourceFence(input.source) },
+      source:
+        input.boundSession === undefined
+          ? { case_1: toGeneratedRequestSourceFence(input.source) }
+          : {
+              case_4: {
+                ...toGeneratedRequestSourceFence(input.source),
+                sourceActorId: target.actorId,
+                sourceActorObjectGeneration: target.objectGeneration,
+                sourceSessionRid: toGeneratedRoutingId(input.boundSession.sessionRid),
+                sourceBindingGeneration: input.boundSession.bindingGeneration,
+                sourceSessionSequence: input.boundSession.sequence
+              }
+            },
       operationId: input.operationId,
       operationKind: request ? operationKindToWire[OperationKind.ActorRequest] : undefined,
       replyRoute: request ? { case_4: { replyRouteId: input.replyRouteId } } : undefined,
