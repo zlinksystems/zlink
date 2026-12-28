@@ -116,10 +116,10 @@ bool public_host_runtime_test_access_t::register_relocation_completion (
   relocation_completion::row_t identity,
   const protocol::request_source_fence_t &source,
   protocol::reply_relay_t relay,
-  const std::optional<protocol::application_payload_t> &reply)
+  const std::optional<protocol::application_payload_t> &reply, std::function<bool ()> binding_turn)
 {
     return host.register_relocation_completion (std::move (identity), source, std::move (relay),
-                                                reply);
+                                                reply, std::move (binding_turn));
 }
 
 bool public_host_runtime_test_access_t::dispatch_saved (
