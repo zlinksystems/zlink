@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
@@ -9,6 +10,29 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class LocationRuntimeTests
 {
+    [Fact]
+    public async Task OwnerWaitDistinguishesHostStopFromCallerCancellation()
+    {
+        var canceledRuntime = NewRuntime(
+            new ZLinkInMemoryLocationStore(),
+            new ManualTimeProvider()
+        );
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await canceledRuntime.WaitForExecutionTermAsync(0, cancellation.Token)
+        );
+        await canceledRuntime.DisposeAsync();
+
+        var stoppedRuntime = NewRuntime(new ZLinkInMemoryLocationStore(), new ManualTimeProvider());
+        await stoppedRuntime.StopAsync();
+        var stopped = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await stoppedRuntime.WaitForExecutionTermAsync(0, CancellationToken.None)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, stopped.Kind);
+        await stoppedRuntime.DisposeAsync();
+    }
+
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]

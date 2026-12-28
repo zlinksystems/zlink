@@ -57,6 +57,20 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.SpotId);
         var reservation = operation.Reservation.ToReservation(key, registration.SpotNodeName);
+        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        ZLinkFrameworkException? closedAtReceipt = null;
+        if (locationLifecycle is not null)
+        {
+            try
+            {
+                creationTerm = locationLifecycle.CaptureOwnerExecutionTerm();
+            }
+            catch (ZLinkFrameworkException closed)
+            {
+                closedAtReceipt = closed;
+            }
+        }
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         var (retained, snapshot) = await reservation
             .ReadCreationStateAsync(authorityStore, operationId, cancellationToken)
             .ConfigureAwait(false);
@@ -79,6 +93,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
             )
         )
             throw Moving(operation.SpotId);
+        if (closedAtReceipt is not null)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            throw closedAtReceipt;
+        }
         if (
             !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkUserSpotAuthorityState.Creating
@@ -121,12 +142,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
 
         PreparedReservedSpot? prepared = null;
         var abortedWhilePreparing = false;
-        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
-        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle?.EnsureOwnerAdmissionOpen();
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
             if (!registration.SpotRelocations.TryGetValue(operation.StableType, out var factory))
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.TypeMismatch,
@@ -168,14 +190,10 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 prepared = await preparation.ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (
-                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
-                != ZLinkObjectExecutionStatus.Allowed
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Spot '{operation.SpotId}' execution right changed before Ready write."
-                );
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
             prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
         }
         catch (Exception exception)

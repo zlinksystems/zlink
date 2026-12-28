@@ -27,6 +27,21 @@ internal sealed class ZLinkActorOperationTarget(
         );
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(operation.ActorId);
         var reservation = operation.Reservation.ToReservation(key, meshName);
+        var locationLifecycle = runtime.LocationLifecycle;
+        var creationTerm = runtime.CurrentLocationExecutionTerm;
+        ZLinkFrameworkException? closedAtReceipt = null;
+        if (locationLifecycle is not null)
+        {
+            try
+            {
+                creationTerm = locationLifecycle.CaptureOwnerExecutionTerm();
+            }
+            catch (ZLinkFrameworkException closed)
+            {
+                closedAtReceipt = closed;
+            }
+        }
+        var createdAttempt = runtime.CurrentLocationAttemptNumber;
         var (retained, snapshot) = await reservation
             .ReadCreationStateAsync(authorityStore, operationId, cancellationToken)
             .ConfigureAwait(false);
@@ -48,6 +63,13 @@ internal sealed class ZLinkActorOperationTarget(
                 operation.ActorId,
                 "The Actor creation reservation no longer matches."
             );
+        if (closedAtReceipt is not null)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            throw closedAtReceipt;
+        }
         if (
             !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Creating
@@ -121,15 +143,16 @@ internal sealed class ZLinkActorOperationTarget(
             );
             CreateActorResult prepared;
             ZLinkActorRuntimeState? reserved = null;
-            var creationTerm = runtime.CurrentLocationExecutionTerm;
-            var createdAttempt = runtime.CurrentLocationAttemptNumber;
             try
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_start actor={operation.ActorId} target={node.RoutingId} generation={snapshot.ObjectGeneration} authority_generation={snapshot.AuthorityOwnerGeneration}"
                 );
                 cancellationToken.ThrowIfCancellationRequested();
-                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                if (locationLifecycle is not null)
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                        .ConfigureAwait(false);
                 admission = runtime
                     .GetMeshNodeRuntime(meshName)
                     .ActivationAdmission.Acquire("ACTOR '" + operation.ActorId + "'");
@@ -148,14 +171,10 @@ internal sealed class ZLinkActorOperationTarget(
                 if (prepared.Response is not { Accepted: false })
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (
-                        runtime.CheckLocationExecutionTerm(creationTerm)
-                        != ZLinkObjectExecutionStatus.Allowed
-                    )
-                        throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.ShuttingDown,
-                            $"Actor '{operation.ActorId}' execution right changed before creation completed."
-                        );
+                    if (locationLifecycle is not null)
+                        await locationLifecycle
+                            .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                            .ConfigureAwait(false);
                     reserved = runtime.RequireReservedActor(published);
                 }
             }

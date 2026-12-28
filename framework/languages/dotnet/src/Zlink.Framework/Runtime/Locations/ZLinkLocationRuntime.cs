@@ -150,6 +150,26 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             throw OwnerAdmissionClosed();
     }
 
+    internal long CaptureOwnerExecutionTerm()
+    {
+        var judgment = _executionRight.Current;
+        if (!judgment.IsOpen)
+            throw OwnerAdmissionClosed();
+        return judgment.Term;
+    }
+
+    internal async ValueTask WaitForExecutionTermAsync(
+        long term,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            await _executionRight.WaitForOpenAsync(term, cancellationToken).ConfigureAwait(false)
+            != ZLinkObjectExecutionStatus.Allowed
+        )
+            throw OwnerAdmissionClosed();
+    }
+
     // Decision ②: live own owner token (may be true before first descriptor publication).
     internal bool HasOwnerLease => _executionRight.HasLiveLease;
 
@@ -297,6 +317,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     {
         ThrowIfDisposingOrDisposed();
         await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _executionRight.StartWaiters();
         using var ownerLeaseDeadline = new CancellationTokenSource(
             _options.OwnerLeaseRenewTimeout,
             _time
@@ -363,6 +384,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
+        _executionRight.StopWaiters();
         using var defaultDeadline = cancellationToken.CanBeCanceled
             ? null
             : new CancellationTokenSource(ZLinkFrameworkMaintenanceRuntime.DefaultDeadline, _time);
