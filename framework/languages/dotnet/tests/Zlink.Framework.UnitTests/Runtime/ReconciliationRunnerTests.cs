@@ -1,6 +1,7 @@
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -97,6 +98,63 @@ public sealed class ReconciliationRunnerTests
         Assert.Same(protocolError, actual);
         Assert.Equal(2, attempts);
         Assert.Equal(new Exception[] { unavailable }, reported);
+    }
+
+    [Fact]
+    public async Task Terminal_BoundSessionDrainFailure_IsNotRetriedByDispose()
+    {
+        var terminal = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.ProtocolError,
+            "Reply capability is missing."
+        );
+        var attempts = 0;
+        var releases = 0;
+        await using var scope = ZLinkBoundSessionDispatchScope.Enter("actor-1");
+        Assert.True(
+            ZLinkBoundSessionDispatchScope.TryDefer(
+                "actor-1",
+                _ =>
+                {
+                    attempts++;
+                    return attempts == 1
+                        ? ValueTask.FromException(terminal)
+                        : ValueTask.CompletedTask;
+                },
+                () => releases++
+            )
+        );
+
+        async ValueTask DrainAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await scope.DrainAsync(cancellationToken);
+            }
+            catch (Exception exception) when (
+                !ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None)
+            )
+            {
+                await scope.ReleaseDeferredAsync();
+                throw;
+            }
+        }
+
+        var actual = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await ZLinkReconciliationRunner.RunAsync(
+                DrainAsync,
+                static _ => { },
+                CancellationToken.None,
+                exception => !ZLinkLocationStoreFailure.IsUnavailable(
+                    exception,
+                    CancellationToken.None
+                ),
+                TimeSpan.Zero
+            )
+        );
+        Assert.Same(terminal, actual);
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(1, releases);
     }
 
     [Fact]

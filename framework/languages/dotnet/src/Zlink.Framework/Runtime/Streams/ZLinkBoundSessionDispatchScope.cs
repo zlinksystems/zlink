@@ -63,6 +63,12 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
     }
 
+    internal async ValueTask ReleaseDeferredAsync()
+    {
+        var activate = await _lane.RunAsync(FinishScope).ConfigureAwait(false);
+        activate?.Invoke();
+    }
+
     public static ZLinkBoundSessionDispatchScope Enter(string actorId)
     {
         return new ZLinkBoundSessionDispatchScope(actorId);
