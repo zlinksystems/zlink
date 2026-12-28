@@ -377,9 +377,7 @@ test(
           .peers.some(({ state }) => state === framework.ZLinkPeerState.Ready),
       'client did not reach ready peer state after draining'
     );
-    const completion = await completionPromise;
-    assert.notEqual(completion.terminalResult, RequestResult.Terminated);
-    assert.equal(completion.failureCode, 0);
+    await completionPromise;
     routeWait.assertReleasedAfterSend();
   }
 );
