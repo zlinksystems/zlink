@@ -2395,11 +2395,13 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             if (!claim.Receive(received, RecvFlags.DontWait))
                 return false;
             request = received[0];
-            return request.Kind == MeshRecordKind.NodeRequest;
+            return request.HasValue && request.Value.Kind == MeshRecordKind.NodeRequest;
         });
 
+        Assert.True(request.HasValue);
+        var requestRecord = request.Value;
         using var replyPart = Message.From(new[] { payload });
-        Assert.Equal(SubmitResult.Ok, request!.Reply([replyPart]));
+        Assert.Equal(SubmitResult.Ok, requestRecord.Reply([replyPart]));
 
         MeshReceiveRecord? completion = null;
         await WaitUntilAsync(() =>
@@ -2411,10 +2413,12 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             if (!claim.Receive(received, RecvFlags.DontWait))
                 return false;
             completion = received[0];
-            return completion.Kind == MeshRecordKind.Completion;
+            return completion.HasValue && completion.Value.Kind == MeshRecordKind.Completion;
         });
-        Assert.Equal(operationId, completion!.OperationId);
-        Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
+        Assert.True(completion.HasValue);
+        var completionRecord = completion.Value;
+        Assert.Equal(operationId, completionRecord.OperationId);
+        Assert.Equal((int)RequestResult.Ok, completionRecord.TerminalResult);
     }
 
     [Fact]
