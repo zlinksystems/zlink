@@ -520,11 +520,6 @@ void test_posix_socket_inheritance_and_termination ()
 }
 }
 
-void test_only_on_posix ()
-{
-    test_posix_socket_inheritance_and_termination ();
-}
-
 #if defined ZLINK_HAVE_UDP
 void test_posix_udp_socket_is_close_on_exec ()
 {
@@ -570,7 +565,7 @@ void test_posix_udp_socket_is_close_on_exec ()
 }
 #endif
 #else
-void test_only_on_windows ()
+void test_only_on_other_platforms ()
 {
     TEST_IGNORE_MESSAGE ("handle inheritance is specific to Windows");
 }
@@ -619,12 +614,12 @@ int main (int argc, char **argv)
     RUN_TEST (test_ws_termination);
     RUN_TEST (test_wss_termination);
 #elif defined __unix__ || defined __APPLE__
-    RUN_TEST (test_only_on_posix);
+    RUN_TEST (test_posix_socket_inheritance_and_termination);
 #if defined ZLINK_HAVE_UDP
     RUN_TEST (test_posix_udp_socket_is_close_on_exec);
 #endif
 #else
-    RUN_TEST (test_only_on_windows);
+    RUN_TEST (test_only_on_other_platforms);
 #endif
     return UNITY_END ();
 }
