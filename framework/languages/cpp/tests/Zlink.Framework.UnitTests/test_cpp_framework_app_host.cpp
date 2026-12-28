@@ -471,16 +471,26 @@ struct nested_app_http_handler_t
     struct app_state_t
     {
         zlink::framework::app_t *host = nullptr;
+        zlink::framework::completion_owner_t *completion_owner = nullptr;
     };
 
     reply_type handle (const request_type &request, app_state_t &state)
     {
-        if (!state.host)
+        if (!state.host || !state.completion_owner)
             throw zlink::framework::framework_exception_t (
               zlink::framework::framework_error_kind_t::internal_failure,
               "app run rejection test host is missing");
+        bool close_rejected = false;
+        try {
+            state.completion_owner->close ();
+        }
+        catch (const zlink::framework::framework_exception_t &error) {
+            close_rejected = error.kind ()
+                             == zlink::framework::framework_error_kind_t::invalid_operation;
+        }
         const auto before = state.host->runtime_state ();
-        if (state.host->run (0, nullptr) != 1 || state.host->runtime_state () != before) {
+        if (!close_rejected || state.host->run (0, nullptr) != 1
+            || state.host->runtime_state () != before) {
             throw zlink::framework::framework_exception_t (
               zlink::framework::framework_error_kind_t::internal_failure,
               "app run from handler did not preserve the serving host");
@@ -1758,6 +1768,7 @@ int main (int test_argc, char **test_argv)
 
     const app_host_test_temp_directory_t app_host_temp_directory;
     auto app = zlink::framework::app_t::create ();
+    zlink::framework::completion_owner_t external_completion_owner;
     const auto config_path = app_host_temp_directory.path () / "zlink_cpp_framework_app.json";
     {
         std::ofstream config (config_path);
@@ -1890,7 +1901,8 @@ int main (int test_argc, char **test_argv)
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
         options.services ().add_factory<nested_app_http_handler_t::app_state_t> (
           [&app] (zlink::framework::service_provider_t &) {
-              return nested_app_http_handler_t::app_state_t{&app};
+              return nested_app_http_handler_t::app_state_t{&app,
+                                                            &external_completion_owner};
           },
           zlink::framework::service_lifetime_t::singleton);
         options.add_location_store (
@@ -2095,6 +2107,7 @@ int main (int test_argc, char **test_argv)
     trace.phase = "main app stop";
     app.stop ();
     app_thread.join ();
+    external_completion_owner.close ();
 
     trace.phase = "main app assertions";
     if (!post_result || post_result.value ().body.name != "post"
