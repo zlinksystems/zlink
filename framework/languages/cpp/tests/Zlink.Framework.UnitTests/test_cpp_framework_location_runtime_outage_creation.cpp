@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -298,7 +299,7 @@ struct creation_outcome_t
 {
     bool succeeded = false;
     bool created = false;
-    fw::framework_error_kind_t error{};
+    std::optional<fw::framework_error_kind_t> error;
     std::string message;
 };
 
@@ -408,8 +409,20 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
 
     template <typename T> static creation_outcome_t failure (const fw::result_t<T> &result)
     {
-        return {false, false, result.error_kind (),
-                result.error () ? result.error ()->what () : ""};
+        if (const auto *error = result.error ())
+            return {false, false, error->kind (), error->what ()};
+        if (!result.exception ())
+            return {false, false, std::nullopt, "null exception"};
+        try {
+            std::rethrow_exception (result.exception ());
+        }
+        catch (const std::exception &error) {
+            return {false, false, std::nullopt,
+                    std::string (typeid (error).name ()) + ": " + error.what ()};
+        }
+        catch (...) {
+            return {false, false, std::nullopt, "non-standard exception"};
+        }
     }
 
     static fw::result_t<probe_t> ask_quest (fw::service_provider_t &services)
