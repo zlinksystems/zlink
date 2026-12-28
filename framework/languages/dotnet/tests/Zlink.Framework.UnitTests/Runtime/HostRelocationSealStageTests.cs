@@ -1100,6 +1100,9 @@ public sealed partial class HostRelocationSealStageTests
             trace,
             async context =>
             {
+                Assert.True(
+                    context.Source.Runtime.TryGetActorBoundSession(context.ActorId, out var route)
+                );
                 using var subscription = context.Connector.On<BehaviorAck>(
                     (notice, _) =>
                     {
@@ -1120,6 +1123,17 @@ public sealed partial class HostRelocationSealStageTests
                 Assert.Equal(
                     ZLinkFrameworkRelocationOutcome.Relocated,
                     (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                );
+                var owner = context.SessionServices.GetRequiredService<ZLinkFrameworkRuntime>();
+                Assert.True(
+                    await owner
+                        .WaitForSessionActorRouteAvailableAsync(
+                            context.ActorId,
+                            route.BindingToken,
+                            CancellationToken.None
+                        )
+                        .AsTask()
+                        .WaitAsync(TimeSpan.FromSeconds(15))
                 );
                 await context.SendFromSessionNodeAsync("target-first");
                 await Task.WhenAll(
@@ -1422,6 +1436,13 @@ public sealed partial class HostRelocationSealStageTests
                     Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, outcome);
                     await source.StopAsync().WaitAsync(token);
                     Assert.False(result.Task.IsCompletedSuccessfully);
+                    Assert.True(
+                        await owner.WaitForSessionActorRouteAvailableAsync(
+                            context.ActorId,
+                            bindingToken,
+                            token
+                        )
+                    );
                     var binding = await owner.GetSessionActorBindingAsync(
                         context.ActorId,
                         bindingToken
