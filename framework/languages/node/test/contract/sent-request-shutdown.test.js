@@ -74,6 +74,9 @@ async function startHost(configure) {
           : client.requestToChannel(NAME, new Work(step));
       return call.timeout(timeoutMs).submit(signal);
     },
+    send(step) {
+      return client.sendToChannel(NAME, new Work(step)).submit();
+    },
     shutdown: (deadlineMs = LONG_DEADLINE_MS) => host.shutdown({ deadlineMs })
   };
 }
@@ -278,6 +281,17 @@ for (const route of WAITING_ROUTES) {
     assertStopped(await shutdown);
   });
 }
+
+test('a real host shuts down before its deadline with ClientServer send and request waiting', GUARD, async (t) => {
+  const hosts = await startHosts(t, 'ClientServer', { connect: false });
+  const send = outcomeOf(hosts.asking.send('echo'));
+  const request = outcomeOf(hosts.asking.request('ClientServer', 'echo'));
+  const shutdown = hosts.asking.shutdown(1_000);
+
+  assert.equal(await send, ErrorKind.ShuttingDown);
+  assert.equal(await request, ErrorKind.ShuttingDown);
+  assertStopped(await shutdown);
+});
 
 test('a request admitted after it ended is not waited for', async () => {
   const requests = new OperationRegistry();

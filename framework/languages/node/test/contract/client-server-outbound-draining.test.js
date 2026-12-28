@@ -33,10 +33,26 @@ function deferred() {
 
 function createOutbound(options = {}) {
   const draining = options.draining ?? new AbortController();
+  let drainListenersAdded = 0;
+  let drainListenersRemoved = 0;
+  const signal = options.observeSignal
+    ? {
+        get aborted() { return draining.signal.aborted; },
+        addEventListener(type, listener, listenerOptions) {
+          if (type === 'abort') drainListenersAdded += 1;
+          draining.signal.addEventListener(type, listener, listenerOptions);
+        },
+        removeEventListener(type, listener) {
+          if (type === 'abort') drainListenersRemoved += 1;
+          draining.signal.removeEventListener(type, listener);
+        }
+      }
+    : draining.signal;
   const admission = deferred();
   const reply = deferred();
   let targets = options.targets ?? [];
   let changed;
+  let readHook;
   let observations = 0;
   let disposed = 0;
   let withdrawals = 0;
@@ -82,7 +98,10 @@ function createOutbound(options = {}) {
   };
   const sockets = {
     clientDealerForOutbound: () => dealer,
-    clientServerActiveTargets: () => targets,
+    clientServerActiveTargets: () => {
+      readHook?.();
+      return targets;
+    },
     clientServerMonitoringSource: () => {
       observations += 1;
       return {
@@ -97,7 +116,7 @@ function createOutbound(options = {}) {
     { serializers: new Map() },
     { flowCreationEnabled: () => false, beginOutbound: () => undefined },
     requests,
-    () => draining.signal
+    () => signal
   );
   return {
     admission,
@@ -109,8 +128,11 @@ function createOutbound(options = {}) {
     requests,
     get observations() { return observations; },
     get disposed() { return disposed; },
+    get drainListenersAdded() { return drainListenersAdded; },
+    get drainListenersRemoved() { return drainListenersRemoved; },
     get withdrawals() { return withdrawals; },
     setTargets(value) { targets = value; },
+    setReadHook(value) { readHook = value; },
     notifyTopologyChange() { changed?.(); },
     close() { requests.close(); }
   };
@@ -154,6 +176,25 @@ test('a backpressured send with no Server withdraws and cannot send later', asyn
   }
 });
 
+test('a reentrant disconnected snapshot withdraws a waiting send only once', async () => {
+  const h = createOutbound();
+  let notified = false;
+  h.setReadHook(() => {
+    if (notified) return;
+    notified = true;
+    h.notifyTopologyChange();
+  });
+  try {
+    const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.draining.abort();
+    await assert.rejects(pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
 test('a backpressured request with no Server ends ShuttingDown at Draining', async () => {
   const h = createOutbound();
   try {
@@ -164,6 +205,27 @@ test('a backpressured request with no Server ends ShuttingDown at Draining', asy
     await assert.rejects(pending, isShuttingDown);
     assert.equal(h.withdrawals, 1);
     assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('drain listener and topology observation are shared by waiting calls', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  try {
+    const sends = Array.from({ length: 8 }, (_, index) =>
+      h.outbound.send('orders', `Ping${index}`, Buffer.from('send'))
+    );
+    h.draining.abort();
+    await Promise.resolve();
+    assert.equal(h.drainListenersAdded, 1);
+    assert.equal(h.observations, 1);
+    assert.equal(h.withdrawals, 0);
+
+    h.acceptRetry();
+    await Promise.all(sends);
+    assert.equal(h.disposed, 1);
+    assert.equal(h.drainListenersRemoved, 1);
   } finally {
     h.close();
   }

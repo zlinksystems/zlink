@@ -59,8 +59,31 @@ const OUTBOUND_ENVELOPE_KINDS = Object.freeze({
   [ZLinkDispatchMessageKind.Publish]: ZLinkChannelMessageKind.Publish
 });
 
+interface ClientServerDrainWaiter {
+  readonly onNoServingServer: () => void;
+}
+
+interface ClientServerDrainChannelState {
+  readonly channelName: string;
+  readonly signalState: ClientServerDrainSignalState;
+  readonly waiters: Set<ClientServerDrainWaiter>;
+  observation?: ReturnType<ZLinkChannelSocketRegistry['clientServerMonitoringSource']>;
+  checking: boolean;
+  checkAgain: boolean;
+}
+
+interface ClientServerDrainSignalState {
+  readonly signal: AbortSignal;
+  readonly channels: Map<string, ClientServerDrainChannelState>;
+  readonly onAbort: () => void;
+}
+
 export class ZLinkChannelOutboundOperations {
   private readonly pendingCounters = new Map<string, { count: number }>();
+  private readonly clientServerDrainStates = new Map<
+    AbortSignal,
+    ClientServerDrainSignalState
+  >();
   constructor(
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
@@ -179,38 +202,95 @@ export class ZLinkChannelOutboundOperations {
     onNoServingServer: () => void
   ): () => void {
     if (signal === undefined) return () => {};
-    let disposed = false;
-    let stopObservation = () => {};
-    let onDraining = () => {};
-    const dispose = () => {
-      if (disposed) return;
-      disposed = true;
-      signal.removeEventListener('abort', onDraining);
-      stopObservation();
-      stopObservation = () => {};
-    };
-    const check = () => {
-      if (disposed) return;
-      const hasServingServer = this.sockets
-        .clientServerActiveTargets(channelName)
-        .some((target) => target.state === 'serving' && target.weight > 0);
-      if (hasServingServer) return;
-      dispose();
-      onNoServingServer();
-    };
-    onDraining = () => {
-      if (disposed) return;
-      const observation = this.sockets.clientServerMonitoringSource(channelName);
-      observation.onChange(check);
-      stopObservation = () => {
-        void observation.dispose();
+    let signalState = this.clientServerDrainStates.get(signal);
+    if (signalState === undefined) {
+      const channels = new Map<string, ClientServerDrainChannelState>();
+      const created: ClientServerDrainSignalState = {
+        signal,
+        channels,
+        onAbort: () => {
+          for (const channel of channels.values())
+            this.startClientServerDrainObservation(channel);
+          if (channels.size === 0) this.clientServerDrainStates.delete(signal);
+        }
       };
-      check();
+      signalState = created;
+      this.clientServerDrainStates.set(signal, created);
+      if (!signal.aborted) signal.addEventListener('abort', created.onAbort, { once: true });
+    }
+
+    let channel = signalState.channels.get(channelName);
+    if (channel === undefined) {
+      channel = {
+        channelName,
+        signalState,
+        waiters: new Set(),
+        checking: false,
+        checkAgain: false
+      };
+      signalState.channels.set(channelName, channel);
+    }
+    const waiter = { onNoServingServer };
+    channel.waiters.add(waiter);
+    if (signal.aborted) signalState.onAbort();
+    const channelState = channel;
+    const dispose = () => {
+      if (!channelState.waiters.delete(waiter)) return;
+      if (channelState.waiters.size === 0) this.disposeClientServerDrainChannel(channelState);
     };
     void admitted.then(dispose, dispose);
-    if (signal.aborted) onDraining();
-    else signal.addEventListener('abort', onDraining, { once: true });
     return dispose;
+  }
+
+  private startClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
+    if (channel.waiters.size === 0 || channel.observation !== undefined) return;
+    const observation = this.sockets.clientServerMonitoringSource(channel.channelName);
+    channel.observation = observation;
+    observation.onChange(() => this.checkClientServerDrain(channel));
+    this.checkClientServerDrain(channel);
+  }
+
+  private checkClientServerDrain(channel: ClientServerDrainChannelState): void {
+    if (channel.waiters.size === 0 || channel.observation === undefined) return;
+    if (channel.checking) {
+      channel.checkAgain = true;
+      return;
+    }
+    channel.checking = true;
+    try {
+      do {
+        channel.checkAgain = false;
+        const targets = this.sockets.clientServerActiveTargets(channel.channelName);
+        if (channel.waiters.size === 0) return;
+        if (channel.checkAgain) continue;
+        const hasServingServer = targets.some(
+          (target) => target.state === 'serving' && target.weight > 0
+        );
+        if (!hasServingServer) {
+          const waiters = [...channel.waiters];
+          this.disposeClientServerDrainObservation(channel);
+          for (const waiter of waiters) waiter.onNoServingServer();
+          return;
+        }
+      } while (channel.checkAgain);
+    } finally {
+      channel.checking = false;
+    }
+  }
+
+  private disposeClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
+    const observation = channel.observation;
+    if (observation === undefined) return;
+    channel.observation = undefined;
+    void observation.dispose();
+  }
+
+  private disposeClientServerDrainChannel(channel: ClientServerDrainChannelState): void {
+    this.disposeClientServerDrainObservation(channel);
+    channel.signalState.channels.delete(channel.channelName);
+    if (channel.signalState.channels.size > 0 || !channel.signalState.signal.aborted) return;
+    channel.signalState.signal.removeEventListener('abort', channel.signalState.onAbort);
+    this.clientServerDrainStates.delete(channel.signalState.signal);
   }
 
   private drainingShutdownError(): ZLinkFrameworkException {
