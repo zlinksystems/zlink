@@ -396,7 +396,9 @@ test(
     assert.equal(settled, false);
     routeWait.assertIntentStillWaiting();
     assertStopped(await client.shutdown(SHUTDOWN_DEADLINE_MS));
-    await completionPromise;
+    const completion = await completionPromise;
+    assert.equal(completion.terminalResult, RequestResult.Terminated);
+    assert.equal(completion.failureCode, 0);
     routeWait.assertIntentReleasedWithoutSend();
   }
 );
