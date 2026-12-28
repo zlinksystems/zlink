@@ -272,6 +272,37 @@ bool activate_after_host_shutdown ()
     return submit_and_wait (completed) && completed->load (std::memory_order_relaxed) == 2;
 }
 
+bool stop_last_host_on_executor_worker (bool observation_worker)
+{
+    using namespace zlink::framework;
+    auto started = std::make_shared<std::promise<app_t *>> ();
+    auto started_future = started->get_future ();
+    auto completed = std::make_shared<std::promise<int>> ();
+    auto completed_future = completed->get_future ();
+    auto work = [started, completed] {
+        app_t app;
+        app.add_zlink_framework ();
+        started->set_value (&app);
+        char name[] = "executor-worker-host-shutdown";
+        char *argv[] = {name, nullptr};
+        try {
+            completed->set_value (app.run (1, argv));
+        }
+        catch (...) {
+            completed->set_exception (std::current_exception ());
+        }
+    };
+    const auto accepted = observation_worker
+                            ? observation_detail::schedule_runtime_observation_work (work)
+                            : detail::submit_blocking_call (work);
+    if (!accepted || started_future.wait_for (5s) != std::future_status::ready)
+        return false;
+    started_future.get ()->request_stop ();
+    if (completed_future.wait_for (1s) != std::future_status::ready)
+        return false;
+    return completed_future.get () == 0;
+}
+
 } // namespace
 
 int main (int argc, char **argv)
@@ -280,5 +311,9 @@ int main (int argc, char **argv)
         return activate_without_host () ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "process-exit-after-host")
         return activate_after_host_shutdown () ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "call-worker-host-shutdown")
+        return stop_last_host_on_executor_worker (false) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "observation-worker-host-shutdown")
+        return stop_last_host_on_executor_worker (true) ? EXIT_SUCCESS : EXIT_FAILURE;
     return verify_host_lifecycle () ? EXIT_SUCCESS : EXIT_FAILURE;
 }
