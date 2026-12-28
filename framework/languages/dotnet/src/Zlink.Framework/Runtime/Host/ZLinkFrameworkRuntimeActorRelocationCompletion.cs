@@ -289,7 +289,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 async token =>
                 {
                     start.TrySetResult();
-                    await submitted!.Completed.Task.WaitAsync(token).ConfigureAwait(false);
+                    await submitted!.Submitted.Task.WaitAsync(token).ConfigureAwait(false);
                 },
                 ShutdownToken
             );

@@ -219,8 +219,6 @@ internal sealed partial class ZLinkManagedMeshNode
         internal (string ActorId, ulong Generation) Binding { get; } = binding;
         internal TaskCompletionSource Submitted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource Completed { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal RoutingId Target { get; set; }
         internal byte[] Record { get; set; } = [];
         internal CancellationToken Connection { get; set; }
@@ -233,7 +231,6 @@ internal sealed partial class ZLinkManagedMeshNode
         {
             Interlocked.Exchange(ref _finished, 1);
             Submitted.TrySetResult();
-            Completed.TrySetResult();
             Interlocked.Exchange(ref Retire, null)?.Invoke();
             Interlocked.Exchange(ref _releaseReplyReservation, null)?.Invoke();
         }

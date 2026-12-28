@@ -14271,7 +14271,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         relay,
                         payload,
                         reservation,
-                        pending is null ? null : pending.ReleaseReplyReservationOnce
+                        pending is null ? null : pending.ReleaseAllReplyReservations
                     )
                     .ConfigureAwait(false);
             })
