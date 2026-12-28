@@ -12621,10 +12621,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         catch (ZlinkRequestException error)
         {
-            physicalFailure = new ZlinkRequestException(
-                (ZlinkRequestException.ErrorCode)
-                    (int)NormalizeNativeRequestFailure(error.Result, AcceptsApplicationOperations)
-            );
+            var result = (ZlinkRequestException.ErrorCode)
+                (int)NormalizeNativeRequestFailure(error.Result, AcceptsApplicationOperations);
+            // Keep the native errno and stack unless normalization changes the result.
+            physicalFailure = result == error.Result ? error : new ZlinkRequestException(result);
         }
         catch (Exception error)
         {
