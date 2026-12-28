@@ -101,8 +101,9 @@ TEST (ActorMaintenanceJoin, SettlementFollowsExecutionGateSection13)
     const bool queued_work_ran_before_store_reply =
       queued_work.wait_for (250ms) == std::future_status::ready;
 
-    store.read_release.complete (fw::authority_read_result_t{
-      fw::authority_missing_t{std::chrono::system_clock::now ()}});
+    store.read_release.complete (
+      fw::result_t<fw::authority_read_result_t>::success (fw::authority_read_result_t{
+        fw::authority_missing_t{std::chrono::system_clock::now ()}}));
     const bool settlement_completed =
       settlement_result.wait_for (5s) == std::future_status::ready;
     EXPECT_TRUE (settlement_completed);
