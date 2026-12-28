@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
+#include "../support/state_lane_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
@@ -78,6 +79,18 @@ struct stream_session_registry_test_access_t
                 }))
                 return false;
         }
+    }
+
+    static bool wait_for_lane_work (stream_session_registry_t &registry,
+                                    std::size_t expected,
+                                    std::chrono::steady_clock::time_point deadline)
+    {
+        while (runtime::state_lane_test_access_t::pending_work (registry._lane) < expected) {
+            if (std::chrono::steady_clock::now () >= deadline)
+                return false;
+            std::this_thread::yield ();
+        }
+        return true;
     }
 
     static bool wait_for_pending_bindings (stream_session_registry_t &registry,
@@ -1035,7 +1048,6 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
     std::mutex order_mutex;
     std::vector<std::string> order;
     const auto connection = sessions.open (client_rid.to_hex (), {}, owner_rid, 11);
-    std::atomic_bool late_submit_started = false;
     const auto record = [&] (std::string marker) {
         return [&order_mutex, &order, marker = std::move (marker)] (
                  const st::stream_binding_t &, st::stream_push_diagnostics_t *) -> task_t<void> {
@@ -1044,18 +1056,18 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
             co_return;
         };
     };
-    const auto late_submit = [&order_mutex, &order, &late_submit_started] (
+    const auto late_submit = [&order_mutex, &order] (
                                const st::stream_binding_t &,
                                st::stream_push_diagnostics_t *) -> task_t<void> {
-        late_submit_started.store (true, std::memory_order_release);
         std::lock_guard lock (order_mutex);
         order.push_back ("new-push");
         co_return;
     };
-    std::promise<void> thread_started;
-    const auto started = thread_started.get_future ().share ();
+    std::promise<void> late_submission_queued;
+    const auto queued = late_submission_queued.get_future ().share ();
     std::thread late_thread;
     std::atomic_bool late_push_succeeded = false;
+    std::atomic_bool late_submission_reached_lane = false;
     const auto first_submit = [&] (const st::stream_binding_t &,
                                    st::stream_push_diagnostics_t *) -> task_t<void> {
         {
@@ -1063,16 +1075,17 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
             order.push_back ("pending-1");
         }
         late_thread = std::thread ([&] {
-            thread_started.set_value ();
             auto late = sessions.submit_outbound (actor.key, actor.object_generation, 41,
                                                   dispatch_options_t{}, late_submit);
+            late_submission_queued.set_value ();
             const auto outcome = std::move (late).result ();
             late_push_succeeded.store (outcome && outcome.value (), std::memory_order_release);
         });
-        started.wait ();
-        for (std::size_t turn = 0;
-             turn < 4096 && !late_submit_started.load (std::memory_order_acquire); ++turn)
-            std::this_thread::yield ();
+        queued.wait ();
+        late_submission_reached_lane.store (
+          st::stream_session_registry_test_access_t::wait_for_lane_work (
+            sessions, 1, std::chrono::steady_clock::now () + 2s),
+          std::memory_order_release);
         co_return;
     };
     const auto second_submit = record ("pending-2");
@@ -1103,6 +1116,7 @@ TEST (SessionActorBinding, BindingLaneSubmitsPendingBeforeConcurrentPush)
     ASSERT_TRUE (second_result.value ());
     ASSERT_TRUE (late_thread.joinable ());
     late_thread.join ();
+    EXPECT_TRUE (late_submission_reached_lane.load (std::memory_order_acquire));
     EXPECT_TRUE (late_push_succeeded.load (std::memory_order_acquire));
     std::lock_guard lock (order_mutex);
     EXPECT_EQ (order, (std::vector<std::string>{"pending-1", "pending-2", "new-push"}));
