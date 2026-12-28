@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
@@ -16,6 +17,69 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Fact]
+    public async Task Terminal_BoundSessionDrainFailure_IsNotRetriedByDispose()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var terminal = new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                "Deferred operation failed."
+            );
+            var attempts = 0;
+            var releases = 0;
+            actor.OnRequest = () =>
+                Assert.True(
+                    ZLinkBoundSessionDispatchScope.TryDefer(
+                        actor.ActorId,
+                        _ =>
+                            ++attempts == 1
+                                ? ValueTask.FromException(terminal)
+                                : ValueTask.CompletedTask,
+                        () => releases++
+                    )
+                );
+            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                ZLinkApplicationJobOrigin.Remote,
+                runtime,
+                CreateActorRequestParts(
+                    actorRef,
+                    "request",
+                    "request",
+                    43,
+                    1,
+                    sourceSessionRid: null
+                )
+            );
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+
+            var actual = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                state
+                    .ExecuteDispatchAsync(
+                        ct => new ValueTask(pipeline.DispatchOwnedFrameAsync(frames, null, ct)),
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
+
+            Assert.Same(terminal, actual);
+            Assert.Equal(1, attempts);
+            Assert.Equal(1, releases);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Theory]
     [InlineData("leave")]
     [InlineData("join")]

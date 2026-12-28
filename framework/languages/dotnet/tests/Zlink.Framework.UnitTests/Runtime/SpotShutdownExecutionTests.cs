@@ -130,6 +130,64 @@ public sealed class SpotShutdownExecutionTests
     }
 
     [Fact]
+    public async Task Forced_close_skips_the_callback_when_the_deadline_expires_before_fallback()
+    {
+        var probe = new LateSpotProbe();
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(probe);
+                services.AddScoped<LateSpotLifetime>();
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh("forced-close-deadline")
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddEntrySpot<MemberEntry>()
+                        .AddSpotFactory<LateClosingSpot>(
+                            "late",
+                            factory => factory.DisableRelocation()
+                        )
+                        .AddActorFactory<MemberActor, MemberActorFactory>(
+                            "member",
+                            factory => factory.DisableRelocation()
+                        );
+                });
+            })
+            .Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        await host
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("late", "late")
+            .InMesh("forced-close-deadline")
+            .Async();
+        var node = runtime.GetSpotNodeRuntime("forced-close-deadline");
+        using var forceStop = new CancellationTokenSource();
+        // Fail the normal close before it claims the lifecycle turn, forcing catalog fallback.
+        node.Catalog.BeforeShutdownCloseForTest = _ =>
+        {
+            forceStop.Cancel();
+            throw new InvalidOperationException("Normal shutdown close failed.");
+        };
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                node.ForceStopAsync(forceStop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, probe.HostShutdownClosingCount);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Host_relocation_14_shutdown_cleanup_B()
     {
         var probe = new LateSpotProbe();
