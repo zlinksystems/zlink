@@ -13659,16 +13659,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var effectiveTimeout = timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout;
         ulong correlation;
         PendingOperation pending;
-        if (correlationId == default)
-            CreateOperation(kind, out correlation, out pending, managedTimeout: effectiveTimeout);
-        else
-            CreateOperation(
-                kind,
-                correlationId,
-                out correlation,
-                out pending,
-                managedTimeout: effectiveTimeout
-            );
+        try
+        {
+            if (correlationId == default)
+                CreateOperation(kind, out correlation, out pending, managedTimeout: effectiveTimeout);
+            else
+                CreateOperation(
+                    kind,
+                    correlationId,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
+        }
+        catch (Exception failure)
+        {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
+            throw;
+        }
         operationId = pending.OperationId;
         // Registration captured this request's deadline before the owner wait.
         // Native attempts and wire metadata retain that same budget.
@@ -13678,8 +13686,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             head = encode(correlation, operationId);
         }
-        catch
+        catch (Exception failure)
         {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
             if (TryRemoveOperation(correlation, out _))
                 pending.Cancel();
             operationId = default;

@@ -44,6 +44,19 @@ public sealed class AcceptedCreationHoldTests
             }
         );
         Assert.Contains(actorId, reservedIds);
+
+        var localEncodingFailure = new ArgumentException("invalid local encoding input");
+        ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(localEncodingFailure);
+        await ZLinkRequestSubmissionOutcome.AbortIfNotSubmittedAsync(
+            true,
+            localEncodingFailure,
+            () =>
+            {
+                reservedIds.Remove(actorId);
+                return ValueTask.CompletedTask;
+            }
+        );
+        Assert.DoesNotContain(actorId, reservedIds);
     }
 
     [Fact]

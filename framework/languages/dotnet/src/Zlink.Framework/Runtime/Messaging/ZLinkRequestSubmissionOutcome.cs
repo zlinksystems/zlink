@@ -2,8 +2,13 @@ namespace Zlink.Framework.Runtime.Messaging;
 
 internal static class ZLinkRequestSubmissionOutcome
 {
+    private const string NotSubmittedDataKey = "Zlink.Framework.Request.DefinitelyNotSubmitted";
+
     internal static bool WasDefinitelyNotSubmitted(Exception failure) =>
-        failure is ZlinkSubmitException;
+        failure is ZlinkSubmitException || failure.Data.Contains(NotSubmittedDataKey);
+
+    internal static void MarkDefinitelyNotSubmitted(Exception failure) =>
+        failure.Data[NotSubmittedDataKey] = true;
 
     internal static async ValueTask AbortIfNotSubmittedAsync(
         bool targetDispatched,
