@@ -25,6 +25,8 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Currency;
 import java.util.HexFormat;
@@ -230,6 +232,24 @@ final class ZLinkMessagePackPayloadContractTest {
     }
 
     record UriDto(URI u) implements TypedDto {}
+
+    @Test
+    void verifiesSection12_1Compatibility() {
+        assertEquals(
+                new IntegerKeys(Map.of(1, "a")),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("81a1768101a161"), IntegerKeys.class, "payload"));
+    }
+
+    record IntegerKeys(Map<Integer, String> v) {}
+
+    @Test
+    void verifiesSection12_1TemporalValues() {
+        for (Class<?> type : List.of(LocalDate.class, Instant.class, Duration.class)) {
+            assertDecodeFails(type, HEX.parseHex("c403010203"));
+            assertDecodeFails(type, HEX.parseHex("d401ff"));
+        }
+    }
 
     @Test
     void checksByteRangeWhenTypeDiscriminatorFollowsValue() {

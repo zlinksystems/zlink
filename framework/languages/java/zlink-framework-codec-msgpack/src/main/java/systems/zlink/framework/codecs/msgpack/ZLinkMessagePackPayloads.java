@@ -28,6 +28,7 @@ import org.msgpack.core.MessageFormat;
 import org.msgpack.core.MessagePack;
 import org.msgpack.core.MessageUnpacker;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
+import org.msgpack.value.ValueType;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
@@ -260,11 +261,14 @@ final class ZLinkMessagePackPayloads {
         public JsonToken nextToken() throws IOException {
             JsonToken token = super.nextToken();
             // MessagePackParser exposes keys as field names after converting them to text.
-            if (token == JsonToken.FIELD_NAME
-                    && !MessageFormat.valueOf(bytes[(int) currentTokenLocation().getByteOffset()])
-                            .getValueType()
-                            .isStringType()) {
-                throw JsonMappingException.from(this, "map keys require MessagePack str");
+            if (token == JsonToken.FIELD_NAME) {
+                ValueType keyType =
+                        MessageFormat.valueOf(bytes[(int) currentTokenLocation().getByteOffset()])
+                                .getValueType();
+                if (keyType == ValueType.BINARY || keyType == ValueType.EXTENSION) {
+                    throw JsonMappingException.from(
+                            this, "binary and extension values cannot be map keys");
+                }
             }
             return token;
         }
