@@ -644,7 +644,7 @@ public sealed class RemoteBoundSessionOrderTests
             Assert.Empty(frames);
         else
             Assert.Equal(new byte[] { 5, 6 }, Assert.Single(frames));
-        Assert.False(session.RemoveBoundRequest(pending));
+        Assert.False(session.RemoveBoundRequest(pending, releaseReplyReservations: true));
     }
 
     [Theory]
@@ -684,10 +684,10 @@ public sealed class RemoteBoundSessionOrderTests
         if (cancel)
             lifetime.Cancel();
         if (cancel)
-            Assert.False(node.RemoveBoundRequest(pending));
+            Assert.False(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
         else
-            Assert.True(node.RemoveBoundRequest(pending));
-        Assert.False(node.RemoveBoundRequest(pending));
+            Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
+        Assert.False(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
         Assert.Null(node.MatchBoundReply(reply));
     }
 
