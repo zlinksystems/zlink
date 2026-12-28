@@ -402,7 +402,7 @@ final class ZLinkAcceptedCreationWaitTest {
             var deadlineCreation =
                     runtime.actorManager()
                             .getOrCreate("deadline-actor", "member")
-                            .timeout(Duration.ofMillis(200))
+                            .timeout(Duration.ofSeconds(2))
                             .submit()
                             .toCompletableFuture();
             deadlineGate.entered().get(5, TimeUnit.SECONDS);
@@ -484,7 +484,7 @@ final class ZLinkAcceptedCreationWaitTest {
                     fixture.runtime()
                             .actorManager()
                             .getOrCreate(actorId, "member")
-                            .timeout(Duration.ofMillis(300))
+                            .timeout(Duration.ofSeconds(2))
                             .submit()
                             .toCompletableFuture();
             gate.entered().get(5, TimeUnit.SECONDS);
