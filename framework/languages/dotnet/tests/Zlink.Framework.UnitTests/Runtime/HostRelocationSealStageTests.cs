@@ -1178,6 +1178,9 @@ public sealed partial class HostRelocationSealStageTests
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
                 var completions = 0;
+                var beforeRequest = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
                 var received = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -1348,12 +1351,22 @@ public sealed partial class HostRelocationSealStageTests
                 using var subscription = context.Connector.On<BehaviorAck>(
                     (notice, _) =>
                     {
-                        Assert.Equal("after-source-stop", notice.Payload.Marker);
-                        received.TrySetResult();
+                        if (notice.Payload.Marker == "before-request")
+                            beforeRequest.TrySetResult();
+                        else
+                        {
+                            Assert.Equal("after-source-stop", notice.Payload.Marker);
+                            received.TrySetResult();
+                        }
                         return ValueTask.CompletedTask;
                     }
                 );
                 order.Clear();
+                await context.SendFromSessionNodeAsync("before-request");
+                await trace.WaitAsync("sealStagePushed:before-request@source");
+                await beforeRequest.Task.WaitAsync(token);
+                Assert.Equal(new[] { ZlinkStreamMessageKind.Send }, order.ToArray());
+                Assert.True(source.Runtime.TryGetActorBoundSession(context.ActorId, out route));
                 var request = context
                     .Connector.Request(new SealStageInFlightRequest())
                     .Timeout(TimeSpan.FromSeconds(20))
@@ -1387,7 +1400,7 @@ public sealed partial class HostRelocationSealStageTests
                         Assert.False(result.Task.IsCompleted);
                         Assert.False(request.IsCompleted);
                         Assert.Equal(1, Volatile.Read(ref completions));
-                        Assert.Empty(order);
+                        Assert.Equal(new[] { ZlinkStreamMessageKind.Send }, order.ToArray());
                     }
                     var outcome = (await move.WaitAsync(token)).Outcome;
                     if (!ackFirst)
@@ -1396,7 +1409,10 @@ public sealed partial class HostRelocationSealStageTests
                         Assert.False(result.Task.IsCompletedSuccessfully);
                         Assert.False(received.Task.IsCompleted);
                         Assert.Equal(1, Volatile.Read(ref completions));
-                        Assert.Equal(new[] { ZlinkStreamMessageKind.Error }, order.ToArray());
+                        Assert.Equal(
+                            new[] { ZlinkStreamMessageKind.Send, ZlinkStreamMessageKind.Error },
+                            order.ToArray()
+                        );
                         return;
                     }
                     Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, outcome);
@@ -1425,7 +1441,15 @@ public sealed partial class HostRelocationSealStageTests
                     var expected = ackFirst
                         ? ZlinkStreamMessageKind.Response
                         : ZlinkStreamMessageKind.Error;
-                    Assert.Equal(new[] { expected, ZlinkStreamMessageKind.Send }, order.ToArray());
+                    Assert.Equal(
+                        new[]
+                        {
+                            ZlinkStreamMessageKind.Send,
+                            expected,
+                            ZlinkStreamMessageKind.Send,
+                        },
+                        order.ToArray()
+                    );
                 }
                 finally
                 {
