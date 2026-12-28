@@ -59,6 +59,53 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.Equal(0, node.PendingOperationCount);
     }
 
+    [Fact]
+    public async Task RemovingUnresolvedIntentRetiresItsHelloSubmission()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        using var releaseOwner = new ManualResetEventSlim();
+        var suffix = Guid.NewGuid().ToString("N");
+        var peerRid = RoutingId.From($"unresolved-peer-{suffix}");
+        var endpoint = $"inproc://unresolved-peer-{suffix}";
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetRoutingId(RoutingId.From($"unresolved-local-{suffix}"));
+        node.Start();
+
+        var intent = node.ConnectPeer(endpoint);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        await CompleteSubmissions(node);
+
+        var ownerHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var held = 0;
+        node.SetPeerAdmissionSealGate(() =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                ownerHeld.TrySetResult();
+                releaseOwner.Wait();
+            }
+            return false;
+        });
+        node.SignalReceiveOwner();
+        try
+        {
+            await ownerHeld.Task.WaitAsync(ObservationTimeout);
+            node.RemovePeerConnection(intent);
+            Assert.Equal(-1, node._admissionActivityTicks);
+        }
+        finally
+        {
+            releaseOwner.Set();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
