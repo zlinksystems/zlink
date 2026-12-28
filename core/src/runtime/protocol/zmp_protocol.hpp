@@ -16,6 +16,13 @@ const size_t zmp_request_sequence_size = 8;
 const size_t zmp_request_reply_header_size =
   zmp_header_size + zmp_request_sequence_size;
 const uint64_t zmp_max_body_size = 0xffffffffULL;
+const uint64_t zmp_application_record_charge_slack = 1048576ULL;
+inline uint64_t zmp_application_record_charge_limit (uint64_t payload_limit_)
+{
+    return payload_limit_ > UINT64_MAX - zmp_application_record_charge_slack
+             ? UINT64_MAX
+             : payload_limit_ + zmp_application_record_charge_slack;
+}
 // CONTROL frames bypass the negotiated Application payload limit, but retain
 // a small independent allocation bound. This covers READY metadata and all
 // current post-handshake commands (WEIGHT/FLOWSTATE) without turning CONTROL

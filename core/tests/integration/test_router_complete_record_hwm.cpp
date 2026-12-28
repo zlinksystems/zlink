@@ -400,6 +400,58 @@ void test_concurrent_complete_records_share_one_empty_exception ()
     close_pair (pair);
 }
 
+void test_record_charge_limit_boundary_and_one_byte_over_with_hwm_zero ()
+{
+    const int64_t max_message_size = 4096;
+    router_pair_t pair = make_pair (0, max_message_size);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (
+                                              pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING));
+    wait_flow (pair, false);
+
+    zlink_monitor_status_t status = {};
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    status.struct_size = sizeof (status);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (pair.monitor, &status));
+    const uint64_t frame_charge = status.minimum_core_message_charge_bytes;
+    TEST_ASSERT_TRUE (frame_charge > 0);
+    const uint64_t record_charge_limit =
+      static_cast<uint64_t> (max_message_size) + 1048576;
+    const size_t part_count = static_cast<size_t> (record_charge_limit / frame_charge);
+    const size_t payload_size = static_cast<size_t> (record_charge_limit % frame_charge);
+    TEST_ASSERT_TRUE (part_count > 0);
+    TEST_ASSERT_TRUE (payload_size + 1 <= static_cast<size_t> (max_message_size));
+    record_t exact (part_count, std::string ());
+    exact.back () = std::string (payload_size, 'e');
+    zlink_completion_id_t token = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (pair, exact, &token));
+    std::vector<zlink_msg_t> received_parts (part_count);
+    const zlink_routing_id_t *source_rid = NULL;
+    zlink_reply_token_t reply_token = 0;
+    size_t received_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (pair.receiver, &source_rid, &reply_token,
+                         received_parts.data (), received_parts.size (),
+                         &received_count, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (source_rid);
+    TEST_ASSERT_EQUAL_UINT64 (part_count, received_count);
+    TEST_ASSERT_EQUAL_UINT64 (payload_size,
+                              zlink_msg_size (&received_parts[received_count - 1]));
+    zlink_multipart_close (received_parts.data (), received_count);
+
+    record_t oversized = exact;
+    oversized.back ().push_back ('x');
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, submit (pair, oversized, &token));
+    TEST_ASSERT_EQUAL_INT (EMSGSIZE, errno);
+    TEST_ASSERT_EQUAL_UINT64 (0, token);
+
+    const record_t valid = {std::string (1, 'v')};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (pair, valid, &token));
+    receive_record (pair, valid);
+    assert_no_record (pair);
+    close_pair (pair);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -413,5 +465,6 @@ int main ()
     RUN_TEST (test_second_oversize_record_waits_for_first_dequeue);
     RUN_TEST (test_nonempty_queue_refuses_final_without_delivering_prefix);
     RUN_TEST (test_concurrent_complete_records_share_one_empty_exception);
+    RUN_TEST (test_record_charge_limit_boundary_and_one_byte_over_with_hwm_zero);
     return UNITY_END ();
 }

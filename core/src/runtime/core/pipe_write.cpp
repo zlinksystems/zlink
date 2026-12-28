@@ -1191,6 +1191,18 @@ bool zlink::pipe_t::write_and_flush_if_transport_connection (
     return write_and_flush (msg_, admission_out_);
 }
 
+static bool application_record_fits (uint64_t payload_bytes_,
+                                     uint64_t record_bytes_,
+                                     uint64_t max_message_bytes)
+{
+    const uint64_t record_payload_limit =
+      max_message_bytes == 0 ? zlink::zmp_max_body_size : max_message_bytes;
+    const uint64_t record_charge_limit =
+      zlink::zmp_application_record_charge_limit (record_payload_limit);
+    return (max_message_bytes == 0 || payload_bytes_ <= max_message_bytes)
+           && record_bytes_ <= record_charge_limit;
+}
+
 bool zlink::pipe_t::try_write_complete_record_and_flush (
   const msg_t *parts_, size_t part_count_)
 {
@@ -1224,6 +1236,11 @@ bool zlink::pipe_t::try_write_complete_record_and_flush (
         // this sum.
         payload_bytes += static_cast<uint64_t> (part.size ());
     }
+
+    if (!application_record_fits (
+          payload_bytes, record_bytes,
+          _max_message_bytes.load (std::memory_order_acquire)))
+        return false;
 
     // This is the record's only admission decision. It deliberately excludes
     // the empty-pipe oversize exception: the generic path owns incremental HWM
@@ -1299,9 +1316,9 @@ zlink::pipe_t::check_admitted_publish_frame_size (const msg_t *msg_) const
     if (frame_bytes == UINT64_MAX
         || UINT64_MAX - _out_incomplete_bytes < frame_bytes
         || UINT64_MAX - _out_incomplete_payload_bytes < payload_bytes
-        || (max_message_bytes != 0
-            && _out_incomplete_payload_bytes + payload_bytes
-                 > max_message_bytes))
+        || !application_record_fits (_out_incomplete_payload_bytes + payload_bytes,
+                                     _out_incomplete_bytes + frame_bytes,
+                                     max_message_bytes))
         return pipe_message_admission_too_large;
     return pipe_message_admission_ready;
 }
@@ -1339,8 +1356,8 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         const uint64_t payload_bytes = static_cast<uint64_t> (msg_->size ());
         const uint64_t frame_bytes = frame_accounted_bytes (msg_);
         if (unlikely (frame_bytes == UINT64_MAX
-                      || (max_message_bytes != 0
-                          && payload_bytes > max_message_bytes))) {
+                      || !application_record_fits (
+                        payload_bytes, frame_bytes, max_message_bytes))) {
             errno = EMSGSIZE;
             if (admission_out_)
                 *admission_out_ = pipe_message_admission_too_large;
@@ -1540,6 +1557,9 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
+    const bool application_frame =
+      (msg_->flags () & msg_t::command) == 0 && !msg_->is_routing_id ()
+      && !msg_->is_credential () && !msg_->is_delimiter ();
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         if (admission_out_)
             *admission_out_ = pipe_message_admission_too_large;
@@ -1555,8 +1575,9 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     }
     _out_incomplete_payload_bytes += frame_payload_bytes;
 
-    if (max_message_bytes != 0
-        && _out_incomplete_payload_bytes > max_message_bytes) {
+    if (application_frame
+        && !application_record_fits (_out_incomplete_payload_bytes,
+                                     _out_incomplete_bytes, max_message_bytes)) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
         errno = EMSGSIZE;
