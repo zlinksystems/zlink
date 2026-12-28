@@ -238,6 +238,7 @@ import {
 import { DefaultZLinkRouteMeshRuntimeOptions } from './route-mesh-runtime-options';
 import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
+  completesAfterReceive,
   publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationDisabledError,
@@ -3849,6 +3850,11 @@ export class ZLinkFrameworkRuntimeHost
     admit?: ZLinkMeshDispatchAdmission
   ): void | Promise<void> {
     const control = this.serviceRelocation.tryHandleControl(meshName, record, signal);
+    if (control instanceof Promise && completesAfterReceive(record.serviceIngress?.wire.command)) {
+      // tryHandleControl logs these errors before rejecting; the receive dispatcher must not wait.
+      void control.catch(() => undefined);
+      return;
+    }
     if (control instanceof Promise)
       return control.then((handled) =>
         handled ? undefined : this.dispatchMeshNodePayload(meshName, record, signal, admit)

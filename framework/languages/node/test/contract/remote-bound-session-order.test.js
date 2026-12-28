@@ -4,6 +4,9 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
+  createBoundSessionSubmission
+} = require('../../packages/framework/dist/runtime/streams/bound-session-response-target');
+const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const {
@@ -120,7 +123,8 @@ function sessionRequest(t, submitted, core = barrier()) {
 for (const acknowledgmentFirst of [false, true]) {
   test(`command 56 wins once with Core acknowledgment first=${acknowledgmentFirst}`, async (t) => {
     const stream = barrier();
-    const f = sessionRequest(t, stream.promise);
+    const submissionTicket = createBoundSessionSubmission();
+    const f = sessionRequest(t, submissionTicket);
     if (acknowledgmentFirst) {
       f.acknowledge();
       await Promise.resolve();
@@ -137,6 +141,7 @@ for (const acknowledgmentFirst of [false, true]) {
     await f.deliver();
     assert.equal(f.node.boundRequests.size, 0);
     stream.open();
+    submissionTicket.settle();
     await submitted;
     assert.equal(f.node.pendingOperationCount, 0);
   });
@@ -173,7 +178,8 @@ test('route loss before 20 fails the Core request once and drops late results', 
 
 test('33 waits for STREAM submission after the original Core acknowledgment', async (t) => {
   const stream = barrier();
-  const f = sessionRequest(t, stream.promise);
+  const submissionTicket = createBoundSessionSubmission();
+  const f = sessionRequest(t, submissionTicket);
   f.acknowledge();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.pending.isPending(), true);
@@ -183,6 +189,7 @@ test('33 waits for STREAM submission after the original Core acknowledgment', as
   const blocked = Symbol('blocked');
   assert.equal(await Promise.race([first, Promise.resolve(blocked)]), blocked);
   stream.open();
+  submissionTicket.settle();
   assert.equal(await first, 'terminalReceived');
   await f.deliver();
   assert.equal(f.node.pendingOperationCount, 0);

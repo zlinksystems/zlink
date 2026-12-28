@@ -36,7 +36,12 @@ import { encodeSessionDisconnected } from '../actors/session-disconnected-wire';
 import { classifySubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
 import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkDetachedTaskRunner } from '../spots/spot-actor-join-dispatch';
-import type { ZLinkBoundSessionResponseTarget } from '../streams';
+import type {
+  ZLinkBoundSessionResponseTarget,
+  ZLinkBoundSessionSubmission,
+  ZLinkBoundSessionSubmissionTurn
+} from '../streams';
+import { createBoundSessionSubmission } from '../streams/bound-session-response-target';
 import type {
   ZLinkBoundSessionResponsePort,
   ZLinkSessionBindingConfirmationOptions,
@@ -266,12 +271,9 @@ export class ZLinkActorPacketRelay {
     const admission = new Promise<void>((resolve) => {
       onAdmitted = resolve;
     });
-    let submitted: (() => void) | undefined;
-    let submission: Promise<void> | undefined;
+    let submission: ZLinkBoundSessionSubmission | undefined;
     if (!routingIdsEqual(binding.sessionOwnerNodeRid, target.nodeRid)) {
-      submission = new Promise<void>((resolve) => {
-        submitted = resolve;
-      });
+      submission = createBoundSessionSubmission();
     }
     const terminal = this.submitActorRequest(ref.meshName, node, target, parts, {
       routeFence,
@@ -282,7 +284,7 @@ export class ZLinkActorPacketRelay {
     try {
       await Promise.race([admission, terminal]);
     } catch (error) {
-      submitted?.();
+      submission?.settle();
       throw error;
     }
     const { name, requestSeq, metadata } = frameHeader;
@@ -290,28 +292,36 @@ export class ZLinkActorPacketRelay {
     this.options.detachedTaskRunner.runDetached('remote bound Session Actor request', async () => {
       try {
         const sent = await terminal.then(
-          (response) =>
-            this.sendCapturedOrCurrentBoundSessionResponse(
-              responseTarget,
-              actor.actorId,
-              name,
-              requestSeq,
-              response,
-              responseMetadata
-            ),
-          (error) =>
-            this.sendCapturedOrCurrentBoundSessionError(
-              responseTarget,
-              actor.actorId,
-              name,
-              requestSeq,
-              error,
-              responseMetadata
-            )
+          (response) => {
+            const send = (turn?: ZLinkBoundSessionSubmissionTurn) =>
+              this.sendCapturedOrCurrentBoundSessionResponse(
+                responseTarget,
+                actor.actorId,
+                name,
+                requestSeq,
+                response,
+                responseMetadata,
+                turn
+              );
+            return submission === undefined ? send() : submission.run(send);
+          },
+          (error) => {
+            const send = (turn?: ZLinkBoundSessionSubmissionTurn) =>
+              this.sendCapturedOrCurrentBoundSessionError(
+                responseTarget,
+                actor.actorId,
+                name,
+                requestSeq,
+                error,
+                responseMetadata,
+                turn
+              );
+            return submission === undefined ? send() : submission.run(send);
+          }
         );
         if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
       } finally {
-        submitted?.();
+        submission?.settle();
       }
     });
     return true;
@@ -672,13 +682,14 @@ export class ZLinkActorPacketRelay {
     packetName: string,
     requestSeq: bigint,
     response: unknown,
-    metadata: ReadonlyMap<string, string>
+    metadata: ReadonlyMap<string, string>,
+    turn?: ZLinkBoundSessionSubmissionTurn
   ): Promise<boolean> {
     return target === undefined
       ? await this.options
           .streamBindingRuntime()
           .sendLocalBoundSessionResponse(actorId, packetName, requestSeq, response, metadata, false)
-      : await target.sendResponse(packetName, requestSeq, response, metadata);
+      : await target.sendResponse(packetName, requestSeq, response, metadata, turn);
   }
 
   private async sendCapturedOrCurrentBoundSessionError(
@@ -687,13 +698,14 @@ export class ZLinkActorPacketRelay {
     packetName: string,
     requestSeq: bigint,
     error: unknown,
-    metadata: ReadonlyMap<string, string>
+    metadata: ReadonlyMap<string, string>,
+    turn?: ZLinkBoundSessionSubmissionTurn
   ): Promise<boolean> {
     return target === undefined
       ? await this.options
           .streamBindingRuntime()
           .sendLocalBoundSessionError(actorId, packetName, requestSeq, error, metadata)
-      : await target.sendError(packetName, requestSeq, error, metadata);
+      : await target.sendError(packetName, requestSeq, error, metadata, turn);
   }
 
   private requireSpotNodeRuntime(): ZLinkSpotNodeRuntimeManager {

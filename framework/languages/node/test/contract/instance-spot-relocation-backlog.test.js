@@ -503,6 +503,7 @@ for (const [kind, relay] of [
             (label) => [activation.spot, label]
           )
         );
+        await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(acknowledgements, ['terminalReceived', 'alreadyTerminal']);
       } finally {
         requester.close();

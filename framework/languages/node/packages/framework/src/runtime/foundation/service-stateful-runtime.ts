@@ -57,6 +57,10 @@ import {
   type MessageFollowSuppressionFence
 } from './message-follow-suppression-registry';
 import { ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE } from './operation-identity';
+import type {
+  ZLinkBoundSessionSubmission,
+  ZLinkBoundSessionSubmissionTurn
+} from '../streams/bound-session-response-target';
 import {
   type RawServiceIngressRecord,
   type RawServiceMeshRuntime,
@@ -113,6 +117,7 @@ import {
   encodeMessageFollowHeader,
   encodeSpotHeader,
   encodeStatefulReply,
+  projectMaintenanceReplyRelay,
   encodeUserSpotCloseHeader,
   encodeUserSpotCreateHeader,
   sessionBindingFromWire,
@@ -430,6 +435,7 @@ export function sessionOwnerFenceMatches(
 
 export interface ServiceSessionDelivery {
   readonly egress: ZLinkStateLane;
+  readonly pendingTerminalSubmissions: { count: number };
   readonly binding: ServiceSessionBinding;
   /**
    * Delivers the M6A application frame after the binding fence has
@@ -447,6 +453,16 @@ export interface ServiceSessionDelivery {
     retiredSession: ServiceRetiredBoundSessionRouteFence,
     actor: ServiceActorRef
   ) => void;
+}
+
+export interface ServiceBoundSessionSubmissionReservation {
+  release(): void;
+}
+
+interface ActiveBoundSessionSubmissionReservation {
+  count: number;
+  releaseEmpty: () => void;
+  empty: Promise<void>;
 }
 
 export interface SessionBindingActivation {
@@ -685,11 +701,20 @@ export class ServiceStatefulRuntime {
     string,
     {
       readonly id: bigint;
+      readonly actor: ServiceActorRef;
       readonly bindingGeneration: bigint;
       readonly sequence: bigint;
-      readonly submitted?: Promise<void>;
+      readonly submitted?: ZLinkBoundSessionSubmission;
       readonly receiver?: import('./operation-registry').OperationObserver<unknown, unknown>;
     }
+  >();
+  private readonly activeBoundSessionReservations = new Map<
+    string,
+    ActiveBoundSessionSubmissionReservation
+  >();
+  private readonly relocatedTerminalReservations = new Map<
+    string,
+    ServiceBoundSessionSubmissionReservation[]
   >();
   private readonly pendingSessionDeliveries = new Map<
     string,
@@ -1328,8 +1353,7 @@ export class ServiceStatefulRuntime {
         ? ingress.sourceRoutingId
         : decodeRoutingId(ingress.sourceRoutingId, sourceRouteHex);
     const wire = Object.getOwnPropertyDescriptor(ingress, 'wire')?.value as
-      | RawServiceIngressRecord['wire']
-      | undefined;
+      RawServiceIngressRecord['wire'] | undefined;
     const request = wire?.command === 'actorRequest' ? decodeStatefulHeader(wire) : undefined;
     const session =
       request?.kind === 'actorRequest' && request.boundSession !== undefined
@@ -1811,7 +1835,7 @@ export class ServiceStatefulRuntime {
       readonly bindingGeneration: bigint;
       readonly sequence?: bigint;
     },
-    submitted?: Promise<void>,
+    submitted?: ZLinkBoundSessionSubmission,
     onAdmitted?: () => void,
     routeFence?: ServiceActorRouteFence,
     requestOperation?: PendingOperation<unknown>,
@@ -1850,6 +1874,7 @@ export class ServiceStatefulRuntime {
       const key = operationKey(operation);
       this.boundRequests.set(key, {
         id: pending.id,
+        actor: target,
         bindingGeneration: source.bindingGeneration,
         sequence: source.sequence,
         ...(submitted === undefined ? {} : { submitted }),
@@ -1909,6 +1934,17 @@ export class ServiceStatefulRuntime {
     return true;
   }
 
+  private boundSessionReplyRequest(
+    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionReply' }>
+  ) {
+    const request = this.boundRequests.get(operationKey(record.operation));
+    return request !== undefined &&
+      request.bindingGeneration === record.bindingGeneration &&
+      request.sequence === record.sequence
+      ? request
+      : undefined;
+  }
+
   acceptRelocatedActorTerminal(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,
@@ -1919,11 +1955,99 @@ export class ServiceStatefulRuntime {
       if (!this.finishBoundRequest(operation, result)) return 'alreadyTerminal';
       return bound.submitted === undefined
         ? 'terminalReceived'
-        : bound.submitted.then(() => 'terminalReceived' as const);
+        : bound.submitted.settled.then(() => 'terminalReceived' as const);
     }
     const original = this.operations.context(replyRouteId);
     if (original?.high !== operation.high || original.low !== operation.low) return undefined;
     return this.operations.reply(replyRouteId, result) ? 'terminalReceived' : 'alreadyTerminal';
+  }
+
+  /** @internal */
+  private reserveBoundSessionSubmission(
+    operation: { readonly high: bigint; readonly low: bigint },
+    ingress: RawServiceIngressRecord,
+    hostManaged = false
+  ): ServiceBoundSessionSubmissionReservation | undefined {
+    const key = operationKey(operation);
+    const bound = this.boundRequests.get(key);
+    const ticket = bound?.submitted;
+    if (bound === undefined || ticket === undefined) return undefined;
+    const delivery = this.sessionDeliveries.get(actorKey(bound.actor));
+    if (delivery === undefined || delivery.binding.bindingGeneration !== bound.bindingGeneration) {
+      return undefined;
+    }
+    let active = this.activeBoundSessionReservations.get(key);
+    if (active === undefined) {
+      let releaseEmpty!: () => void;
+      const empty = new Promise<void>((resolve) => {
+        releaseEmpty = resolve;
+      });
+      active = { count: 0, releaseEmpty, empty };
+      this.activeBoundSessionReservations.set(key, active);
+      const reservation = active;
+      let start!: (turn: ZLinkBoundSessionSubmissionTurn) => void;
+      const ready = new Promise<ZLinkBoundSessionSubmissionTurn>((resolve) => {
+        start = resolve;
+      });
+      ticket.setTurn(ready);
+      void delivery.egress
+        .run(async () => {
+          start((submit) => submit());
+          await reservation.empty;
+          ticket.clearTurn(ready);
+        })
+        .catch((error: unknown) => {
+          this.reportSessionSubmissionError(ingress, bound.actor.actorId, error);
+        });
+    }
+    active.count++;
+    delivery.pendingTerminalSubmissions.count++;
+    let released = false;
+    const reservation: ServiceBoundSessionSubmissionReservation = {
+      release: () => {
+        if (released) return;
+        released = true;
+        active!.count--;
+        delivery.pendingTerminalSubmissions.count--;
+        if (active!.count === 0) {
+          if (this.activeBoundSessionReservations.get(key) === active) {
+            this.activeBoundSessionReservations.delete(key);
+          }
+          active!.releaseEmpty();
+        }
+      }
+    };
+    if (hostManaged) {
+      const reservations = this.relocatedTerminalReservations.get(key) ?? [];
+      reservations.push(reservation);
+      this.relocatedTerminalReservations.set(key, reservations);
+    } else {
+      void ticket.settled.finally(() => reservation.release());
+    }
+    return reservation;
+  }
+
+  takeRelocatedTerminalReservation(operation: {
+    readonly high: bigint;
+    readonly low: bigint;
+  }): ServiceBoundSessionSubmissionReservation | undefined {
+    const key = operationKey(operation);
+    const reservations = this.relocatedTerminalReservations.get(key);
+    const reservation = reservations?.shift();
+    if (reservations?.length === 0) this.relocatedTerminalReservations.delete(key);
+    return reservation;
+  }
+
+  waitForSessionBindingEgress(request: ServiceSessionRelocationSeal): Promise<void> | undefined {
+    const delivery = this.sessionDeliveries.get(actorKey(request.actor.actor));
+    if (
+      delivery === undefined ||
+      delivery.binding.bindingGeneration !== request.session.bindingGeneration ||
+      !routingIdsEqual(delivery.binding.sessionRid, request.session.sessionRid)
+    ) {
+      return undefined;
+    }
+    return delivery.egress.run(async () => {});
   }
 
   async sendToInstanceSpot(
@@ -2304,6 +2428,10 @@ export class ServiceStatefulRuntime {
         previousDelivery !== undefined && sameSessionBinding(previousDelivery.binding, localBinding)
           ? previousDelivery.egress
           : new ZLinkStateLane(),
+      pendingTerminalSubmissions:
+        previousDelivery !== undefined && sameSessionBinding(previousDelivery.binding, localBinding)
+          ? previousDelivery.pendingTerminalSubmissions
+          : { count: 0 },
       binding: localBinding,
       deliver,
       ...(close === undefined ? {} : { close }),
@@ -2547,10 +2675,30 @@ export class ServiceStatefulRuntime {
 
   captureSessionSubmission(
     binding: ServiceSessionBinding
-  ): (<T>(submit: () => Promise<T>) => Promise<T>) | undefined {
+  ):
+    | (<T>(submit: () => Promise<T>, turn?: ZLinkBoundSessionSubmissionTurn) => Promise<T>)
+    | undefined {
     const delivery = this.sessionDeliveries.get(actorKey(binding.actor));
     if (delivery === undefined || !sameSessionBinding(delivery.binding, binding)) return undefined;
-    return (submit) => this.enqueueBoundSessionSubmission(delivery, submit);
+    return (submit, turn) =>
+      turn === undefined
+        ? this.enqueueBoundSessionSubmission(delivery, submit)
+        : turn(() => this.submitBoundSessionInTurn(delivery, submit));
+  }
+
+  private submitBoundSessionInTurn<T>(
+    delivery: ServiceSessionDelivery,
+    submit: () => Promise<T>
+  ): Promise<T> {
+    if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+    const current = this.sessionDeliveries.get(actorKey(delivery.binding.actor));
+    if (
+      current !== delivery &&
+      (current === undefined || !sameSessionBinding(current.binding, delivery.binding))
+    ) {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    }
+    return submit();
   }
 
   private submitRemoteClose(
@@ -2791,6 +2939,7 @@ export class ServiceStatefulRuntime {
       for (const attempt of attempts.values()) attempt.cancel();
     }
     this.sessionOrder.close();
+    for (const request of this.boundRequests.values()) request.submitted?.settle();
     this.boundRequests.clear();
     this.forwardedBoundRequests.clear();
     this.sessionDeliveries.clear();
@@ -2812,6 +2961,7 @@ export class ServiceStatefulRuntime {
   cancelPendingOperations(reason: unknown): void {
     this.creationShutdown.abort(reason);
     this.operations.failAll(reason);
+    for (const request of this.boundRequests.values()) request.submitted?.settle();
     this.boundRequests.clear();
     this.forwardedBoundRequests.clear();
   }
@@ -2821,13 +2971,25 @@ export class ServiceStatefulRuntime {
     if (record.wire.command === undefined) {
       return 'protocolError';
     }
+    if (record.command === M6bServiceWireCommand.replyRelay) {
+      const relay = projectMaintenanceReplyRelay(record.wire, record.parts[1]);
+      this.reserveBoundSessionSubmission(relay.operation, record, true);
+      return undefined;
+    }
     try {
       const decoded = this.withRelocatedOwner(decodeStatefulHeader(record.wire), record);
       const payloadFrame = record.parts[1];
       const metadataFrame = statefulIngressMetadata(record);
+      const replyReservation =
+        decoded.kind === 'boundSessionReply' && this.boundSessionReplyRequest(decoded) !== undefined
+          ? this.reserveBoundSessionSubmission(decoded.operation, record)
+          : undefined;
       try {
-        return await this.handleIngress(record, decoded, payloadFrame, metadataFrame);
+        return await this.handleIngress(record, decoded, payloadFrame, metadataFrame, () =>
+          replyReservation?.release()
+        );
       } catch (error) {
+        replyReservation?.release();
         if (
           decoded.kind === 'instanceSpot' &&
           decoded.activation === 'missing' &&
@@ -2898,7 +3060,8 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     record: ServiceStatefulWireRecord,
     payloadFrame: Buffer | undefined,
-    metadataFrame?: ServiceMetadataWire
+    metadataFrame?: ServiceMetadataWire,
+    rejectBoundSessionReply?: () => void
   ): Promise<RawServicePumpResult> {
     switch (record.kind) {
       case 'messageFollow': {
@@ -3078,12 +3241,8 @@ export class ServiceStatefulRuntime {
       case replacementAuthorityCommand:
         return this.handleBoundSessionReplaced(ingress, record);
       case 'boundSessionReply': {
-        const request = this.boundRequests.get(operationKey(record.operation));
-        if (
-          request !== undefined &&
-          request.bindingGeneration === record.bindingGeneration &&
-          request.sequence === record.sequence
-        ) {
+        const request = this.boundSessionReplyRequest(record);
+        if (request !== undefined) {
           const result = this.resultFromReply(
             record.terminalResult,
             record.failureCode,
@@ -3094,13 +3253,8 @@ export class ServiceStatefulRuntime {
             ingress.sourceRoutingId,
             undefined
           );
-          if (
-            this.finishBoundRequest(record.operation, result) &&
-            request.submitted !== undefined
-          ) {
-            await request.submitted;
-          }
-        }
+          if (!this.finishBoundRequest(record.operation, result)) rejectBoundSessionReply?.();
+        } else rejectBoundSessionReply?.();
         return 'infrastructure';
       }
       case 'boundSessionSend':
@@ -4743,6 +4897,10 @@ export class ServiceStatefulRuntime {
           this.reportSessionSubmissionError(ingress, record.actor.actorId, error)
         );
       });
+    } else if (target !== undefined && target.pendingTerminalSubmissions.count > 0) {
+      void submit(target).catch((error) =>
+        this.reportSessionSubmissionError(ingress, record.actor.actorId, error)
+      );
     } else {
       await submit(target);
     }
@@ -4993,6 +5151,17 @@ export class ServiceStatefulRuntime {
       });
       return 'application';
     }
+    if (current !== undefined && current.pendingTerminalSubmissions.count > 0) {
+      void this.submitBoundSessionPush(
+        ingress.sourceRoutingId,
+        actor.actorId,
+        record.expectedBindingGeneration,
+        payload,
+        current,
+        record.channel
+      ).catch((error) => this.reportSessionSubmissionError(ingress, actor.actorId, error));
+      return 'application';
+    }
     try {
       const delivered = await this.submitBoundSessionPush(
         ingress.sourceRoutingId,
@@ -5033,7 +5202,15 @@ export class ServiceStatefulRuntime {
       delivery?.binding.bindingGeneration === expectedBindingGeneration &&
       (await this.enqueueBoundSessionSubmission(
         delivery,
-        () => delivery.deliver(delivery.binding.sessionRid, payload, channel),
+        () =>
+          this.submitBoundSessionPushNow(
+            sourceRid,
+            actorId,
+            expectedBindingGeneration,
+            payload,
+            delivery,
+            channel
+          ),
         () => Promise.resolve(false)
       ))
     ) {
@@ -5041,6 +5218,22 @@ export class ServiceStatefulRuntime {
     }
     this.traceRejectedBoundSessionSend(sourceRid, actorId, payload);
     return false;
+  }
+
+  private async submitBoundSessionPushNow(
+    sourceRid: RawServiceIngressRecord['sourceRoutingId'],
+    actorId: string,
+    expectedBindingGeneration: bigint,
+    payload: ServiceApplicationPayload,
+    delivery: ServiceSessionDelivery,
+    channel?: number
+  ): Promise<boolean> {
+    const current = this.sessionDeliveries.get(actorKey(delivery.binding.actor));
+    if (current !== delivery || delivery.binding.bindingGeneration !== expectedBindingGeneration) {
+      this.traceRejectedBoundSessionSend(sourceRid, actorId, payload);
+      return false;
+    }
+    return delivery.deliver(delivery.binding.sessionRid, payload, channel);
   }
 
   private reportSessionSubmissionError(
@@ -8136,11 +8329,11 @@ function acceptsStatefulIngress(command: number): boolean {
     command === M6bServiceWireCommand.actorLeft ||
     command === M6bServiceWireCommand.relocationReady ||
     command === M6bServiceWireCommand.relocationData ||
-    command === M6bServiceWireCommand.replyRelay ||
     command === M6bServiceWireCommand.relocationCutover
   ) {
     return false;
   }
+  if (command === M6bServiceWireCommand.replyRelay) return true;
   if (
     command < M6bServiceWireCommand.spotSend ||
     (command > M6bServiceWireCommand.instanceSpot &&

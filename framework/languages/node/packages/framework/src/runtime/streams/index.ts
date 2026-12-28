@@ -123,7 +123,12 @@ export {
   DefaultZLinkSessionActor,
   DefaultZLinkSessionContext
 } from './session-context';
-export type { ZLinkBoundSessionResponseTarget } from './bound-session-response-target';
+export type {
+  ZLinkBoundSessionResponseTarget,
+  ZLinkBoundSessionSubmission,
+  ZLinkBoundSessionSubmissionTurn
+} from './bound-session-response-target';
+export { createBoundSessionSubmission } from './bound-session-response-target';
 export type {
   ZLinkBoundSessionDisconnectOptions,
   ZLinkBoundSessionSendOptions,

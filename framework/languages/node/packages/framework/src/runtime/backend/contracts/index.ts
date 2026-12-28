@@ -1,7 +1,8 @@
 import type { ServiceMetadataWire } from '../../foundation/service-metadata-codec';
 import type {
   ServiceActorRouteFence,
-  ServiceSpotRouteFence
+  ServiceSpotRouteFence,
+  ServiceSessionRelocationSeal
 } from '../../foundation/service-stateful-wire-codec';
 import type { PendingOperation } from '../../foundation/operation-registry';
 import type { RequestRuntime } from '../../foundation/request-runtime';
@@ -37,6 +38,8 @@ import type { ZLinkCoreHwmOptions } from '../../../contracts/Configuration';
 import type { ZLinkSubmitResult } from '../../messaging/submission-result';
 import type { ZLinkMeshCompletionHandler } from '../mesh-completion-table';
 import type { Message } from '../../../contracts/Common/Message';
+import type { ZLinkBoundSessionSubmission } from '../../streams/bound-session-response-target';
+import type { ServiceBoundSessionSubmissionReservation } from '../../foundation/service-stateful-runtime';
 import type {
   ServiceSpotMessageFollowSeal,
   ServiceUserSpotOperationHandler,
@@ -100,6 +103,11 @@ export interface ZLinkBackendMeshNode {
     resume: () => void
   ): boolean;
   readonly sessionOrder?: import('../../foundation/bound-session-order').BoundSessionOrder;
+  takeRelocatedTerminalReservation?(operation: {
+    readonly high: bigint;
+    readonly low: bigint;
+  }): ServiceBoundSessionSubmissionReservation | undefined;
+  waitForSessionBindingEgress?(request: ServiceSessionRelocationSeal): Promise<void> | undefined;
   acceptRelocatedActorTerminal?(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,
@@ -501,7 +509,7 @@ export interface ZLinkBackendMeshNode {
       readonly requestOperation?: PendingOperation<unknown>;
       applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
-      submitted?: Promise<void>;
+      submitted?: ZLinkBoundSessionSubmission;
       preSubmitAbortSignal?: AbortSignal;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
       boundSession?: Omit<

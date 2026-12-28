@@ -2,6 +2,7 @@ import type { SessionBindingActivation } from './service-stateful-runtime';
 import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { PendingOperation } from './operation-registry';
 import type { RoutingId } from '../../contracts';
+import type { ZLinkBoundSessionSubmissionTurn } from '../streams/bound-session-response-target';
 import type { Message } from '../../contracts/Common/Message';
 import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
 import type {
@@ -356,7 +357,9 @@ export interface StreamSessionActorAuthorityFence {
 export interface StreamSessionService {
   captureSubmission(
     binding: ServiceStreamSessionBinding
-  ): (<T>(submit: () => Promise<T>) => Promise<T>) | undefined;
+  ):
+    | (<T>(submit: () => Promise<T>, turn?: ZLinkBoundSessionSubmissionTurn) => Promise<T>)
+    | undefined;
   start(): void;
   shutdown(timeoutMs: number): RequestResult;
   close(): void;

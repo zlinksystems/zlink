@@ -1,6 +1,9 @@
 import { statefulKindToWire } from '../../foundation/route-mesh-service-wire';
 import { NODE_MAX_TIMER_DELAY_MS } from '../../execution/deadline-timer';
-import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
+import type {
+  ServiceActorRouteFence,
+  ServiceSessionRelocationSeal
+} from '../../foundation/service-stateful-wire-codec';
 import type { MeshOperationSubmission } from '../mesh-completion-table';
 import type { RequestRuntime } from '../../foundation/request-runtime';
 import type { PendingOperation } from '../../foundation/operation-registry';
@@ -1869,6 +1872,14 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     result: import('../../foundation/service-stateful-runtime').ServiceStatefulResult
   ) {
     return this.requireStateful().acceptRelocatedActorTerminal(operation, replyRouteId, result);
+  }
+
+  takeRelocatedTerminalReservation(operation: { readonly high: bigint; readonly low: bigint }) {
+    return this.requireStateful().takeRelocatedTerminalReservation(operation);
+  }
+
+  waitForSessionBindingEgress(request: ServiceSessionRelocationSeal) {
+    return this.requireStateful().waitForSessionBindingEgress(request);
   }
 
   async actorSendToActor(
