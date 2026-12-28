@@ -94,6 +94,7 @@ export interface ZLinkExecutionRecovery {
 export interface IZLinkLocationLifecycleRuntime {
   captureExecutionTerm?(): number;
   checkExecutionTerm?(createdIn: number): import('../admission').ZLinkExecutionDecision;
+  waitForExecutionTerm?(createdIn: number, signal?: AbortSignal): Promise<void>;
   trackExecution?(
     owner: object,
     steadyReady: () => boolean,

@@ -261,6 +261,30 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return this.started ? this.executionRight.check(createdIn) : 'lost';
   }
 
+  async waitForExecutionTerm(createdIn: number, signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      signal?.throwIfAborted();
+      const decision = this.checkExecutionTerm(createdIn);
+      if (decision === 'allowed') return;
+      if (decision === 'lost') throw this.executionFailure();
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          this.executionWakes.delete(wake);
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        };
+        const abort = () => {
+          this.executionWakes.delete(wake);
+          reject(signal?.reason);
+        };
+        this.executionWakes.add(wake);
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted === true) abort();
+        else if (this.checkExecutionTerm(createdIn) !== 'paused') wake();
+      });
+    }
+  }
+
   directNews(): ZLinkStoreNews | undefined {
     return this.executionRight.directNews();
   }
