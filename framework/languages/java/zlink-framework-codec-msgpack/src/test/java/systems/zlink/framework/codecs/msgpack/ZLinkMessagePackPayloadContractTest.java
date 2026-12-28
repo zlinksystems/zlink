@@ -45,7 +45,7 @@ final class ZLinkMessagePackPayloadContractTest {
                 Long.parseLong(expected.path("negativeSafeOutside").asText()),
                 decoded.negativeSafeOutside());
         assertEquals(expected.path("fraction").doubleValue(), decoded.fraction());
-        assertEquals(State.valueOf(expected.path("enum").asText()), decoded.enumeration());
+        assertEquals(State.valueOf(expected.path("enum").asText()), decoded.enumValue());
         assertNull(decoded.nil());
         assertEquals(
                 List.of(
@@ -182,13 +182,18 @@ final class ZLinkMessagePackPayloadContractTest {
             long negativeSafeEdge,
             long negativeSafeOutside,
             double fraction,
-            @JsonProperty("enum") State enumeration,
+            @JsonProperty("enum") State enumValue,
             String nil,
             List<Integer> array,
             Map<String, Integer> map,
             LocalDate date,
             BigDecimal decimal,
-            UUID uuid) {}
+            UUID uuid) {
+        @JsonProperty("enum")
+        public State enumValue() {
+            return enumValue;
+        }
+    }
 
     record OptionalValues(String str, String missing) {}
 
