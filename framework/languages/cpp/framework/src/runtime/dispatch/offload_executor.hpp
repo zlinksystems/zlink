@@ -201,6 +201,7 @@ class offload_executor_t
 
       private:
         friend class offload_executor_t;
+        friend struct offload_executor_test_access_t;
         std::vector<std::shared_ptr<worker_t>> workers;
     };
     retained_work_t retain_internal_work () noexcept;
