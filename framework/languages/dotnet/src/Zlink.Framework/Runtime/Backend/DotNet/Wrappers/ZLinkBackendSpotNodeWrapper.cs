@@ -1391,7 +1391,10 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         ulong correlation,
         TimeSpan timeout,
         Func<byte[]?, Exception?, ValueTask>? complete,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken? boundLifetime = null,
+        Func<Task>? reserveBoundReply = null,
+        Action? releaseBoundReplyReservation = null
     ) =>
         _node.SubmitActorPacketAsync(
             targetNodeRid,
@@ -1401,7 +1404,10 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             correlation,
             timeout,
             complete,
-            cancellationToken
+            cancellationToken,
+            boundLifetime,
+            reserveBoundReply,
+            releaseBoundReplyReservation
         );
 
     public ValueTask SendToActorAsync(

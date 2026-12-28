@@ -738,7 +738,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.Equal(1U, captured.Flags);
         Assert.Equal(binding, captured.BoundSessionSource);
         Assert.Equal(source, captured.RequestSource);
-        Assert.Equal((ulong)23, captured.RelocationReplyRouteId);
+        Assert.Equal((ulong)19, captured.RelocationReplyRouteId);
         Assert.Equal("request", DecodeBody(captured));
     }
 

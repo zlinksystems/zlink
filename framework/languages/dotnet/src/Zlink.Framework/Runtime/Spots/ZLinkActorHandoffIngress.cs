@@ -450,12 +450,25 @@ internal static class ZLinkActorHandoffIngress
                     continue;
                 }
                 frame.AcceptedState = state;
-                var ingress = state.Handoff.ProjectArrivalIngress(
-                    state.NativeActorRef,
-                    frame,
-                    runtime,
-                    static (rt, fr) => ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
-                );
+                ZLinkActorHandoffIngressStateSnapshot ingress;
+                try
+                {
+                    ingress = state.Handoff.ProjectArrivalIngress(
+                        state.NativeActorRef,
+                        frame,
+                        runtime,
+                        static (rt, fr) =>
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                    );
+                }
+                catch (ZLinkActorHandoffRejectedException)
+                    when (frame.Header.Kind == ZlinkStreamMessageKind.Request)
+                {
+                    // Like Full, leave the request with the batch. The dispatch turn owns
+                    // its moving terminal if capture is still sealed.
+                    dispatchable.Add(frame);
+                    continue;
+                }
                 var capture = ingress.Capture;
                 try
                 {

@@ -674,7 +674,8 @@ internal sealed class ZLinkActorInboundPipeline(
     {
         EnsureRelocationReplyRoute(frame);
         if (
-            frame.Header.Kind != ZlinkStreamMessageKind.Request
+            !frame.RouteContext.IsDirectRoute
+            || frame.Header.Kind != ZlinkStreamMessageKind.Request
             || frame.RouteContext.ReplyCapability is not null
         )
             return;
@@ -827,7 +828,11 @@ internal sealed class ZLinkActorInboundPipeline(
                     runtime.DrainAdmission.IsSealedForShutdown
                     && exception
                         is OperationCanceledException
-                            or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Rejected }
+                            or ZLinkFrameworkException
+                            {
+                                Kind: ZLinkFrameworkErrorKind.Rejected
+                                    or ZLinkFrameworkErrorKind.ShuttingDown,
+                            }
                 )
                     failure = CreateShuttingDownError();
                 else
@@ -935,9 +940,42 @@ internal sealed class ZLinkActorInboundPipeline(
                 && frame.Header.RequestSeq is not null
             )
             {
+                Func<ZLinkActorReply, ValueTask>? submitOrdered = null;
+                if (
+                    !disconnected
+                    && frame.DirectReply is { } finish
+                    && frame.RouteContext.BoundSession is { } tail
+                    && completeCanonicalReplay is null
+                    && frame.SourceNodeRid != frame.Actor.NodeRid
+                    && state.TryGetBoundSession(out var binding)
+                    && binding.BindingGeneration == tail.SourceBindingGeneration
+                )
+                {
+                    var mesh = runtime.GetMeshNodeRuntime(binding.MeshName.Value).Node;
+                    var owner = binding.SessionNodeRid ?? frame.SourceNodeRid;
+                    submitOrdered = result =>
+                    {
+                        var accepted = mesh.RequestOperations.SubmitBoundReply(
+                            owner,
+                            binding.SessionOwnerNodeGeneration,
+                            frame.Actor.ActorId,
+                            frame.RouteContext.OperationId,
+                            tail,
+                            () => result.ToFrame(frame.Header),
+                            finish,
+                            cancellationToken
+                        );
+                        if (accepted != SubmitResult.Ok)
+                            throw new ZlinkSubmitException(
+                                (ZlinkSubmitException.ErrorCode)(int)accepted
+                            );
+                        return ValueTask.CompletedTask;
+                    };
+                }
                 ValueTask submission = default;
                 ValueTask SendReplyAsync(ZLinkActorReply result) =>
-                    ZLinkActorBoundSessionRelay.SendReplyAsync(
+                    submitOrdered?.Invoke(result)
+                    ?? ZLinkActorBoundSessionRelay.SendReplyAsync(
                         runtime,
                         actor.Context.ActorId,
                         frame.Actor,

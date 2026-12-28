@@ -75,7 +75,26 @@ internal sealed class ZLinkMeshPeer(ulong snapshotId)
         new Dictionary<string, uint>(StringComparer.Ordinal);
     internal ZLinkServiceWireCodec.AdmissionRecord? Admission { get; set; }
     internal MeshPeerState State { get; set; } = MeshPeerState.Configured;
-    internal bool Admitted { get; set; }
+    private CancellationTokenSource? _connection;
+
+    internal CancellationToken Connection => _connection?.Token ?? new CancellationToken(true);
+
+    internal bool Admitted
+    {
+        get => _connection is not null;
+        set
+        {
+            if (value)
+                _connection ??= new();
+            else
+            {
+                var ended = _connection;
+                _connection = null;
+                ended?.Cancel();
+            }
+        }
+    }
+
     internal ZLinkServiceLiveness? Liveness { get; set; }
     internal ulong LastChangedMs { get; set; } = checked((ulong)Environment.TickCount64);
 

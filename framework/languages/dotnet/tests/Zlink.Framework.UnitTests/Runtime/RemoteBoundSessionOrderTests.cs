@@ -1,0 +1,605 @@
+using Systems.Zlink;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
+namespace Zlink.Framework.UnitTests;
+
+public sealed class RemoteBoundSessionOrderTests
+{
+    [Fact]
+    public void Core_acknowledgement_is_valid_only_for_a_bound_actor_request() => VerifyAck();
+
+    private static void VerifyAck()
+    {
+        var head = ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+            42,
+            RequestResult.Ok,
+            0,
+            null,
+            Pb.MeshOperationKind.ActorRequest,
+            ZLinkServiceWireCodec.BoundSessionRepliedTail()
+        );
+        Assert.Equal(Convert.FromHexString("a2010a082a1001220442020a00"), head);
+        using var record = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head);
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
+                [record],
+                out var terminal,
+                out var view,
+                Pb.MeshOperationKind.ActorRequest,
+                boundRequest: true
+            )
+        );
+        Assert.True(terminal.BoundSessionReplied);
+        Assert.False(view.HasPayload);
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
+                [record],
+                out _,
+                out _,
+                Pb.MeshOperationKind.ActorRequest
+            )
+        );
+        Assert.False(ZLinkServiceWireCodec.TryDecodeInstanceSpotReply([record], out _, out _));
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task Core_terminal_and_remote_result_complete_once(
+        bool ackFirst,
+        bool cancel,
+        bool expire
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var session = new ZLinkManagedMeshNode(context, "mesh");
+        await using var owner = new ZLinkManagedMeshNode(context, "mesh");
+        var suffix = Guid.NewGuid().ToString("N");
+        var endpoint = $"inproc://session-{suffix}";
+        var remote = $"inproc://owner-{suffix}";
+        session.SetRoutingId(RoutingId.From("session"));
+        owner.SetRoutingId(RoutingId.From("owner"));
+        session.SetBind(endpoint);
+        owner.SetBind(remote);
+        owner.ConnectPeer(endpoint, session.RoutingId);
+        session.ConnectPeer(remote, owner.RoutingId);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.SetBoundSessionSendHandler(
+            (_, _, _) =>
+            {
+                drained.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        session.Start();
+        owner.Start();
+        while (session.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+        var time = new ControllableTimeProvider();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1), time);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 9, Low = 7 },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        var frames = new List<byte[]>();
+        ValueTask Deliver(byte[]? frame, Exception? failure)
+        {
+            Assert.Null(failure);
+            frames.Add(Assert.IsType<byte[]>(frame));
+            return ValueTask.CompletedTask;
+        }
+        var pending = session.RegisterBoundRequest(request, Deliver, lifetime.Token);
+        Task AcceptAckAsync()
+        {
+            var head = ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                42,
+                RequestResult.Ok,
+                0,
+                null,
+                Pb.MeshOperationKind.ActorRequest,
+                ZLinkServiceWireCodec.BoundSessionRepliedTail()
+            );
+            return session.ObserveActorReplyAsync(
+                42,
+                true,
+                ValueTask.FromResult<IReadOnlyList<Message>>([
+                    ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head),
+                ]),
+                Task.CompletedTask,
+                Deliver,
+                pending
+            );
+        }
+        if (ackFirst)
+        {
+            await AcceptAckAsync();
+            Assert.Empty(frames);
+        }
+        if (cancel)
+            lifetime.Cancel();
+        if (expire)
+            time.Advance(TimeSpan.FromSeconds(1));
+        var completed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Assert.Equal(
+            SubmitResult.Ok,
+            owner.SubmitBoundReply(
+                session.RoutingId,
+                session.Status().LifecycleGeneration,
+                "actor",
+                new(9, 7),
+                request.BoundSessionTail,
+                () => [5, 6],
+                parts =>
+                {
+                    Assert.Empty(parts);
+                    completed.SetResult();
+                    return SubmitResult.Ok;
+                },
+                token
+            )
+        );
+        await completed.Task.WaitAsync(token);
+        await owner.SendBoundSessionDirectAsync(
+            session.RoutingId,
+            BoundSessionSendFixture.Record(
+                "actor",
+                1,
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                41,
+                51,
+                5
+            ),
+            [42],
+            token
+        );
+        await drained.Task.WaitAsync(token);
+        if (!ackFirst)
+            await AcceptAckAsync();
+        if (cancel || expire)
+            Assert.Empty(frames);
+        else
+            Assert.Equal(new byte[] { 5, 6 }, Assert.Single(frames));
+        Assert.False(session.RemoveBoundRequest(pending));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Operation_and_both_session_counters_fence_the_result(bool cancel)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "session");
+        using var lifetime = new CancellationTokenSource();
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 9, Low = 7 },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        var pending = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token
+        );
+        var reply = Pb
+            .ServiceRecord.Parser.ParseFrom(
+                Convert.FromHexString("c203150a0b0909000000000000001007100518032067280a")
+            )
+            .BoundSessionReply;
+        Assert.Same(pending, node.MatchBoundReply(reply));
+        reply.SourceBindingGeneration++;
+        Assert.Null(node.MatchBoundReply(reply));
+        reply.SourceBindingGeneration--;
+        reply.SourceSessionSequence++;
+        Assert.Null(node.MatchBoundReply(reply));
+        reply.SourceSessionSequence--;
+        reply.Operation.Low++;
+        Assert.Null(node.MatchBoundReply(reply));
+        reply.Operation.Low--;
+
+        if (cancel)
+            lifetime.Cancel();
+        if (cancel)
+            Assert.False(node.RemoveBoundRequest(pending));
+        else
+            Assert.True(node.RemoveBoundRequest(pending));
+        Assert.False(node.RemoveBoundRequest(pending));
+        Assert.Null(node.MatchBoundReply(reply));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Target_relay_completes_once_after_the_source_has_disposed(bool acknowledged)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var session = new ZLinkManagedMeshNode(context, "mesh");
+        await using var target = new ZLinkManagedMeshNode(context, "mesh");
+        session.SetRoutingId(RoutingId.From("session"));
+        target.SetRoutingId(RoutingId.From("target"));
+        var suffix = Guid.NewGuid().ToString("N");
+        var sessionAddress = $"inproc://session-{suffix}";
+        var targetAddress = $"inproc://target-{suffix}";
+        session.SetBind(sessionAddress);
+        target.SetBind(targetAddress);
+        session.ConnectPeer(targetAddress, target.RoutingId);
+        target.ConnectPeer(sessionAddress, session.RoutingId);
+        var operation = session.AllocateOperationId();
+        var source = new ZLinkServiceWireCodec.RequestSourceFence(
+            "owner",
+            1,
+            RoutingId.From("session"),
+            operation.High
+        );
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = operation.High, Low = operation.Low },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        var frames = new List<byte[]>();
+        using var lifetime = new CancellationTokenSource();
+        session.SetLocalRequestSourceFence(source);
+        session.SetRelocationReplyRelayTarget(
+            new ZLinkRelocationReplyTarget(
+                (record, parts) => session.TryCompleteRelocationReply(record, parts, source)
+            )
+        );
+        var push = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.SetBoundSessionSendHandler(
+            (_, _, frame) =>
+            {
+                frames.Add(frame);
+                push.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        session.Start();
+        target.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        while (target.Status().AdmittedPeerCount != 1 || session.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+        var failures = new List<Exception>();
+        var pending = session.RegisterBoundRequest(
+            request,
+            (packet, failure) =>
+            {
+                if (failure is not null)
+                    failures.Add(failure);
+                else
+                    frames.Add(Assert.IsType<byte[]>(packet));
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        // The source holds only the Core reply handle. The target owns the
+        // accepted operation and completes directly against the Session node.
+        var route = new ZLinkBackendActorRouteContext(
+            operation,
+            0,
+            1,
+            1,
+            1,
+            ReplyRequestId: operation.Low,
+            ReplyFlags: 1,
+            IsBoundSessionRoute: true,
+            BoundSession: request.BoundSessionTail
+        );
+        var actor = new ZLinkBackendActorRef(RoutingId.From("retiring-owner"), "actor", 1);
+        foreach (var destination in new[] { RoutingId.From("middle"), target.RoutingId })
+        {
+            var next = new ZLinkBackendActorRef(destination, actor.ActorId, actor.Generation + 1);
+            var hop = new ZLinkActorMessageFollowRoute(
+                actor,
+                next,
+                "mesh",
+                route.TargetNodeGeneration,
+                route.TargetNodeGeneration + 1,
+                route.AuthorityOwnerGeneration,
+                route.AuthorityOwnerGeneration + 1,
+                route.OwnerLeaseGeneration,
+                route.OwnerLeaseGeneration + 1,
+                new ZLinkActorMessageFollowLease(TimeProvider.System, TimeSpan.FromSeconds(5))
+            );
+            route = ZLinkActorMessageFollower.AdvanceRoute(hop, route, operation.Low, 1);
+            Assert.True(route.IsBoundSessionRoute);
+            Assert.Same(request.BoundSessionTail, route.BoundSession);
+            Assert.Equal(operation, route.OperationId);
+            actor = next;
+        }
+        Assert.Equal(2, route.MessageFollowHopCount);
+        var core = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var observed = session.ObserveActorReplyAsync(
+            operation.Low,
+            true,
+            new ValueTask<IReadOnlyList<Message>>(core.Task),
+            Task.CompletedTask,
+            pending.Deliver,
+            pending
+        );
+        await using (var oldOwner = new ZLinkManagedMeshNode(context, "mesh"))
+        {
+            oldOwner.SetRoutingId(RoutingId.From("retiring-owner"));
+            oldOwner.SetBind($"inproc://source-{suffix}");
+            oldOwner.ConnectPeer(sessionAddress, session.RoutingId);
+            session.ConnectPeer($"inproc://source-{suffix}", oldOwner.RoutingId);
+            oldOwner.Start();
+            while (oldOwner.Status().AdmittedPeerCount == 0)
+            {
+                token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+            var captured = new ZLinkActorHandoffFrame(
+                default,
+                [],
+                1,
+                [],
+                [],
+                11,
+                1,
+                [],
+                [],
+                1,
+                RouteContext: route,
+                RequestSource: source,
+                RelocationReplyRouteId: route.ReplyRequestId
+            )
+            {
+                BoundTerminal = parts =>
+                {
+                    Assert.Empty(parts);
+                    var head = ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                        operation.Low,
+                        RequestResult.Ok,
+                        0,
+                        null,
+                        Pb.MeshOperationKind.ActorRequest,
+                        ZLinkServiceWireCodec.BoundSessionRepliedTail()
+                    );
+                    core.SetResult([ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head)]);
+                    return SubmitResult.Ok;
+                },
+            };
+            Assert.Empty(frames);
+            Assert.False(core.Task.IsCompleted);
+            if (acknowledged)
+            {
+                ZLinkActorHandoffFrames.CompleteBoundRequests([captured]);
+                await observed.WaitAsync(token);
+                Assert.Empty(failures);
+            }
+        }
+        if (!acknowledged)
+        {
+            core.SetException(
+                new ZlinkRequestException(ZlinkRequestException.ErrorCode.NotConnected)
+            );
+            await observed.WaitAsync(token);
+            Assert.Single(failures);
+        }
+        Assert.Empty(frames);
+        var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
+            route.OperationId,
+            route.ReplyRequestId,
+            new(4, 7),
+            target.Status().LifecycleGeneration,
+            new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+                "owner",
+                2,
+                target.RoutingId,
+                target.Status().LifecycleGeneration,
+                "store"
+            ),
+            1,
+            1,
+            (uint)RequestResult.Ok,
+            default
+        );
+        using var row = new ZLinkManagedMeshNode.BindingRelay(("actor", 5));
+        using var frame = Message.From(new byte[] { 7, 8 });
+        var result = target
+            .RelayRelocationReplyAsync(
+                session.RoutingId,
+                relay,
+                source,
+                [frame],
+                TimeSpan.FromSeconds(10),
+                token,
+                row
+            )
+            .AsTask();
+        await row.Submitted.Task.WaitAsync(token);
+        await target.SendBoundSessionDirectAsync(
+            session.RoutingId,
+            BoundSessionSendFixture.Record(
+                "actor",
+                1,
+                target.RoutingId,
+                target.Status().LifecycleGeneration,
+                41,
+                51,
+                5
+            ),
+            [9],
+            token
+        );
+        await push.Task.WaitAsync(token);
+        Assert.Equal(source, (await result.WaitAsync(token)).RequestSource);
+        if (acknowledged)
+            Assert.Equal(new byte[] { 7, 8 }, frames[0]);
+        Assert.Equal(new byte[] { 9 }, frames[^1]);
+        Assert.Equal(acknowledged ? 2 : 1, frames.Count);
+        Assert.Equal(acknowledged ? 0 : 1, failures.Count);
+    }
+
+    [Theory]
+    [InlineData(56, 36)]
+    [InlineData(56, 54)]
+    [InlineData(36, 56)]
+    [InlineData(33, 42)]
+    [InlineData(33, 36)]
+    [InlineData(33, 54)]
+    [InlineData(42, 56)]
+    public async Task Blocked_submission_orders_only_its_binding(int first, int second)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "order");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new List<int>();
+        var head = node.ScheduleBindingSubmissionAsync(
+            ("actor", 1UL),
+            async token =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                order.Add(first);
+            },
+            CancellationToken.None
+        );
+        try
+        {
+            await entered.Task;
+            var tail = node.ScheduleBindingSubmissionAsync(
+                ("actor", 1UL),
+                _ =>
+                {
+                    order.Add(second);
+                    return ValueTask.CompletedTask;
+                },
+                CancellationToken.None
+            );
+            await node.ScheduleBindingSubmissionAsync(
+                ("actor", 2UL),
+                _ => ValueTask.CompletedTask,
+                CancellationToken.None
+            );
+            Assert.False(tail.IsCompleted);
+            Assert.Empty(order);
+            release.SetResult();
+            await Task.WhenAll(head, tail);
+            Assert.Equal(new[] { first, second }, order);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Cancelling_the_middle_submission_preserves_the_blocked_head()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "middle");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var middle = new CancellationTokenSource();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new List<string>();
+        var binding = ("actor", 1UL);
+        var head = node.ScheduleBindingSubmissionAsync(
+            binding,
+            async token =>
+            {
+                await release.Task.WaitAsync(token);
+                started.Add("A");
+            },
+            deadline.Token
+        );
+        Task Queue(string name, CancellationToken token) =>
+            node.ScheduleBindingSubmissionAsync(
+                binding,
+                _ =>
+                {
+                    started.Add(name);
+                    return ValueTask.CompletedTask;
+                },
+                token
+            );
+
+        var cancelled = Queue("B", middle.Token);
+        Task? predecessor = null;
+        // Read the exact task C will await on the exclusive submission scheduler.
+        var inspect = node.ScheduleBindingSubmissionAsync(
+            ("actor", 2UL),
+            _ =>
+            {
+                predecessor = node.BindingSubmissionTail(binding);
+                return ValueTask.CompletedTask;
+            },
+            deadline.Token
+        );
+        var last = Queue("C", deadline.Token);
+        try
+        {
+            await inspect.WaitAsync(deadline.Token);
+            await node.ScheduleBindingSubmissionAsync(
+                ("actor", 2UL),
+                _ => ValueTask.CompletedTask,
+                deadline.Token
+            );
+            middle.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                cancelled.WaitAsync(deadline.Token)
+            );
+            Assert.True(cancelled.IsCanceled);
+            Assert.False(Assert.IsAssignableFrom<Task>(predecessor).IsCompleted);
+            Assert.False(last.IsCompleted);
+            Assert.Empty(started);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await Task.WhenAll(head, last).WaitAsync(deadline.Token);
+        Assert.Equal(new[] { "A", "C" }, started);
+    }
+
+    [Fact]
+    public async Task Cancelled_route_releases_the_next_submission()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "cancel");
+        using var lifetime = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = node.ScheduleBindingSubmissionAsync(
+            ("actor", 1UL),
+            async token =>
+            {
+                entered.SetResult();
+                await hold.Task.WaitAsync(token);
+            },
+            lifetime.Token
+        );
+        await entered.Task;
+        var next = node.ScheduleBindingSubmissionAsync(
+            ("actor", 1UL),
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None
+        );
+        lifetime.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
+        await next;
+    }
+}

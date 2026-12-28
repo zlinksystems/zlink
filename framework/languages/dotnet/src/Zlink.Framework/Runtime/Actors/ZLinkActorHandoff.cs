@@ -51,6 +51,7 @@ internal sealed record ZLinkActorHandoffFrame(
 )
 {
     internal Func<ValueTask<bool>>? Withdraw { get; set; }
+    internal Func<IReadOnlyList<Message>, SubmitResult>? BoundTerminal { get; init; }
     internal Task<bool>? TargetAdmission { get; init; }
     public long CanonicalEncodedLength { get; set; } = CanonicalEncodedLength;
 }
@@ -72,16 +73,18 @@ internal static class ZLinkActorHandoffFrames
 {
     public static ZLinkActorHandoffFrame Capture(ZLinkSpotActorFrame frame, long arrivalIndex)
     {
-        // Bound-session requests do not use the direct reply-preservation
-        // registry. Their existing ReplyRequestId is the stable correlation
-        // needed when the accepted frame is frozen for target replay.
+        // The Session owns the operation. Its STREAM sequence can be reused on
+        // another binding and cannot identify a relocation completion.
         var relocationReplyRouteId = frame.RelocationReplyRouteId;
         if (
             relocationReplyRouteId == 0
             && (frame.Flags & 1U) != 0
             && frame.RouteContext.IsBoundSessionRoute
         )
-            relocationReplyRouteId = frame.RouteContext.ReplyRequestId;
+            relocationReplyRouteId =
+                frame.RouteContext.OperationId.Low == 0
+                    ? frame.RouteContext.ReplyRequestId
+                    : frame.RouteContext.OperationId.Low;
 
         return new ZLinkActorHandoffFrame(
             frame.Origin,
@@ -107,7 +110,18 @@ internal static class ZLinkActorHandoffFrames
         )
         {
             TargetAdmission = frame.TargetAdmission,
+            BoundTerminal =
+                frame.RouteContext.IsBoundSessionRoute && relocationReplyRouteId != 0
+                    ? frame.DirectReply
+                    : null,
         };
+    }
+
+    internal static void CompleteBoundRequests(IReadOnlyList<ZLinkActorHandoffFrame> frames)
+    {
+        foreach (var frame in frames)
+            if (frame.RelocationReplyRouteId != 0)
+                frame.BoundTerminal?.Invoke([]);
     }
 
     internal static long CanonicalEncodedLength(

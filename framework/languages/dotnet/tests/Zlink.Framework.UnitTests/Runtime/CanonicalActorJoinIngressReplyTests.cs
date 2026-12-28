@@ -191,46 +191,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             ZLinkServiceSecurityIdentity.Plaintext,
             targetGeneration
         );
-        var payload = ZLinkRelocationTransferPayload.Create(
-            new ZLinkRelocationEnvelope(
-                Guid.NewGuid(),
-                1,
-                new byte[32],
-                [
-                    new ZLinkRelocationParticipantEnvelope(
-                        new ZLinkAuthorityKey("actor:mesh:actor"),
-                        ZLinkPlacementObjectKind.Actor,
-                        1,
-                        1,
-                        new byte[] { 1 },
-                        [],
-                        []
-                    ),
-                ]
-            ),
-            1024
-        );
-        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
-            new(1, 1),
-            1,
-            new(
-                "source-owner",
-                1,
-                source.RoutingId,
-                source.Status().LifecycleGeneration,
-                "v-source"
-            ),
-            new(targetRid, targetGeneration, "target-owner", 1),
-            ZLinkRelocationRole.Source,
-            new(1, "actor", "actor", 1, 1),
-            source.RoutingId,
-            source.Status().LifecycleGeneration,
-            (ulong)payload.TotalLength,
-            (uint)payload.ChunkCount,
-            payload.ChecksumCrc32c,
-            1,
-            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
-        );
+        var (payload, prepare) = CreateActorPreparation(source, targetRid, targetGeneration);
         var preparationStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -574,7 +535,60 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         }
     }
 
-    private sealed class CountingRelocationTarget : ICanonicalRelocationTarget
+    internal static (
+        ZLinkRelocationTransferPayload Payload,
+        ZLinkServiceWireCodec.RelocationPrepareRecord Prepare
+    ) CreateActorPreparation(
+        ZLinkManagedMeshNode source,
+        RoutingId targetRid,
+        ulong targetGeneration
+    )
+    {
+        var inventory = new ZLinkRelocationEnvelope(
+            Guid.ParseExact("00000000000000010000000000000001", "N"),
+            1,
+            new byte[32],
+            [
+                new ZLinkRelocationParticipantEnvelope(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey("actor"),
+                    ZLinkPlacementObjectKind.Actor,
+                    1,
+                    1,
+                    new byte[] { 1 },
+                    [],
+                    []
+                ),
+            ]
+        );
+        var payload = ZLinkRelocationTransferPayload.Create(
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(inventory, applicationVersion: 1),
+            64 * 1024
+        );
+        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(1, 1),
+            1,
+            new(
+                "source-owner",
+                1,
+                source.RoutingId,
+                source.Status().LifecycleGeneration,
+                "v-source"
+            ),
+            new(targetRid, targetGeneration, "target-owner", 1),
+            ZLinkRelocationRole.Source,
+            new(1, string.Empty, "actor", 1, 1),
+            source.RoutingId,
+            source.Status().LifecycleGeneration,
+            (ulong)payload.TotalLength,
+            (uint)payload.ChunkCount,
+            payload.ChecksumCrc32c,
+            1,
+            checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+        );
+        return (payload, prepare);
+    }
+
+    internal sealed class CountingRelocationTarget : ICanonicalRelocationTarget
     {
         internal int PrepareCount;
         internal Func<Func<ValueTask>>? ClaimJoinPreparation { get; init; }

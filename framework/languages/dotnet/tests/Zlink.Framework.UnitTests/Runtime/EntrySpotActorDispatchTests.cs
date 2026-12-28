@@ -710,6 +710,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         )
         {
             actor.OwnedDisconnectCalls++;
+            if (actor.DisconnectFailure is { } failure)
+                return ValueTask.FromException(failure);
             return ValueTask.CompletedTask;
         }
     }
@@ -798,6 +800,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     [InlineData("other-binding-generation", 0, true)]
     [InlineData("absent", 1, true)]
     [InlineData("malformed", 0, true)]
+    [InlineData("refused", 1, true)]
     public async Task Disconnect_pipeline_uses_body_identity_after_message_follow(
         string scenario,
         int callbacks,
@@ -815,6 +818,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         {
             var actor = RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            if (scenario == "refused")
+                actor.DisconnectFailure = new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "The room refused the disconnect."
+                );
             if (scenario != "absent")
                 state.BindSession(
                     RoutingId.From(scenario == "other-rid" ? "node-b" : "node-a"),
@@ -837,7 +845,21 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("hop-session"),
                 request ? 7UL : 0UL,
                 request ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind : 0,
-                new ZLinkBackendActorRouteContext(default, 1, 0, 0, 0),
+                new ZLinkBackendActorRouteContext(
+                    new MeshOperationId(3, 7),
+                    1,
+                    1,
+                    1,
+                    1,
+                    ReplyRequestId: request ? 7UL : 0UL,
+                    ReplyFlags: request ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind : 0,
+                    IsBoundSessionRoute: true,
+                    BoundSession: new Pb.BoundSessionTail
+                    {
+                        SourceBindingGeneration = 7,
+                        SourceSessionSequence = 1,
+                    }
+                ),
                 request
                     ? new ZlinkStreamHeader(
                         ZlinkStreamMessageKind.Request,
@@ -878,6 +900,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         Assert.True(
                             ZLinkStreamFrameCodec.TryDecode(reply, out var header, out var body)
                         );
+                        if (scenario == "refused")
+                        {
+                            var error = DecodeReplyFrame<ZLinkStreamWireError>(reply);
+                            Assert.Equal(ZlinkStreamMessageKind.Error, error.Header.Kind);
+                            Assert.Equal("rejected", error.Payload.Code);
+                            return;
+                        }
                         Assert.Equal(
                             ZlinkStreamMessageKind.Response,
                             ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Kind
@@ -9621,6 +9650,62 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BoundSessionRequestWithExactFence_PreservesTheSessionReplyRouteInTheJournal()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var probe = RegisterProbeActor(runtime, actorRef);
+            var handled = false;
+            probe.OnRequest = () => handled = true;
+            var state = runtime.GetOrCreateActorState(actorRef.ActorId);
+            state.Handoff.BeginCapture();
+            var parts = CreateActorRequestParts(actorRef, "request", "captured", 142, 1).ToArray();
+            var source = AcceptedRequestSource(parts[0].SourceNodeRid);
+            var binding = new ZLinkActorBoundSessionHandoffFence(
+                actorRef.ActorId,
+                actorRef.Generation,
+                parts[0].SourceSessionRid,
+                "active-binding",
+                17,
+                19
+            );
+            var route = parts[0].RouteContext with
+            {
+                OperationId = new MeshOperationId(source.NodeGeneration, 29),
+                IsBoundSessionRoute = true,
+            };
+            parts[0] = parts[0] with
+            {
+                SourceNodeGeneration = source.NodeGeneration,
+                RequestSource = source,
+                RouteContext = route,
+                ApplicationMetadata = ZLinkActorBoundSessionHandoffMetadata.Encode(binding),
+            };
+
+            await DispatchEntryActorPartsAsync(runtime, parts, CancellationToken.None);
+
+            var captured = Assert.Single(state.Handoff.SnapshotFrames());
+            Assert.Equal(source, captured.RequestSource);
+            Assert.Equal(source.NodeGeneration, captured.SourceNodeGeneration);
+            Assert.Equal(source.NodeRid.ToBytes(), captured.SourceNodeRid);
+            Assert.Equal(binding, captured.BoundSessionSource);
+            Assert.Equal(route.OperationId, captured.RouteContext.OperationId);
+            Assert.Equal(29UL, captured.RelocationReplyRouteId);
+            Assert.Equal(142UL, captured.RequestId);
+            Assert.False(handled);
+            Assert.Empty(node.NoBindReplies);
+            Assert.Empty(node.BoundSessionReplies);
+        }
+        finally
+        {
+            runtime.GetOrCreateActorState(actorRef.ActorId).Handoff.AbortCapture();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task BoundSessionOneWayWithoutExactFence_IsRejectedDuringRelocation()
     {
         var node = new CapturingSpotNode();
@@ -9631,22 +9716,19 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             state.Handoff.BeginCapture();
 
+            var parts = CreateActorRequestParts(
+                actorRef,
+                "request",
+                "must-not-run",
+                requestId: 0,
+                flags: 0,
+                kind: ZlinkStreamMessageKind.Send
+            );
             await Assert.ThrowsAsync<ZLinkActorHandoffRejectedException>(() =>
-                DispatchEntryActorPartsAsync(
-                        runtime,
-                        CreateActorRequestParts(
-                            actorRef,
-                            "request",
-                            "must-not-run",
-                            requestId: 0,
-                            flags: 0,
-                            kind: ZlinkStreamMessageKind.Send
-                        ),
-                        CancellationToken.None
-                    )
-                    .AsTask()
+                DispatchEntryActorPartsAsync(runtime, parts, CancellationToken.None).AsTask()
             );
 
+            Assert.All(parts, part => Assert.True(MessageTestAssertions.IsDisposed(part.Message)));
             Assert.Empty(state.Handoff.SnapshotFrames());
             Assert.Empty(node.NoBindReplies);
             Assert.Empty(node.BoundSessionReplies);
@@ -14851,6 +14933,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     internal class ProbeActor(string actorId, IZLinkActorContext? context = null) : IZLinkActor
     {
         internal int OwnedDisconnectCalls { get; set; }
+        internal Exception? DisconnectFailure { get; set; }
 
         internal Action? OnRequest { get; set; }
 
@@ -17539,7 +17622,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ulong correlation,
             TimeSpan timeout,
             Func<byte[]?, Exception?, ValueTask>? complete,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            CancellationToken? boundLifetime = null,
+            Func<Task>? reserveBoundReply = null,
+            Action? releaseBoundReplyReservation = null
         )
         {
             ActorPacketAsyncCalls++;

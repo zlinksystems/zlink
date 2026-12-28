@@ -4,8 +4,10 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -18,6 +20,159 @@ public sealed partial class HostRelocationSealStageTests
     // must drain within the deadline, or the seal is not answered.
     private static readonly TimeSpan SealTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SealTimeoutWait = TimeSpan.FromSeconds(10);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Lost_second_seal_reply_preserves_order_or_closes_once(bool abortFirst)
+    {
+        var trace = CreateSealTimeoutTrace();
+        await RunBoundMemberRelocationAsync(
+            trace,
+            async context =>
+            {
+                var client = context.Connector;
+                var first = await ChangeStateAsync(context, client, context.Source, 5);
+                var closes = 0;
+                using var subscription = client.OnDisconnected(
+                    (_, _) =>
+                    {
+                        Interlocked.Increment(ref closes);
+                        return ValueTask.CompletedTask;
+                    }
+                );
+                var closed = ObserveDisconnected(client);
+                var relocation = CreateSealTimeoutRelocation(context);
+                var source = FindZone(context.Source);
+                var route = await source.SealActorBoundSessionRouteForRetireAsync(
+                    context.ActorId,
+                    relocation,
+                    context.Target.LocalNodeRid,
+                    NodeGeneration(context.Target),
+                    CancellationToken.None
+                );
+                Assert.True(route.IsBound);
+                await DropOrderCheckReplyAsync(context, route, relocation);
+                var pushes = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                var firstPush = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                var lastPush = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                using var received = client.On<BehaviorAck>(
+                    (notice, _) =>
+                    {
+                        pushes.Enqueue(notice.Payload.Marker);
+                        if (notice.Payload.Marker == "first")
+                            firstPush.TrySetResult();
+                        if (notice.Payload.Marker == "second")
+                            lastPush.TrySetResult();
+                        return ValueTask.CompletedTask;
+                    }
+                );
+                // Actor pushes still flow while sealed. The opposite direction
+                // waits for the matching abort or expires with the Session.
+                await context.SendFromSessionNodeAsync("first");
+                await firstPush.Task.WaitAsync(SealTimeoutWait);
+                await client.Send(new SealStageWork("held")).Async();
+                var info = await client
+                    .Request(new SealStageSessionInfoRequest())
+                    .Timeout(SealTimeoutWait)
+                    .Async<SealStageSessionInfo>();
+                Assert.Equal(first.Session, info);
+                Assert.Equal("first", Assert.Single(pushes));
+                if (abortFirst)
+                {
+                    await source.AbortActorBoundSessionRouteSealForRetireAsync(
+                        context.ActorId,
+                        route,
+                        relocation,
+                        CancellationToken.None
+                    );
+                    await client.Send(new SealStageWork("second")).Async();
+                    await lastPush.Task.WaitAsync(SealTimeoutWait);
+                    var after = await ChangeStateAsync(context, client, context.Source, 1);
+                    Assert.Equal(first.Session, after.Session);
+                    Assert.Equal(first.State.State + 1, after.State.State);
+                    Assert.Equal(new[] { "first", "held", "second" }, pushes);
+                    Assert.False(closed.IsCompleted);
+                    Assert.Equal(0, Volatile.Read(ref closes));
+                }
+                else
+                {
+                    await AssertSealTimeoutClosedAsync(context, closed, first);
+                    await AssertReconnectKeepsActorAsync(
+                        context,
+                        trace,
+                        first,
+                        context.Source,
+                        "source",
+                        relocation
+                    );
+                    Assert.Equal(1, Volatile.Read(ref closes));
+                    Assert.Equal("first", Assert.Single(pushes));
+                    Assert.DoesNotContain("sealStagePushed:held@source", trace.Events);
+                }
+            },
+            sealTimeout: abortFirst ? null : SealTimeout
+        );
+    }
+
+    private static async Task DropOrderCheckReplyAsync(
+        BoundMemberRelocationContext context,
+        ZLinkRemoteActorBoundSessionRoute route,
+        ZLinkSessionRelocationContext relocation
+    )
+    {
+        var node = context
+            .Source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+            .Node.RequestOperations;
+        var owner = route.NodeRid!.Value;
+        var seal = ZLinkSessionRelocationWire.CreateSeal(
+            context.ActorId,
+            context.Source.LocalNodeRid,
+            route,
+            relocation,
+            context.Target.LocalNodeRid,
+            NodeGeneration(context.Target)
+        );
+        node.BeginSessionOrderCheck(owner, seal);
+        var key = ZLinkManagedMeshNode.PendingSessionRelocationKey.Create(owner, seal);
+        using var limit = new CancellationTokenSource(SealTimeoutWait);
+        using var lost = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = node.ScheduleBindingSubmissionAsync(
+            (context.ActorId, route.BindingGeneration),
+            token => new ValueTask(release.Task.WaitAsync(token)),
+            limit.Token
+        );
+        var check = node.SealSessionRelocationAsync(owner, seal, SealTimeoutWait, lost.Token)
+            .AsTask();
+        // Hold 42 until the returning 43 can be intercepted at the source. The
+        // real Session owner processes both seals and writes both responses.
+        try
+        {
+            Assert.True(node._pendingSessionRelocationSeals.TryGetValue(key, out var waiter));
+            var intercepted = new ZLinkManagedMeshNode.PendingSessionRelocationSeal(
+                waiter!.Fingerprint,
+                seal
+            );
+            Assert.True(node._pendingSessionRelocationSeals.TryUpdate(key, intercepted, waiter));
+            release.SetResult();
+            await gate.WaitAsync(limit.Token);
+            await intercepted.Completion.Task.WaitAsync(limit.Token);
+            Assert.False(check.IsCompleted);
+            lost.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
+            Assert.False(limit.IsCancellationRequested);
+        }
+        finally
+        {
+            release.TrySetResult();
+            node._pendingSessionRelocationSeals.TryRemove(key, out _);
+        }
+    }
 
     [Fact]
     public async Task ST_E1C_seal_without_route_update_closes_session_and_reconnect_binds_same_actor()

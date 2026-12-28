@@ -549,12 +549,14 @@ public sealed partial class SessionActorCoordinatorTests
     private static async Task<ZLinkSessionBindingEntry> BindSealParticipantAsync(
         ZLinkSessionActorBindingTable table,
         ZLinkFrameworkRuntime runtime,
-        ZLinkServiceWireCodec.SessionRelocationSealRecord seal
+        ZLinkServiceWireCodec.SessionRelocationSealRecord seal,
+        ZLinkSessionContext? session = null
     )
     {
-        var context = CreateSessionContext(runtime, new TestStream(seal.Session.SessionRid));
+        var context =
+            session ?? CreateSessionContext(runtime, new TestStream(seal.Session.SessionRid));
         var token = "binding-" + seal.Session.BindingGeneration;
-        var route = SessionBindingRoute(seal.Actor.Actor.ActorId, 3);
+        var route = SessionBindingRoute(seal.Actor.Actor.ActorId, seal.Actor.TargetNodeGeneration);
         var actor = new ZLinkSessionActor(
             context,
             route.Ref.ActorId,
@@ -2443,8 +2445,10 @@ public sealed partial class SessionActorCoordinatorTests
         );
     }
 
-    [Fact]
-    public async Task SessionRelocationSealTimeout_Closes_Physical_Session_And_Rejects_Late_Command_44()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Second_seal_loss_resolves_by_abort_or_physical_close(bool abortFirst)
     {
         var time = new SealTimeProvider();
         var table = new ZLinkSessionActorBindingTable(
@@ -2581,7 +2585,17 @@ public sealed partial class SessionActorCoordinatorTests
             RoutingId.From("target"),
             3
         );
-        _ = await table.SealCanonicalRouteAsync(seal, CancellationToken.None);
+        if (abortFirst)
+            Assert.True((await table.AcceptAsync(route.Ref.ActorId, actor.BindingToken)).Accepted);
+        var installed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var sealing = table
+            .SealCanonicalRouteAsync(seal, CancellationToken.None, () => installed.SetResult())
+            .AsTask();
+        await installed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!abortFirst)
+            await sealing;
         var routeWait = table
             .WaitForRouteAvailableAsync(
                 route.Ref.ActorId,
@@ -2590,6 +2604,48 @@ public sealed partial class SessionActorCoordinatorTests
             )
             .AsTask();
 
+        var late = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
+            seal.RelocationId,
+            seal.Coordinator,
+            ZLinkRelocationRole.Source,
+            seal.Actor.Actor,
+            seal.Session,
+            ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(
+                route.AuthorityOwnerGeneration
+            )
+        );
+        async ValueTask<bool> AbortAsync() =>
+            await table.RouteCanonicalAsync(
+                late,
+                new ZLinkSessionRelocationAuthenticatedRoute(
+                    route.Ref.NodeRid,
+                    route.TargetNodeGeneration,
+                    route.MeshName.Value,
+                    route.AuthorityOwnerGeneration,
+                    route.OwnerLeaseGeneration
+                )
+            );
+
+        Assert.Single(stream.Writes);
+        if (abortFirst)
+        {
+            Assert.False(sealing.IsCompleted);
+            await Assert.ThrowsAsync<InvalidDataException>(() => AbortAsync().AsTask());
+            Assert.False(routeWait.IsCompleted);
+            await table.CompleteAcceptedAsync(route.Ref.ActorId, actor.BindingToken);
+            await sealing;
+            Assert.True(await AbortAsync());
+            Assert.True(await routeWait);
+            var next = await table.AdmitOutboundAsync(targetTenure, ActorFrame([7, 8, 9]));
+            Assert.Equal(ZLinkSessionOutboundDelivery.Delivered, next.Delivery);
+            Assert.Equal(new byte[] { 1, 2, 3 }, stream.Writes.First().Payload);
+            Assert.Equal(new byte[] { 7, 8, 9 }, stream.Writes.Last().Payload);
+            Assert.Equal(2, stream.Writes.Count);
+            Assert.Equal(0, closeCount);
+            return;
+        }
+
+        Assert.False(routeWait.IsCompleted);
         time.Advance(TimeSpan.FromMilliseconds(16));
         await Task.Yield();
         Assert.Equal(0, Volatile.Read(ref closeCount));
@@ -2619,30 +2675,10 @@ public sealed partial class SessionActorCoordinatorTests
         );
 
         Assert.Equal(0, time.ActiveTimerCount);
-
-        var late = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
-            seal.RelocationId,
-            seal.Coordinator,
-            ZLinkRelocationRole.Source,
-            seal.Actor.Actor,
-            seal.Session,
-            ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(
-                route.AuthorityOwnerGeneration
-            )
-        );
-        Assert.False(
-            await table.RouteCanonicalAsync(
-                late,
-                new ZLinkSessionRelocationAuthenticatedRoute(
-                    route.Ref.NodeRid,
-                    route.TargetNodeGeneration,
-                    route.MeshName.Value,
-                    route.AuthorityOwnerGeneration,
-                    route.OwnerLeaseGeneration
-                )
-            )
-        );
-
+        Assert.False(await AbortAsync());
+        var lost = await table.AdmitOutboundAsync(targetTenure, ActorFrame([7, 8, 9]));
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lost.Kind);
+        Assert.Single(stream.Writes);
         time.Advance(TimeSpan.FromMilliseconds(17));
         await Task.Yield();
         Assert.Equal(1, Volatile.Read(ref closeCount));
@@ -3783,6 +3819,7 @@ public sealed partial class SessionActorCoordinatorTests
         public List<ZlinkStreamHeader> Headers { get; } = [];
 
         public bool AcceptsWrites { get; set; } = acceptsWrites;
+        internal Func<bool>? Submit { get; set; }
 
         public string SessionId { get; } = routingId.ToHex();
 
@@ -3800,6 +3837,8 @@ public sealed partial class SessionActorCoordinatorTests
 
         public bool Write(ZLinkMessage payload, SendFlags flags = SendFlags.None)
         {
+            if (Submit?.Invoke() == false)
+                return false;
             LastWriteFlags = flags;
             var encoded = payload.Decode<byte[]>();
             if (ZLinkStreamFrameCodec.TryDecode(encoded, out var headerBytes, out var body))

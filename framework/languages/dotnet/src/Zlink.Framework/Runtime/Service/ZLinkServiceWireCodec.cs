@@ -34,7 +34,8 @@ internal static partial class ZLinkServiceWireCodec
     internal readonly record struct ReplyRecord(
         ulong Correlation,
         int TerminalResult,
-        uint FailureCode
+        uint FailureCode,
+        bool BoundSessionReplied = false
     );
 
     internal readonly record struct StatefulRecord(
@@ -803,7 +804,8 @@ internal static partial class ZLinkServiceWireCodec
         IReadOnlyList<Message> parts,
         out ReplyRecord reply,
         out ZLinkRecordView record,
-        Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest
+        Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest,
+        bool boundRequest = false
     )
     {
         reply = default;
@@ -820,11 +822,26 @@ internal static partial class ZLinkServiceWireCodec
         reply = new ReplyRecord(
             body.Correlation,
             (int)FromWireRequestResult(body.TerminalResult),
-            (uint)body.FailureCode
+            (uint)body.FailureCode,
+            body.Tail.OtherwiseCase.BoundSessionReplied is not null
         );
+        if (
+            reply.BoundSessionReplied
+            && (
+                !boundRequest
+                || operationKind != Pb.MeshOperationKind.ActorRequest
+                || body.TerminalResult != Pb.RequestTerminalResult.Ok
+                || body.HasFailureCode
+                || body.PayloadDescriptor is not null
+            )
+        )
+            return false;
         record = record with { HasPayload = body.PayloadDescriptor is not null };
         return true;
     }
+
+    internal static Pb.RequestSpecificTail BoundSessionRepliedTail() =>
+        new() { OtherwiseCase = new() { BoundSessionReplied = new() } };
 
     internal static Pb.PayloadDescriptor FrameworkMultipartDescriptor() =>
         new()

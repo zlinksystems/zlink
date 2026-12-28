@@ -132,6 +132,71 @@ public sealed partial class SessionActorCoordinatorTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pending_bind_holds_42_in_order_and_matching_abort_withdraws_it(bool abort)
+    {
+        var fixture = new BindingOrderFixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var pending = await fixture.Ready.Task.WaitAsync(token);
+        var key = pending.Key;
+        var original = BindingAbsentSeal(key.ActorId, fixture.Context);
+        var seal = original with
+        {
+            Actor = original.Actor with { Actor = new(key.ActorId, key.ObjectGeneration) },
+            Session = new(
+                FixtureOwner.NodeRid,
+                FixtureOwner.NodeGeneration,
+                FixtureOwner.OwnerId,
+                FixtureOwner.LeaseGeneration,
+                fixture.Context.RoutingId!.Value,
+                key.ExpectedBindingGeneration
+            ),
+        };
+        var table = fixture.Table;
+        await fixture.Push(key, 1);
+        var waiting = table.SealCanonicalRouteAsync(seal, token).AsTask();
+        await fixture.Push(key, 2);
+        await table._lane.RunAsync(static () => { });
+        var rollback = BindingAbsentAbort(seal);
+        try
+        {
+            Assert.Equal(3, pending.Count);
+            Assert.False(waiting.IsCompleted);
+            Assert.False(
+                await table.RouteCanonicalAsync(rollback with { RelocationId = new(7, 8) }, default)
+            );
+            Assert.False(waiting.IsCompleted);
+            if (abort)
+            {
+                Assert.True(await table.RouteCanonicalAsync(rollback, default));
+                Assert.Null(await waiting.WaitAsync(token));
+                Assert.Equal(2, pending.Count);
+            }
+            Assert.Empty(fixture.Stream.Writes);
+        }
+        finally
+        {
+            fixture.Confirm.TrySetResult();
+        }
+        await fixture.Binding.WaitAsync(token);
+        if (!abort)
+        {
+            var terminal = await waiting.WaitAsync(token);
+            Assert.Equal(Pb.SessionSealResult.Sealed, terminal!.Value.SealResult);
+            Assert.True(await table.RouteCanonicalAsync(rollback, default));
+        }
+        Assert.True((await table.AcceptAsync(key.ActorId, fixture.Token)).Accepted);
+        await table.CompleteAcceptedAsync(key.ActorId, fixture.Token);
+        await fixture.Push(key, 3);
+        Assert.Equal(
+            new byte[] { 1, 2, 3 },
+            fixture.Stream.Writes.Select(write => write.Payload.Single()).ToArray()
+        );
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SessionActorBinding_DeliversInOrder(bool close)

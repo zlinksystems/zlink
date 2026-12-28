@@ -360,6 +360,18 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 registration.ApplicationVersion,
                 absoluteDeadline
             );
+            if (sealedSession is { } participant)
+                await runtime
+                    .ConfirmSessionOrderAsync(
+                        actorState.ActorId,
+                        sourceRef.Value.NodeRid,
+                        participant,
+                        sessionRelocationContext,
+                        target.Rid,
+                        target.LifecycleGeneration,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             _ = await canonical
                 .PrepareCanonicalRelocationAsync(
                     target.Rid,
@@ -461,6 +473,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 );
             }
             committed = true;
+            ZLinkActorHandoffFrames.CompleteBoundRequests(commitBoundary.Frames);
             relocationMetric.CompleteSource(settlement.Outcome);
             await CompleteCommittedSourceAsync(
                     actor,
