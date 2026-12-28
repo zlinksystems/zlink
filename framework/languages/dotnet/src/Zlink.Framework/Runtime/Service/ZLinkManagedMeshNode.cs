@@ -14230,7 +14230,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal static bool IsReplyRelayPayloadAllowed(uint terminalResult, int payloadPartCount) =>
         payloadPartCount is 0 or 1 && (terminalResult == 0 || payloadPartCount == 0);
 
-    private void ProcessReplyRelay(
+    internal void ProcessReplyRelay(
         RoutingId sourceNodeRid,
         ulong sourceGeneration,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
@@ -14259,22 +14259,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return;
         }
         _boundRequests.TryGetValue(relay.OperationId, out var pending);
-        var reservation = pending?.ReserveReply?.Invoke();
         if (
-            !RunRoutedOperation(() =>
-                ProcessReplyRelayAsync(
-                    target,
-                    sourceNodeRid,
-                    sourceGeneration,
-                    relay,
-                    payload,
-                    reservation,
-                    pending?.ReleaseReplyReservation
-                )
-            )
+            !RunRoutedOperation(async () =>
+            {
+                var reservation = pending?.ReserveReply?.Invoke();
+                await ProcessReplyRelayAsync(
+                        target,
+                        sourceNodeRid,
+                        sourceGeneration,
+                        relay,
+                        payload,
+                        reservation,
+                        pending?.ReleaseReplyReservation
+                    )
+                    .ConfigureAwait(false);
+            })
         )
         {
-            pending?.ReleaseReplyReservation?.Invoke();
             DisposeParts(payload);
         }
     }

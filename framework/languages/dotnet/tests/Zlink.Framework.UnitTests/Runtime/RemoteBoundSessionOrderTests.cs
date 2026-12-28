@@ -507,6 +507,75 @@ public sealed class RemoteBoundSessionOrderTests
         }
     }
 
+    [Theory]
+    [InlineData(36)]
+    [InlineData(54)]
+    [InlineData(56)]
+    public async Task Reply_relay_reserves_after_prior_binding_record(int priorCommand)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "reply-order");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var relayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new List<int>();
+        node.SetRelocationReplyRelayTarget(new OrderedReplyRelayTarget(() =>
+        {
+            order.Add(33);
+            relayed.TrySetResult();
+        }));
+        using var lifetime = new CancellationTokenSource();
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 9, Low = (ulong)priorCommand },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token,
+            () =>
+            {
+                reserved.TrySetResult();
+                return Task.CompletedTask;
+            }
+        );
+        var prior = node.ScheduleBindingSubmissionAsync(
+            ("actor", 5),
+            async token =>
+            {
+                order.Add(priorCommand);
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            },
+            CancellationToken.None
+        );
+        await entered.Task;
+        node.ProcessReplyRelay(
+            RoutingId.From("source"),
+            1,
+            new ZLinkServiceWireCodec.ReplyRelayRecord(
+                new(9, (ulong)priorCommand),
+                11,
+                new(4, 7),
+                2,
+                new("owner", 1, RoutingId.From("target"), 2, "store"),
+                1,
+                1,
+                (uint)RequestResult.Ok,
+                default
+            ),
+            default
+        );
+        Assert.False(reserved.Task.IsCompleted);
+        release.TrySetResult();
+        await prior;
+        await relayed.Task;
+        Assert.True(reserved.Task.IsCompleted);
+        Assert.Equal(new[] { priorCommand, 33 }, order);
+    }
+
     [Fact]
     public async Task Cancelling_the_middle_submission_preserves_the_blocked_head()
     {
@@ -601,5 +670,20 @@ public sealed class RemoteBoundSessionOrderTests
         lifetime.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
         await next;
+    }
+
+    private sealed class OrderedReplyRelayTarget(Action onRelay) : IRelocationReplyRelayTarget
+    {
+        public ValueTask<ZLinkServiceWireCodec.ReplyRelayAckRecord?> RelayAsync(
+            ZLinkServiceWireCodec.ReplyRelayRecord relay,
+            RoutingId sourceNodeRid,
+            ulong sourceNodeGeneration,
+            IReadOnlyList<Message> payload,
+            CancellationToken cancellationToken
+        )
+        {
+            onRelay();
+            return ValueTask.FromResult<ZLinkServiceWireCodec.ReplyRelayAckRecord?>(null);
+        }
     }
 }
