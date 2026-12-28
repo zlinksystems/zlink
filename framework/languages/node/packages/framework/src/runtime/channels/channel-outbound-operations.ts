@@ -80,10 +80,7 @@ interface ClientServerDrainSignalState {
 
 export class ZLinkChannelOutboundOperations {
   private readonly pendingCounters = new Map<string, { count: number }>();
-  private readonly clientServerDrainStates = new Map<
-    AbortSignal,
-    ClientServerDrainSignalState
-  >();
+  private readonly clientServerDrainStates = new Map<AbortSignal, ClientServerDrainSignalState>();
   constructor(
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
@@ -209,11 +206,10 @@ export class ZLinkChannelOutboundOperations {
         signal,
         channels,
         onAbort: () => {
-          for (const channel of channels.values())
-            this.startClientServerDrainObservation(channel);
+          for (const channel of channels.values()) this.startClientServerDrainObservation(channel);
           if (
-            channels.size === 0
-            && this.clientServerDrainStates.get(signal)?.channels === channels
+            channels.size === 0 &&
+            this.clientServerDrainStates.get(signal)?.channels === channels
           )
             this.clientServerDrainStates.delete(signal);
         }
