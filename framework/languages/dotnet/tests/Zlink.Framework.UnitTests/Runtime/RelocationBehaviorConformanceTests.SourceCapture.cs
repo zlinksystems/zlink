@@ -59,7 +59,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
                 TimeSpan.FromSeconds(5)
             );
-            var shutdown = source.Runtime.ShutdownAsync(TimeSpan.FromSeconds(3)).AsTask();
+            var shutdown = source
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromSeconds(3))
+                .AsTask();
             var failure = await Record.ExceptionAsync(() =>
                 request.WaitAsync(TimeSpan.FromSeconds(8))
             );
@@ -120,7 +123,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 () => source.Runtime.GetMeshNodeRuntime(mesh).Node.PendingOperationCount > 0,
                 TimeSpan.FromSeconds(5)
             );
-            var shutdown = source.Runtime.ShutdownAsync(TimeSpan.FromSeconds(3)).AsTask();
+            var shutdown = source
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromSeconds(3))
+                .AsTask();
             var failure = await Record.ExceptionAsync(() =>
                 request.WaitAsync(TimeSpan.FromSeconds(8))
             );
