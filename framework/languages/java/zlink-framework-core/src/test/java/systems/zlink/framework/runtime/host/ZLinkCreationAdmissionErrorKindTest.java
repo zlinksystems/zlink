@@ -688,19 +688,24 @@ final class ZLinkCreationAdmissionErrorKindTest {
         }
     }
 
-    @Test
-    void aUserSpotRefusedBeforeSubmissionReleasesItsReservation() throws Exception {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "true,true",
+        "true,false",
+        "false,true",
+        "false,false"
+    })
+    void bindingRefusalReleasesTheReservation(boolean actor, boolean delayed) throws Exception {
         try (var hosts = new Fixture(true, true)) {
-            String id = "unsent-spot";
-            var key = ZLinkAuthorityKeyCodec.spot(id);
-            var abort = hosts.sourceStore.holdFirstAbort(key);
-            hosts.rejectSpotSubmission = true;
-            var call =
-                    hosts.source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, awaitFailedStage(() -> call).kind());
-            assertTrue(abort.entered.isDone());
-            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            String id = "unsent-object";
+            var key = actor ? ZLinkAuthorityKeyCodec.actor(id) : ZLinkAuthorityKeyCodec.spot(id);
+            hosts.refuseSubmission = delayed;
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    awaitFailedStage(() -> hosts.submitRemote(actor, id)).kind());
             assertMissingInStore(hosts, key);
+            hosts.refuseSubmission = null;
+            await(hosts.submitRemote(actor, id));
         }
     }
 
@@ -1181,7 +1186,14 @@ final class ZLinkCreationAdmissionErrorKindTest {
                 new ZLinkProviderLocationRepository(locations);
         final CountingStore sourceStore = new CountingStore(locations);
         final CountingStore targetStore = new CountingStore(locations);
-        volatile boolean rejectSpotSubmission;
+        volatile Boolean refuseSubmission;
+
+        CompletionStage<?> submitRemote(boolean actor, String id) {
+            return actor
+                    ? source.actorManager().create(id, "actor").timeout(WAIT).submit()
+                    : source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
+        }
+
         volatile Gate peerAdmission;
         final CompletableFuture<Void> spotSubmitted = new CompletableFuture<>();
 
@@ -1202,17 +1214,13 @@ final class ZLinkCreationAdmissionErrorKindTest {
                                 if (gate != null
                                         && method.getName().equals("requestAcceptedUserSpotCreate"))
                                     spotSubmitted.complete(null);
-                                if (rejectSpotSubmission
-                                        && method.getName()
-                                                .equals("requestAcceptedUserSpotCreate")) {
-                                    var request =
-                                            ZLinkServiceOperationRegistry.prepareOperation(
-                                                    java.util.UUID.randomUUID());
-                                    request.completeExceptionally(
-                                            new ZLinkFrameworkException(
-                                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                    "no connection"));
-                                    return request;
+                                if (refuseSubmission != null
+                                        && (method.getName().equals("requestAcceptedUserSpotCreate")
+                                                || method.getName()
+                                                        .equals("requestAcceptedActorCreate"))) {
+                                    return systems.zlink.framework.runtime.binding
+                                            .ZLinkJavaRawServicePortContractTest.refuseCreate(
+                                            refuseSubmission);
                                 }
                                 try {
                                     return method.invoke(node, args);
