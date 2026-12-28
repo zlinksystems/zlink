@@ -108,11 +108,9 @@ public sealed class SpotShutdownExecutionTests
         var finalLifecycleQueued = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var releaseFinalLifecycle = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         var acquireCount = 0;
         Task? stopping = null;
+        using var forceStop = new CancellationTokenSource();
         try
         {
             probe.Target = (
@@ -135,14 +133,13 @@ public sealed class SpotShutdownExecutionTests
                         break;
                     case 2:
                         finalLifecycleQueued.TrySetResult();
-                        releaseFinalLifecycle.Task.GetAwaiter().GetResult();
+                        forceStop.Cancel();
                         break;
                 }
             };
 
             runtime.GetSpotNodeRuntime("forced-stop-queued-closing").Catalog
                 .BeforeShutdownCloseForTest = _ => ValueTask.CompletedTask;
-            using var forceStop = new CancellationTokenSource();
             stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
             await firstLifecycleQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.Release.TrySetResult("reply");
@@ -152,13 +149,12 @@ public sealed class SpotShutdownExecutionTests
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
                 stopping.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            releaseFinalLifecycle.TrySetResult();
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, probe.ClosingCount);
         }
         finally
         {
-            releaseFinalLifecycle.TrySetResult();
+            forceStop.Cancel();
             probe.Release.TrySetResult("late reply");
             if (stopping is not null && !stopping.IsCompleted)
                 await Assert.ThrowsAsync<OperationCanceledException>(() =>

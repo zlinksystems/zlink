@@ -533,7 +533,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         var outcomes = await Task.WhenAll(activations.Select(CaptureCloseActivationAsync))
             .ConfigureAwait(false);
         var failures = outcomes.OfType<Exception>().ToArray();
-        if (failures.Length > 0)
+        if (failures.Length == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Length > 1)
             throw new AggregateException(failures);
 
         async Task<Exception?> CaptureCloseActivationAsync(ZLinkSpotActivation activation)
@@ -551,6 +553,9 @@ internal sealed class ZLinkSpotNodeCatalog(
 
         async Task CloseActivationAsync(ZLinkSpotActivation activation)
         {
+            if (activation.IsDisposed)
+                return;
+
             var failures = new ZLinkFailureCollector();
             var spotId = activation.SpotId;
             var registration = await _lane
