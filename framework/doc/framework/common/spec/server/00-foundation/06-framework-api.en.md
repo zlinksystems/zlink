@@ -778,8 +778,10 @@ Stream Connector. All four languages write and read the same format.
 - Date, decimal, UUID, and language-specific custom types are represented as a contract-defined string or DTO, as in
   framework-json-v1.
 - The reader doesn't rely on key order and skips unknown keys. A missing key isn't an error. The value the
-  field then holds can differ between languages, so declare a default in the DTO when it must be the same. An integer
-  field accepts every integer format whose value is in range, and a floating-point field also accepts an integer format.
+  field then holds can differ between languages, so declare a default in the DTO when it must be the same. A
+  Kotlin non-null reference field without a default has no value to hold, so decode fails when its key is missing. An
+  integer field accepts every integer format whose value is in range, and a floating-point field also accepts an
+  integer format.
 - When a value doesn't fit the receiving type, decode fails with the same error as a JSON decode failure. The payload
   isn't read again as JSON. Node.js has no DTO type information at run time, so it doesn't check each field and fails
   only on bytes that don't read as one value.

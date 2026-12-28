@@ -682,7 +682,8 @@ MessagePack codec은 서버와 Stream Connector에서 content-type `application/
   언어별 등록 규칙이 정한다.
 - 날짜, decimal, UUID와 언어별 custom type은 framework-json-v1과 같이 계약이 정한 문자열이나 DTO로 표현한다.
 - 읽는 쪽은 key의 순서에 기대지 않고 모르는 key는 건너뛴다. 누락된 key는 오류가 아니다. 그때
-  field에 들어가는 값은 언어마다 다를 수 있으므로, 같은 값이 필요하면 DTO에 기본값을 선언한다. 정수 field는 값이
+  field에 들어가는 값은 언어마다 다를 수 있으므로, 같은 값이 필요하면 DTO에 기본값을 선언한다. 기본값이
+  없는 Kotlin non-null 참조 field는 넣을 값이 없으므로, 그 key가 누락되면 decode가 실패한다. 정수 field는 값이
   범위에 들면 모든 정수 형식을 받고, 소수 field는 정수 형식도 받는다.
 - 읽은 값이 받는 type과 맞지 않으면 decode는 실패하고 JSON decode 실패와 같은 오류로 끝난다. JSON으로 다시 읽지 않는다.
   실행 중에 DTO의 type 정보가 없는 Node.js는 field마다 판정하지 않고, 값 하나로 읽히지 않는 bytes에서만 실패한다.
