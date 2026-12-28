@@ -58,6 +58,7 @@ changes.
 
 | File | Function or type | Change |
 |---|---|---|
+| `netcode/netcode.c` | `netcode_socket_create` | Mark each created socket non-inheritable before bind (`FD_CLOEXEC` on POSIX; clear `HANDLE_FLAG_INHERIT` on Windows). |
 | `netcode/netcode.h`, `netcode/netcode.c` | `netcode_server_config_t` | Add the previous key, token-rejected callback, and authenticated-issuance validation settings. |
 | `netcode/netcode.c` | `netcode_read_packet_with_keys` | Retry private-token decryption with the previous key and clear the scratch copy on failure. |
 | `netcode/netcode.c` | Server request processing and teardown | Validate the authenticated issue time, report token rejections, and erase both configured keys on destroy. |

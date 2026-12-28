@@ -23,6 +23,10 @@
 */
 
 #include "netcode.h"
+
+#if NETCODE_PLATFORM != NETCODE_PLATFORM_WINDOWS
+#include <fcntl.h>
+#endif
 #include <stdlib.h>
 #include <memory.h>
 #include <stdio.h>
@@ -709,6 +713,23 @@ int netcode_socket_create( struct netcode_socket_t * s, struct netcode_address_t
         s->handle = 0;
         return NETCODE_SOCKET_ERROR_CREATE_FAILED;
     }
+
+#if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS
+    if ( !SetHandleInformation( (HANDLE) s->handle, HANDLE_FLAG_INHERIT, 0 ) )
+    {
+        netcode_socket_destroy( s );
+        return NETCODE_SOCKET_ERROR_CREATE_FAILED;
+    }
+#else
+    {
+        const int descriptor_flags = fcntl( s->handle, F_GETFD );
+        if ( descriptor_flags == -1 || fcntl( s->handle, F_SETFD, descriptor_flags | FD_CLOEXEC ) == -1 )
+        {
+            netcode_socket_destroy( s );
+            return NETCODE_SOCKET_ERROR_CREATE_FAILED;
+        }
+    }
+#endif
 
 #if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS
 

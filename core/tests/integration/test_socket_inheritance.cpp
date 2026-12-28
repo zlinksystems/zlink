@@ -6,6 +6,23 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#if defined __unix__ || defined __APPLE__
+#include <arpa/inet.h>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#if defined __unix__ || defined __APPLE__
+static const char *test_program_path;
+#endif
+
 #if defined ZLINK_HAVE_WINDOWS
 #include <iphlpapi.h>
 
@@ -372,6 +389,186 @@ void test_wss_termination ()
 {
     check_termination ("wss");
 }
+#elif defined __unix__ || defined __APPLE__
+namespace
+{
+const char child_argument[] = "--wait-for-stdin";
+
+unsigned short endpoint_port (const char *endpoint_)
+{
+    return static_cast<unsigned short> (atoi (strrchr (endpoint_, ':') + 1));
+}
+
+struct socket_roles_t
+{
+    bool listening;
+    bool accepted;
+    bool connecting;
+};
+
+socket_roles_t find_socket_roles (unsigned short port_)
+{
+    socket_roles_t roles = {false, false, false};
+    struct rlimit limit;
+    TEST_ASSERT_EQUAL_INT (0, getrlimit (RLIMIT_NOFILE, &limit));
+    const rlim_t max_fd = limit.rlim_cur < 65536 ? limit.rlim_cur : 65536;
+    for (int fd = 0; static_cast<rlim_t> (fd) < max_fd; ++fd) {
+        const int descriptor_flags = fcntl (fd, F_GETFD);
+        if (descriptor_flags < 0)
+            continue;
+        int type = 0;
+        socklen_t type_size = sizeof (type);
+        if (getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_size) != 0
+            || type != SOCK_STREAM)
+            continue;
+        struct sockaddr_in local = {};
+        socklen_t local_size = sizeof (local);
+        if (getsockname (fd, reinterpret_cast<struct sockaddr *> (&local), &local_size) != 0)
+            continue;
+        int accepting = 0;
+        socklen_t accepting_size = sizeof (accepting);
+        if (getsockopt (fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &accepting_size) == 0
+            && accepting && ntohs (local.sin_port) == port_) {
+            TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
+            roles.listening = true;
+            continue;
+        }
+        struct sockaddr_in peer = {};
+        socklen_t peer_size = sizeof (peer);
+        if (getpeername (fd, reinterpret_cast<struct sockaddr *> (&peer), &peer_size) == 0) {
+            if (ntohs (local.sin_port) == port_) {
+                TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
+                roles.accepted = true;
+            } else if (ntohs (peer.sin_port) == port_) {
+                TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
+                roles.connecting = true;
+            }
+        }
+    }
+    return roles;
+}
+
+pid_t start_exec_child (int *stdin_fd_)
+{
+    int pipe_fds[2];
+    TEST_ASSERT_EQUAL_INT (0, pipe (pipe_fds));
+    TEST_ASSERT_EQUAL_INT (0, fcntl (pipe_fds[0], F_SETFD, FD_CLOEXEC));
+    TEST_ASSERT_EQUAL_INT (0, fcntl (pipe_fds[1], F_SETFD, FD_CLOEXEC));
+    const pid_t child = fork ();
+    TEST_ASSERT_TRUE (child >= 0);
+    if (child == 0) {
+        close (pipe_fds[1]);
+        if (dup2 (pipe_fds[0], STDIN_FILENO) < 0)
+            _exit (126);
+        close (pipe_fds[0]);
+        execl (test_program_path, test_program_path, child_argument, static_cast<char *> (NULL));
+        _exit (127);
+    }
+    close (pipe_fds[0]);
+    *stdin_fd_ = pipe_fds[1];
+    return child;
+}
+
+void test_posix_socket_inheritance_and_termination ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *server = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
+    void *client = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_NOT_NULL (server);
+    TEST_ASSERT_NOT_NULL (client);
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, "tcp://127.0.0.1:*"));
+    char endpoint[MAX_SOCKET_STRING];
+    size_t endpoint_size = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_size));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint));
+    send_string_expect_success (client, "hello", 0);
+    recv_string_expect_success (server, "hello", 0);
+    const unsigned short port = endpoint_port (endpoint);
+    const socket_roles_t roles = find_socket_roles (port);
+    TEST_ASSERT_TRUE (roles.listening);
+    TEST_ASSERT_TRUE (roles.accepted);
+    TEST_ASSERT_TRUE (roles.connecting);
+
+    int child_stdin = -1;
+    const pid_t child = start_exec_child (&child_stdin);
+    const int zero = 0;
+    zlink_set_option (client, ZLINK_OPT_LINGER, &zero, sizeof (zero));
+    zlink_set_option (server, ZLINK_OPT_LINGER, &zero, sizeof (zero));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_close (client));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_close (server));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+
+    const int replacement = socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    TEST_ASSERT_TRUE (replacement >= 0);
+    const int reuse = 1;
+    TEST_ASSERT_EQUAL_INT (0, setsockopt (replacement, SOL_SOCKET, SO_REUSEADDR, &reuse,
+                                          sizeof (reuse)));
+    struct sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+    address.sin_port = htons (port);
+    TEST_ASSERT_EQUAL_INT (0, bind (replacement, reinterpret_cast<struct sockaddr *> (&address),
+                                    sizeof (address)));
+    close (replacement);
+    close (child_stdin);
+    int status = 0;
+    TEST_ASSERT_EQUAL_INT (child, waitpid (child, &status, 0));
+    TEST_ASSERT_TRUE (WIFEXITED (status));
+    TEST_ASSERT_EQUAL_INT (0, WEXITSTATUS (status));
+}
+}
+
+void test_only_on_posix ()
+{
+    test_posix_socket_inheritance_and_termination ();
+}
+
+#if defined ZLINK_HAVE_UDP
+void test_posix_udp_socket_is_close_on_exec ()
+{
+    const uint8_t key[32] = {42};
+    const uint64_t protocol_id = 790;
+    void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
+    const zlink_stream_recv_mode_t mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_stream_option (stream, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof (mode)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      stream, ZLINK_STREAM_OPT_UDP_PRIVATE_KEY, key, sizeof (key)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
+      stream, ZLINK_STREAM_OPT_UDP_PROTOCOL_ID, &protocol_id, sizeof (protocol_id)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (stream, "udp://127.0.0.1:*"));
+    char endpoint[MAX_SOCKET_STRING];
+    size_t endpoint_size = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (stream, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_size));
+    const unsigned short port = endpoint_port (endpoint);
+    struct rlimit limit;
+    TEST_ASSERT_EQUAL_INT (0, getrlimit (RLIMIT_NOFILE, &limit));
+    bool found = false;
+    const rlim_t max_fd = limit.rlim_cur < 65536 ? limit.rlim_cur : 65536;
+    for (int fd = 0; static_cast<rlim_t> (fd) < max_fd; ++fd) {
+        const int descriptor_flags = fcntl (fd, F_GETFD);
+        if (descriptor_flags < 0)
+            continue;
+        int type = 0;
+        socklen_t type_size = sizeof (type);
+        if (getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_size) == 0
+            && type == SOCK_DGRAM) {
+            struct sockaddr_in local = {};
+            socklen_t local_size = sizeof (local);
+            if (getsockname (fd, reinterpret_cast<struct sockaddr *> (&local), &local_size) != 0
+                || ntohs (local.sin_port) != port)
+                continue;
+            TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
+            found = true;
+        }
+    }
+    TEST_ASSERT_TRUE (found);
+    test_context_socket_close (stream);
+}
+#endif
 #else
 void test_only_on_windows ()
 {
@@ -398,7 +595,13 @@ int main (int argc, char **argv)
         return 1;
 #else
     (void) argc;
-    (void) argv;
+    test_program_path = argv[0];
+    if (argc > 1 && strcmp (argv[1], child_argument) == 0) {
+        char byte;
+        while (read (STDIN_FILENO, &byte, 1) > 0)
+            ;
+        return 0;
+    }
 #endif
 
     setup_test_environment ();
@@ -415,6 +618,11 @@ int main (int argc, char **argv)
     RUN_TEST (test_tls_termination);
     RUN_TEST (test_ws_termination);
     RUN_TEST (test_wss_termination);
+#elif defined __unix__ || defined __APPLE__
+    RUN_TEST (test_only_on_posix);
+#if defined ZLINK_HAVE_UDP
+    RUN_TEST (test_posix_udp_socket_is_close_on_exec);
+#endif
 #else
     RUN_TEST (test_only_on_windows);
 #endif
