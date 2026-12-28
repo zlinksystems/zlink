@@ -18,6 +18,7 @@ import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCall;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
+import systems.zlink.framework.codecs.msgpack.ZLinkMessagePackCodec;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
@@ -87,6 +88,22 @@ final class JoinRequestContentTypeIntegrationTest {
 
             assertEquals(TICKET, await(joinRequest).decode(StringValue.class));
             assertAcceptedOn(ACTOR_NODE);
+        }
+    }
+
+    @Test
+    void registeredMessagePackCodecDecodesBeforeTheServerHandler() throws Exception {
+        try (var node =
+                start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false, true)) {
+            createActor(node);
+
+            assertEquals(
+                    "msgpack:42",
+                    await(
+                            node.actorClient()
+                                    .requestToActor(ACTOR_ID, new PackedScheduleJoin("msgpack:42"))
+                                    .timeout(TIMEOUT)
+                                    .submit(String.class)));
         }
     }
 
@@ -267,7 +284,21 @@ final class JoinRequestContentTypeIntegrationTest {
             String peerEndpoint,
             boolean hostsRoom,
             boolean applicationCodec) {
+        return start(rid, locations, peerEndpoint, hostsRoom, applicationCodec, false);
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            RoutingId rid,
+            ZLinkInMemoryLocationStore locations,
+            String peerEndpoint,
+            boolean hostsRoom,
+            boolean applicationCodec,
+            boolean messagePackCodec) {
         var options = new DefaultZLinkFrameworkOptions();
+        if (messagePackCodec) {
+            options.codecs()
+                    .use(ZLinkMessagePackCodec.forPayloadTypes(PackedScheduleJoin.class::equals));
+        }
         if (applicationCodec) {
             options.codecs()
                     .use(
@@ -398,6 +429,8 @@ final class JoinRequestContentTypeIntegrationTest {
 
     public record Ticket(String id) {}
 
+    public record PackedScheduleJoin(String id) {}
+
     public static final class ScheduleJoinHandler
             implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, ScheduleJoin, String> {
         @Override
@@ -405,6 +438,16 @@ final class JoinRequestContentTypeIntegrationTest {
                 Lobby spot, Player actor, ZLinkMessageContext context, ScheduleJoin request) {
             join.apply(actor.context()).defer();
             return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    public static final class PackedScheduleJoinHandler
+            implements ZLinkEntrySpotActorRequestHandler<
+                    Lobby, Player, PackedScheduleJoin, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, PackedScheduleJoin request) {
+            return CompletableFuture.completedFuture(request.id());
         }
     }
 
@@ -427,6 +470,7 @@ final class JoinRequestContentTypeIntegrationTest {
         @Override
         public void configure() {
             context.handlers().addHandler(ScheduleJoinHandler.class);
+            context.handlers().addHandler(PackedScheduleJoinHandler.class);
         }
 
         @Override

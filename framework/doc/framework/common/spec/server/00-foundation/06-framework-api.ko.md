@@ -672,7 +672,7 @@ MessagePack codec은 서버와 Stream Connector에서 content-type `application/
 | DTO | field 이름을 key로 쓰는 `map`. Key는 `str`이고 이름은 그 DTO의 [framework-json-v1](05-message-model.ko.md#5-framework-json-v1-typed-payload-profile) 이름과 같다 |
 | 문자열 | `str` |
 | Byte sequence | `bin` |
-| 정수(64-bit 포함) | 정수 형식 가운데 값을 담는 가장 짧은 것 |
+| 정수(64-bit 포함) | 정수 형식 가운데 값을 담는 가장 짧은 것. 0 이상은 unsigned 형식(positive fixint 포함)으로 쓴다 |
 | 소수 | `float 32` 또는 `float 64` |
 | Enum | 계약에 선언한 이름의 `str` |
 | 목록, map | `array`, `map`. 언어 사이에 주고받는 map의 key는 `str`이다 |

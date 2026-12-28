@@ -59,6 +59,19 @@ final class KotlinMessageCodecBoundaryTest {
     }
 
     @Test
+    fun jsonRequiresKotlinPrimitivesWithoutConstructorDefaults() {
+        val serializer = ZLinkJsonMessageSerializer()
+        assertThrows(IllegalArgumentException::class.java) {
+            serializer.deserialize(
+                ZLinkEncodedPayload.from("{}".toByteArray()),
+                RequiredCount::class.java,
+            )
+        }
+    }
+
+    data class RequiredCount(val count: Int)
+
+    @Test
     fun applicationDtoRequiredPresenceMatchesSharedVectors() {
         val serializer = ZLinkJsonMessageSerializer()
         val fixture =

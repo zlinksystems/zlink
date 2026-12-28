@@ -767,7 +767,7 @@ Stream Connector. All four languages write and read the same format.
 | DTO | A `map` whose keys are field names. A key is a `str`, and the name is the DTO's [framework-json-v1](05-message-model.en.md#5-framework-json-v1-typed-payload-profile) name |
 | String | `str` |
 | Byte sequence | `bin` |
-| Integer, including 64-bit | The shortest integer format that holds the value |
+| Integer, including 64-bit | The shortest integer format that holds the value. A value of 0 or more uses an unsigned format (positive fixint included) |
 | Floating point | `float 32` or `float 64` |
 | Enum | A `str` with the name declared in the contract |
 | List, map | `array`, `map`. A map exchanged between languages has `str` keys |
