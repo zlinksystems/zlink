@@ -270,7 +270,11 @@ void expect_remote_handler_errors (handler_exceptions_t &errors, TRequest reques
         EXPECT_EQ (reply.error_kind (), rejected ? fw::framework_error_kind_t::rejected
                                                  : fw::framework_error_kind_t::internal_failure);
         EXPECT_STREQ (reply.error ()->what (), rejected ? "Join denied" : "The request failed.");
-        fw::test::acknowledge_delivery ();
+        {
+            std::unique_lock lock (errors.mutex);
+            ASSERT_TRUE (
+              errors.changed.wait_for (lock, wait_budget, [&] { return !errors.events.empty (); }));
+        }
         const auto recorded = errors.snapshot ();
         ASSERT_EQ (recorded.size (), 1u);
         ASSERT_TRUE (recorded.front ().exception);
