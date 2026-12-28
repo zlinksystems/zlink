@@ -136,7 +136,10 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var request = hosts.RequestAsync("hold", LongDeadline);
         await hosts.Probe.Entered.Task.WaitAsync(Guard);
 
-        var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
+        var shutdown = hosts
+            .Client.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
+            .ShutdownAsync(LongDeadline)
+            .AsTask();
         await WaitUntilAsync(
             () =>
                 hosts.Client.GetRequiredService<ZLinkFrameworkMaintenanceRuntime>().Status.State
@@ -146,7 +149,10 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         hosts.Probe.Release();
 
         Assert.Equal("done", (await request.WaitAsync(Guard)).Value);
-        Assert.Null(await shutdown.WaitAsync(Guard));
+        Assert.Equal(
+            ZLinkFrameworkTerminationOutcome.Stopped,
+            (await shutdown.WaitAsync(Guard)).Outcome
+        );
     }
 
     [System.Runtime.CompilerServices.MethodImpl(
