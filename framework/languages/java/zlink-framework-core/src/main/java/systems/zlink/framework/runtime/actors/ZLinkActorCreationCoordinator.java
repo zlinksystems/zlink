@@ -155,7 +155,7 @@ public final class ZLinkActorCreationCoordinator
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             Creation acceptedCreation) {
-        if (acceptedCreation != null) acceptedCreation.resumeSelection();
+        if (acceptedCreation != null) acceptedCreation.resumeSelection(terminal);
         return actors.locations
                 .settleEndedCreation(actorId)
                 .thenCompose(ignored -> locations.readCreationTerminal(operation, OPEN))

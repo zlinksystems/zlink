@@ -1641,7 +1641,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean refreshCapacity,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             ZLinkLocationRuntime.Creation acceptedCreation) {
-        if (acceptedCreation != null) acceptedCreation.resumeSelection();
+        if (acceptedCreation != null) acceptedCreation.resumeSelection(terminal);
         Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget =
                 new Supplier<>() {
                     private CompletionStage<ZLinkMeshNodeDescriptor> selection;

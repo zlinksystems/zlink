@@ -492,7 +492,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         /** A placement exclusion returns the choice to the original host. */
-        public void resumeSelection() {
+        public synchronized void resumeSelection(CompletableFuture<?> caller) {
+            if (caller.isDone() || lost.isDone())
+                throw new java.util.concurrent.CancellationException("Creation has ended");
             dispatched = false;
             creations.add(this);
             endIfLost();
@@ -583,7 +585,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         /** The object is tracked as an execution from here on, so a loss discards it instead. */
-        public void tracked() {
+        public synchronized void tracked() {
             creations.remove(this);
         }
 
@@ -626,7 +628,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
     }
 
-    /** Admission is checked here as well: a closed host starts no creation (§5). */
     int pendingCreations() {
         return creations.size();
     }
@@ -635,6 +636,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         right.storeReplaced();
     }
 
+    /** Admission is checked here as well: a closed host starts no creation (§5). */
     public Creation startCreation() {
         ensureOwnerAdmissionOpen();
         var creation = new Creation(right.decision().term());

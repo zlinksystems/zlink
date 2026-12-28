@@ -644,6 +644,59 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "true,true",
+        "false,true",
+        "true,false",
+        "false,false"
+    })
+    void aLateConflictCannotRegisterAFinishedCreation(boolean actor, boolean cancel)
+            throws Exception {
+        try (var fixture = startRuntime("late-conflict")) {
+            String id = "late-conflict";
+            var store = fixture.store();
+            store.conflictKey =
+                    ZLinkAuthorityKeyCodec.storeKey(
+                                    actor
+                                            ? ZLinkAuthorityKeyCodec.actor(id)
+                                            : ZLinkAuthorityKeyCodec.spot(id))
+                            .value();
+            var runtime = fixture.runtime();
+            Duration timeout = Duration.ofSeconds(2);
+            CompletableFuture<?> request =
+                    actor
+                            ? runtime.actorManager()
+                                    .create(id, "member")
+                                    .timeout(timeout)
+                                    .submit()
+                                    .toCompletableFuture()
+                            : runtime.spotManager()
+                                    .getOrCreate(id, "user-spot")
+                                    .timeout(timeout)
+                                    .submit()
+                                    .toCompletableFuture();
+            store.conflicting.get(5, TimeUnit.SECONDS);
+            if (cancel) assertTrue(request.cancel(false));
+            else {
+                var failure =
+                        org.junit.jupiter.api.Assertions.assertThrows(
+                                ExecutionException.class, () -> await(request));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            }
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            store.conflict.complete(
+                    new systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict(
+                            java.time.Instant.now()));
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            assertEquals(1, store.reserves.get());
+        }
+    }
+
     @Test
     void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
         try (var fixture = startRuntime("unsubmitted-spot-owner")) {
@@ -888,6 +941,10 @@ final class ZLinkAcceptedCreationWaitTest {
         private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
         private volatile boolean available = true;
         private volatile Hold hold;
+        private String conflictKey;
+        final AtomicInteger reserves = new AtomicInteger();
+        final CompletableFuture<Void> conflicting = new CompletableFuture<>();
+        final CompletableFuture<ZLinkStoreWriteResult> conflict = new CompletableFuture<>();
 
         Hold hold(String key) {
             var next = new Hold(key);
@@ -908,6 +965,16 @@ final class ZLinkAcceptedCreationWaitTest {
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             if (!available)
                 return CompletableFuture.failedFuture(new IllegalStateException("Store paused"));
+            if (conflictKey != null
+                    && request.mutations().stream()
+                            .anyMatch(
+                                    m ->
+                                            m instanceof ZLinkStorePut put
+                                                    && put.key().value().equals(conflictKey))) {
+                reserves.incrementAndGet();
+                conflicting.complete(null);
+                return conflict;
+            }
             Hold current = hold;
             boolean aborting =
                     current != null
