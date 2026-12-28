@@ -79,6 +79,7 @@ import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeP
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
@@ -418,6 +419,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.MessageFollowHandler messageFollowHandler;
     private volatile Function<String, Optional<ZLinkStreamCodec>> applicationStreamCodecResolver =
             ZLinkJavaRawMeshNode::defaultApplicationStreamCodec;
+    private final ZLinkBindingSubmissions sessionSubmissions = new ZLinkBindingSubmissions();
     private final Map<ReplyRelayPendingKey, ReplyRelayPending> pendingReplyRelays =
             new ConcurrentHashMap<>();
     private volatile ZLinkInternalMeshNode.SessionRelocationRouteHandler
@@ -3576,7 +3578,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private List<Message> decodeForwardedActorReply(long correlation, List<byte[]> replyFrames) {
-        var reply = readActorReply(correlation, replyFrames);
+        var reply =
+                ZLinkServiceM6AWireCodec.readReply(
+                        ZLinkServiceM6AWireCodec.serviceBytes(replyFrames),
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE,
+                        correlation);
+        if (ZLinkServiceM6AWireCodec.boundSessionReplied(reply)) return List.of();
+        requireApplicationReplyPayload(reply);
         var replyHeader = ZLinkServiceM6AWireCodec.replyStatus(reply);
         if (replyHeader.terminalResult() != RequestResult.OK.value()) {
             throw relayedReplyFailure(replyHeader.terminalResult(), replyHeader.failureCode());
@@ -3797,57 +3805,70 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 sourceSessionSequence)),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
+        var caller =
+                new ZLinkServiceOperationRegistry.OrderedSessionRequest<List<Message>>(
+                        operation, sourceBindingGeneration, sourceSessionSequence);
         return requestDurable(
-                        actor.nodeRid(),
-                        () -> frames,
-                        timeout,
-                        messages -> messages.stream().map(Message::toByteArray).toList(),
-                        null,
-                        spots.actorAuthorityNodeGeneration(actor))
-                .thenApply(
-                        replyFrames -> {
-                            try {
-                                var reply = readActorReply(correlation, replyFrames);
-                                var response = ZLinkServiceM6AWireCodec.replyStatus(reply);
-                                if (response.terminalResult() != RequestResult.OK.value()) {
-                                    //  Classify the carried terminal + fine failure code
-                                    //  via the authoritative ownership-aware translator
-                                    //  instead of discarding the fine code
-                                    //  (spec 32-framework-error-model:83-118). The raw
-                                    //  request exception stays as the cause so upstream
-                                    //  terminal-shape probes keep working.
-                                    ZLinkBackendRequestResult result =
-                                            backendResult(response.terminalResult());
-                                    throw ZLinkRequestFailureMapping.receivedFailure(
-                                            result.toFrameworkErrorKind(response.failureCode()),
-                                            "bound Actor request failed: terminal="
-                                                    + result
-                                                    + " failureCode="
-                                                    + ZLinkRequestFailureMapping.failureName(
-                                                            response.failureCode()),
-                                            response.failureCode(),
-                                            java.util.Map.of(),
-                                            new ZlinkRequestException(
-                                                    RequestResult.fromValue(
-                                                            response.terminalResult())));
-                                }
-                                return decodeReplyApplication(
-                                        reply,
-                                        ZLinkServiceM6AWireCodec.serviceBytes(replyFrames)
-                                                .payload());
-                            } catch (ZLinkFrameworkException failure) {
-                                throw failure;
-                            } catch (IllegalArgumentException failure) {
-                                //  A codec/malformed-wire failure (ZLinkServiceWireException
-                                //  derives from IllegalArgumentException) means the reply
-                                //  can't be processed -> ProtocolError
-                                //  (spec 32-framework-error-model:91-92).
-                                throw new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                        "bound Actor request reply could not be processed",
-                                        failure);
-                            }
-                        });
+                actor.nodeRid(),
+                () -> frames,
+                (prepared, remaining, admission, terminal) -> {
+                    registerActorRelocationReply(
+                            caller, correlation, Function.identity(), Function.identity());
+                    return port.requestTo(
+                            requireStarted(),
+                            actor.nodeRid(),
+                            prepared,
+                            remaining,
+                            (List<Message> messages) -> decodeBoundResult(correlation, messages),
+                            admission,
+                            (value, failure) -> caller.acceptCore(value, failure, terminal),
+                            caller);
+                },
+                timeout,
+                null,
+                spots.actorAuthorityNodeGeneration(actor),
+                caller);
+    }
+
+    private List<Message> decodeBoundResult(long correlation, List<Message> messages) {
+        try {
+            var ranges = ZLinkServiceM6AWireCodec.serviceMessages(messages);
+            var reply =
+                    ZLinkServiceM6AWireCodec.readReply(
+                            ranges,
+                            ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE,
+                            correlation);
+            if (ZLinkServiceM6AWireCodec.boundSessionReplied(reply)) return null;
+            requireApplicationReplyPayload(reply);
+            var response = ZLinkServiceM6AWireCodec.replyStatus(reply);
+            if (response.terminalResult() != RequestResult.OK.value()) {
+                //  Classify the carried terminal + fine failure code
+                //  via the authoritative ownership-aware translator
+                //  instead of discarding the fine code
+                //  (spec 32-framework-error-model:83-118). The raw
+                //  request exception stays as the cause so upstream
+                //  terminal-shape probes keep working.
+                ZLinkBackendRequestResult result = backendResult(response.terminalResult());
+                throw ZLinkRequestFailureMapping.receivedFailure(
+                        result.toFrameworkErrorKind(response.failureCode()),
+                        "bound Actor request failed: terminal="
+                                + result
+                                + " failureCode="
+                                + ZLinkRequestFailureMapping.failureName(response.failureCode()),
+                        response.failureCode(),
+                        java.util.Map.of(),
+                        new ZlinkRequestException(
+                                RequestResult.fromValue(response.terminalResult())));
+            }
+            return decodeReplyApplication(reply, ranges.payload());
+        } catch (ZLinkFrameworkException failure) {
+            throw failure;
+        } catch (IllegalArgumentException failure) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                    "bound Actor request reply could not be processed",
+                    failure);
+        }
     }
 
     private static ServiceWireV1.Reply readActorReply(long correlation, List<byte[]> frames) {
@@ -4875,12 +4896,48 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 return (Void) null;
                             });
         }
-        var submitted =
-                requestApplication(
+        long started = System.nanoTime();
+        var submitted = new CompletableFuture<List<byte[]>>();
+        var key =
+                new ZLinkBindingSubmissions.Binding(
                         session.sessionOwnerNodeRid(),
-                        List.of(statefulWire.encodeBoundSessionClose(request)),
-                        timeout,
-                        null);
+                        session.sessionRid(),
+                        session.retiredBindingGeneration());
+        sessionSubmissions
+                .submit(
+                        key,
+                        () -> {
+                            if (submitted.isDone()) return CompletableFuture.completedFuture(null);
+                            var remaining = timeout.minusNanos(System.nanoTime() - started);
+                            if (remaining.isNegative() || remaining.isZero()) {
+                                return CompletableFuture.failedFuture(
+                                        new TimeoutException("Session close deadline expired"));
+                            }
+                            var admitted = new CompletableFuture<Void>();
+                            var closing =
+                                    requestApplication(
+                                            session.sessionOwnerNodeRid(),
+                                            List.of(statefulWire.encodeBoundSessionClose(request)),
+                                            remaining,
+                                            admitted);
+                            ZLinkCompletionBridge.forwardCancellation(
+                                    submitted, closing.toCompletableFuture());
+                            closing.whenComplete(
+                                    (result, failure) -> {
+                                        if (failure == null) {
+                                            admitted.complete(null);
+                                            submitted.complete(result);
+                                        } else {
+                                            admitted.completeExceptionally(failure);
+                                            submitted.completeExceptionally(failure);
+                                        }
+                                    });
+                            return admitted;
+                        })
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) submitted.completeExceptionally(failure);
+                        });
         var terminal =
                 submitted.thenApply(
                         frames -> {
@@ -4988,22 +5045,48 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public ZLinkBindingSubmissions.Relay reserveSessionReply(
+            RoutingId owner, RoutingId session, long generation) {
+        if (owner.equals(routingId)) return null;
+        return sessionSubmissions.reserveRelay(
+                new ZLinkBindingSubmissions.Binding(owner, session, generation));
+    }
+
+    @Override
     public CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>
             requestRelocationReplyRelay(
                     RoutingId requesterNodeRid,
                     ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
                     ZLinkServiceRelocationWireCodec.StoredReply reply,
-                    Duration timeout) {
+                    Duration timeout,
+                    CompletableFuture<Void> submitted) {
+        return requestRelocationReplyRelay(
+                requesterNodeRid, expectedSource, reply, timeout, submitted, () -> true);
+    }
+
+    @Override
+    public CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>
+            requestRelocationReplyRelay(
+                    RoutingId requesterNodeRid,
+                    ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
+                    ZLinkServiceRelocationWireCodec.StoredReply reply,
+                    Duration timeout,
+                    CompletableFuture<Void> submitted,
+                    BooleanSupplier currentAttempt) {
         Objects.requireNonNull(expectedSource, "expectedSource");
+        Objects.requireNonNull(currentAttempt, "currentAttempt");
         if (!expectedSource.nodeRid().equals(requesterNodeRid)) {
-            return CompletableFuture.failedFuture(
+            var failure =
                     new IllegalArgumentException(
-                            "command 33 destination differs from request source"));
+                            "command 33 destination differs from request source");
+            if (submitted != null) submitted.completeExceptionally(failure);
+            return CompletableFuture.failedFuture(failure);
         }
         var relay = reply.relay();
         if (requesterNodeRid.equals(routingId)) {
-            return acceptRelocationReply(routingId, null, reply)
-                    .thenApply(
+            var local = acceptRelocationReply(routingId, null, reply);
+            if (submitted != null) submitted.complete(null);
+            return local.thenApply(
                             ack -> {
                                 if (ack == null) {
                                     throw new CompletionException(
@@ -5016,13 +5099,65 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     .exceptionallyCompose(
                             failure -> CompletableFuture.failedFuture(requestFailure(failure)));
         }
-        requireStarted();
         ReplyRelayPendingKey key = ReplyRelayPendingKey.from(requesterNodeRid, relay);
         var pending = new ReplyRelayPending(relay, expectedSource);
-        if (pendingReplyRelays.putIfAbsent(key, pending) != null) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("command 33 pending fence already exists"));
-        }
+        return port.inStateLane(
+                () -> {
+                    if (!currentAttempt.getAsBoolean()) {
+                        var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+                        if (submitted != null) submitted.completeExceptionally(failure);
+                        return CompletableFuture
+                                .<ZLinkServiceRelocationWireCodec.ReplyRelayAck>failedFuture(
+                                        failure);
+                    }
+                    if (pendingReplyRelays.putIfAbsent(key, pending) != null) {
+                        var failure =
+                                new IllegalStateException(
+                                        "command 33 pending fence already exists");
+                        if (submitted != null) submitted.completeExceptionally(failure);
+                        return CompletableFuture
+                                .<ZLinkServiceRelocationWireCodec.ReplyRelayAck>failedFuture(
+                                        failure);
+                    }
+                    try {
+                        port.sendMessages(
+                                        requireStarted(),
+                                        requesterNodeRid,
+                                        List.of(
+                                                new ZLinkServiceRelocationWireCodec()
+                                                        .encodeReplyRelayMessage(reply)))
+                                .whenComplete(
+                                        (ignored, failure) -> {
+                                            if (failure == null) {
+                                                if (submitted != null) submitted.complete(null);
+                                                if (pendingReplyRelays.get(key) == pending) {
+                                                    armReplyRelayTimeout(key, pending, timeout);
+                                                }
+                                                return;
+                                            }
+                                            if (submitted != null) {
+                                                submitted.completeExceptionally(unwrap(failure));
+                                            }
+                                            if (pendingReplyRelays.remove(key, pending)) {
+                                                pending.cancelTimeout();
+                                                pending.completion.completeExceptionally(
+                                                        unwrap(failure));
+                                            }
+                                        });
+                    } catch (RuntimeException failure) {
+                        if (submitted != null) submitted.completeExceptionally(failure);
+                        if (pendingReplyRelays.remove(key, pending)) {
+                            pending.cancelTimeout();
+                            pending.completion.completeExceptionally(failure);
+                        }
+                    }
+                    return pending.completion.exceptionallyCompose(
+                            failure -> CompletableFuture.failedFuture(requestFailure(failure)));
+                });
+    }
+
+    private void armReplyRelayTimeout(
+            ReplyRelayPendingKey key, ReplyRelayPending pending, Duration timeout) {
         long timeoutNanos;
         try {
             timeoutNanos = timeout.toNanos();
@@ -5045,33 +5180,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             pendingReplyRelays.remove(key, pending);
             pending.cancelTimeout();
             pending.completion.completeExceptionally(rejected);
-            return pending.completion;
         }
-        try {
-            port.sendMessages(
-                            requireStarted(),
-                            requesterNodeRid,
-                            List.of(
-                                    new ZLinkServiceRelocationWireCodec()
-                                            .encodeReplyRelayMessage(reply)))
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure == null) {
-                                    return;
-                                }
-                                if (pendingReplyRelays.remove(key, pending)) {
-                                    pending.cancelTimeout();
-                                    pending.completion.completeExceptionally(unwrap(failure));
-                                }
-                            });
-        } catch (RuntimeException failure) {
-            if (pendingReplyRelays.remove(key, pending)) {
-                pending.cancelTimeout();
-                pending.completion.completeExceptionally(failure);
-            }
-        }
-        return pending.completion.exceptionallyCompose(
-                failure -> CompletableFuture.failedFuture(requestFailure(failure)));
     }
 
     @Override
@@ -5146,14 +5255,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 operation.id(),
                 timeout,
                 terminal -> {
-                    var submission =
-                            sessionOwnerNodeRid.equals(routingId)
-                                    ? answerSessionRelocationSeal(routingId, command)
-                                    : sendApplication(
-                                            sessionOwnerNodeRid,
-                                            List.of(
-                                                    statefulWire.encodeSessionRelocationSeal(
-                                                            command)));
+                    var submission = submitSessionSeal(command, operation);
                     submission.whenComplete(
                             (ignored, failure) -> {
                                 if (failure != null) terminal.accept(null, requestFailure(failure));
@@ -5165,12 +5267,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return operation;
     }
 
+    private CompletionStage<Void> submitSessionSeal(
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+            SessionSealOperation operation) {
+        var session = command.session();
+        if (session.nodeRid().equals(routingId)) {
+            operation.submitted = true;
+            return answerSessionRelocationSeal(routingId, command);
+        }
+        var key =
+                new ZLinkBindingSubmissions.Binding(
+                        session.nodeRid(), session.sessionRid(), session.bindingGeneration());
+        return sessionSubmissions.submit(
+                key,
+                current -> {
+                    if (operation.isDone()) return CompletableFuture.completedFuture(null);
+                    var frame = statefulWire.encodeSessionRelocationSeal(command);
+                    operation.submitted = true;
+                    return sendApplication(session.nodeRid(), List.of(frame), current);
+                });
+    }
+
     private static final class SessionSealOperation
             extends ZLinkServiceOperationRegistry.Operation<
                     ZLinkServiceM6BWireCodec.SessionRelocationSealed> {
         private static final byte[] DOMAIN =
                 "session-relocation-seal".getBytes(StandardCharsets.UTF_8);
         private final ZLinkServiceM6BWireCodec.SessionRelocationSeal command;
+        private volatile boolean submitted;
 
         SessionSealOperation(ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
             super(true, key(command.relocation(), command.actor().actor().actorId()));
@@ -5787,6 +5911,49 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 + "]"));
     }
 
+    void submitBoundTerminal(
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding,
+            ZLinkServiceM6BWireCodec.ActorMessage request,
+            List<Message> parts,
+            Throwable dispatchFailure,
+            Runnable receipt,
+            Consumer<Throwable> failure) {
+        try {
+            int[] pair = dispatchFailure == null ? null : relayedFailurePair(dispatchFailure);
+            var frame =
+                    ZLinkServiceM6AWireCodec.encodeBoundSessionReply(
+                            request,
+                            parts,
+                            pair == null ? RequestResult.OK.value() : pair[0],
+                            pair == null ? FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE : pair[1]);
+            sessionSubmissions
+                    .submit(
+                            bindingKey(binding),
+                            () -> {
+                                var destination = binding.sessionOwnerNodeRid();
+                                if (!sessionOwnerRouteReady(
+                                        destination, binding.sessionOwnerNodeGeneration())) {
+                                    return CompletableFuture.failedFuture(
+                                            new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+                                }
+                                return sendApplication(destination, List.of(frame));
+                            })
+                    .whenComplete(
+                            (ignored, rejected) -> {
+                                if (rejected == null) receipt.run();
+                                else failure.accept(unwrap(rejected));
+                            });
+        } catch (RuntimeException rejected) {
+            failure.accept(rejected);
+        }
+    }
+
+    private static ZLinkBindingSubmissions.Binding bindingKey(
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding) {
+        return new ZLinkBindingSubmissions.Binding(
+                binding.sessionOwnerNodeRid(), binding.sessionRid(), binding.bindingGeneration());
+    }
+
     CompletionStage<Void> sendBoundSession(
             ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
         RoutingId sessionOwner = binding.sessionOwnerNodeRid();
@@ -5827,7 +5994,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 }
                             });
         }
-        return sendApplication(sessionOwner, ZLinkRouteMeshApplicationWire.bytes(command, parts));
+        if (channel >= 0) {
+            return sendApplication(
+                    sessionOwner, ZLinkRouteMeshApplicationWire.bytes(command, parts));
+        }
+        var frames = ZLinkRouteMeshApplicationWire.bytes(command, parts);
+        return sessionSubmissions.submit(
+                bindingKey(binding), current -> sendApplication(sessionOwner, frames, current));
     }
 
     /**
@@ -6131,6 +6304,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                             new IllegalStateException("MeshNode is closed"));
                                 });
                 pendingReplyRelays.clear();
+                sessionSubmissions.disconnect(
+                        null, new IllegalStateException("MeshNode is closed"));
                 knownPeerChannels.clear();
                 port.inStateLane(
                         () -> {
@@ -6831,6 +7006,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             }
             if (command == CommandCase.BOUND_SESSION_BIND) {
                 dispatchBoundSessionBind(inbound, record.wireRecord.getBoundSessionBind());
+                return;
+            }
+            if (command == CommandCase.BOUND_SESSION_REPLY) {
+                acceptBoundSessionReply(
+                        operations, wireRecord.getBoundSessionReply(), inbound.payloadBuffer());
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_SEND) {
@@ -7569,6 +7749,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 sealed,
                 pending ->
                         pending instanceof SessionSealOperation operation
+                                && operation.submitted
                                 && source.equals(operation.command.session().nodeRid())
                                 && sealed.echoes(operation.command));
     }
@@ -9033,16 +9214,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                     return;
                                                                 }
                                                                 try {
-                                                                    port.replyMessages(
-                                                                            requireStarted(),
-                                                                            inbound.source(),
-                                                                            inbound
-                                                                                    .requestSequence(),
-                                                                            ZLinkServiceM6AWireCodec
-                                                                                    .encodeGenericReply(
-                                                                                            header
-                                                                                                    .correlation(),
-                                                                                            replyParts));
+                                                                    answerActor(
+                                                                            inbound,
+                                                                            header,
+                                                                            replyParts);
                                                                 } finally {
                                                                     replyParts.forEach(
                                                                             Message::close);
@@ -9110,13 +9285,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return CompletableFuture.completedFuture(Optional.empty());
         }
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;
+        CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> resolved;
         if (descriptor != null
                 && routingId != null
                 && routingId.equals(source)
                 && descriptor.lifecycleGeneration() == sourceLifecycle) {
-            return CompletableFuture.completedFuture(resolveSelfOwner(resolver, descriptor));
+            resolved = CompletableFuture.completedFuture(resolveSelfOwner(resolver, descriptor));
+        } else {
+            resolved = resolver.resolve(meshName, source, sourceLifecycle);
         }
-        return resolver.resolve(meshName, source, sourceLifecycle);
+        return resolved;
     }
 
     private Optional<ZLinkInternalMeshNode.PeerAuthorityFence> resolveSelfOwner(
@@ -9280,6 +9458,37 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
     }
 
+    static void acceptBoundSessionReply(
+            ZLinkServiceOperationRegistry operations,
+            ServiceWireV1.BoundSessionReply body,
+            ByteBuffer payload) {
+        var id = new UUID(body.getOperation().getHigh(), body.getOperation().getLow());
+        Predicate<CompletableFuture<?>> current =
+                pending ->
+                        pending
+                                        instanceof
+                                        ZLinkServiceOperationRegistry.OrderedSessionRequest<?>
+                                                request
+                                && request.matches(body);
+        int status = ZLinkServiceM6AWireCodec.terminalResult(body.getTerminalResult());
+        if (status != RequestResult.OK.value()) {
+            operations.failMatching(
+                    id, actorReplyFailure(status, body.getFailureCodeValue()), current);
+            return;
+        }
+        var parts =
+                ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(
+                        ZLinkRouteMeshApplicationWire.application(
+                                body.getPayloadDescriptor(), payload));
+        if (parts.size() != 1) {
+            parts.forEach(Message::close);
+            throw new IllegalArgumentException("bound reply requires one STREAM frame");
+        }
+        if (!operations.completeMatching(id, parts, current)) {
+            parts.forEach(Message::close);
+        }
+    }
+
     private boolean dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound,
             ServiceWireV1.BoundSessionSend body,
@@ -9325,6 +9534,31 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     }
                 });
         return true;
+    }
+
+    private void answerActor(
+            ZLinkJavaRawServicePort.Inbound inbound,
+            ZLinkServiceM6BWireCodec.ActorMessage header,
+            List<Message> parts) {
+        if (header.boundSession() != null && parts.isEmpty()) {
+            try {
+                port.reply(
+                        requireStarted(),
+                        inbound.source(),
+                        inbound.requestSequence(),
+                        List.of(
+                                ZLinkServiceM6AWireCodec.encodeBoundSessionReplied(
+                                        header.correlation())));
+            } catch (RuntimeException failure) {
+                throw failure;
+            }
+            return;
+        }
+        port.replyMessages(
+                requireStarted(),
+                inbound.source(),
+                inbound.requestSequence(),
+                ZLinkServiceM6AWireCodec.encodeGenericReply(header.correlation(), parts));
     }
 
     private void replyActorFailure(
@@ -9581,7 +9815,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                 CommandCase.ADMIT.getNumber(),
                                                                 descriptor)))
                                         .toCompletableFuture();
-                        if (!submitted.isDone()) {
+                        if (!submitted.isDone() || submitted.isCompletedExceptionally()) {
                             helloExchanges.computeIfPresent(
                                     target,
                                     (ignored, exchange) -> {
@@ -9616,6 +9850,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return;
         }
         if (!helloExchanges.remove(target, exchange) || exchange.snapshot == null) return;
+        // A crossing HELLO must reach Core as ADMIT before the peer can accept replayed 33.
+        var admission = exchange.admitSubmission;
+        if (admission == null || !admission.isCompletedExceptionally()) {
+            sessionSubmissions.reconnect(target);
+        }
         var descriptor = localDescriptor;
         if (exchange.snapshot.descriptorRevision() < descriptor.descriptorRevision()) {
             trySendAdmissionControl(
@@ -10078,10 +10317,27 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     /** Ends the peer's logical admission on the route it was admitted on. */
-    private boolean disconnectAdmitted(RoutingId peer, String connectionId) {
-        if (connectionId.isEmpty() || !topology.disconnect(peer, connectionId)) {
+    boolean disconnectAdmitted(RoutingId peer, String connectionId) {
+        ZLinkServiceTopologyRegistry current = topology;
+        if (connectionId.isEmpty() || current == null || !current.disconnect(peer, connectionId)) {
             return false;
         }
+        sessionSubmissions.disconnect(peer, new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+        var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        operations.failMatching(
+                failure,
+                pending ->
+                        pending instanceof SessionSealOperation operation
+                                && peer.equals(operation.command.session().nodeRid()));
+        pendingReplyRelays.forEach(
+                (key, pending) -> {
+                    if (peer.equals(key.sourceNodeRid())
+                            && pendingReplyRelays.remove(key, pending)) {
+                        pending.cancelTimeout();
+                        pending.completion.completeExceptionally(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+                    }
+                });
         liveness.disconnect(peer, connectionId);
         return true;
     }
@@ -10191,6 +10447,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private CompletionStage<Void> sendApplication(RoutingId target, List<byte[]> frames) {
         return port.send(requireStarted(), target, frames);
+    }
+
+    private CompletionStage<Void> sendApplication(
+            RoutingId target, List<byte[]> frames, BooleanSupplier current) {
+        return port.send(requireStarted(), target, frames, current);
     }
 
     private <T> CompletionStage<T> requestDurable(
@@ -10713,6 +10974,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
         private void armTimeout(ScheduledFuture<?> task) {
             timeoutTask = task;
+            if (completion.isDone()) task.cancel(false);
         }
 
         private void cancelTimeout() {

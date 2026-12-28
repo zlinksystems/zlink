@@ -821,6 +821,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                             "Bound-Session User Spot relocation requires the "
                                     + "command 42/43 seal barrier"));
         }
+        long barrierStarted = System.nanoTime();
         List<SealedSessionRoute> sealedResult = new ArrayList<>();
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (ZLinkSpotRetireControl.SessionRouteFence route : captured.sessionRoutes()) {
@@ -856,7 +857,24 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 ZLinkExecutionSubmission.infrastructureExecutor());
                             });
         }
-        return chain.thenApply(ignored -> List.copyOf(sealedResult));
+        return chain.thenCompose(
+                ignored -> {
+                    var confirmations =
+                            sealedResult.stream()
+                                    .map(
+                                            installed ->
+                                                    sessionSealer
+                                                            .confirmSubmission(
+                                                                    installed.seal(),
+                                                                    sessionRelocationSealTimeout,
+                                                                    barrierStarted)
+                                                            .toCompletableFuture())
+                                    .toArray(CompletableFuture<?>[]::new);
+                    return CompletableFuture.allOf(confirmations)
+                            .thenApplyAsync(
+                                    done -> List.copyOf(sealedResult),
+                                    ZLinkExecutionSubmission.infrastructureExecutor());
+                });
     }
 
     private ZLinkServiceM6BWireCodec.SessionRelocationSeal sessionSeal(

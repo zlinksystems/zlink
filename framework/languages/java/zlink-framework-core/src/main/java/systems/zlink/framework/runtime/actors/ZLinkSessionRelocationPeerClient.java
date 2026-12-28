@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeoutException;
 
 /** Owns command 42/43 sealing and one-way command 44 submission. */
 public final class ZLinkSessionRelocationPeerClient {
@@ -32,5 +33,18 @@ public final class ZLinkSessionRelocationPeerClient {
                             "Session relocation seal deadline must be positive"));
         }
         return node.sealSessionRelocation(command.session().nodeRid(), command, deadline);
+    }
+
+    /** The queue capture drained the last turn before the initial seal was submitted. */
+    public CompletionStage<Void> confirmSubmission(
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+            Duration deadline,
+            long started) {
+        var remaining = deadline.minusNanos(System.nanoTime() - started);
+        if (remaining.isNegative() || remaining.isZero()) {
+            return CompletableFuture.failedFuture(
+                    new TimeoutException("Session submission barrier expired"));
+        }
+        return sealRouteUntilAck(command, remaining).thenAccept(confirmed -> {});
     }
 }

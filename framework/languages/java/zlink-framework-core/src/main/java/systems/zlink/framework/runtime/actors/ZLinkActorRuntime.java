@@ -4011,7 +4011,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     return;
                                 }
                                 List<Message> replies = result.value();
-                                if (!replies.isEmpty()) {
+                                if (!replies.isEmpty()
+                                        || (header.request() && header.boundSession() != null)) {
                                     if (reply != null) {
                                         reply.accept(replies);
                                     } else {

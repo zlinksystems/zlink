@@ -764,7 +764,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         LOGGER,
                                                         Level.FINE,
                                                         () ->
-                                                                "STREAM admission queue report failed",
+                                                                "STREAM admission queue report"
+                                                                        + " failed",
                                                         failure);
                                             }
                                         });
@@ -885,8 +886,19 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             //  binding created later or another relocation's seal.
                             expireAbsentSealRecords();
                             if (absentSealRecords.containsKey(absentKey)) {
+                                ZLinkTelemetryOwner.log(
+                                        flow.telemetryHost(),
+                                        LOGGER,
+                                        Level.WARNING,
+                                        () ->
+                                                "late_session_route_update actor="
+                                                        + command.actor().actorId()
+                                                        + " relocation="
+                                                        + command.relocation(),
+                                        null);
                                 return null;
                             }
+                            if (bindingIndex.withdrawSeal(command)) return null;
                             return sessions.values().stream()
                                     .map(
                                             streamSessions ->
@@ -896,19 +908,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                     .filter(state -> !state.serials().admissionSealed())
                                     .toList();
                         });
-        if (matches == null) {
-            ZLinkTelemetryOwner.log(
-                    flow.telemetryHost(),
-                    LOGGER,
-                    Level.WARNING,
-                    () ->
-                            "late_session_route_update actor="
-                                    + command.actor().actorId()
-                                    + " relocation="
-                                    + command.relocation(),
-                    null);
-            return CompletableFuture.completedFuture(null);
-        }
+        if (matches == null) return CompletableFuture.completedFuture(null);
         if (matches.size() != 1) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException("command 44 requires one exact local Session"));
@@ -1017,6 +1017,25 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (absent != null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
+        long received = nanoTime.getAsLong();
+        return bindingIndex
+                .deferSeal(
+                        command,
+                        () ->
+                                nanoTime.getAsLong() - received
+                                                >= sessionRelocationSealTimeout.toNanos()
+                                        ? CompletableFuture.completedFuture(null)
+                                        : sealPublishedBinding(key, command))
+                .thenApply(
+                        reply ->
+                                nanoTime.getAsLong() - received
+                                                >= sessionRelocationSealTimeout.toNanos()
+                                        ? null
+                                        : reply);
+    }
+
+    private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> sealPublishedBinding(
+            SealRecordKey key, ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
         ZLinkSessionActorsRuntime current = bindingIndex.currentOwner(key.actorId());
         if (current == null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
