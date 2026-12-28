@@ -1386,6 +1386,8 @@ public sealed partial class HostRelocationSealStageTests
                         await core.Task.WaitAsync(token);
                         Assert.False(result.Task.IsCompleted);
                         Assert.False(request.IsCompleted);
+                        Assert.Equal(1, Volatile.Read(ref completions));
+                        Assert.Empty(order);
                     }
                     var outcome = (await move.WaitAsync(token)).Outcome;
                     if (!ackFirst)

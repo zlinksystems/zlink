@@ -674,17 +674,20 @@ internal sealed class ZLinkActorInboundPipeline(
     {
         EnsureRelocationReplyRoute(frame);
         if (
-            !frame.RouteContext.IsDirectRoute
-            || frame.Header.Kind != ZlinkStreamMessageKind.Request
+            frame.Header.Kind != ZlinkStreamMessageKind.Request
             || frame.RouteContext.ReplyCapability is not null
         )
             return;
-        var directReply =
-            frame.DirectReply
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Rejected,
-                "A direct Actor request has no reply route to preserve for relocation."
-            );
+        var directReply = frame.DirectReply;
+        if (directReply is null)
+        {
+            if (frame.RouteContext.IsDirectRoute)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "A direct Actor request has no reply route to preserve for relocation."
+                );
+            return;
+        }
         var preserved = runtime.ActorMessageFollower.PreserveDirectReply(
             frame.Actor.NodeRid,
             frame.Actor.ActorId,
@@ -940,21 +943,25 @@ internal sealed class ZLinkActorInboundPipeline(
                 && frame.Header.RequestSeq is not null
             )
             {
-                Func<ZLinkActorReply, ValueTask>? submitOrdered = null;
+                Func<ZLinkActorReply, CancellationToken, ValueTask>? submitOrdered = null;
                 if (
                     !disconnected
-                    && frame.DirectReply is { } finish
                     && frame.RouteContext.BoundSession is { } tail
                     && completeCanonicalReplay is null
-                    && frame.SourceNodeRid != frame.Actor.NodeRid
                     && state.TryGetBoundSession(out var binding)
                     && binding.BindingGeneration == tail.SourceBindingGeneration
                 )
                 {
                     var mesh = runtime.GetMeshNodeRuntime(binding.MeshName.Value).Node;
                     var owner = binding.SessionNodeRid ?? frame.SourceNodeRid;
-                    submitOrdered = result =>
+                    var finish = frame.DirectReply;
+                    submitOrdered = (result, token) =>
                     {
+                        if (finish is null)
+                            throw new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.ProtocolError,
+                                "A bound Actor request has no preserved Core completion callback."
+                            );
                         var accepted = mesh.RequestOperations.SubmitBoundReply(
                             owner,
                             binding.SessionOwnerNodeGeneration,
@@ -963,7 +970,7 @@ internal sealed class ZLinkActorInboundPipeline(
                             tail,
                             () => result.ToFrame(frame.Header),
                             finish,
-                            cancellationToken
+                            token
                         );
                         if (accepted != SubmitResult.Ok)
                             throw new ZlinkSubmitException(
@@ -973,9 +980,11 @@ internal sealed class ZLinkActorInboundPipeline(
                     };
                 }
                 ValueTask submission = default;
-                ValueTask SendReplyAsync(ZLinkActorReply result) =>
-                    submitOrdered?.Invoke(result)
-                    ?? ZLinkActorBoundSessionRelay.SendReplyAsync(
+                ValueTask SendReplyAsync(ZLinkActorReply result, CancellationToken token)
+                {
+                    if (submitOrdered is { } ordered)
+                        return ordered(result, token);
+                    return ZLinkActorBoundSessionRelay.SendReplyAsync(
                         runtime,
                         actor.Context.ActorId,
                         frame.Actor,
@@ -987,9 +996,10 @@ internal sealed class ZLinkActorInboundPipeline(
                         boundSession.IsNoBind,
                         frame.Header,
                         result,
-                        cancellationToken,
+                        token,
                         frame.DirectReply
                     );
+                }
 
                 var registerInTurn =
                     endpoint is ZLinkEntrySpotActorInboundEndpoint
@@ -1023,7 +1033,9 @@ internal sealed class ZLinkActorInboundPipeline(
                                 ),
                             cancellationToken,
                             callerOwnsDispatchTurn,
-                            registerInTurn ? result => submission = SendReplyAsync(result) : null
+                            registerInTurn
+                                ? result => submission = SendReplyAsync(result, cancellationToken)
+                                : null
                         )
                         .ConfigureAwait(false);
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1067,26 +1079,11 @@ internal sealed class ZLinkActorInboundPipeline(
                     if (registerInTurn)
                         await submission.ConfigureAwait(false);
                     else if (acknowledgeHandledFrame is null)
-                        await SendReplyAsync(reply).ConfigureAwait(false);
+                        await SendReplyAsync(reply, cancellationToken).ConfigureAwait(false);
                     else
                         await ReconcileReplayFinalizationAsync(
                                 "actor handoff reply",
-                                ct =>
-                                    ZLinkActorBoundSessionRelay.SendReplyAsync(
-                                        runtime,
-                                        actor.Context.ActorId,
-                                        frame.Actor,
-                                        frame.SourceNodeRid,
-                                        frame.SourceSessionRid,
-                                        frame.RequestId,
-                                        frame.Flags,
-                                        frame.RouteContext.ReplyCapability,
-                                        boundSession.IsNoBind,
-                                        frame.Header,
-                                        reply,
-                                        ct,
-                                        frame.DirectReply
-                                    )
+                                ct => SendReplyAsync(reply, ct)
                             )
                             .ConfigureAwait(false);
                 }
