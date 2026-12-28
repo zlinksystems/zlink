@@ -46,11 +46,11 @@ void test_auto_hwm_blocked_ratio_counts_only_first_physical_attempt ()
         return rc;
     };
 
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_reset_auto_hwm_budget_metrics (ctx));
     char payload[message_size];
     memset (payload, 'b', sizeof (payload));
     TEST_ASSERT_EQUAL_INT (static_cast<int> (sizeof (payload)),
                            raw_send (payload, sizeof (payload), ZLINK_DONTWAIT));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_reset_auto_hwm_budget_metrics (ctx));
     std::vector<char> oversized_more (
       static_cast<size_t> (physical_hwm), 'm');
     TEST_ASSERT_FAILURE_ERRNO (

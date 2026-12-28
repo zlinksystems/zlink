@@ -459,6 +459,12 @@ void test_record_charge_limit_rejects_empty_frames_after_queued_message ()
 {
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
     TEST_ASSERT_NOT_NULL (server);
+    // Keep the preceding record queued without stopping at the receive HWM
+    // before the decoder reaches the first excessive header.
+    const uint64_t initial_hwm = 2 * 1024 * 1024;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_option (server, ZLINK_OPT_RCVHWM,
+                                             &initial_hwm, sizeof (initial_hwm)));
     const int64_t max_message_size = 1;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,

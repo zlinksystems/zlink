@@ -917,7 +917,7 @@ void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts (
                         sizeof (max_message_size)));
     test_monitor_probe_t probe;
     void *monitor = open_test_monitor_probe (
-      server, ZLINK_EVENT_DISCONNECTED, &probe);
+      server, ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, &probe);
     TEST_ASSERT_NOT_NULL (monitor);
     char endpoint[MAX_SOCKET_STRING];
     bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
@@ -936,7 +936,9 @@ void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts (
       NULL, 2));
     TEST_ASSERT_TRUE (wait_for_raw_ready (application));
     TEST_ASSERT_TRUE (wait_for_raw_ready (completion));
-    TEST_ASSERT_TRUE (wait_for_transport_pair_admission (server, pair_id, 1));
+    int ready_index = -1;
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+      &probe, ZLINK_EVENT_CONNECTION_READY, 0, 5000, &ready_index));
 
     std::vector<unsigned char> wire;
     const std::vector<unsigned char> empty_more = make_zmp_wire_frame (
@@ -947,7 +949,7 @@ void test_completion_lane_record_charge_limit_disconnects_on_empty_reply_parts (
 
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
-      &probe, ZLINK_EVENT_DISCONNECTED, 0, 5000, &disconnected_index));
+      &probe, ZLINK_EVENT_DISCONNECTED, ready_index + 1, 5000, &disconnected_index));
     const zlink_monitor_event_t disconnected =
       test_monitor_probe_record_at (&probe, disconnected_index);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_MESSAGE_TOO_LARGE,
