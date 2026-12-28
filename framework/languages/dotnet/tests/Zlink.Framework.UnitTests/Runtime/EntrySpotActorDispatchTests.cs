@@ -13604,7 +13604,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 requestId,
                 directReply: null,
                 replyCapability: preserved.Capability,
-                handoffArrivalIndex: 0
+                handoffArrivalIndex: 0,
+                packetName: "request"
             );
             var pipeline = new ZLinkActorInboundPipeline(
                 runtime,
@@ -13651,7 +13652,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 remoteReplyNode,
                 requestId: 709,
                 directReply: null,
-                handoffArrivalIndex: 0
+                handoffArrivalIndex: 0,
+                packetName: "request"
             );
 
             var failure = await Record.ExceptionAsync(() =>
@@ -13674,7 +13676,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     Interlocked.Increment(ref directReplies);
                     return SubmitResult.Ok;
                 },
-                handoffArrivalIndex: 1
+                handoffArrivalIndex: 1,
+                packetName: "request"
             );
             await pipeline.DispatchReplayAsync(
                 new ZLinkSpotActorFrameBatch([next]),
@@ -13832,7 +13835,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         ulong requestId,
         Func<IReadOnlyList<Message>, SubmitResult>? directReply,
         string? replyCapability = null,
-        long? handoffArrivalIndex = null
+        long? handoffArrivalIndex = null,
+        string? packetName = null
     )
     {
         return new ZLinkSpotActorFrame(
@@ -13861,7 +13865,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 ZlinkStreamCodec.Raw,
                 ZlinkStreamHeaderFlags.HasRequestSeq,
                 new ZlinkStreamRequestSeq(requestId),
-                $"relocation-reply-{requestId}",
+                packetName ?? $"relocation-reply-{requestId}",
                 ZlinkStreamMetadata.Empty
             ),
             Message.From("request"),

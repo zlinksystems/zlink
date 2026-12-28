@@ -122,9 +122,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 if (expires)
                     time.Advance(TimeSpan.FromSeconds(6));
                 if (Interlocked.Increment(ref replies) == 1)
-                    throw new Systems.Zlink.ZlinkSubmitException(
-                        Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected
-                    );
+                    throw replay
+                        ? new Systems.Zlink.ZlinkSubmitException(
+                            Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected
+                        )
+                        : new InvalidOperationException("reply");
             };
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
