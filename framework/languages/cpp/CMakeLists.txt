@@ -2274,13 +2274,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;termination"
     TIMEOUT 2)
   zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_dispatch_executor_call_worker_host_shutdown
-    COMMAND test_cpp_framework_dispatch_executor_lifecycle call-worker-host-shutdown
+    NAME test_cpp_framework_dispatch_executor_call_worker_run_rejected
+    COMMAND test_cpp_framework_dispatch_executor_lifecycle call-worker-run-rejected
     LABELS "framework-unit;framework-m6-runtime;termination"
     TIMEOUT 2)
   zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_dispatch_executor_observation_worker_host_shutdown
-    COMMAND test_cpp_framework_dispatch_executor_lifecycle observation-worker-host-shutdown
+    NAME test_cpp_framework_dispatch_executor_observation_worker_run_rejected
+    COMMAND test_cpp_framework_dispatch_executor_lifecycle observation-worker-run-rejected
     LABELS "framework-unit;framework-m6-runtime;termination"
     TIMEOUT 2)
   zlink_framework_cpp_add_test(

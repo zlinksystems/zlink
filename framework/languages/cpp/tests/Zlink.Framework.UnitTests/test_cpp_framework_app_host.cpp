@@ -468,34 +468,24 @@ struct nested_app_http_handler_t
     using request_type = create_game_http_handler_t::request_type;
     using reply_type = create_game_http_handler_t::reply_type;
 
-    reply_type handle (const request_type &request)
+    struct app_state_t
     {
-        class stop_service_t final : public zlink::framework::hosted_service_t
-        {
-          public:
-            explicit stop_service_t (zlink::framework::app_t &app) : _app (app) {}
+        zlink::framework::app_t *host = nullptr;
+    };
 
-            zlink::framework::task_t<void> start (zlink::framework::service_provider_t &) override
-            {
-                _app.stop ();
-                co_return;
-            }
-
-            void stop () noexcept override {}
-
-          private:
-            zlink::framework::app_t &_app;
-        };
-
-        auto nested = zlink::framework::app_t::create ();
-        nested.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &) {});
-        nested.add_hosted_service (std::make_unique<stop_service_t> (nested));
-        const auto exit_code = nested.run (0, nullptr);
-        if (exit_code != 0) {
+    reply_type handle (const request_type &request, app_state_t &state)
+    {
+        if (!state.host)
             throw zlink::framework::framework_exception_t (
-              zlink::framework::framework_error_kind_t::internal_failure, "nested app failed");
+              zlink::framework::framework_error_kind_t::internal_failure,
+              "app run rejection test host is missing");
+        const auto before = state.host->runtime_state ();
+        if (state.host->run (0, nullptr) != 1 || state.host->runtime_state () != before) {
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::internal_failure,
+              "app run from handler did not preserve the serving host");
         }
-        return {.id = request.id, .name = "nested:" + request.name};
+        return {.id = request.id, .name = "rejected:" + request.name};
     }
 };
 
@@ -1898,6 +1888,11 @@ int main (int test_argc, char **test_argv)
       .add_channel_check ("games.channel")
       .add_hosted_service_check ("http.host");
     app.add_zlink_framework ([&] (zlink::framework::zlink_framework_options_t &options) {
+        options.services ().add_factory<nested_app_http_handler_t::app_state_t> (
+          [&app] (zlink::framework::service_provider_t &) {
+              return nested_app_http_handler_t::app_state_t{&app};
+          },
+          zlink::framework::service_lifetime_t::singleton);
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.services ().add_singleton<http_name_prefix_t> ();
@@ -2110,7 +2105,7 @@ int main (int test_argc, char **test_argv)
         || post_result.value ().headers.at ("x-middleware-state") != "preserved") {
         return 14;
     }
-    if (!nested_result || nested_result.value ().body.name != "nested:app"
+    if (!nested_result || nested_result.value ().body.name != "rejected:app"
         || !post_after_nested_result
         || post_after_nested_result.value ().body.name != "after-nested") {
         return 62;
