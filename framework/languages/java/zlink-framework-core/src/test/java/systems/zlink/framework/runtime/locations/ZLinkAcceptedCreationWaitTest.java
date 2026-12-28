@@ -37,6 +37,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
+import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRightTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkManualElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -94,14 +95,14 @@ final class ZLinkAcceptedCreationWaitTest {
                 new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
         var pending = right.waitForOpen(0, Long.MAX_VALUE);
         // Hold the same monitor until restart, so the worker cannot claim the signaled waiter.
-        var field = ZLinkExecutionRight.class.getDeclaredField("lock");
-        field.setAccessible(true);
-        synchronized (field.get(right)) {
-            right.startAttempt();
-            right.stopWaiters();
-            right.startWaiters();
-            right.storeReplaced();
-        }
+        ZLinkExecutionRightTestAccess.underLock(
+                right,
+                () -> {
+                    right.startAttempt();
+                    right.stopWaiters();
+                    right.startWaiters();
+                    right.storeReplaced();
+                });
         assertEquals(ZLinkExecutionRight.WaitResult.STOPPED, pending.get(5, TimeUnit.SECONDS));
     }
 

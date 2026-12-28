@@ -110,6 +110,12 @@ public final class ZLinkExecutionRight {
     private final Runnable listener;
 
     private final Object lock = new Object();
+
+    void underLock(Runnable work) {
+        synchronized (lock) {
+            work.run();
+        }
+    }
     private final Set<Waiter> waiters = new LinkedHashSet<>();
     private boolean waitersStopped;
     private volatile Decision decision = new Decision(State.CLOSED, 0, null);
