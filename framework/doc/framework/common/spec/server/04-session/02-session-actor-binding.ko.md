@@ -142,10 +142,10 @@ lease generation은 Session owner host의 `(OwnerId, LeaseGeneration)`([Location
 저장한다. Session owner가 다른 node이면 그 peer의 [Peer admission](../00-foundation/02-glossary.ko.md#peer-admission)과
 RID·lifecycle generation이 일치하고 [Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)의
 owner lease 검증을 통과한 descriptor를, 같은 node이면 자기 descriptor를 사용한다. 그런 descriptor가 없으면 그 operation을
-`Unavailable`로 거부한다. 이 identity를 담는 command 42·51·54는
+`Unavailable`로 거부한다. 이 identity를 담는 command 42·51·54·57은
 저장한 값을 그대로 보내고, 받는 Session owner는 자기 현재 값과 정확히 비교한다
 (같은 lifecycle의 바로 이전 generation 수락은 [§5](#5-bind와-relay)를 따른다). 아래 binding identity는 이 중 Node RID와
-lifecycle generation만 사용하며, owner ID와 owner lease generation은 command 42·51·54의 fence 값이다.
+lifecycle generation만 사용하며, owner ID와 owner lease generation은 command 42·51·54·57의 fence 값이다.
 
 Binding identity는 session owner Node RID, 그 node의 lifecycle generation과
 owner-local binding generation을 함께 사용한다. Binding generation의 대소 비교는 같은
@@ -167,7 +167,7 @@ Location `PollingInterval`의 descriptor 확인에서 Session owner의 lease tok
 사용하며 메시지마다 Store를 읽거나 새 timer·wire를 추가하지 않는다.
 
 변경된 token을 관찰한 뒤 Store 확인 전에는 이전 fence로 새 control을 제출하지 않는다.
-갱신 후 relay와 command 42·51·54를 제출·수락한다. 이 command의 Session fence는
+갱신 후 relay와 command 42·51·54·57을 제출·수락한다. 이 command의 Session fence는
 Session owner 자신의 owner ID·lease generation을 담는다. Session owner는 자기 현재 lease가
 유효하고 같은 RID·node lifecycle·owner ID·SessionRid·binding generation·ActorRef이면,
 fence의 lease generation이 같은 lifecycle에서 자기 바로 이전 `LeaseGeneration`이어도 같은
@@ -302,11 +302,11 @@ current 판정에 그 선형화점 밖의 사본을 사용하지 않는다.**
    vocabulary로 기록한다.
 
 **한 binding의 reply·push·close는 같은 connection으로 보낸다.** 두 node 사이에서 command 20은 Core의 Completion
-connection으로, command 24·25·33·36·54·56은 Application connection으로 간다. 한 connection 안의 순서는 유지되지만 두
+connection으로, command 24·25·33·36·54·56·57은 Application connection으로 간다. 한 connection 안의 순서는 유지되지만 두
 connection 사이의 도착 순서는 정해지지 않는다. 그래서 relay한 Request의 결과를 command 20으로 보내면 그 앞뒤의 push나 close와
 순서가 바뀔 수 있다.
 
-- **Actor owner의 한 줄.** Command 33·36·42·54·56은 binding마다 한 줄로 제출한다. 어느 turn이나 timer, 다른 Actor가 보냈는지와
+- **Actor owner의 한 줄.** Command 33·36·42·54·56·57은 binding마다 한 줄로 제출한다. 어느 turn이나 timer, 다른 Actor가 보냈는지와
   관계없이 이 줄에 들어간 순서가 그 binding의 제출 순서이며, 앞의 것이 제출되기 전에 뒤의 것을 제출하지 않는다.
 - **Request의 결과.** Bound session tail이 있는 `actorRequest(25)`가 Actor turn에 들어갔으면 그 결과는 성공과 오류 모두
   `boundSessionReply(56)`로 보낸다. 받는 쪽은 Request를 수락할 때 generation을 확인한 binding의 Session owner이고 command 36의
@@ -326,10 +326,10 @@ connection 사이의 도착 순서는 정해지지 않는다. 그래서 relay한
   Core request를 `boundSessionReplied` tail만 담은 command 20으로 끝낸다. 확인하기 전에는 끝내지 않는다. 이전이 취소되면 source가 그
   Request를 다시 실행하기 때문이다. 확정을 확인하지 못했으면 command 20을 보내지 않고, 실패로 대신 끝내지도 않는다. 이 command 20을
   받은 Session owner는 그 뒤 source와의 connection이 끝나도 Request를 끝내지 않고 command 33을 기다린다.
-- **연결이 다시 이어졌을 때.** Session owner와의 connection이 끝나면 줄에 있던 command 36·54·56은 제출 실패로 끝난다. 새 connection이
+- **연결이 다시 이어졌을 때.** Session owner와의 connection이 끝나면 줄에 있던 command 36·54·56·57은 제출 실패로 끝난다. 새 connection이
   이어지면 아직 command 46을 받지 못한 그 binding의 command 33을 먼저 다시 보내고, 그 뒤에 새 record를 보낸다. 이전에 실패해 다시
   실행하는 source도 같은 줄을 이어서 쓴다.
-- **Session owner의 순서.** 한 node에서 받은 command 33·36·54·56을 받은 순서대로 그 binding의 STREAM 제출 순서에 넣는다. 받은 record를
+- **Session owner의 순서.** 한 node에서 받은 command 33·36·54·56·57을 받은 순서대로 그 binding의 STREAM 제출 순서에 넣는다. 받은 record를
   다른 실행 문맥으로 넘기면서 순서를 바꾸지 않는다. Command 42는 같은 connection에서 먼저 받은 그 binding의 record를 모두 STREAM 제출
   순서에 넣거나 버리기로 판정한 뒤에 처리한다. 그래서 command 43은 그 앞의 record가 모두 처리됐다는 뜻이기도 하다.
 - **Session owner에서 Request의 끝.** Request는 command 56이나 33의 결과, command 20이 실은 거절, 원래 Core request의 실패, deadline, 취소
@@ -341,11 +341,11 @@ connection 사이의 도착 순서는 정해지지 않는다. 그래서 relay한
 비신뢰 push(`channel`이 있는 command 36)는 이 순서에 들지 않는다. 신뢰 전송과의 순서를 보장하지 않고 채널마다 최신 한 건만 남기
 때문이다.
 
-**Bind가 끝나기 전에 온 push, close와 seal.** Command 36·54의 binding generation이 아직 terminal reply를 처리하지 않은 bind 요청의
+**Bind가 끝나기 전에 온 push, close와 seal.** Command 36·54·57의 binding generation이 아직 terminal reply를 처리하지 않은 bind 요청의
 것이고 ActorId·`ObjectGeneration`이 같으면 Session owner는 그 bind가 끝날 때까지 보관한다. 이전 binding의 record는 기다리지
 않는다. Bind가 성공하면 위 2번의 공개 뒤에 도착 순서대로 §8.1의 검증을 거쳐 제출하고, 그동안 온 같은 binding의 record는 그 뒤에
 제출한다. Bind가 실패하거나 다른 bind에 져서 공개되지 않으면 보관한 push는 하나씩 message-flow에 `outcome=dropped`,
-`reason=stale_target`으로 기록하고, 보관한 close 가운데 아직 끝나지 않은 것은 `Unavailable`로 한 번 끝낸다. 어느 쪽도 다른 binding에 제출하지 않으며 bind
+`reason=stale_target`으로 기록하고, 보관한 close 가운데 아직 끝나지 않은 것은 `Unavailable`로 한 번 끝낸다. 보관한 command 57은 버린다. 어느 쪽도 다른 binding에 제출하지 않으며 bind
 호출자의 결과를 바꾸지 않는다. 보관에는 건수와 bytes 상한이 없고([오류 모델 §5](../00-foundation/07-framework-error-model.ko.md#bounded-queue-failure)),
 보관하는 동안 두 connection의 수신을 멈추지 않는다. 비신뢰 push도 이 규칙을 따른다. Command 54의 기존 deadline과 취소는 보관 중에도
 적용된다. 같은 bind 요청을 가리키는 command 42도 도착 순서의 자기 자리에서 기다렸다가 bind가 끝난 뒤 §8.3으로 판정한다. 그래서 막 수락한
@@ -452,6 +452,16 @@ Close reply는 transport close terminal을 전달하며, 이 close가 일으킨 
 않는다. Command 54의 request/reply는 기존 correlation·deadline·취소·오류 terminal 계약을 따른다. Close reply는
 application payload를 싣지 않는다. Payload가 있는 close reply는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
 
+<a id="actor-destroy-unbound"></a>
+**Actor destroy는 그 Actor의 binding만 끝낸다.** Destroy가 binding을 제거하면 Actor owner는 그 binding의 줄에
+`boundSessionUnbound(57)`을 마지막으로 넣고, 더는 이 binding으로 보내지 않는다. Destroy의 다음 단계는 이 제출을 기다리지 않는다.
+Session owner는 전체 identity가 current binding과 일치하면 위 "Session owner 측 완료"의 역순으로 binding을 끝내
+`$zlink.actor.unbound`를 낸다. STREAM 연결과 같은 Session의 다른 Actor binding은 그대로이고, §7의 disconnect 통지도 하지 않는다.
+Identity가 일치하지 않으면 버린다. Session owner가 같은 process에 있으면 command 없이 같은 순서와 판정을 거친다.
+
+전송하지 못해도 다시 보내지 않는다. 그 binding으로 Actor에 온 record는 Actor owner가 계속 거부하고, 남은 binding은 rebind나
+Session 종료로 끝난다.
+
 이 절과 §8.2가 사용하는 control command는 다음과 같다.
 
 | Command | 이름 | 오가는 방향과 용도 | 완료 방식 |
@@ -463,6 +473,7 @@ application payload를 싣지 않는다. Payload가 있는 close reply는 protoc
 | 56 | `boundSessionReply` | Actor owner → Session owner: Actor turn이 끝낸 relay Request의 결과 | send, Request마다 1회 |
 | 51 | `boundSessionReplaced` | Actor owner → 이전 Session owner: binding 교체 통지 | one-way, 최대 1회 |
 | 54 | `boundSessionClose` | Actor owner → Session owner: current binding의 physical connection close 요청 | request/reply, terminal 1회 |
+| 57 | `boundSessionUnbound` | Actor owner → Session owner: Actor destroy로 끝난 binding 통지 | one-way, binding마다 최대 1회 |
 | 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: 이동 대상 binding에 seal 설치 요청 | request |
 | 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal 설치 결과 또는 exact binding 부재(`sealResult`, §8.3) | reply |
 | 44 | `sessionRelocationRoute` | Target runtime 또는 relocation coordinator → Session owner: route 적용 또는 abort | one-way(send), 응답 없음 |
@@ -1050,6 +1061,10 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
   startup이 configuration error로 실패한다.
 - Local bind와 다른 MeshNode의 bind 모두에서 `$zlink.actor.bound`가 그 slot을 싣는 첫 STREAM
   packet보다 먼저 도착하고, `$zlink.actor.unbound`가 마지막 slotted packet 뒤에 도착한다.
+- 한 Session에 Actor 둘을 bind하고 하나가 push와 reply를 보낸 뒤 destroy되면, client는 그 push와 reply를 받은 뒤 그 Actor의
+  `$zlink.actor.unbound`를 한 번 받는다. 연결은 끊기지 않고 다른 Actor와 계속 주고받는다. Session owner와 Actor owner가 같은
+  process일 때와 다른 node일 때가 같다.
+- 같은 `ActorId`를 destroy한 뒤 새로 만들어 bind했으면, 이전 binding의 늦은 command 57은 새 binding을 끝내지 않는다.
 - Push와 Actor로 relay한 request의 reply가 binding의 Actor slot을 싣는다.
 - Reply 생성 뒤 binding이 끝나고 terminal reply를 제출하면 `bound → unbound → Response/Error`
   순서로 관찰되며 terminal reply에는 slot이 없고 client의 같은 sequence 요청이 완료된다.
