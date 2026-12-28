@@ -39,6 +39,12 @@ constexpr auto quest_type = "quest";
 constexpr auto creation_timeout = wait_budget * 4;
 
 // One application callback of each creation passes here, and the first one can be held.
+enum class cleanup_race_t
+{
+    cleanup_entered,
+    create_completed
+};
+
 struct creation_gate_t
 {
     fw::task_t<void> enter ()
@@ -67,7 +73,8 @@ struct creation_gate_t
                                                  "injected local cleanup failure");
             co_return;
         }
-        cleanup_entered.complete (fw::result_t<void>::success ());
+        cleanup_or_retry.complete (fw::result_t<cleanup_race_t>::success (
+          cleanup_race_t::cleanup_entered));
         co_await cleanup_released.task ();
         if (fail)
             throw fw::framework_exception_t (fw::framework_error_kind_t::internal_failure,
@@ -84,7 +91,7 @@ struct creation_gate_t
     std::atomic<int> instances{0};
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> released;
-    fw::task_completion_source_t<void> cleanup_entered;
+    fw::task_completion_source_t<cleanup_race_t> cleanup_or_retry;
     fw::task_completion_source_t<void> cleanup_released;
 };
 
@@ -617,21 +624,35 @@ TEST_P (LocationOutageDuringCreation, SameIdWaitsForDiscardedLocalCleanup)
     store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
     std::promise<void> submitted;
     auto submitted_task = submitted.get_future ();
-    auto retry = std::async (std::launch::async, [this, object, &submitted] {
-        return create (caller (), object, {}, creation_timeout,
-                       [&submitted] { submitted.set_value (); });
+    auto retry = std::async (std::launch::async, [this, object, &submitted, gate = gate] {
+        auto result = create (caller (), object, {}, creation_timeout,
+                              [&submitted] { submitted.set_value (); });
+        gate->cleanup_or_retry.complete (fw::result_t<cleanup_race_t>::success (
+          cleanup_race_t::create_completed));
+        return result;
     });
     ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
     ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
     const auto next_reservation = read (key);
     ASSERT_TRUE (next_reservation);
     ASSERT_GT (next_reservation->object_generation, reserved->object_generation);
-    EXPECT_EQ (std::future_status::timeout, retry.wait_for (std::chrono::milliseconds (0)));
+    const bool waited_while_old_callback_ran =
+      retry.wait_for (std::chrono::milliseconds (0)) == std::future_status::timeout;
 
     // The original application callback still owns the old Actor/Spot at this point.
     gate->release ();
-    const auto cleanup = gate->cleanup_entered.task ().result_for (wait_budget);
-    ASSERT_TRUE (cleanup && *cleanup) << "old local cleanup did not reach its held phase";
+    const auto phase = gate->cleanup_or_retry.task ().result_for (wait_budget);
+    ASSERT_TRUE (phase && *phase);
+    if (phase->value () == cleanup_race_t::create_completed) {
+        gate->release_cleanup ();
+        ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+        const auto rejected = retry.get ();
+        EXPECT_TRUE (waited_while_old_callback_ran);
+        ADD_FAILURE () << "new generation completed before old local cleanup entered";
+        (void) rejected;
+        return;
+    }
+    EXPECT_TRUE (waited_while_old_callback_ran);
     EXPECT_EQ (std::future_status::timeout, retry.wait_for (std::chrono::milliseconds (0)));
 
     const auto other_id = object == object_t::actor ? created_other_actor : created_other_room;
@@ -730,15 +751,26 @@ TEST_P (LocationOutageDuringCreation, SameIdWaitIsReleasedWhenOldCleanupFails)
     store->watch (key, false, [&reservation_written] { reservation_written.set_value (); });
     std::promise<void> submitted;
     auto submitted_task = submitted.get_future ();
-    auto retry = std::async (std::launch::async, [this, object, &submitted] {
-        return create (caller (), object, {}, creation_timeout,
-                       [&submitted] { submitted.set_value (); });
+    auto retry = std::async (std::launch::async, [this, object, &submitted, gate = gate] {
+        auto result = create (caller (), object, {}, creation_timeout,
+                              [&submitted] { submitted.set_value (); });
+        gate->cleanup_or_retry.complete (fw::result_t<cleanup_race_t>::success (
+          cleanup_race_t::create_completed));
+        return result;
     });
     ASSERT_EQ (std::future_status::ready, submitted_task.wait_for (wait_budget));
     ASSERT_EQ (std::future_status::ready, reservation_write_task.wait_for (wait_budget));
     gate->release ();
-    const auto cleanup = gate->cleanup_entered.task ().result_for (wait_budget);
-    ASSERT_TRUE (cleanup && *cleanup);
+    const auto phase = gate->cleanup_or_retry.task ().result_for (wait_budget);
+    ASSERT_TRUE (phase && *phase);
+    if (phase->value () == cleanup_race_t::create_completed) {
+        gate->release_cleanup ();
+        ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
+        const auto rejected = retry.get ();
+        ADD_FAILURE () << "new generation completed before cleanup failure was exercised";
+        (void) rejected;
+        return;
+    }
     gate->release_cleanup ();
 
     ASSERT_EQ (std::future_status::ready, retry.wait_for (wait_budget));
