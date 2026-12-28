@@ -127,14 +127,14 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .RequestOperations.ReserveBoundReplyAsync(relay.OperationId, cancellationToken)
                     .ConfigureAwait(false);
             }
-            var entry = CreateRelocationCompletionEntry(
-                key,
-                relay,
-                source,
-                [reply.ToFrame(replay.Header)]
-            );
             try
             {
+                var entry = CreateRelocationCompletionEntry(
+                    key,
+                    relay,
+                    source,
+                    [reply.ToFrame(replay.Header)]
+                );
                 replyDeliveries.Add(
                     ScheduleRelocationReply(
                         new(identity.AggregateId, writer, entry),

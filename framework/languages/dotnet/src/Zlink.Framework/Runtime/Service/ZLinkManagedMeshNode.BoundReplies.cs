@@ -164,7 +164,9 @@ internal sealed partial class ZLinkManagedMeshNode
             throw new InvalidOperationException("Duplicate bound session request.");
 
         // The Session owns the deadline, cancellation and disconnect lifetime.
-        pending.Registration = lifetime.Register(() => RemoveBoundRequest(pending));
+        pending.Registration = lifetime.Register(() =>
+            RemoveBoundRequest(pending, releaseReplyReservations: true)
+        );
         if (!_boundRequests.ContainsKey(pending.Operation))
         {
             pending.Registration.Dispose();
@@ -173,10 +175,7 @@ internal sealed partial class ZLinkManagedMeshNode
         return pending;
     }
 
-    internal bool RemoveBoundRequest(
-        PendingBoundRequest pending,
-        bool releaseReplyReservations = true
-    )
+    internal bool RemoveBoundRequest(PendingBoundRequest pending, bool releaseReplyReservations)
     {
         if (
             !_boundRequests.TryRemove(
@@ -266,7 +265,7 @@ internal sealed partial class ZLinkManagedMeshNode
                     }
             })
         )
-            RemoveBoundRequest(pending);
+            RemoveBoundRequest(pending, releaseReplyReservations: true);
     }
 
     // Keep the encoded record through ACK, including the interval between store polls.
@@ -548,6 +547,7 @@ internal sealed partial class ZLinkManagedMeshNode
         }
 
         PendingBoundRequest.ReplyReservation? reservation = null;
+        var completionStarted = false;
         try
         {
             reservation = await pending
@@ -555,34 +555,36 @@ internal sealed partial class ZLinkManagedMeshNode
                 .ConfigureAwait(false);
             if (reservation is null)
             {
+                completionStarted = true;
                 complete([]);
                 return SubmitResult.Ok;
             }
             if (!RemoveBoundRequest(pending, releaseReplyReservations: false))
             {
+                completionStarted = true;
                 complete([]);
                 return SubmitResult.Ok;
             }
 
             var delivery = pending.Deliver(frame, failure).AsTask();
-            var finished = complete([]);
-            if (finished != SubmitResult.Ok)
-                return finished;
             _ = FinishLocalBoundReplyDeliveryAsync(reservation, delivery);
             reservation = null;
-            return SubmitResult.Ok;
+            completionStarted = true;
+            return complete([]);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!completionStarted)
         {
             var requestStillPending = ReferenceEquals(MatchBoundReply(reply), pending);
-            RemoveBoundRequest(pending);
+            RemoveBoundRequest(pending, releaseReplyReservations: true);
             complete(requestStillPending ? RouteFailure : []);
             return SubmitResult.Ok;
         }
         catch (Exception error)
-            when (error is ZlinkException or ZLinkFrameworkException or ObjectDisposedException)
+            when (!completionStarted
+                && error is ZlinkException or ZLinkFrameworkException or ObjectDisposedException
+            )
         {
-            RemoveBoundRequest(pending);
+            RemoveBoundRequest(pending, releaseReplyReservations: true);
             complete(RouteFailure);
             return SubmitResult.Ok;
         }
