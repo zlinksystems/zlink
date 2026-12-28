@@ -156,6 +156,8 @@ struct evidence_t
     std::optional<std::promise<void>> send_arrived{std::in_place};
     std::promise<void> send_terminated;
     std::promise<void> relocation_readiness_held;
+    bool throw_initializer = false;
+    std::string initializer_record;
     std::vector<std::string> send_diagnostics;
     std::vector<std::string> send_error_types;
     std::vector<std::string> send_surfaces;
@@ -383,6 +385,8 @@ class reincarnating_spot_t final : public zf::instance_spot_t
         }
         if (recreating && initializer_is_held (_evidence->branch))
             co_await _evidence->initializer_release.task ();
+        if (recreating && _evidence->throw_initializer)
+            throw std::runtime_error ("private initializer detail");
         if (recreating && _evidence->branch == branch_t::initialization_failure) {
             {
                 std::lock_guard lock (_evidence->mutex);
@@ -1049,7 +1053,7 @@ class exercise_t final : public zf::hosted_service_t
                 const auto held = _store->inspect_authority ().result ().value ();
                 authority_during_initializer = std::get<zf::authority_snapshot_t> (held);
                 const auto completed =
-                  initializer_fails (_evidence->branch)
+                  initializer_fails (_evidence->branch) && !_evidence->throw_initializer
                     ? zf::result_t<void>::failure (zf::framework_error_kind_t::internal_failure,
                                                    "conformance asynchronous initializer failure")
                     : zf::result_t<void>::success ();
@@ -1138,6 +1142,17 @@ void configure_app (zf::app_t &app,
         zf::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
           options.configure_dispatch (),
           [evidence] (const zf::message_dispatch_error_event_t &event) {
+              if (evidence->throw_initializer && event.exception) {
+                  try {
+                      std::rethrow_exception (event.exception);
+                  }
+                  catch (const std::exception &error) {
+                      if (std::string_view (error.what ()) == "private initializer detail") {
+                          std::lock_guard lock (evidence->mutex);
+                          evidence->initializer_record = error.what ();
+                      }
+                  }
+              }
               if ((evidence->branch == branch_t::late_intent
                    || evidence->branch == branch_t::late_intent_follow)
                   && event.packet_name == intent_request_t::packet_name && event.exception) {
@@ -1445,10 +1460,11 @@ void check_branch (branch_t kind,
 
 // These two-message regressions intentionally do not reinterpret the shared
 // fixture's one-message handler/terminal counts.
-void check_pending_initializer_two_requests (branch_t kind)
+void check_pending_initializer_two_requests (branch_t kind, bool throw_initializer = false)
 {
     ASSERT_TRUE (initializer_is_held (kind));
     auto evidence = std::make_shared<evidence_t> (kind);
+    evidence->throw_initializer = throw_initializer;
     auto store = std::make_shared<observed_store_t> (evidence);
     auto relocations = std::make_shared<zf::runtime::in_memory_relocation_store_t> ();
     auto app = zf::app_t::create ();
@@ -1492,10 +1508,14 @@ void check_pending_initializer_two_requests (branch_t kind)
         for (const auto *result : {&*exercise->intent_result, &*exercise->followup_result}) {
             EXPECT_FALSE (*result);
             EXPECT_NE (nullptr, result->error ());
+            if (throw_initializer && result->error ())
+                EXPECT_STREQ ("The request failed.", result->error ()->what ());
             EXPECT_NE (zf::framework_error_kind_t::deadline_exceeded, result->error_kind ());
             EXPECT_NE (zf::framework_error_kind_t::shutting_down, result->error_kind ());
             EXPECT_NE (zf::framework_error_kind_t::not_found, result->error_kind ());
         }
+        if (throw_initializer)
+            EXPECT_EQ ("private initializer detail", evidence->initializer_record);
         EXPECT_TRUE (evidence->business_generations.empty ());
         EXPECT_TRUE (evidence->business_packets.empty ());
         EXPECT_FALSE (exercise->final_authority);
@@ -1598,6 +1618,10 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, RelocatedHostDoesNotReincarnateO
 TEST (ZLinkFrameworkSpotReincarnateConformance, PendingInitializerCompletesBeforeIntentHandler)
 {
     check_pending_initializer_two_requests (branch_t::asynchronous_initialization);
+}
+TEST (ZLinkFrameworkSpotReincarnateConformance, PendingRequestsHideInitializerException)
+{
+    check_pending_initializer_two_requests (branch_t::asynchronous_initialization_failure, true);
 }
 TEST (ZLinkFrameworkSpotReincarnateConformance, PendingInitializerFailureDeletesNewGeneration)
 {
