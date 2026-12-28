@@ -635,28 +635,38 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     .whenComplete((ignored, failure) -> done.complete(null));
         }
 
-        /** A later generation must check the Store again after the local slot is released. */
+        /**
+         * Only an older local Spot can delay this reservation. Check the owner's term before taking
+         * a place and re-read the Store after it is released (Location runtime §5.1). Returns null
+         * when no local work precedes this generation.
+         */
         public CompletionStage<Void> previousSpot(
                 ZLinkObjectReservation held, long deadlineUnixMs) {
             var previous = localSpots.get(held.authorityKey());
             if (previous == null
                     || previous.generation() >= held.objectGeneration()
                     || previous.settled().isDone()) return null;
+            return awaitOpen(deadlineUnixMs)
+                    .thenCompose(ignored -> awaitLocalRelease(previous, deadlineUnixMs))
+                    .thenCompose(ignored -> awaitOpen(deadlineUnixMs));
+        }
+
+        private CompletionStage<Void> awaitLocalRelease(LocalSpot previous, long deadlineUnixMs) {
             var waiting = new CompletableFuture<Void>();
+            Runnable unavailable =
+                    () ->
+                            waiting.completeExceptionally(
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                            "The preceding Spot generation has not been released."));
             if (deadlineUnixMs != Long.MAX_VALUE)
                 ZLinkExecutionSubmission.scheduleAt(
-                        Instant.ofEpochMilli(deadlineUnixMs),
-                        waiting,
-                        () ->
-                                waiting.completeExceptionally(
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                "The preceding Spot generation has not been released.")));
+                        Instant.ofEpochMilli(deadlineUnixMs), waiting, unavailable);
             previous.settled()
                     .whenCompleteAsync(
                             (ignored, failure) -> {
                                 if (failure != null || System.currentTimeMillis() >= deadlineUnixMs)
-                                    waiting.completeExceptionally(rightLost());
+                                    unavailable.run();
                                 else waiting.complete(null);
                             },
                             ZLinkExecutionSubmission.infrastructureExecutor());
@@ -723,7 +733,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return right;
     }
 
-    /** Admission is checked here as well: a closed host starts no creation (§5). */
     boolean hasLocalSpotWaiter(String key) {
         var slot = localSpots.get(key);
         return slot != null && slot.settled().getNumberOfDependents() > 1;
@@ -733,14 +742,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return localSpots.size();
     }
 
-    int pendingCreations() {
-        return creations.size();
-    }
-
-    void replaceStore() {
-        right.storeReplaced();
-    }
-
+    /** Admission is checked here as well: a closed host starts no creation (§5). */
     public Creation startCreation() {
         ensureOwnerAdmissionOpen();
         var creation = new Creation(right.decision().term());
@@ -2363,6 +2365,32 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (left.isEmpty() && discarded == null) return CompletableFuture.completedFuture(null);
         ZLinkLocationOwnerToken owner = ownerToken;
         if (owner == null) return CompletableFuture.failedFuture(ownerLeaseAdmissionClosed());
+        var old = discarded == null ? null : discarded.confirmed;
+        if (old != null && left.isEmpty()) {
+            // The requester may already have fenced this execution out of the Store. Local
+            // disposal then belongs to target admission, not to the earlier Store fence.
+            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                            () -> locationStore().read(authorityKey, () -> false))
+                    .handle(
+                            (current, failure) ->
+                                    failure == null
+                                            && current instanceof ZLinkAuthoritySnapshot live
+                                            && live.objectGeneration() > old.objectGeneration())
+                    .thenCompose(
+                            newer ->
+                                    newer
+                                            ? CompletableFuture.completedFuture(null)
+                                            : settleEndedRecord(
+                                                    authorityKey, owner, left, discarded));
+        }
+        return settleEndedRecord(authorityKey, owner, left, discarded);
+    }
+
+    private CompletionStage<Void> settleEndedRecord(
+            String authorityKey,
+            ZLinkLocationOwnerToken owner,
+            List<EndedReservation> left,
+            Execution discarded) {
         var cleanups = new ArrayList<CompletableFuture<?>>();
         for (var reservation : left)
             cleanups.add(cleanupReservation(reservation, owner).toCompletableFuture());

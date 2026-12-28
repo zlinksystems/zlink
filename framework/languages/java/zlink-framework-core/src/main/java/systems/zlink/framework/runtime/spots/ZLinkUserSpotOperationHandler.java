@@ -175,8 +175,6 @@ final class ZLinkUserSpotOperationHandler
                                 } catch (ZLinkFrameworkException lost) {
                                     return abortCreation(admission.reservation(), lost);
                                 }
-                            }
-                            if (creation != null) {
                                 var previous =
                                         creation.previousSpot(
                                                 admission.reservation(), intent.deadlineUnixMs());

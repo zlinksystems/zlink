@@ -37,12 +37,14 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -443,34 +445,44 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         String id = RetainedHost.ROOM;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var old = f.holdReadyAnswer(id);
+            var first = f.submitCreate(id);
+            get(old.started());
+            f.replaceLease();
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+            f.assertRecordRemoved(id);
+            int before = f.state.roomFactories.get();
+            // Fence the target's deadline independently of the requester's timeout.
+            var held = f.holdReservation();
+            var requester = f.submitCreate(id);
+            var replies = new AtomicInteger();
+            var observed = requester.whenComplete((value, failure) -> replies.incrementAndGet());
             try {
-                var first = f.submitCreate(id);
-                get(old.started());
-                f.replaceLease();
-                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
-                f.assertRecordRemoved(id);
-                var next =
-                        loseLease
-                                ? f.submitCreate(id)
-                                : f.host.spotManager()
-                                        .getOrCreate(id, "room")
-                                        .timeout(Duration.ofSeconds(2))
-                                        .submit();
+                get(held.started());
+                var slot =
+                        f.roomTarget(
+                                loseLease ? Long.MAX_VALUE : System.currentTimeMillis() + 2000);
                 RetainedHost.awaitCondition(
                         "the higher generation did not wait",
                         () ->
-                                next.toCompletableFuture().isDone()
+                                slot.toCompletableFuture().isDone()
                                         || f.locations.hasLocalSpotWaiter(RetainedHost.key(id)));
-                assertFalse(next.toCompletableFuture().isDone());
+                assertFalse(slot.toCompletableFuture().isDone());
                 if (loseLease) f.replaceLease();
-                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, next);
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, slot);
                 f.awaitDiscardedRecord(id);
+                assertEquals(before, f.state.roomFactories.get());
+                held.release().complete(null);
+                get(observed.handle((value, failure) -> null));
+                assertEquals(1, replies.get());
             } finally {
+                held.release().complete(null);
                 old.release().complete(null);
             }
             RetainedHost.awaitCondition(
-                    "local work remained",
-                    () -> f.locations.localSpotCount() == 0);
+                    "local work remained", () -> f.locations.localSpotCount() == 0);
+            get(f.submitCreate(id));
+            assertEquals(before + 1, f.state.roomFactories.get());
+            assertEquals(0, f.locations.localSpotCount());
         }
     }
 
@@ -691,11 +703,39 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     () ->
                             f.locations.isOwnerAdmissionOpen()
                                     && !f.locations.currentOwnerToken().equals(ended));
-            var settled = f.locations.settleEndedCreation(RetainedHost.key(id));
-            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, settled);
-            handling.release().complete(null);
+            RetainedHost.awaitCondition(
+                    "the running discard was not tracked", () -> f.locations.localSpotCount() == 1);
+            var key = RetainedHost.key(id);
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, f.locations.settleEndedCreation(key));
+            var prior = f.calls;
+            try {
+                for (var unknown :
+                        java.util.List.of(
+                                CompletableFuture.failedFuture(
+                                        new IllegalStateException("read lost")),
+                                CompletableFuture.completedFuture(
+                                        new ZLinkAuthorityMissing(java.time.Instant.now())))) {
+                    var read = new CompletableFuture<Void>();
+                    f.calls =
+                            (host, method, arguments, call) -> {
+                                if (method.equals("read") && key.equals(arguments[0])) {
+                                    read.complete(null);
+                                    return unknown;
+                                }
+                                return call.get();
+                            };
+                    assertFails(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            f.locations.settleEndedCreation(key));
+                    assertTrue(read.isDone());
+                }
+            } finally {
+                f.calls = prior;
+                handling.release().complete(null);
+            }
             get(running.handle((reply, failure) -> null));
             assertTrue(get(withCleanup), f.locations::lastError);
+            assertEquals(0, f.locations.localSpotCount());
         }
     }
 
@@ -1150,6 +1190,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         private final java.util.concurrent.atomic.AtomicReference<Throwable> outageFailure =
                 new java.util.concurrent.atomic.AtomicReference<>();
         private HeldAnswer heldAnswer;
+        private volatile ZLinkObjectReservation pendingRoom;
         private volatile String observedAbortKey;
         private volatile CompletableFuture<Void> observedAbort;
         final ZLinkLocationRepository provider;
@@ -1384,6 +1425,25 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     };
         }
 
+        CompletionStage<?> roomTarget(long deadline) {
+            var held = pendingRoom;
+            var descriptor = held.targetDescriptor();
+            var fence =
+                    new ZLinkServiceM6BWireCodec.ReservationFence(
+                            held.reservationVersion(),
+                            held.storeVersion(),
+                            held.objectGeneration(),
+                            held.authorityOwnerGeneration(),
+                            descriptor.rid(),
+                            held.targetDescriptorLifecycleGeneration(),
+                            held.targetOwner().ownerId(),
+                            held.targetOwner().leaseGeneration(),
+                            1);
+            var intent =
+                    new ZLinkInternalMeshNode.UserSpotCreateIntent(ROOM, "room", fence, deadline);
+            return node().requestUserSpotCreate(descriptor.rid(), intent, DEADLINE, null);
+        }
+
         /** Holds the answer to the next reservation, which the Store has applied. */
         HeldAnswer holdReservation() {
             var held = new HeldAnswer();
@@ -1392,11 +1452,19 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     (ignored, method, arguments, call) -> {
                         CompletionStage<?> answer = call.get();
                         if (!method.equals("reserve")) return answer;
-                        return answer.<Object>thenCompose(
-                                result ->
-                                        held.started().complete(null)
-                                                ? held.release().<Object>thenApply(done -> result)
-                                                : CompletableFuture.completedFuture(result));
+                        return answer.thenApply(
+                                        result -> {
+                                            if (result instanceof ZLinkObjectReserved accepted)
+                                                pendingRoom = accepted.reservation();
+                                            return (Object) result;
+                                        })
+                                .thenCompose(
+                                        result ->
+                                                held.started().complete(null)
+                                                        ? held.release()
+                                                                .<Object>thenApply(done -> result)
+                                                        : CompletableFuture.completedFuture(
+                                                                result));
                     };
             return held;
         }
@@ -1688,7 +1756,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     .toCompletableFuture();
         }
 
-        private systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode node() {
+        private ZLinkInternalMeshNode node() {
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(host);
             return ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(OUTAGE_MESH);
         }
@@ -1785,6 +1853,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> handling =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        final AtomicInteger roomFactories = new AtomicInteger();
         final AtomicInteger failedDisposals = new AtomicInteger();
         volatile boolean failDisposal;
 
@@ -1918,6 +1987,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         public RetainedRoom(ZLinkSpotContext context, RetainedState state) {
             this.context = context;
+            state.roomFactories.incrementAndGet();
             this.state = state;
         }
 

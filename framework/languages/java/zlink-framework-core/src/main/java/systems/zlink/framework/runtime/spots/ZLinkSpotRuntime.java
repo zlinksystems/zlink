@@ -4193,34 +4193,35 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             allocation.descriptor(),
                                             allocation.descriptorLifecycleGeneration(),
                                             ownerOf(snapshot));
-                            var previous = userSpotLocationRuntime.startCreation();
-                            previous.reservedAs(reservation);
-                            var waiting = previous.previousSpot(reservation, deadlineUnixMs);
-                            if (waiting != null)
-                                return previous.untilLost(waiting)
-                                        .whenComplete((ignored, failure) -> previous.tracked())
-                                        .exceptionallyCompose(
-                                                failure ->
-                                                        store.abort(reservation, () -> false)
-                                                                .thenCompose(
-                                                                        ignored ->
-                                                                                CompletableFuture
-                                                                                        .failedFuture(
-                                                                                                unwrapCompletion(
-                                                                                                        failure))))
-                                        .thenCompose(
-                                                ignored ->
-                                                        activateInstanceSpotTargetCore(
-                                                                meshName,
-                                                                factory,
-                                                                route,
-                                                                backendSpot,
-                                                                deadlineUnixMs,
-                                                                enqueueFirst,
-                                                                request,
-                                                                admitJoined,
-                                                                readySubmission));
-                            previous.tracked();
+                            if (userSpotLocationRuntime != null) {
+                                var previous = userSpotLocationRuntime.startCreation();
+                                previous.reservedAs(reservation);
+                                var waiting = previous.previousSpot(reservation, deadlineUnixMs);
+                                if (waiting != null)
+                                    return previous.untilLost(waiting)
+                                            .exceptionallyCompose(
+                                                    failure ->
+                                                            ZLinkLocationRuntime.Creation
+                                                                    .<Void>abortBeforeSubmission(
+                                                                            previous,
+                                                                            store,
+                                                                            reservation,
+                                                                            unwrapCompletion(
+                                                                                    failure)))
+                                            .thenCompose(
+                                                    ignored ->
+                                                            activateInstanceSpotTargetCore(
+                                                                    meshName,
+                                                                    factory,
+                                                                    route,
+                                                                    backendSpot,
+                                                                    deadlineUnixMs,
+                                                                    enqueueFirst,
+                                                                    request,
+                                                                    admitJoined,
+                                                                    readySubmission));
+                                previous.tracked();
+                            }
                             var activation =
                                     createReservedInstance(
                                             store,
