@@ -64,6 +64,89 @@ final class ZLinkAcceptedCreationWaitTest {
     private static final AtomicInteger ACTOR_FACTORIES = new AtomicInteger();
     private static final AtomicInteger SPOT_FACTORIES = new AtomicInteger();
 
+    private static final class CheckClock implements ZLinkElapsedTime {
+        long millis;
+        final java.util.concurrent.atomic.AtomicReference<Runnable> onCheck =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        @Override
+        public long monotonicNanos() {
+            return TimeUnit.MILLISECONDS.toNanos(millis);
+        }
+
+        @Override
+        public long wallMillis() {
+            return millis;
+        }
+
+        @Override
+        public boolean hasReached(Point deadline) {
+            var action = onCheck.getAndSet(null);
+            if (action != null) action.run();
+            return ZLinkElapsedTime.super.hasReached(deadline);
+        }
+    }
+
+    @Test
+    void restartDoesNotAdoptTheWaiterBetweenSignalAndRecheck() throws Exception {
+        var clock = new CheckClock();
+        var right =
+                new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
+        var pending = right.waitForOpen(0, Long.MAX_VALUE);
+        // Hold the same monitor until restart, so the worker cannot claim the signaled waiter.
+        var field = ZLinkExecutionRight.class.getDeclaredField("lock");
+        field.setAccessible(true);
+        synchronized (field.get(right)) {
+            right.startAttempt();
+            right.stopWaiters();
+            right.startWaiters();
+            right.storeReplaced();
+        }
+        assertEquals(ZLinkExecutionRight.WaitResult.STOPPED, pending.get(5, TimeUnit.SECONDS));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void scheduledCompletionObservesStopOrAPauseWithItsOriginalDeadline(boolean stop)
+            throws Exception {
+        var clock = new CheckClock();
+        var right =
+                new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
+        var owner = new ZLinkLocationOwnerToken("wait-owner", 1);
+        right.leaseClaimed(right.startAttempt(), owner, Instant.EPOCH.plus(TTL), Instant.EPOCH);
+        right.descriptorPublished(owner);
+        var term = right.decision().term();
+        assertEquals(ZLinkExecutionRight.Admission.ALLOWED, right.check(term));
+        var rechecking = new CompletableFuture<Void>();
+        clock.onCheck.set(
+                () ->
+                        clock.onCheck.set(
+                                () -> {
+                                    if (stop) {
+                                        right.stopWaiters();
+                                    } else {
+                                        clock.millis =
+                                                INTERVAL.plus(RENEW_TIMEOUT)
+                                                        .plusSeconds(1)
+                                                        .toMillis();
+                                    }
+                                    rechecking.complete(null);
+                                }));
+        var pending =
+                right.waitForOpen(term, stop ? Long.MAX_VALUE : System.currentTimeMillis() + 500);
+        await(rechecking);
+        if (stop) {
+            assertEquals(ZLinkExecutionRight.WaitResult.STOPPED, pending.get(5, TimeUnit.SECONDS));
+        } else {
+            var failure =
+                    org.junit.jupiter.api.Assertions.assertThrows(
+                            ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void aWaiterSeesTheTermChangeWhileRecheckingThePausedDecision(boolean discarded)

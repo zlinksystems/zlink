@@ -16,7 +16,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -168,17 +167,16 @@ public final class ZLinkExecutionRight {
     public CompletableFuture<WaitResult> waitForOpen(long createdIn, long deadlineUnixMs) {
         var result = new CompletableFuture<WaitResult>();
         var waiter = new Waiter(createdIn, result);
+        synchronized (lock) {
+            if (waitersStopped) return CompletableFuture.completedFuture(WaitResult.STOPPED);
+            waiters.add(waiter);
+        }
         result.whenComplete((ignored, failure) -> removeWaiter(waiter));
-        if (!advanceWaiter(waiter)) return result;
-        long remainingMillis = deadlineUnixMs - System.currentTimeMillis();
-        if (remainingMillis <= 0) {
-            result.completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null));
-        } else if (deadlineUnixMs != Long.MAX_VALUE) {
-            ZLinkExecutionSubmission.orTimeout(
-                    result,
-                    remainingMillis,
-                    TimeUnit.MILLISECONDS,
-                    () -> ZLinkObjectCreationDeadline.exceeded(null));
+        if (check(createdIn) == Admission.PAUSED) {
+            armDeadline(waiter, deadlineUnixMs);
+        } else {
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> advanceWaiter(waiter, deadlineUnixMs));
         }
         return result;
     }
@@ -206,46 +204,43 @@ public final class ZLinkExecutionRight {
         Waiter[] signaled;
         synchronized (lock) {
             signaled = waiters.toArray(Waiter[]::new);
-            waiters.clear();
         }
         for (var waiter : signaled) {
-            ZLinkExecutionSubmission.infrastructureExecutor().execute(() -> advanceWaiter(waiter));
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> advanceWaiter(waiter, Long.MAX_VALUE));
         }
     }
 
-    /** Register before reading the decision: either the signal or this check owns the waiter. */
-    private boolean advanceWaiter(Waiter waiter) {
-        boolean stopped;
+    /** A signal borrows the waiter. Only the side that removes it owns completion. */
+    private void advanceWaiter(Waiter waiter, long deadlineUnixMs) {
+        if (waiter.result().isDone()) return;
+        decision();
+        WaitResult result;
         synchronized (lock) {
-            if (waiter.result().isDone()) return false;
-            stopped = waitersStopped;
-            if (!stopped) waiters.add(waiter);
+            if (waitersStopped || !waiters.contains(waiter)) return;
+            if (decision.term != waiter.term()) result = WaitResult.DISCARDED;
+            else if (decision.state == State.OPEN) result = WaitResult.OPEN;
+            else result = null;
+            if (result != null) waiters.remove(waiter);
         }
-        if (stopped) {
-            waiter.result().complete(WaitResult.STOPPED);
-            return false;
-        }
-        if (check(waiter.term()) == Admission.PAUSED) return true;
-        if (removeWaiter(waiter)) completeWaiter(waiter);
-        return false;
+        if (result == null) armDeadline(waiter, deadlineUnixMs);
+        else waiter.result().complete(result);
     }
 
-    private void completeWaiter(Waiter waiter) {
-        ZLinkExecutionSubmission.infrastructureExecutor()
-                .execute(
-                        () -> {
-                            if (waiter.result().isDone()) return;
-                            Admission latest = check(waiter.term());
-                            if (latest == Admission.PAUSED) {
-                                advanceWaiter(waiter);
-                            } else {
-                                waiter.result()
-                                        .complete(
-                                                latest == Admission.ALLOWED
-                                                        ? WaitResult.OPEN
-                                                        : WaitResult.DISCARDED);
-                            }
-                        });
+    /** Only the initial check arms the deadline, including when a queued open pauses again. */
+    private void armDeadline(Waiter waiter, long deadlineUnixMs) {
+        if (deadlineUnixMs == Long.MAX_VALUE || waiter.result().isDone()) return;
+        Runnable expire =
+                () -> {
+                    if (removeWaiter(waiter)) {
+                        waiter.result()
+                                .completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null));
+                    }
+                };
+        if (deadlineUnixMs <= System.currentTimeMillis()) expire.run();
+        else
+            ZLinkExecutionSubmission.scheduleAt(
+                    Instant.ofEpochMilli(deadlineUnixMs), waiter.result(), expire);
     }
 
     private boolean removeWaiter(Waiter waiter) {
