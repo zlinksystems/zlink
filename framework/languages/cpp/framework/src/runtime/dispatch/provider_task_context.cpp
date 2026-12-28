@@ -3,6 +3,7 @@
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include "completion_turn.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
@@ -59,7 +60,10 @@ class completion_dispatcher_t : public std::enable_shared_from_this<completion_d
         constexpr unsigned count = 2;
         _workers.reserve (count);
         for (unsigned index = 0; index < count; ++index)
-            _workers.emplace_back ([this] { _context.run (); });
+            _workers.emplace_back ([this] {
+                runtime::framework_thread_scope_t framework_thread;
+                _context.run ();
+            });
     }
 
     void close ()
@@ -92,14 +96,11 @@ std::atomic<const ambient_context_hooks_t *> ambient_context_hooks{nullptr};
 std::atomic<const runtime_execution_hooks_t *> runtime_execution_hooks{nullptr};
 }
 
-namespace
-{
 void ensure_completion_owner_lifecycle_allowed ()
 {
-    if (completion_owner)
+    if (runtime::is_framework_thread ())
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "completion owner lifecycle requires an external turn");
-}
+                                     "completion owner lifecycle requires an external thread");
 }
 
 std::shared_ptr<void> create_completion_owner ()
@@ -329,6 +330,31 @@ void set_ambient_context_hooks (const ambient_context_hooks_t *hooks) noexcept
 }
 
 } // namespace zlink::framework::detail
+
+namespace zlink::framework::runtime
+{
+
+namespace
+{
+thread_local std::size_t framework_thread_depth = 0;
+}
+
+void enter_framework_thread () noexcept
+{
+    ++framework_thread_depth;
+}
+
+void leave_framework_thread () noexcept
+{
+    --framework_thread_depth;
+}
+
+bool is_framework_thread () noexcept
+{
+    return framework_thread_depth != 0;
+}
+
+} // namespace zlink::framework::runtime
 
 namespace zlink::framework
 {

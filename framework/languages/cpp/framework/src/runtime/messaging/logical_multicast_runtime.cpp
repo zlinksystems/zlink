@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <zlink/framework/contracts/channels/call.hpp>
 
@@ -43,8 +44,8 @@ class logical_multicast_executor_t
         _available = count;
         _workers.reserve (count);
         for (std::size_t index = 0; index < count; ++index)
-            _workers.emplace_back ([this] { run (); });
-        _handoff_worker = std::thread ([this] { run_handoff (); });
+            _workers.emplace_back (framework_thread_entry ([this] { run (); }));
+        _handoff_worker = std::thread (framework_thread_entry ([this] { run_handoff (); }));
     }
 
     ~logical_multicast_executor_t ()

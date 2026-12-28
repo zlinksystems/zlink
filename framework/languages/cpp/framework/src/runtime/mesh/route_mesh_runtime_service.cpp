@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/diagnostics/topology_projection.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
@@ -492,7 +493,7 @@ void route_mesh_runtime_service_t::start ()
         // exposing the runtime, without a Store read on every query.
         state->poll_location (*hub);
         state->poll_location_descriptors (*hub);
-        hub->pump = std::thread ([state, hub] {
+        hub->pump = std::thread (runtime::framework_thread_entry ([state, hub] {
             pump_management ([] { return std::chrono::steady_clock::now (); },
                              [&] {
                                  state->poll_location (*hub);
@@ -506,7 +507,7 @@ void route_mesh_runtime_service_t::start ()
                                  hub->management_changed.wait_until (lock, due, stopped);
                                  return !hub->stopped.load (std::memory_order_acquire);
                              });
-        });
+        }));
     }
 }
 

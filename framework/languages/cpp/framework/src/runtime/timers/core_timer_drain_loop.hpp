@@ -5,6 +5,7 @@
 #include <zlink/Contracts/Eventing/timers.hpp>
 
 #include "runtime/host/runtime_failure_collector.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <array>
 #include <atomic>
@@ -63,8 +64,8 @@ class core_timer_drain_loop_t
         _native->poller.add (_native->timer, 1);
         _native->timer.start (interval, repeat_count);
         _stop.store (false, std::memory_order_release);
-        _worker = std::thread (
-          [this, native = _native, drain = std::move (drain)] { run (*native, drain); });
+        _worker = std::thread (runtime::framework_thread_entry (
+          [this, native = _native, drain = std::move (drain)] { run (*native, drain); }));
     }
 
     bool valid () const noexcept

@@ -4,6 +4,7 @@
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/execution/state_lane.hpp"
 
 #include <algorithm>
@@ -271,7 +272,9 @@ void logging_configuration_t::start_async_worker ()
 {
     const std::lock_guard lock (async_mutex);
     if (!async_worker.joinable ())
-        async_worker = std::thread ([this] { async_worker_loop (); });
+        async_worker = std::thread (runtime::framework_thread_entry ([this] {
+            async_worker_loop ();
+        }));
 }
 
 void logging_configuration_t::enqueue_async (log_record_t record,

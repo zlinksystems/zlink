@@ -68,6 +68,7 @@ task_scheduler_t capture_runtime_scope_exit_scheduler ();
 // Identifies the completion delivery scope and its drain owner; reuse is
 // checked separately.
 const void *current_completion_owner () noexcept;
+void ensure_completion_owner_lifecycle_allowed ();
 bool can_reuse_completion_turn (bool known_runtime_worker = false,
                                 const void *caller_job = nullptr,
                                 bool caller_owned_turn = false) noexcept;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -574,10 +575,10 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
             operation.result.effective_target_application_version =
               preflight.effective_target_application_version;
             auto *state = _state.get ();
-            operation.worker = std::thread ([state] {
+            operation.worker = std::thread (runtime::framework_thread_entry ([state] {
                 auto running = std::make_shared<task_t<void>> (run_shared_relocation (*state));
                 detail::observe_task_completion (*running, [running] (const result_t<void> &) {});
-            });
+            }));
         }
         task = operation.register_terminal_waiter_locked (waiter);
     }
@@ -1077,7 +1078,8 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
             if (runtime::before_shutdown_worker_start)
                 runtime::before_shutdown_worker_start ();
 #endif
-            operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
+            operation.worker = std::thread (
+              runtime::framework_thread_entry ([state] { run_shared_shutdown (*state); }));
         }
         catch (...) {
             // A running host completes the operation after teardown.

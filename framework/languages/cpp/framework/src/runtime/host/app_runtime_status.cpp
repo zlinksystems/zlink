@@ -7,6 +7,7 @@
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
@@ -35,7 +36,8 @@ class framework_runtime_status_source_t
 {
   public:
     explicit framework_runtime_status_source_t (std::shared_ptr<app_state_access_t> access) :
-        _access (std::move (access)), _worker ([this] { run (); })
+        _access (std::move (access)),
+        _worker (runtime::framework_thread_entry ([this] { run (); }))
     {
     }
 

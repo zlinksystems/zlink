@@ -6,6 +6,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
 #include "runtime/streams/stream_startup_test_probe.hpp"
 #include "runtime/timers/async_delay.hpp"
@@ -563,7 +564,8 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
                 probe_stream_startup (stream_startup_event_t::before_bind);
 #endif
-                _threads.emplace_back ([listener] { listener->run_guarded (); });
+                _threads.emplace_back (
+                  runtime::framework_thread_entry ([listener] { listener->run_guarded (); }));
                 listener->wait_started ();
                 return listener;
             };
@@ -581,7 +583,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             return true;
         });
         if (start_liveness) {
-            _liveness_thread = std::thread ([this] {
+            _liveness_thread = std::thread (runtime::framework_thread_entry ([this] {
                 const auto keep_alive = asio::make_work_guard (_liveness_io);
                 try {
                     _liveness_io.run ();
@@ -600,7 +602,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
                     _runtime_failures->report (std::current_exception ());
                     request_stop ();
                 }
-            });
+            }));
             if (_ingress->queue () && _delay_owner) {
                 const auto owned = listener_snapshot ();
                 std::vector<std::weak_ptr<listener_t>> listeners (owned.begin (), owned.end ());

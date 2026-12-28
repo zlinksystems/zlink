@@ -19,6 +19,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
@@ -944,7 +945,8 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
               _stop, _core_context, _application_jobs);
             auto *raw = loop.get ();
             _subscriber_loops.push_back (std::move (loop));
-            _threads.emplace_back ([raw] { raw->run (); });
+            _threads.emplace_back (
+              runtime::framework_thread_entry ([raw] { raw->run (); }));
         }
     }
     catch (...) {

@@ -438,12 +438,11 @@ task_t<void> mesh_node_runtime_t::start (
     node->configure_relocation_gate (std::move (relocation_gate), std::move (native_spot_target),
                                      std::move (relocation_resume));
     // Retain partial startup in the lifecycle owner before any further await;
-    // coroutine-frame destruction must not close a live completion owner.
+    // coroutine-frame destruction must not close a live host during startup.
     {
         std::lock_guard lock (_peer_callback_gate->mutex);
         _node = node;
     }
-    co_await runtime::external_lifecycle_turn_t{};
     node->start ();
     if (_instance_spot_materializer)
         (void) co_await node->release_ended_instance_spots ();

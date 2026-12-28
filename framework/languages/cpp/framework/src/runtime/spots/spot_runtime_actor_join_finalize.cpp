@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -242,7 +243,9 @@ class remote_actor_commit_deadline_t final
                                  if (auto active_executor = weak_executor.lock ();
                                      active_executor && active_executor->try_submit_internal (fire))
                                      return;
-                                 std::thread (std::move (fire)).detach ();
+                                 std::thread (
+                                   runtime::framework_thread_entry (std::move (fire)))
+                                   .detach ();
                              });
         return owner;
     }

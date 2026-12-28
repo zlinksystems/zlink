@@ -18,6 +18,7 @@
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Eventing/events.hpp>
@@ -396,8 +397,9 @@ class channel_native_client_t
         // completions; monitor events are diagnostics only (server 05 §5).
         void start_monitoring (channel_runtime_t runtime, std::string channel_name)
         {
-            monitor_thread = std::thread ([this, runtime = std::move (runtime),
-                                           channel_name = std::move (channel_name)] () mutable {
+            monitor_thread = std::thread (runtime::framework_thread_entry (
+              [this, runtime = std::move (runtime),
+               channel_name = std::move (channel_name)] () mutable {
                 while (!monitor_stop.load (std::memory_order_acquire)) {
                     try {
                         const auto wait = std::chrono::milliseconds (50);
@@ -427,7 +429,7 @@ class channel_native_client_t
                         break;
                     }
                 }
-            });
+              }));
         }
 
         void close ()

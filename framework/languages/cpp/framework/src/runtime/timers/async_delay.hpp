@@ -4,6 +4,7 @@
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/detail/deadline_scheduler.hpp>
 #include "runtime/timers/core_timer_drain_loop.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include <algorithm>
 #include <array>
@@ -56,10 +57,10 @@ class delay_owner_t
                 worker->cancellation = cancellation;
                 _workers.push_back (worker);
                 try {
-                    worker->thread =
-                      std::thread ([this, worker, source, duration, accepted_relocation] {
+                    worker->thread = std::thread (runtime::framework_thread_entry (
+                      [this, worker, source, duration, accepted_relocation] {
                           run_worker (*worker, source, duration, accepted_relocation);
-                      });
+                      }));
                 }
                 catch (const std::exception &) {
                     _workers.pop_back ();

@@ -3,6 +3,7 @@
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/dispatch/process_lifetime_storage.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 
@@ -484,7 +485,10 @@ void offload_executor_t::start_worker_locked (
     if (role)
         worker->assignment.emplace (work_item_t{std::move (role), std::nullopt});
     auto *slot = worker.get ();
-    worker->thread = std::thread ([this, slot] { worker_loop (*slot); });
+    worker->thread = std::thread ([this, slot] {
+        framework_thread_scope_t framework_thread;
+        worker_loop (*slot);
+    });
     _workers.push_back (std::move (worker));
     ++_live_workers;
 }

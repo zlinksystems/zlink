@@ -23,9 +23,8 @@ template <typename T> task_t<result_t<T>> await_result (task_t<T> pending)
     return task;
 }
 
-// Lifecycle entry can create the first completion owner. Hand off the named
-// coroutine frame directly: registering a task wait here would itself require
-// that owner before the lifecycle operation has created it.
+// Handoff lifecycle work before its synchronous wait or drain. Registering a
+// task wait here would itself require the completion owner the operation uses.
 struct external_lifecycle_turn_t
 {
     bool await_ready () const noexcept { return false; }

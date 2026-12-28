@@ -942,7 +942,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         failure = std::current_exception ();
     }
     if (failure) {
-        // Rollback drains workers as well as closing completion owners.
+        // Rollback drains workers synchronously, so leave the completion turn first.
         co_await external_lifecycle_turn_t{};
         stop ();
         std::rethrow_exception (failure);

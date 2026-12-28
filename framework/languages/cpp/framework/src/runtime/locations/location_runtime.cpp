@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -1154,12 +1155,13 @@ void location_runtime_t::start (zlink::routing_id_t node_rid, std::stop_token ca
         stop ();
         throw;
     }
-    _heartbeat = std::thread ([this, heartbeat = std::move (heartbeat), operation_started_at] {
+    _heartbeat = std::thread (runtime::framework_thread_entry (
+      [this, heartbeat = std::move (heartbeat), operation_started_at] {
 #ifndef NDEBUG
         runtime::infrastructure_wait_guard::infrastructure_scope_t scope (this);
 #endif
         heartbeat_loop (std::move (heartbeat), operation_started_at);
-    });
+      }));
 }
 
 void location_runtime_t::stop () noexcept

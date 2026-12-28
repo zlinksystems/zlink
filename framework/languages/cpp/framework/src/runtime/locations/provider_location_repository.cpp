@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/locations/provider_location_repository_internal.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -3173,7 +3174,9 @@ void provider_location_repository_t::schedule_isolation_cleanup (isolation_scan_
         _isolation_cleanup = {};
     }
     try {
-        _isolation_cleanup = std::async (std::launch::async, [this, scan = std::move (scan)] {
+        _isolation_cleanup = std::async (
+          std::launch::async,
+          runtime::framework_thread_entry ([this, scan = std::move (scan)] {
             try {
                 finish_isolations (scan).result ().value ();
             }
@@ -3181,7 +3184,7 @@ void provider_location_repository_t::schedule_isolation_cleanup (isolation_scan_
                 _monitoring->diagnostics_logger.error (
                   std::string ("Authority isolation cleanup failed error=") + error.what ());
             }
-        });
+          }));
     }
     catch (const std::exception &error) {
         _monitoring->diagnostics_logger.error (

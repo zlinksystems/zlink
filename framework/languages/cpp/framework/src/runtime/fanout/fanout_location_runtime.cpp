@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/fanout/fanout_location_runtime.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/diagnostics/topology_projection.hpp"
@@ -196,7 +197,7 @@ void fanout_location_runtime_t::start ()
         reconcile_subscribers ();
         publish_snapshot_changes ();
         _channel_runtime.mark_auto_connect_active ();
-        _thread = std::thread ([this] { run (); });
+        _thread = std::thread (runtime::framework_thread_entry ([this] { run (); }));
     }
     catch (...) {
         stop ();

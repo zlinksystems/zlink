@@ -4,6 +4,7 @@
 
 #include "runtime/http/http_host_service.hpp"
 #include "runtime/http/http_startup_test_probe.hpp"
+#include "runtime/dispatch/framework_thread.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/http/http_request_pipeline.hpp"
 #include "runtime/utils/listener_socket_options.hpp"
@@ -153,7 +154,9 @@ class http_host_service_t::listener_t
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
         probe_http_startup (http_startup_event_t::accept_started);
 #endif
-        _run = std::async (std::launch::async, [this] { _io.run (); });
+        _run = std::async (std::launch::async, runtime::framework_thread_entry ([this] {
+            _io.run ();
+        }));
     }
 
     void join ()

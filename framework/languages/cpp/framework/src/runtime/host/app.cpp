@@ -460,6 +460,15 @@ static int report_run_failure (detail::app_state_t &state, const std::string &me
 
 int app_t::run (int argc, char **argv)
 try {
+    try {
+        detail::ensure_completion_owner_lifecycle_allowed ();
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () != framework_error_kind_t::invalid_operation)
+            throw;
+        std::cerr << "invalid_operation: app_t::run requires an external thread\n";
+        return 1;
+    }
     {
         std::lock_guard lock (_state->termination_teardown_mutex);
         _state->run_started->store (true, std::memory_order_release);
