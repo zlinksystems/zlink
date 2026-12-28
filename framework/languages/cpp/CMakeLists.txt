@@ -1928,6 +1928,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;topology;raw-binding"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6a_admit_hello
+    COMMAND test_cpp_framework_m6a_runtime --only admit-hello 1
+    LABELS "framework-unit;topology;raw-binding"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_owner_rejection_observability
     COMMAND test_cpp_framework_m6a_runtime
       --owner-rejection-observability

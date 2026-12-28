@@ -13,6 +13,7 @@
 
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include <limits>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -714,6 +715,130 @@ void verify_unadmitted_route (bool repeat_hello)
           target.mailbox (), mesh::service_mailbox_domain_t::application, 1, 4096));
     }
     port.close ();
+    target.close ();
+}
+
+void verify_route_replacement_requires_accepted_hello ()
+{
+    mesh::raw_mesh_node_owner_t target (zlink::framework::test::runtime_failure_options (
+      mesh::raw_mesh_node_options_t{descriptor ("admit-hello-target")}));
+    target.start ();
+    zlink::context_t context;
+    const auto connect_source = [&] (zlink::router_socket_t &source,
+                                     const std::string &routing_id) {
+        source.set_routing_id (zlink::routing_id_t::from (routing_id));
+        source.options ().mandatory (true);
+        source.options ().linger (0ms);
+        source.options ().connect_routing_id (zlink::routing_id_t::from ("admit-hello-target"));
+        source.connect (target.endpoint ());
+    };
+    zlink::router_socket_t first (context);
+    connect_source (first, "admit-hello-source");
+    auto first_port = std::make_unique<zlink::framework::detail::backend::raw_route_port_t> (first);
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    while (target.observe_routes () == 0 && std::chrono::steady_clock::now () < deadline)
+        (void) first_port->poll (0ms);
+    assert (!first.routes_snapshot ().empty ());
+    first_port->close ();
+
+    zlink::router_socket_t replacement (context);
+    connect_source (replacement, "admit-hello-source");
+    auto replacement_port =
+      std::make_unique<zlink::framework::detail::backend::raw_route_port_t> (replacement);
+    while (replacement.routes_snapshot ().empty () && std::chrono::steady_clock::now () < deadline)
+        (void) replacement_port->poll (0ms);
+    assert (!replacement.routes_snapshot ().empty ());
+
+    const auto source_rid = bytes ("admit-hello-source");
+    auto fail_first_hello = std::make_shared<std::atomic_bool> (true);
+    mesh::raw_mesh_node_owner_test_access_t::set_hello_submit_probe (
+      target,
+      [source_rid, fail_first_hello] (
+        std::span<const std::uint8_t> rid) -> std::optional<zlink::submit_result_t> {
+          if (std::ranges::equal (rid, source_rid)
+              && fail_first_hello->exchange (false, std::memory_order_acq_rel))
+              return zlink::submit_result_t::not_connected;
+          return std::nullopt;
+      });
+    assert (target.observe_routes () != 0);
+    assert (!fail_first_hello->load (std::memory_order_acquire));
+
+    const auto remote = descriptor ("admit-hello-source");
+    const auto send_admit = [&] {
+        assert (await_task (replacement_port->send (
+          bytes ("admit-hello-target"),
+          {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+            protocol::service_command_t::kAdmit, remote))})));
+        auto result = mesh::raw_mesh_pump_result_t::no_data;
+        while (result == mesh::raw_mesh_pump_result_t::no_data
+               && std::chrono::steady_clock::now () < deadline)
+            result = await_task (target.pump_one (std::chrono::steady_clock::now ()));
+        assert (result == mesh::raw_mesh_pump_result_t::infrastructure);
+    };
+    send_admit ();
+    const auto peer = target.topology ().peer (source_rid);
+    assert (!peer || !peer->ready);
+
+    constexpr auto application_domain = mesh::service_mailbox_domain_t::application;
+    const auto premature_payload = bytes ("\"before replacement HELLO\"");
+    auto premature_frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+      "alpha", "replacement", "admit-hello-source",
+      {"Replacement", "application/json", premature_payload}, {});
+    assert (await_task (
+      replacement_port->send (bytes ("admit-hello-target"), {premature_frames.to_bytes ()})));
+    const auto premature_deadline = std::chrono::steady_clock::now () + 2s;
+    auto premature_result = mesh::raw_mesh_pump_result_t::no_data;
+    while (premature_result == mesh::raw_mesh_pump_result_t::no_data
+           && std::chrono::steady_clock::now () < premature_deadline)
+        premature_result = await_task (target.pump_one (std::chrono::steady_clock::now ()));
+    assert (premature_result != mesh::raw_mesh_pump_result_t::application);
+    assert (target.mailbox ().pending_messages (application_domain) == 0);
+
+    const auto hello_deadline = std::chrono::steady_clock::now () + 2s;
+    bool hello_received = false;
+    while (!hello_received && std::chrono::steady_clock::now () < hello_deadline) {
+        if (auto record = replacement_port->try_receive ()) {
+            ::zlink::framework::service::v1::ServiceRecord decoded;
+            assert (!record->parts ().empty ());
+            assert (protocol::parse_service_record_head (
+              protocol::record_octets (
+                protocol::decode_record (record->parts (), protocol::record_kind_t::service).head),
+              decoded));
+            assert (decoded.command_case () == protocol::service_command_t::kHello);
+            hello_received = true;
+        }
+    }
+    assert (hello_received);
+    send_admit ();
+    const auto admitted = target.topology ().peer (source_rid);
+    assert (admitted && admitted->ready);
+
+    const auto application_payload = bytes ("\"after replacement ADMIT\"");
+    auto application_frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+      "alpha", "replacement", "admit-hello-source",
+      {"Replacement", "application/json", application_payload}, {});
+    assert (await_task (
+      replacement_port->send (bytes ("admit-hello-target"), {application_frames.to_bytes ()})));
+    auto application_result = mesh::raw_mesh_pump_result_t::no_data;
+    while (application_result == mesh::raw_mesh_pump_result_t::no_data
+           && std::chrono::steady_clock::now () < hello_deadline)
+        application_result = await_task (target.pump_one (std::chrono::steady_clock::now ()));
+    assert (application_result == mesh::raw_mesh_pump_result_t::application);
+    auto claim =
+      zlink::framework::test::claim_mailbox (target.mailbox (), application_domain, 2, 4096);
+    assert (claim && claim->records.size () == 1);
+    const auto &application_record = *claim->records.front ();
+    assert (application_record.source_routing_id == source_rid);
+    assert (std::ranges::equal (protocol::message_bytes (application_record.parts ().back ()),
+                                application_payload));
+    assert (target.mailbox ().release (*claim));
+    assert (await_task (target.pump_one (std::chrono::steady_clock::now ()))
+            == mesh::raw_mesh_pump_result_t::no_data);
+    assert (target.mailbox ().pending_messages (application_domain) == 0);
+
+    replacement_port->close ();
+    first_port.reset ();
+    replacement_port.reset ();
     target.close ();
 }
 }

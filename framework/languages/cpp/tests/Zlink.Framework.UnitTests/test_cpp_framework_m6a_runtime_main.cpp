@@ -58,6 +58,8 @@ int main (int argc, char **argv)
                 verify_prepare_does_not_replay_on_selected_route ();
             else if (name == "hello")
                 verify_unadmitted_route (true);
+            else if (name == "admit-hello")
+                verify_route_replacement_requires_accepted_hello ();
             else if (name == "native-standby")
                 verify_standby_promotion_public_send (false);
             else if (name == "native-standby-ready")
@@ -117,6 +119,7 @@ int main (int argc, char **argv)
     verify_application_ingress_after_local_admit ();
     verify_unadmitted_route (false);
     verify_unadmitted_route (true);
+    verify_route_replacement_requires_accepted_hello ();
     verify_prepare_does_not_replay_on_selected_route ();
     verify_topology_ready_is_remote_admit_on_current_route ();
     verify_durable_attempt_waits_for_admit (protocol::service_command_t::kBoundSessionBind);

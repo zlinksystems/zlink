@@ -3017,6 +3017,18 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
                 && _options.shutdown_admission_seal->load (std::memory_order_acquire))
                 return;
 
+            auto route = _routes.find (source_routing_id);
+            if (kind == protocol::service_command_t::kAdmit
+                && (route == _routes.end () || route->second.generation != route_generation
+                    || !route->second.hello_accepted)) {
+                if (route != _routes.end () && route->second.generation == route_generation) {
+                    route->second.admit_ignored = true;
+                    submit_pending_hellos_on_lane ();
+                    refresh_admission_due_on_lane ();
+                }
+                return;
+            }
+
             const auto connection_id = route_connection_id (route_generation);
             if (kind == protocol::service_command_t::kReject) {
                 auto publication = _topology.disconnect_on_lane (source_routing_id, connection_id);
@@ -3522,9 +3534,59 @@ void raw_mesh_node_owner_t::submit_pending_hellos_on_lane ()
         pending = true;
         if (!route.hello)
             route.hello = _topology.local_descriptor ();
-        (void) submit_header_only_on_lane (
-          rid, protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
-                                                      *route.hello));
+        if (route.hello_pending)
+            continue;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_hello_submit_probe) {
+            const auto probed = _hello_submit_probe (rid);
+            if (probed) {
+                if (*probed == zlink::submit_result_t::ok) {
+                    route.hello_accepted = true;
+                    route.admit_ignored = false;
+                }
+                continue;
+            }
+        }
+#endif
+        const auto header =
+          protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, *route.hello);
+        std::array parts{protocol::encode_record (protocol::record_kind_t::service,
+                                                  std::as_bytes (std::span (header)))};
+        const auto started = start_send_on_lane (rid, parts, true, {});
+        if (started.state != send_start_state_t::started)
+            continue;
+        if (started.immediate_result) {
+            if (started.immediate_result->value () == zlink::submit_result_t::ok) {
+                route.hello_accepted = true;
+                route.admit_ignored = false;
+            }
+            continue;
+        }
+        if (!started.pending_completion)
+            continue;
+        route.hello_pending = true;
+        auto completion = std::make_shared<task_t<zlink::submit_result_t>> (
+          std::move (*started.pending_completion));
+        detail::observe_task_terminal (
+          *completion, [this, rid, generation = route.generation,
+                        completion] (const result_t<zlink::submit_result_t> &result) mutable {
+              (void) _lane.try_post (
+                [this, rid, generation,
+                 accepted = result && result.value () == zlink::submit_result_t::ok] {
+                    const auto current = _routes.find (rid);
+                    if (current == _routes.end () || current->second.generation != generation)
+                        return;
+                    current->second.hello_pending = false;
+                    current->second.hello_accepted |= accepted;
+                    if (accepted)
+                        current->second.admit_ignored = false;
+                    else if (current->second.admit_ignored) {
+                        current->second.admit_ignored = false;
+                        submit_pending_hellos_on_lane ();
+                    }
+                    signal_activity ();
+                });
+          });
     }
     _liveness.set_admission_pending_owned (pending);
 }

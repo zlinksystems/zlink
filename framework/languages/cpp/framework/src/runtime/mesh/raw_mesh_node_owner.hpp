@@ -836,6 +836,9 @@ class raw_mesh_node_owner_t
         std::uint64_t generation;
         // The admission exchange retains its first HELLO until ADMIT or route end.
         std::optional<service_node_descriptor_t> hello;
+        bool hello_accepted = false;
+        bool hello_pending = false;
+        bool admit_ignored = false;
     };
     std::map<std::vector<std::uint8_t>, selected_route_t, raw_mesh_byte_vector_less_t> _routes;
     std::map<std::string,
@@ -848,6 +851,8 @@ class raw_mesh_node_owner_t
     bool _closed = false;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<void (zlink::router_socket_t &)> _before_router_close;
+    std::function<std::optional<zlink::submit_result_t> (std::span<const std::uint8_t>)>
+      _hello_submit_probe;
     std::atomic_size_t _peer_disconnect_calls{0};
 #endif
 };

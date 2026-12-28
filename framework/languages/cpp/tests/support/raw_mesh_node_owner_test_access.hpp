@@ -59,6 +59,15 @@ struct raw_mesh_node_owner_test_access_t
     }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static void set_hello_submit_probe (
+      raw_mesh_node_owner_t &owner,
+      std::function<std::optional<zlink::submit_result_t> (std::span<const std::uint8_t>)> probe)
+    {
+        owner._lane.run_sync ([&owner, probe = std::move (probe)] () mutable {
+            owner._hello_submit_probe = std::move (probe);
+        });
+    }
+
     static std::chrono::milliseconds router_linger (raw_mesh_node_owner_t &owner)
     {
         std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
