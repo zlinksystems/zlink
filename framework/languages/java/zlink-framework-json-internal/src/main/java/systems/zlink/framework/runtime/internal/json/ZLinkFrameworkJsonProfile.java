@@ -105,9 +105,23 @@ public final class ZLinkFrameworkJsonProfile {
 
     private static final class ConstructorRequirednessIntrospector
             extends JacksonAnnotationIntrospector {
+        private final boolean enforceNullability;
+        private final boolean optionalRecordComponents;
+
+        private ConstructorRequirednessIntrospector() {
+            this(true, false);
+        }
+
+        private ConstructorRequirednessIntrospector(
+                boolean enforceNullability, boolean optionalRecordComponents) {
+            this.enforceNullability = enforceNullability;
+            this.optionalRecordComponents = optionalRecordComponents;
+        }
+
         @Override
         public JsonSetter.Value findSetterInfo(Annotated member) {
             JsonSetter.Value declared = super.findSetterInfo(member);
+            if (!enforceNullability) return declared;
             // Only a Nullable annotation declares null (spec 05-message-model 5): type-use
             // (JSpecify) or declaration (JSR 305, Jakarta). Jackson null settings do not.
             java.lang.reflect.AnnotatedType type = null;
@@ -152,7 +166,9 @@ public final class ZLinkFrameworkJsonProfile {
                 return super.hasRequiredMarker(member);
             }
             if (parameter.getDeclaringClass().isRecord()) {
-                return !isJavaRecordOptionalComponent(parameter);
+                return optionalRecordComponents
+                        ? Boolean.FALSE
+                        : !isJavaRecordOptionalComponent(parameter);
             }
             if (KotlinAwareLowerCamelCaseStrategy.isKotlinClass(parameter.getDeclaringClass())
                     && parameter.getRawType().isPrimitive()) {
@@ -250,13 +266,22 @@ public final class ZLinkFrameworkJsonProfile {
 
     /** Applies the shared creator-requiredness rules to another typed transport mapper. */
     public static ObjectMapper applyConstructorRequiredness(ObjectMapper mapper) {
+        return applyConstructorRequiredness(mapper, new ConstructorRequirednessIntrospector());
+    }
+
+    /** Applies MessagePack creator requiredness without JSON null coercion rules. */
+    public static ObjectMapper applyMessagePackConstructorRequiredness(ObjectMapper mapper) {
+        return applyConstructorRequiredness(
+                mapper, new ConstructorRequirednessIntrospector(false, true));
+    }
+
+    private static ObjectMapper applyConstructorRequiredness(
+            ObjectMapper mapper, AnnotationIntrospector requiredness) {
         AnnotationIntrospector existing =
                 mapper.getDeserializationConfig().getAnnotationIntrospector();
         mapper.setConfig(
                 mapper.getDeserializationConfig()
-                        .with(
-                                AnnotationIntrospector.pair(
-                                        new ConstructorRequirednessIntrospector(), existing)));
+                        .with(AnnotationIntrospector.pair(requiredness, existing)));
         return mapper;
     }
 

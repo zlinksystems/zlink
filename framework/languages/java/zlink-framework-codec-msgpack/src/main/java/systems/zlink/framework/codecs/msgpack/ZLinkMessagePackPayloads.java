@@ -13,11 +13,8 @@ import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.cfg.CoercionAction;
-import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
-import com.fasterxml.jackson.databind.type.LogicalType;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import org.msgpack.core.MessagePack;
@@ -90,20 +87,39 @@ final class ZLinkMessagePackPayloads {
                         .addModule(ZLinkFrameworkJsonProfile.routingIdModule())
                         .addModule(ZLinkProtobufMessageRefusal.module("MessagePack codec"))
                         .build();
-        ZLinkFrameworkJsonProfile.applyConstructorRequiredness(mapper);
+        ZLinkFrameworkJsonProfile.applyMessagePackConstructorRequiredness(mapper);
         mapper.configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false);
-        mapper.coercionConfigFor(LogicalType.Textual)
-                .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
-                .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
-                .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail)
-                .setCoercion(CoercionInputShape.Binary, CoercionAction.Fail);
-        mapper.coercionConfigFor(LogicalType.Binary)
-                .setCoercion(CoercionInputShape.String, CoercionAction.Fail);
         return mapper;
     }
 
     private static Module messagePackValueModule() {
         SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.addDeserializer(
+                String.class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public String deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_STRING) {
+                            throw JsonMappingException.from(
+                                    parser, "string values require MessagePack str");
+                        }
+                        return parser.getText();
+                    }
+                });
+        module.addDeserializer(
+                byte[].class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public byte[] deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_EMBEDDED_OBJECT) {
+                            throw JsonMappingException.from(
+                                    parser, "byte arrays require MessagePack bin");
+                        }
+                        return parser.getBinaryValue();
+                    }
+                });
         module.addSerializer(
                 BigDecimal.class,
                 new JsonSerializer<>() {
