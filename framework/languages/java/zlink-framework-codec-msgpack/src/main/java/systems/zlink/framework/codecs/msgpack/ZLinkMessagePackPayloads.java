@@ -11,11 +11,14 @@ import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.type.LogicalType;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import org.msgpack.core.MessagePack;
 import org.msgpack.core.MessageUnpacker;
@@ -24,8 +27,10 @@ import org.msgpack.jackson.dataformat.MessagePackFactory;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
+import systems.zlink.framework.runtime.internal.json.ZLinkProtobufMessageRefusal;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 
 final class ZLinkMessagePackPayloads {
@@ -67,9 +72,25 @@ final class ZLinkMessagePackPayloads {
 
     private static ObjectMapper mapper() {
         ObjectMapper mapper =
-                ZLinkFrameworkJsonProfile.mapper(
-                        new MessagePackFactory(), messagePackValueModule());
-        mapper.configure(MapperFeature.ALLOW_COERCION_OF_SCALARS, false);
+                JsonMapper.builder(new MessagePackFactory())
+                        .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, false)
+                        .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
+                        .configure(MapperFeature.ALLOW_COERCION_OF_SCALARS, false)
+                        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+                        .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, false)
+                        .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
+                        .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
+                        .configure(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
+                        .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false)
+                        .propertyNamingStrategy(ZLinkFrameworkJsonProfile.propertyNamingStrategy())
+                        .findAndAddModules()
+                        .addModule(new JavaTimeModule())
+                        .addModule(messagePackValueModule())
+                        .addModule(ZLinkFrameworkJsonProfile.optionalPrimitiveValueModule())
+                        .addModule(ZLinkFrameworkJsonProfile.routingIdModule())
+                        .addModule(ZLinkProtobufMessageRefusal.module("MessagePack codec"))
+                        .build();
+        ZLinkFrameworkJsonProfile.applyConstructorRequiredness(mapper);
         mapper.configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false);
         mapper.coercionConfigFor(LogicalType.Textual)
                 .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
@@ -83,6 +104,36 @@ final class ZLinkMessagePackPayloads {
 
     private static Module messagePackValueModule() {
         SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.addSerializer(
+                BigDecimal.class,
+                new JsonSerializer<>() {
+                    @Override
+                    public void serialize(
+                            BigDecimal value,
+                            com.fasterxml.jackson.core.JsonGenerator generator,
+                            SerializerProvider serializers)
+                            throws IOException {
+                        generator.writeString(value.toString());
+                    }
+                });
+        module.addDeserializer(
+                BigDecimal.class,
+                new JsonDeserializer<>() {
+                    @Override
+                    public BigDecimal deserialize(JsonParser parser, DeserializationContext context)
+                            throws IOException {
+                        if (parser.currentToken() != JsonToken.VALUE_STRING) {
+                            throw JsonMappingException.from(
+                                    parser, "framework-json-v1 decimal must be a string");
+                        }
+                        try {
+                            return new BigDecimal(parser.getText());
+                        } catch (NumberFormatException failure) {
+                            throw context.weirdStringException(
+                                    parser.getText(), BigDecimal.class, "invalid decimal string");
+                        }
+                    }
+                });
         module.addSerializer(
                 Message.class,
                 new JsonSerializer<>() {

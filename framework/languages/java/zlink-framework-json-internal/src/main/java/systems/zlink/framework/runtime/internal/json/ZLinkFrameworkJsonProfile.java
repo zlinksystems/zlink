@@ -98,6 +98,11 @@ public final class ZLinkFrameworkJsonProfile {
 
     private ZLinkFrameworkJsonProfile() {}
 
+    /** Reuses framework-json-v1 property naming on transports with a different wire format. */
+    public static PropertyNamingStrategy propertyNamingStrategy() {
+        return new KotlinAwareLowerCamelCaseStrategy();
+    }
+
     private static final class ConstructorRequirednessIntrospector
             extends JacksonAnnotationIntrospector {
         @Override
@@ -148,6 +153,10 @@ public final class ZLinkFrameworkJsonProfile {
             }
             if (parameter.getDeclaringClass().isRecord()) {
                 return !isJavaRecordOptionalComponent(parameter);
+            }
+            if (KotlinAwareLowerCamelCaseStrategy.isKotlinClass(parameter.getDeclaringClass())
+                    && parameter.getRawType().isPrimitive()) {
+                return Boolean.FALSE;
             }
             Boolean optional = isKotlinOptionalParameter(parameter);
             return optional != null ? !optional : Boolean.TRUE;
@@ -215,13 +224,8 @@ public final class ZLinkFrameworkJsonProfile {
     }
 
     public static ObjectMapper mapper(Module... transportModules) {
-        return mapper(new ProfileJsonFactory(), transportModules);
-    }
-
-    /** Builds the framework-json-v1 typed profile on a transport-specific Jackson factory. */
-    public static ObjectMapper mapper(JsonFactory factory, Module... transportModules) {
         JsonMapper.Builder builder =
-                JsonMapper.builder(factory)
+                JsonMapper.builder(new ProfileJsonFactory())
                         .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, false)
                         .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
                         .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, false)
@@ -231,7 +235,7 @@ public final class ZLinkFrameworkJsonProfile {
                         .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
                         .configure(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
                         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-                        .propertyNamingStrategy(new KotlinAwareLowerCamelCaseStrategy())
+                        .propertyNamingStrategy(propertyNamingStrategy())
                         .findAndAddModules()
                         .addModule(new JavaTimeModule())
                         .addModule(profileModule())
@@ -241,6 +245,11 @@ public final class ZLinkFrameworkJsonProfile {
         }
         builder.addModule(ZLinkProtobufMessageRefusal.module());
         ObjectMapper mapper = builder.build();
+        return applyConstructorRequiredness(mapper);
+    }
+
+    /** Applies the shared creator-requiredness rules to another typed transport mapper. */
+    public static ObjectMapper applyConstructorRequiredness(ObjectMapper mapper) {
         AnnotationIntrospector existing =
                 mapper.getDeserializationConfig().getAnnotationIntrospector();
         mapper.setConfig(
@@ -467,7 +476,7 @@ public final class ZLinkFrameworkJsonProfile {
         }
     }
 
-    private static SimpleModule routingIdModule() {
+    public static Module routingIdModule() {
         SimpleModule module = new SimpleModule("zlink-routing-id");
         module.addSerializer(
                 RoutingId.class,
@@ -538,21 +547,7 @@ public final class ZLinkFrameworkJsonProfile {
                                         return writers;
                                     }
                                 });
-                        context.addValueInstantiators(
-                                new ValueInstantiators.Base() {
-                                    @Override
-                                    public ValueInstantiator findValueInstantiator(
-                                            com.fasterxml.jackson.databind.DeserializationConfig
-                                                    config,
-                                            com.fasterxml.jackson.databind.BeanDescription
-                                                    beanDescription,
-                                            ValueInstantiator valueInstantiator) {
-                                        return beanDescription.getBeanClass().isRecord()
-                                                ? new OptionalPrimitiveValueInstantiator(
-                                                        valueInstantiator)
-                                                : valueInstantiator;
-                                    }
-                                });
+                        addOptionalPrimitiveValueInstantiators(context);
                         context.addBeanDeserializerModifier(
                                 new BeanDeserializerModifier() {
                                     @Override
@@ -664,6 +659,33 @@ public final class ZLinkFrameworkJsonProfile {
                     }
                 });
         return module;
+    }
+
+    /** The absent-value rule shared by JSON and MessagePack typed creators. */
+    public static Module optionalPrimitiveValueModule() {
+        return new SimpleModule("framework-optional-primitive-values") {
+            @Override
+            public void setupModule(Module.SetupContext context) {
+                addOptionalPrimitiveValueInstantiators(context);
+            }
+        };
+    }
+
+    private static void addOptionalPrimitiveValueInstantiators(Module.SetupContext context) {
+        context.addValueInstantiators(
+                new ValueInstantiators.Base() {
+                    @Override
+                    public ValueInstantiator findValueInstantiator(
+                            com.fasterxml.jackson.databind.DeserializationConfig config,
+                            com.fasterxml.jackson.databind.BeanDescription beanDescription,
+                            ValueInstantiator valueInstantiator) {
+                        Class<?> beanType = beanDescription.getBeanClass();
+                        return beanType.isRecord()
+                                        || KotlinAwareLowerCamelCaseStrategy.isKotlinClass(beanType)
+                                ? new OptionalPrimitiveValueInstantiator(valueInstantiator)
+                                : valueInstantiator;
+                    }
+                });
     }
 
     private static final class TypedPropertyDeserializer extends DelegatingDeserializer {
