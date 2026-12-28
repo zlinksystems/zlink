@@ -1351,6 +1351,7 @@ final class SampleReleaseGateContractTest {
                             "checks_announcement ZW-D1-subscribers 'fanout subscriber received"
                                     + " announcement'",
                             "checks_announcement ZW-D1-spots 'zone spot: announcement delivered'",
+                            "wait_announcement_while_running zone-node-3",
                             "old=\"$rid2\"; kill_node zone-node-2 TERM",
                             "wait_log_while_running zone-node-replacement topology=ready",
                             // A ZoneNode never prints its own RID; only the Ops node status report
@@ -1381,6 +1382,9 @@ final class SampleReleaseGateContractTest {
                     language
                             + "/ZoneWorld PowerShell runner must observe the RID in the Ops"
                             + " report");
+            assertTrue(
+                    powerShellScript.contains("Wait-AnnouncementWhileRunning \"zone-node-3\""),
+                    language + "/ZoneWorld PowerShell runner must wait for the third-node D1 log");
             for (String forbiddenText :
                     List.of(
                             "sed -nE 's/.*\\brid=(zn-[0-9a-f-]+)\\b.*/\\1/p'",

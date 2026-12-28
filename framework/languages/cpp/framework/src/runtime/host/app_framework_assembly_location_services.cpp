@@ -46,6 +46,29 @@ void app_state_t::framework_assembly_t::register_location_services (
               },
               service_lifetime_t::singleton);
         }
+        if (!_state->services.contains (
+              std::type_index (typeid (runtime::live_location_reader_t)))) {
+            const auto location_options = options.location_options ();
+            _state->services.add_factory<runtime::live_location_reader_t> (
+              [location_options] (service_provider_t &provider) {
+                  const auto tracker = detail::service_scope_access_t::get_required_shared<
+                    runtime::peer_owner_tracker_t> (provider);
+                  return std::make_unique<runtime::live_location_reader_t> (
+                    provider.get_required<location_repository_t> (), location_options, tracker);
+              },
+              service_lifetime_t::singleton);
+        }
+        if (!_state->services.contains (
+              std::type_index (typeid (runtime::store_location_resolvers_t)))) {
+            const auto resolver_location_options = options.location_options ();
+            _state->services.add_factory<runtime::store_location_resolvers_t> (
+              [resolver_location_options, actor_location_observer] (service_provider_t &provider) {
+                  return std::make_shared<runtime::store_location_resolvers_t> (
+                    provider.get_required<runtime::live_location_reader_t> (),
+                    resolver_location_options, actor_location_observer);
+              },
+              service_lifetime_t::singleton);
+        }
         if (!_state->services.contains (std::type_index (typeid (runtime::location_runtime_t)))) {
             const auto location_options = options.location_options ();
             _state->services.add_factory<runtime::location_runtime_t> (
@@ -84,34 +107,11 @@ void app_state_t::framework_assembly_t::register_location_services (
               },
               service_lifetime_t::singleton);
         }
-        if (!_state->services.contains (
-              std::type_index (typeid (runtime::live_location_reader_t)))) {
-            const auto location_options = options.location_options ();
-            _state->services.add_factory<runtime::live_location_reader_t> (
-              [location_options] (service_provider_t &provider) {
-                  const auto tracker = detail::service_scope_access_t::get_required_shared<
-                    runtime::peer_owner_tracker_t> (provider);
-                  return std::make_unique<runtime::live_location_reader_t> (
-                    provider.get_required<location_repository_t> (), location_options, tracker);
-              },
-              service_lifetime_t::singleton);
-        }
         if (!_state->services.contains (std::type_index (typeid (runtime::location_lifecycle_t)))) {
             _state->services.add_factory<runtime::location_lifecycle_t> (
               [] (service_provider_t &provider) {
                   return std::make_unique<runtime::location_lifecycle_t> (
                     provider.get_required<runtime::location_runtime_t> ());
-              },
-              service_lifetime_t::singleton);
-        }
-        if (!_state->services.contains (
-              std::type_index (typeid (runtime::store_location_resolvers_t)))) {
-            const auto resolver_location_options = options.location_options ();
-            _state->services.add_factory<runtime::store_location_resolvers_t> (
-              [resolver_location_options, actor_location_observer] (service_provider_t &provider) {
-                  return std::make_shared<runtime::store_location_resolvers_t> (
-                    provider.get_required<runtime::live_location_reader_t> (),
-                    resolver_location_options, actor_location_observer);
               },
               service_lifetime_t::singleton);
         }

@@ -372,6 +372,14 @@ test('Arriving request during drain receives Rejected, and after server queue st
   const {
     ZLinkChannelSocketRegistry
   } = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
+  const {
+    ApplicationJobQueue,
+    resolveApplicationJobQueueConfiguration
+  } = require('../../packages/framework/dist/runtime/host/application-job-queue');
+  const {
+    currentApplicationJobPermit,
+    runWithApplicationJobPermit
+  } = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
   const fakeRouter = {
     nativeInstance: {},
     lastEndpoint: 'tcp://127.0.0.1:9500',
@@ -406,6 +414,11 @@ test('Arriving request during drain receives Rejected, and after server queue st
     ])
   });
   const submittedReplies = [];
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
+  );
+  const replyPermitObservations = [];
+  let activePermit;
   const router = {
     reply() {
       const buffered = [];
@@ -415,6 +428,14 @@ test('Arriving request during drain receives Rejected, and after server queue st
           return this;
         },
         submit() {
+          const currentPermit = currentApplicationJobPermit();
+          assert.strictEqual(currentPermit, activePermit);
+          assert.equal(queue.snapshot().permitsInUse, 0n);
+          replyPermitObservations.push({
+            currentPermit,
+            expectedPermit: activePermit,
+            permitsInUse: queue.snapshot().permitsInUse
+          });
           submittedReplies.push(buffered);
           return true;
         }
@@ -422,6 +443,15 @@ test('Arriving request during drain receives Rejected, and after server queue st
     }
   };
   const dispatchOnce = async (correlationId) => {
+    const permit = await queue.acquire(undefined, 'remote');
+    permit.markApplicationQueued(0);
+    let releaseCount = 0;
+    const release = permit.releaseAfterInternalProcessing.bind(permit);
+    permit.releaseAfterInternalProcessing = () => {
+      const wasReleased = permit.isReleased;
+      release();
+      if (!wasReleased && permit.isReleased) releaseCount += 1;
+    };
     const requestParts = encodeChannelEnvelopeParts(
       1,
       'orders',
@@ -436,11 +466,21 @@ test('Arriving request during drain receives Rejected, and after server queue st
       'record'
     );
     try {
-      await dispatcher.dispatch(
-        { parts: requestParts, routingId: 'client-1', replyToken: `tok-${correlationId}` },
-        router
+      activePermit = permit;
+      await runWithApplicationJobPermit(permit, () =>
+        dispatcher.dispatch(
+          { parts: requestParts, routingId: 'client-1', replyToken: `tok-${correlationId}` },
+          router
+        )
       );
+      const observation = replyPermitObservations.at(-1);
+      assert.strictEqual(observation.currentPermit, observation.expectedPermit);
+      assert.strictEqual(observation.expectedPermit, permit);
+      assert.equal(observation.permitsInUse, 0n);
+      assert.equal(releaseCount, 1);
+      assert.equal(queue.snapshot().permitsInUse, 0n);
     } finally {
+      activePermit = undefined;
       closeMessages(requestParts);
     }
   };

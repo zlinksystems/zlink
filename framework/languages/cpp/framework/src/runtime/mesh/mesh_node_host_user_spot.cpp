@@ -3,6 +3,7 @@
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/protocol/operation_id_sequence.hpp"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -27,7 +28,6 @@ namespace zlink::framework::runtime
 {
 
 using mesh_node_host_service_detail::choose_placement_target;
-using mesh_node_host_service_detail::next_mesh_operation;
 using mesh_node_host_service_detail::placement_candidates;
 
 task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
@@ -271,8 +271,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     const auto source_status = source->native_node ().status ();
     protocol::user_spot_create_header_t command{
       0,
-      {source_status.lifecycle_generation (),
-       next_mesh_operation.fetch_add (1, std::memory_order_relaxed)},
+      {source_status.lifecycle_generation (), protocol::next_operation_sequence ()},
       source_status.routing_id ().to_bytes (),
       source_status.lifecycle_generation (),
       *spot_id,
@@ -402,8 +401,7 @@ mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_run
     const auto source_status = source->native_node ().status ();
     protocol::user_spot_close_header_t command{
       0,
-      {source_status.lifecycle_generation (),
-       next_mesh_operation.fetch_add (1, std::memory_order_relaxed)},
+      {source_status.lifecycle_generation (), protocol::next_operation_sequence ()},
       source_status.routing_id ().to_bytes (),
       source_status.lifecycle_generation (),
       {spot.spot_id (), spot.object_generation (),

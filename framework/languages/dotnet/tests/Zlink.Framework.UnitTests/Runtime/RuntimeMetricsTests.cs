@@ -299,6 +299,7 @@ public sealed class RuntimeMetricsTests
             ["zlink.relocation.target_resume"] = (typeof(Histogram<>), "s"),
             ["zlink.relocation.route_convergence"] = (typeof(Histogram<>), "s"),
             ["zlink.relocation.cutover_timeout"] = (typeof(Counter<>), "{fallback}"),
+            ["zlink.relocation.publication_clear_failed"] = (typeof(Counter<>), "{failure}"),
             ["zlink.instance_spot.activations"] = (typeof(Counter<>), "{activation}"),
             ["zlink.instance_spot.activation.duration"] = (typeof(Histogram<>), "s"),
             ["zlink.instance_spot.pending.messages"] = (typeof(ObservableGauge<>), "{message}"),

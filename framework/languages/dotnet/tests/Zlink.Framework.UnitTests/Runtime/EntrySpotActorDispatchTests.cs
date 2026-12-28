@@ -931,7 +931,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             RoutingId sourceSessionRid,
             bool relocationReplay,
             CancellationToken cancellationToken,
-            bool callerOwnsDispatchTurn = false
+            bool callerOwnsDispatchTurn = false,
+            Action<ZLinkActorReply>? registerReply = null
         ) => throw new InvalidOperationException();
     }
 
@@ -2903,7 +2904,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     static () => false,
                     static () => { },
                     null,
-                    CancellationToken.None
+                    CancellationToken.None,
+                    static _ => DeliveryDecision.Accepted
                 ),
             };
 
@@ -2969,6 +2971,71 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 );
                 Assert.Null(authorization);
                 Assert.Null(frame.TargetAdmission);
+
+                // Publication finished between stage lookup and capture. The first
+                // delivery claimed the operation before publication.
+                var previous = frame.RouteContext.AuthorityOwnerGeneration;
+                var current = previous + 1;
+                var committed = new ZLinkRelocationOrigin(
+                    source.NodeRid,
+                    source.NodeGeneration,
+                    previous,
+                    current,
+                    Stopwatch.GetElapsedTime(0) + TimeSpan.FromMinutes(1)
+                );
+                ZLinkRelocationOrigin? origin = committed with { CommittedOwner = previous };
+                var authority = new ObservedAuthority(
+                    frame.RouteContext.TargetNodeGeneration,
+                    previous,
+                    frame.RouteContext.OwnerLeaseGeneration,
+                    source.NodeRid,
+                    source.NodeGeneration,
+                    frame.RouteContext.OperationId,
+                    Request: true
+                );
+                Assert.Equal(
+                    DeliveryDecision.Accepted,
+                    ZLinkRelocationOrigin.Decide(
+                        ref origin,
+                        authority,
+                        previous,
+                        generation: 1,
+                        confirmed: committed
+                    )
+                );
+                Assert.Equal(
+                    DeliveryDecision.Duplicate,
+                    ZLinkRelocationOrigin.Decide(
+                        ref origin,
+                        authority,
+                        previous,
+                        generation: 1,
+                        confirmed: committed
+                    )
+                );
+                origin = ZLinkRelocationOrigin.Publish(origin, committed);
+                var rejected = false;
+                var admission = new EarlyActorIngressAdmission(
+                    () => ZLinkRelocationOrigin.Matches(ref origin, authority, current),
+                    () => rejected = true,
+                    null,
+                    CancellationToken.None,
+                    confirmed =>
+                        ZLinkRelocationOrigin.Decide(
+                            ref origin,
+                            authority,
+                            current,
+                            generation: 1,
+                            confirmed: confirmed
+                        )
+                );
+                Assert.True(admission.IsCurrent());
+                Assert.False(ZLinkActorHandoffIngress.Admit(admission, true, committed));
+                Assert.False(rejected);
+                authority = authority with { Request = false };
+                Assert.True(ZLinkActorHandoffIngress.TryAdmitPublishedIngress(admission));
+                Assert.False(ZLinkActorHandoffIngress.TryAdmitPublishedIngress(admission));
+                Assert.False(rejected);
             }
             finally
             {
@@ -14118,6 +14185,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         {
             serviceCollection.AddSingleton(dispatchProbe);
             serviceCollection.AddTransient<ProbeActorSendHandler>();
+            serviceCollection.AddTransient<BlockedEntryRequestHandler>();
         }
         if (retireTarget is not null)
             serviceCollection.AddSingleton<IZLinkSpotRetireTarget>(retireTarget);
@@ -14793,6 +14861,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     internal class ProbeActor(string actorId, IZLinkActorContext? context = null) : IZLinkActor
     {
         internal int OwnedDisconnectCalls { get; set; }
+
+        internal Action? OnRequest { get; set; }
 
         // Test-only convenience identity for dispatch fixtures that do not create a runtime Context.
         public string ActorId { get; } = actorId;
@@ -15872,6 +15942,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             _ = entrySpot;
             _ = context;
             _ = cancellationToken;
+            actor.OnRequest?.Invoke();
             return ValueTask.FromResult(new ProbeReply($"{request}:{actor.ActorId}"));
         }
     }
@@ -17205,7 +17276,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public void SetLocalActorAuthority(
             ZLinkBackendActorRef actor,
-            ulong authorityOwnerGeneration
+            ulong authorityOwnerGeneration,
+            ZLinkRelocationOrigin? origin = null
         )
         {
             if (!_localActorAuthorities.TryGetValue(actor, out var current))

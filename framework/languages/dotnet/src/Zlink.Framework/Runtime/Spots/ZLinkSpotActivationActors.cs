@@ -394,11 +394,7 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.ActorRelocation,
-                    async ct =>
-                    {
-                        using var dispatch = actorState.EnterForwardedDispatchExecution();
-                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
-                    },
+                    ct => NotifyJoinedActorOnOwnedTurnAsync(actor, actorState, ct),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -771,12 +767,10 @@ internal abstract partial class ZLinkSpotActivation
                     actor,
                     SpotId,
                     ZLinkDispatchErrorSurface.SpotActor,
-                    async ct =>
+                    ct =>
                     {
                         var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-                        using var dispatch = state.EnterForwardedDispatchExecution();
-                        state.CurrentDispatch!.BeginJoined();
-                        await NotifyJoinedActorCoreAsync(actor, ct).ConfigureAwait(false);
+                        return NotifyJoinedActorOnOwnedTurnAsync(actor, state, ct);
                     },
                     StopToken
                 )
@@ -804,6 +798,17 @@ internal abstract partial class ZLinkSpotActivation
         return await _runtime
             .JoinActorToSpotAsync(this, actor, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask NotifyJoinedActorOnOwnedTurnAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        CancellationToken cancellationToken
+    )
+    {
+        using var dispatch = state.EnterForwardedDispatchExecution();
+        state.CurrentDispatch!.BeginJoined();
+        await NotifyJoinedActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask NotifyJoinedActorCoreAsync(

@@ -779,7 +779,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Void> admitActorIngress(Supplier<CompletionStage<Void>> admission) {
-        return spotQueue.admitIngress(admission, sharedSpotGate);
+        return ZLinkSpotCloseCallAccess.admitIngress(spotQueue, admission, sharedSpotGate);
     }
 
     boolean tryEnqueueSpotLazyRecord(
@@ -791,7 +791,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
-        return ZLinkSpotCloseCallAccess.abortRelocation(spotQueue, seal)
+        return abortRelocation(seal, () -> {});
+    }
+
+    CompletionStage<Boolean> abortRelocation(
+            ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
+        return ZLinkSpotCloseCallAccess.abortRelocation(spotQueue, seal, beforeDispatch)
                 .thenCompose(restored -> resumeTimerQueues().thenApply(ignored -> restored));
     }
 

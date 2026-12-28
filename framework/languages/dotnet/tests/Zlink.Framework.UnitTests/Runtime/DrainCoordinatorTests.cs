@@ -836,6 +836,26 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
+    public void Request_shutdown_after_dispose_still_seals_application_admissions()
+    {
+        var probe = new DrainExecutionProbe();
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            probe.Operations,
+            new ZLinkLocationOptions()
+        );
+        executor.Dispose();
+
+        var deadline = TimeSpan.FromMinutes(1);
+        executor.RequestShutdown(deadline);
+
+        Assert.Contains("seal-admission", probe.Events);
+        Assert.Equal(executor.ShutdownCancellationToken, probe.LastSealCancellationToken);
+        Assert.NotNull(executor.ShutdownDeadline);
+        Assert.NotNull(probe.LastReplyDeadline);
+    }
+
+    [Fact]
     public async Task Host_Shutdown_Releases_Deadline_Timer_And_Callback_After_Normal_Termination()
     {
         var clock = new ControllableTimeProvider();

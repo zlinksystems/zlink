@@ -2344,6 +2344,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
+            if (actorState.NativeActorRef is { } nativeRef && created)
+            {
+                var pending = stage.OriginFor(
+                    effectiveTargetAuthorityOwnerGeneration,
+                    TimeSpan.Zero
+                );
+                node.Node.SetLocalActorAuthority(nativeRef, pending.CommittedOwner, pending);
+            }
             if (!slot.TrySetStage(stage))
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
@@ -2444,9 +2452,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.TargetAuthority.NodeGeneration,
             stage.TargetAuthority.OwnerLeaseGeneration
         );
+        var followUntil =
+            Stopwatch.GetElapsedTime(0) + registration.Locations.Options.MessageFollowDuration;
         runtime
             .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
-            .Node.SetLocalActorAuthority(actorRef, publication.AuthorityOwnerGeneration);
+            .Node.SetLocalActorAuthority(
+                actorRef,
+                publication.AuthorityOwnerGeneration,
+                stage.OriginFor(publication.AuthorityOwnerGeneration, followUntil)
+            );
         if (!stage.ActorState.Handoff.IsAuthorityCommitted(aggregateId))
             stage.ActorState.Handoff.MarkAuthorityCommitted(
                 aggregateId,
@@ -2558,22 +2572,19 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     : () => completeTargetLifecycle(committedAuthority),
                 hasAcceptedRequests: stage.AcceptedFrames.Any(static frame =>
                     frame.RelocationReplyRouteId != 0
-                )
+                ),
+                targetOwner: owner,
+                terminal: stage.Terminal
             )
             .ConfigureAwait(false);
 
         // Adopt ownership and invoke OnJoinedActor using the CAS-committed snapshot
         // with zero extra Store reads (#1359). Advance runtime phases and normalize
         // to steady afterwards according to spec §4.2 step 7.
-        async ValueTask AdvanceAndNormalizeAsync()
+        async ValueTask AdvanceAndNormalizeAsync(CancellationToken cleanupToken)
         {
             var observed = await coordinator
-                .ReadOrNormalizedAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .ReadOrNormalizedAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
             if (observed.Normalized is { } normalized)
             {
@@ -2588,36 +2599,39 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     throw DataLost("Standalone Actor target completion lost its authority.");
                 return;
             }
-            var progress = observed.Progress!;
+            if (observed.Progress is not { } progress)
+                return;
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
-                progress = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activating = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Committed,
                         Pb.RelocationPhase.Activating,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activating is null)
+                    return;
+                progress = activating;
+            }
             if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
-                _ = await coordinator
-                    .AdvanceCanonicalPhaseAsync(
+            {
+                var activated = await coordinator
+                    .AdvanceCurrentPhaseAsync(
                         stage.Envelope,
                         Pb.RelocationPhase.Activating,
                         Pb.RelocationPhase.Activated,
                         owner,
-                        cancellationToken,
-                        registration.Locations.Options.PollingInterval
+                        cleanupToken
                     )
                     .ConfigureAwait(false);
+                if (activated is null)
+                    return;
+            }
             await coordinator
-                .NormalizeSteadyAsync(
-                    stage.Envelope,
-                    owner,
-                    cancellationToken,
-                    registration.Locations.Options.PollingInterval
-                )
+                .NormalizeSteadyAsync(stage.Envelope, owner, cleanupToken)
                 .ConfigureAwait(false);
         }
     }
@@ -3712,6 +3726,16 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal RoutingId SourceNodeRid { get; } = sourceNodeRid;
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
         internal ZLinkRelocationParticipantEnvelope Participant => Envelope.Participants[0];
+
+        internal ZLinkRelocationOrigin OriginFor(ulong owner, TimeSpan until) =>
+            new(
+                SourceNodeRid,
+                Prepare.SourceNodeGeneration,
+                Participant.AuthorityOwnerGeneration,
+                owner,
+                until
+            );
+
         internal ZLinkActorRuntimeState ActorState { get; } = actorState;
         internal (string SpotId, ulong ObjectGeneration)? PreviousMembership { get; } =
             previousMembership;

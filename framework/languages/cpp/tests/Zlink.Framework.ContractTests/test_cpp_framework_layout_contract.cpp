@@ -615,7 +615,7 @@ bool actor_model_documents_actor_destroy_lifecycle (const std::filesystem::path 
       "Destroy는 membership 이동이 아니다.",
       "성공 과정에서 `OnLeaveActor`를 다시",
       "1. 새로운 payload admission을 닫고, Location Store의 Actor authority record를 `Closing`으로",
-      "Session binding을 제거한다.",
+      "Session binding을 제거하고 [Session owner에 알린다]",
       "Location ownership과 registry entry를 제거한다.",
       "Idempotent `false`를 반환한다.",
       "bound"};

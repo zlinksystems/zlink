@@ -215,6 +215,11 @@ internal static class ZLinkRuntimeMetrics
     private static readonly Histogram<double> RelocationRouteConvergence =
         Meter.CreateHistogram<double>("zlink.relocation.route_convergence", SecondsUnit);
 
+    private static readonly Counter<long> PublicationClearFailed = Meter.CreateCounter<long>(
+        "zlink.relocation.publication_clear_failed",
+        "{failure}"
+    );
+
     //  Spec 25 §5 — counts cutover-wait expiries where the target proceeded
     //  to the Location Store CAS via the fallback path without completeness
     //  verification.
@@ -509,6 +514,9 @@ internal static class ZLinkRuntimeMetrics
             unitKind
         );
     }
+
+    internal static void RecordPublicationClearFailure(string meshName) =>
+        SafeAdd(PublicationClearFailed, 1, MeshNameTag, meshName);
 
     internal static void RecordRelocationCutoverTimeout(string unitKind) =>
         SafeAdd(RelocationCutoverTimeout, 1, "unit_kind", unitKind);

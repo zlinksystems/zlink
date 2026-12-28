@@ -26,6 +26,7 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
   const nextActor = { ...actor, actorId: 'actor-b' };
   const fence = { actor, targetNodeGeneration: 3n, authorityOwnerGeneration: 9n, ownerLeaseGeneration: 10n };
   let ingress;
+  const generations = new Map();
   const stateful = withTestSessionOwners(new ServiceStatefulRuntime({
     observePeerRoute: () => ({ generation: 1n, ready: true }),
     observePeerRouteChanged: () => () => {},
@@ -34,9 +35,13 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
     async requestService(_target, parts) {
       const record = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
       assert.equal(record.kind, 'boundSessionBind');
-      const binding = record.binding.state === 'active';
-      return [wire.encodeStatefulReply(record.correlation, zlink.RequestResult.Ok, 0,
-        binding ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n } : undefined)];
+      let tail;
+      if (record.binding.state === 'active') {
+        const bindingGeneration = record.binding.generation;
+        generations.set(record.actor.actor.actorId, bindingGeneration);
+        tail = { kind: 'streamBind', bindingGeneration, authorityOwnerGeneration: 9n };
+      }
+      return [wire.encodeStatefulReply(record.correlation, zlink.RequestResult.Ok, 0, tail)];
     }
   }, 'session-node', 3n));
   stateful.rememberActorRoute(fence);
@@ -128,7 +133,12 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
       );
       const descriptor = { packetName: 'notice', contentType: 'application/octet-stream' };
       const parts = [
-        wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n, descriptor, channel),
+        wire.encodeBoundSessionSendHeader(
+          { ...fence, actor: targetActor },
+          generations.get(targetActor.actorId),
+          descriptor,
+          channel
+        ),
         encodeMultipartPayload([frame])
       ];
       return ingress({

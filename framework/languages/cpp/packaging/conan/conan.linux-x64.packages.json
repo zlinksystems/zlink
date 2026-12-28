@@ -6,15 +6,23 @@
       "package_id": "838c313f1b7acdfd23b222f0156e7c264dcc2515"
     },
     {
-      "ref": "boost/1.85.0#f37e8b5d24d10df58dbfbcfa6a9b0a54",
+      "ref": "boost/1.85.0#99a8641db8935beaa8bdffc9287cbb70",
       "package_id": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    },
+    {
+      "ref": "c-ares/1.34.9#52c1c4a734d0a79cbf918dd72fbc6179",
+      "package_id": "47c145dd28f761c25e8f32653b9212608868cf79"
+    },
+    {
+      "ref": "grpc/1.84.0#c7c2ff9ed88b66eac8b8399c96d8df2c",
+      "package_id": "1d4d973634c363ceeff6177f85786ef3b5f377b2"
     },
     {
       "ref": "hiredis/1.3.0#e39b0954c9bf2bac589b762bba5c5dce",
       "package_id": "8c744fec787abfacc7f046ce411d1955db7c38e8"
     },
     {
-      "ref": "libcurl/8.23.0#edd8c65a093575a81c27cd8c1c20502c",
+      "ref": "libcurl/8.24.0#75336af317af632be595d8700886c823",
       "package_id": "c236d5d55c0a3cac382dc71d704d08f6fd6b08f6"
     },
     {
@@ -35,11 +43,15 @@
     },
     {
       "ref": "opentelemetry-cpp/1.26.0#cbfb0b6481f11f6f208a91882d2c02e6",
-      "package_id": "d11ec1f53fb71e3327c06afe130d0284d98c8aff"
+      "package_id": "d13fb7b789e616e71a1587ce9a808c29c6f2b126"
     },
     {
       "ref": "protobuf/6.33.5#ca5ff466767b31a1b496ec60247e105c",
       "package_id": "949326ca69565314d14044ab7fed1f886a6b646a"
+    },
+    {
+      "ref": "re2/20251105#8579cfd0bda4daf0683f9e3898f964b4",
+      "package_id": "86e3143eddf862a61ca895e96d177df22cb3be69"
     },
     {
       "ref": "redis-plus-plus/1.3.15#9005bf48a2341005269458ea999203d5",

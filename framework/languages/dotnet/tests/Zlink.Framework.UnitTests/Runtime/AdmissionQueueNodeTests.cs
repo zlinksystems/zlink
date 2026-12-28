@@ -370,6 +370,28 @@ public sealed class AdmissionQueueNodeTests
             foreach (var request in activeRequests)
                 request.Reply.SetResult();
             await Task.WhenAll(active.Concat(new[] { survivor, waiting })).WaitAsync(token);
+            if (clock.ActiveTimerCount != baselineTimers)
+            {
+                var timersReturnedToBaseline = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                void OnTimerDisposed()
+                {
+                    if (clock.ActiveTimerCount == baselineTimers)
+                        timersReturnedToBaseline.TrySetResult();
+                }
+
+                clock.TimerDisposed += OnTimerDisposed;
+                try
+                {
+                    OnTimerDisposed();
+                    await timersReturnedToBaseline.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    clock.TimerDisposed -= OnTimerDisposed;
+                }
+            }
             Assert.Equal(baselineTimers, clock.ActiveTimerCount);
             await host.StopAsync(CancellationToken.None);
             Assert.Equal(0, clock.ActiveTimerCount);

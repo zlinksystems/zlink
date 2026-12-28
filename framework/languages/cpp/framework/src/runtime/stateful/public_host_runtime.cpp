@@ -1626,8 +1626,9 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 
 task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
   const protocol::instance_activation_message_t &command,
-  const mesh::service_mailbox_t::claim_handle_t &slot,
-  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
+  mesh::service_mailbox_record_t original,
+  std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target,
+  std::function<bool ()> claim_admission)
 {
     using error_t = stateful::stateful_error_t;
     const auto &activation = command.activation;
@@ -1691,38 +1692,40 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
           failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
           failure ? std::nullopt : reply);
     };
-    bool published = false;
+    std::optional<error_t> publication;
     if (!native_target_rejected) {
         const auto publish = [&] {
-            auto original = _transport->mailbox ().take (slot);
-            if (!original)
+            if (claim_admission && !claim_admission ()) {
+                publication = error_t::not_found;
                 return;
-            published = true;
+            }
+            publication = error_t::none;
             accepted->target = std::move (target);
             auto turn = std::move (*accepted->payload ());
             accepted->payload ().reset ();
             auto summary = protocol::summarize_frozen_application_record (*turn.application_record);
-            accepted->transferred = std::exchange (original->transferred, {});
+            accepted->transferred = std::exchange (original.transferred, {});
             if (activation.request)
                 accepted->native_reply = terminal;
             (void) dispatch_stateful_delivery (
               *object,
               {*object, std::move (turn), std::move (summary), activation.request, accepted},
-              std::move (original->before_application_handler), {}, _relocation_resume);
+              std::move (original.before_application_handler), {}, _relocation_resume);
         };
         co_await admit_spot_application (*object, gate, _relocation_resume, publish);
     }
-    if (published)
-        co_return error_t::none;
+    if (publication)
+        co_return *publication;
     std::optional<mesh::service_mailbox_record_t> taken;
     const auto result = co_await _stateful_dispatch->accept_local (
-      *object, std::move (accepted), slot, taken,
+      *object, std::move (accepted), std::move (original), taken,
       activation.request
         ? terminal
         : std::function<bool (const std::optional<protocol::application_payload_t> &)>{},
       authority->committed_target.get (),
       activation.request ? failure_terminal
-                         : stateful::raw_stateful_dispatch_t::relocated_failure_t{});
+                         : stateful::raw_stateful_dispatch_t::relocated_failure_t{},
+      std::move (claim_admission));
     const auto target_owner =
       authority->committed_target ? authority->committed_target->target : *object;
     if (result == error_t::none)
@@ -2467,7 +2470,7 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
 }
 
 task_t<void> public_host_runtime_t::enqueue_local_multicast (
-  task_t<std::vector<stateful::object_ref_t>> target_snapshot,
+  task_t<std::vector<stateful::multicast_target_t>> target_snapshot,
   std::string channel_name,
   std::string topic,
   std::vector<zlink::message_t> parts,
@@ -2483,7 +2486,28 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
     bool first_target = true;
     const auto targets = co_await target_snapshot;
     const auto local = _transport->topology ().local_descriptor ();
-    for (const auto &target : targets) {
+    for (const auto &[target, staging] : targets) {
+        if (staging) {
+            // The snapshot follows this restore across the Store commit. The object queue keeps
+            // a staged publish behind the saved work and the complete boundary batch.
+            protocol::frozen_application_record_t publish;
+            publish.kind = protocol::frozen_record_kind_t::spot_multicast;
+            publish.source = staging->source;
+            if (metadata)
+                for (const auto &[key, value] : *metadata)
+                    publish.metadata.push_back ({key, value});
+            publish.body = protocol::frozen_spot_multicast_body_t{
+              channel_name, topic, protocol::application_payload_t::from_parts (parts)};
+            stateful::turn_record_t turn;
+            turn.application_record = std::move (publish);
+            auto accepted = target;
+            const auto result = co_await _stateful_dispatch->stage_relocated (
+              target, std::move (turn), {}, &staging->restore, &accepted);
+            if (result == stateful::stateful_error_t::none
+                && accepted.authority_owner_generation > target.authority_owner_generation)
+                (void) co_await notify_stateful_owner (accepted);
+            continue;
+        }
         if (!co_await _objects.contains_async (target))
             continue;
         ready_record_t owner;

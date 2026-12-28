@@ -551,7 +551,7 @@ public sealed partial class EntrySpotActorDispatchTests
             spotAuthorityGeneration,
             "entry",
             node.LifecycleGeneration,
-            ownerLease,
+            owner,
             1
         )
         {

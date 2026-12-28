@@ -373,6 +373,7 @@ client 하나를 선택한다. 선택 결과는 이 절이 정한다. RID를 직
   weight `0`이거나 draining인 경우도 같다
   ([Channel messaging](../02-channel-transport/02-channel-messaging.ko.md#clientserver-ready-wait)). Send의 대기 종료는
   [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout), request의 대기 종료는 [Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)를 따른다.
+  호출하는 host가 `Draining`이면 [Host relocation §15](../05-location-relocation/05-host-relocation-flow.ko.md#outgoing-calls-while-draining)를 따른다.
 
 <a id="no-eligible-select-one-member"></a>
 RouteMesh [select-one](02-glossary.ko.md#select-one) ChannelName에 ready target이 있지만 eligibility와 drain 조건을 적용한
@@ -659,6 +660,37 @@ Codec은 업무 객체와 payload bytes 사이의 변환만 담당한다. Packet
 선택은 Framework가 소유한다. Application metadata와 payload ownership은
 [메시지 계약](05-message-model.ko.md)을 따른다. 내부 multipart 구조는 public Framework API에 노출하지
 않는다.
+
+<a id="messagepack-payload"></a>
+### 12.1 MessagePack payload
+
+MessagePack codec은 서버와 Stream Connector에서 content-type `application/x-msgpack`으로 다음 형식을 쓴다. 네 언어가
+같은 형식을 쓰고 읽는다.
+
+| 값 | MessagePack 형식 |
+|---|---|
+| DTO | field 이름을 key로 쓰는 `map`. Key는 `str`이고 이름은 그 DTO의 [framework-json-v1](05-message-model.ko.md#5-framework-json-v1-typed-payload-profile) 이름과 같다 |
+| 문자열 | `str` |
+| Byte sequence | `bin` |
+| 정수(64-bit 포함) | 정수 형식 가운데 값을 담는 가장 짧은 것 |
+| 소수 | `float 32` 또는 `float 64` |
+| Enum | 계약에 선언한 이름의 `str` |
+| 목록, map | `array`, `map`. 언어 사이에 주고받는 map의 key는 `str`이다 |
+| 값이 없음 | `nil` |
+
+- Payload는 이 표의 값 하나이고, 그 뒤에 bytes가 남으면 decode는 실패한다. 어떤 type을 이 codec에 맡길 수 있는지는
+  언어별 등록 규칙이 정한다.
+- 날짜, decimal, UUID와 언어별 custom type은 framework-json-v1과 같이 계약이 정한 문자열이나 DTO로 표현한다.
+- 읽는 쪽은 key의 순서에 기대지 않고 모르는 key는 건너뛴다. 누락된 key는 오류가 아니다. 그때
+  field에 들어가는 값은 언어마다 다를 수 있으므로, 같은 값이 필요하면 DTO에 기본값을 선언한다. 정수 field는 값이
+  범위에 들면 모든 정수 형식을 받고, 소수 field는 정수 형식도 받는다.
+- 읽은 값이 받는 type과 맞지 않으면 decode는 실패하고 JSON decode 실패와 같은 오류로 끝난다. JSON으로 다시 읽지 않는다.
+  실행 중에 DTO의 type 정보가 없는 Node.js는 field마다 판정하지 않고, 값 하나로 읽히지 않는 bytes에서만 실패한다.
+- Node.js는 `Number.MIN_SAFE_INTEGER`부터 `Number.MAX_SAFE_INTEGER`까지의 정수를 `number`로, 그 밖의 64-bit 정수를
+  `bigint`로 돌려준다. 이 범위 밖의 정수를 보낼 때는 `bigint`를 쓴다. 값이 정수인 `number`는 정수 형식으로 나간다.
+- .NET DTO의 모양은 application이 MessagePack attribute로 정하며 Framework는 바꾸거나 검사하지 않는다. 다른 언어와
+  주고받는 DTO는 `[Key("이름")]`이나 `[MessagePackObject(keyAsPropertyName: true)]`를 쓰고, enum field에는
+  이름을 문자열로 쓰는 formatter를 지정한다. `[Key(0)]`처럼 배열로 나가는 DTO는 다른 언어가 읽지 못한다.
 
 언어별 server root와 [Stream Connector](02-glossary.ko.md#stream-connector)의 codec 등록 표면은 다음 언어별 interface가 소유한다.
 
@@ -1134,6 +1166,11 @@ filter 실행 순서와 codec registry의 송수신 결과만으로 다음을 �
   재해석하지 않고 `ProtocolError`로 완료한다.
 - 송신 시 등록된 extension이 없는 declared type은 JSON codec으로 완료된다.
 - 같은 declared type에 여러 codec 등록이 동시에 맞으면 등록 순서가 늦은 것을 우선한다.
+- [§12.1](#messagepack-payload)의 모든 형식을 담은 공통 fixture를 네 언어의 MessagePack codec이 같은 값으로 읽는다. 한 언어가
+  쓴 payload를 다른 세 언어가 같은 값으로 읽고, 그 안의 문자열, bytes, 정수, enum은 표의 형식이다. 64-bit 정수의
+  최솟값과 최댓값, Node.js의 안전한 정수 범위의 양쪽 경계도 들어간다.
+- 누락된 key와 모르는 key가 있는 DTO, 정수 형식으로 온 소수를 네 언어가 읽는다.
+- DTO 자리에 JSON bytes가 오면 MessagePack codec의 decode가 실패하고 handler를 실행하지 않는다.
 
 ---
 

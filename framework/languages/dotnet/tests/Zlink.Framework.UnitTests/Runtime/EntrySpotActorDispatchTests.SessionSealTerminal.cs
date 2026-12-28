@@ -683,6 +683,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await authorityStore.ListMeshNodesAsync("entry", default, default)
             ).Items.Single(item => item.Rid == node.RoutingId);
             targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            AdmitTargetPeer(node, targetDescriptor);
             var runtimeRepository = Assert.IsType<ZLinkProviderLocationRepository>(
                 runtime.Registration.Locations.ResolveStore()
             );
@@ -1245,6 +1246,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await authorityStore.ListMeshNodesAsync("entry", default, default)
             ).Items.Single(item => item.Rid == node.RoutingId);
             targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            AdmitTargetPeer(node, targetDescriptor);
             var runtimeRepository = Assert.IsType<ZLinkProviderLocationRepository>(
                 runtime.Registration.Locations.ResolveStore()
             );
@@ -1422,6 +1424,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await authorityStore.ListMeshNodesAsync("entry", default, default)
             ).Items.Single(item => item.Rid == node.RoutingId);
             targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            AdmitTargetPeer(node, targetDescriptor);
 
             var actorAState = runtime.GetOrCreateActorState(actorARef.ActorId);
             actorAState.Handoff.BeginCapture();
@@ -1530,6 +1533,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await authorityStore.ListMeshNodesAsync("entry", default, default)
             ).Items.Single(item => item.Rid == node.RoutingId);
             targetDescriptor = CreateActorTargetDescriptor(sourceDescriptor);
+            AdmitTargetPeer(node, targetDescriptor);
             storeWrapper!.OnRead = async (key, ct) =>
             {
                 if (key.Value == actorAKey || key.Value == actorBKey)
@@ -1685,6 +1689,25 @@ public sealed partial class EntrySpotActorDispatchTests
             PlacementWeight = Math.Max(1, source.PlacementWeight),
             DescriptorRevision = checked(source.DescriptorRevision + 1),
         };
+
+    private static void AdmitTargetPeer(
+        CapturingSpotNode node,
+        ZLinkMeshNodeDescriptor targetDescriptor
+    ) =>
+        node.AdmittedMeshPeers.Add(
+            new MeshNodePeer(
+                1,
+                MeshPeerSource.Discovery,
+                MeshPeerState.Admitted,
+                targetDescriptor.Rid,
+                targetDescriptor.LifecycleGeneration,
+                targetDescriptor.DescriptorRevision,
+                targetDescriptor.Endpoint,
+                1,
+                0,
+                1
+            )
+        );
 
     private sealed class InterceptingActorAuthorityStore(IZLinkLocationStore inner)
         : IZLinkLocationStore

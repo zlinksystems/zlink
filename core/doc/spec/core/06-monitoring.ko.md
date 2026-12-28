@@ -116,8 +116,9 @@ event별 `value`의 의미는 다음과 같다.
 |---|---|---|
 | `DISCONNECT_REASON_UNKNOWN` | `0` | 다른 공개 reason으로 분류하지 않은 종료 |
 | `DISCONNECT_REASON_HANDSHAKE_FAILED` | `3` | handshake 실패 |
-| `DISCONNECT_REASON_TRANSPORT_ERROR` | `4` | transport 오류 |
+| `DISCONNECT_REASON_TRANSPORT_ERROR` | `4` | transport 오류. 준비된 ZMP 연결에서 형식이 틀린 frame을 받아 끝낸 것도 포함 |
 | `DISCONNECT_REASON_CTX_TERM` | `5` | Context 종료 |
+| `DISCONNECT_REASON_MESSAGE_TOO_LARGE` | `6` | 준비된 ZMP 연결에서 받은 Application message가 크기 상한을 넘음([ZMP §7](protocol/01-zmp.ko.md#7-decode-유효성-검사)) |
 | `PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO` | `0x10000013` | malformed HELLO |
 | `PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_READY` | `0x10000016` | malformed READY metadata 또는 paired-lane topology |
 | `MONITOR_TRANSPORT_LANE_APPLICATION` | `0` | Application connection |
@@ -348,13 +349,15 @@ typedef enum zlink_disconnect_reason_t {   // DISCONNECTED event의 value (§3.2
   ZLINK_DISCONNECT_REASON_UNKNOWN          = 0,
   ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED = 3,
   ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR  = 4,
-  ZLINK_DISCONNECT_REASON_CTX_TERM         = 5
+  ZLINK_DISCONNECT_REASON_CTX_TERM         = 5,
+  ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE = 6
 } zlink_disconnect_reason_t;
 
 #define ZLINK_DISCONNECT_UNKNOWN ZLINK_DISCONNECT_REASON_UNKNOWN
 #define ZLINK_DISCONNECT_HANDSHAKE_FAILED ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED
 #define ZLINK_DISCONNECT_TRANSPORT_ERROR ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR
 #define ZLINK_DISCONNECT_CTX_TERM ZLINK_DISCONNECT_REASON_CTX_TERM
+#define ZLINK_DISCONNECT_MESSAGE_TOO_LARGE ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE
 
 typedef enum zlink_protocol_error_t {      // HANDSHAKE_FAILED_PROTOCOL event의 value (§3.2)
   ZLINK_PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO = 0x10000013,
@@ -570,6 +573,12 @@ status snapshot, 반환값·errno)만으로 다음을 확인한다. 각 항목�
 
 **Event 내용**
 - `DISCONNECTED`의 `value`는 `zlink_disconnect_reason_t`, `HANDSHAKE_FAILED_PROTOCOL`의 `value`는 `zlink_protocol_error_t`, `PEER_WEIGHT_CHANGED`의 `value`는 새 `0..10000` weight, 다른 실패 event의 `value`는 해당 실패의 errno다.
+- 준비된 ZMP 연결에서 받은 Application part나 record가 `ZLINK_OPT_MAXMSGSIZE` 또는
+  [record 하나의 상한](systems/06-auto-hwm.ko.md#record-limit)을 넘으면, 받는 쪽이 낸 그 연결의
+  `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. 받는 쪽이 connect한 쪽이면
+  연결 상태의 `last_failure.disconnect_reason`도 같은 값이다.
+- 준비된 ZMP 연결에서 형식이 틀린 frame을 받으면 받는 쪽이 낸 `DISCONNECTED` value는
+  `ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR`다.
 - 잘못된 HELLO는 `ZLINK_PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO`, 01-zmp가 READY protocol error로
   규정한 경우(`Zlink-Lane-Count`·`Zlink-Lane` 누락·길이·값 오류, count 불일치, count `1`의 lane `1`,
   count `2`의 lane 중복·누락, socket type·`Routing-Id` 불일치)는

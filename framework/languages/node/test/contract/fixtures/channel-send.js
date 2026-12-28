@@ -63,6 +63,8 @@ async function channelSendFixture(dist, backend = false) {
     });
   }
   target.start();
+  if (backend) readable(false, true);
+  else await target.observeSelectedRoutes();
   received.push({
     sourceRid: 'peer',
     sourceRoute: Buffer.from('peer'),

@@ -80,6 +80,49 @@ async function createEntryFixture(entrySpotType, packetHandlers = [], options = 
   return { manager, activation, registry, dispatcher, router };
 }
 
+test('Entry Spot turns defer Actor destroy cleanup until onClosing returns', async () => {
+  const events = [];
+  let terminal;
+  class Entry {
+    async onInitialize() {
+      assert.ok(activation.spotSerialExecutor.currentSpotTurn);
+      events.push('initialized');
+    }
+
+    async onClosing() {
+      const turn = activation.spotSerialExecutor.currentSpotTurn;
+      assert.ok(turn);
+      const destroy = activation.terminateActor(
+        'player',
+        async () => {
+          events.push('closing');
+        },
+        async () => {
+          events.push('cleanup');
+        }
+      );
+      terminal = destroy.terminal;
+      await destroy.accepted;
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(activation.spotSerialExecutor.currentSpotTurn, turn);
+      assert.deepEqual(events, ['initialized', 'closing']);
+      events.push('return');
+    }
+  }
+
+  const { activation } = await createEntryFixture(Entry, [], {
+    admission: { executionDecision: () => 'allowed' }
+  });
+  try {
+    await activation.configure();
+    await activation.initialize();
+  } finally {
+    await activation.dispose();
+  }
+  await terminal;
+  assert.deepEqual(events, ['initialized', 'closing', 'return', 'cleanup']);
+});
+
 function overlapTracker(events) {
   let active = 0;
   let overlapped = false;

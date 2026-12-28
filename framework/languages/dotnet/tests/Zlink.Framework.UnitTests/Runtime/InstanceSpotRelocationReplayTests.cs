@@ -116,7 +116,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     29,
                     "entry",
                     31,
-                    37,
+                    new("target-owner", 37),
                     1
                 )
                 {

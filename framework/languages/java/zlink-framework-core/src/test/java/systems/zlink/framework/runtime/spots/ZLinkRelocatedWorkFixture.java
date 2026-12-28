@@ -14,8 +14,10 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -104,6 +106,18 @@ final class ZLinkRelocatedWorkFixture {
         /** The target removed the Store record of a Spot relocation. */
         final CompletableFuture<Void> progressRemoved = new CompletableFuture<>();
 
+        final CompletableFuture<Void> cleanupFailed = new CompletableFuture<>();
+        final CompletableFuture<Void> spotNormalized = new CompletableFuture<>();
+        final CompletableFuture<Void> markerStarted = new CompletableFuture<>();
+        final CompletableFuture<Void> markerReply = new CompletableFuture<>();
+        final CompletableFuture<Void> progressStarted = new CompletableFuture<>();
+        final CompletableFuture<Void> progressReply = new CompletableFuture<>();
+        volatile String heldMemberKey;
+        ZLinkLocationRepository targetStore;
+        private volatile ZLinkAggregateFence markerFence;
+        String representativeKey;
+        String failOnce;
+
         private final Runnable beforeCommit;
 
         TargetCommit(Runnable beforeCommit) {
@@ -111,23 +125,79 @@ final class ZLinkRelocatedWorkFixture {
         }
 
         ZLinkLocationRepository hold(ZLinkLocationRepository delegate) {
+            targetStore = delegate;
             return (ZLinkLocationRepository)
                     Proxy.newProxyInstance(
                             ZLinkLocationRepository.class.getClassLoader(),
                             new Class<?>[] {ZLinkLocationRepository.class},
                             (proxy, method, arguments) -> {
-                                if (method.getName().equals("commitAggregate")
-                                        || ZLinkAggregateRelocationCoordinatorTestAccess
-                                                .isStandaloneCommit(method, arguments))
+                                String operation = method.getName();
+                                if (operation.equals("commitAggregate")) {
+                                    markerFence = (ZLinkAggregateFence) arguments[0];
                                     return commit(delegate, method, arguments);
+                                }
+                                if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                        .isStandaloneCommit(method, arguments)) {
+                                    return commit(delegate, method, arguments);
+                                }
+                                if ("holdProgress".equals(failOnce)
+                                        && operation.equals("removeAggregateProgress")) {
+                                    progressStarted.complete(null);
+                                    return progressReply.thenCompose(
+                                            ignored -> invokeLater(delegate, method, arguments));
+                                }
+                                if ("holdMarker".equals(failOnce)
+                                        && method.getName().equals("normalizeCommittedMarker")
+                                        // PerActor members commit separately from the Spot shell.
+                                        && arguments[1].equals(heldMemberKey)
+                                        && !markerReply.isDone()) {
+                                    if (cleanupFailed.complete(null)) {
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException("Store unavailable"));
+                                    }
+                                    markerStarted.complete(null);
+                                    return markerReply.thenCompose(
+                                            ignored -> invokeLater(delegate, method, arguments));
+                                }
+                                if (method.getName().equals(failOnce)
+                                        && cleanupFailed.complete(null)) {
+                                    return CompletableFuture.failedFuture(
+                                            new IllegalStateException("Store unavailable"));
+                                }
                                 Object result = invoke(delegate, method, arguments);
-                                if (method.getName().equals("removeAggregateProgress"))
+                                if (operation.equals("compareExchange")
+                                        && arguments[0].equals(representativeKey)
+                                        && settled.isDone()) {
+                                    ((CompletionStage<?>) result).thenAccept(this::observeWrite);
+                                }
+                                if (operation.equals("removeAggregateProgress")
+                                        && arguments[0].equals(markerFence)) {
                                     ((CompletionStage<?>) result)
-                                            .whenComplete(
-                                                    (ignored, failure) ->
-                                                            progressRemoved.complete(null));
+                                            .thenAccept(
+                                                    success -> {
+                                                        if (Boolean.TRUE.equals(success)) {
+                                                            progressRemoved.complete(null);
+                                                        }
+                                                    });
+                                }
                                 return result;
                             });
+        }
+
+        private void observeWrite(Object result) {
+            if (result instanceof ZLinkAuthorityStored stored
+                    && !stored.snapshot(representativeKey).relocationInProgress()) {
+                spotNormalized.complete(null);
+            }
+        }
+
+        private CompletionStage<?> invokeLater(
+                ZLinkLocationRepository delegate, Method method, Object[] arguments) {
+            try {
+                return (CompletionStage<?>) invoke(delegate, method, arguments);
+            } catch (Throwable failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
         }
 
         private CompletionStage<?> commit(

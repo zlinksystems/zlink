@@ -57,7 +57,12 @@ cleanup_sample() {
   set_cleanup_status() { return "$1"; }
   set_cleanup_status "$status"
   cleanup
-  if [[ "${ZLINK_SAMPLE_KEEP_RUN_DIR:-0}" == 1 ]]; then echo "runDir=$RUN_DIR"; else rm -rf "$RUN_DIR"; fi
+  if [[ "$status" != 0 || "${ZLINK_SAMPLE_KEEP_RUN_DIR:-0}" == 1 ]]; then
+    echo "runDir=$RUN_DIR"
+    if [[ "$status" != 0 ]]; then echo "failure logs: $LOG_DIR" >&2; fi
+  else
+    rm -rf "$RUN_DIR"
+  fi
   exit "$status"
 }
 trap cleanup_sample EXIT
@@ -149,11 +154,15 @@ wait_log() {
 wait_log_while_running() {
   local name=$1 pattern=$2 first=$3 pid=$4 limit=${5:-600}
   for ((i=0;i<limit;i++)); do
+    process_is_running "$pid" || return 1
     grep -q "$pattern" <(tail -n +"$first" "$LOG_DIR/$name.log" 2>/dev/null) && return 0
-    kill -0 "$pid" 2>/dev/null || return 1
     sleep .1
   done
   return 1
+}
+process_is_running() {
+  local pid=$1
+  kill -0 "$pid" 2>/dev/null && [[ "$(ps -o stat= -p "$pid" 2>/dev/null)" != *Z* ]]
 }
 # A ZoneNode never prints its own RID. The RID reaches an observer only through the Ops
 # node status report (sample README 9.2-7, 9.3), so read it from ops.log and wait there for
@@ -306,6 +315,19 @@ announcement_logged() {
     END { exit !found }
   ' "$LOG_DIR/$log"
 }
+wait_announcement_while_running() {
+  local log=$1 pattern=$2 pid=$3
+  local deadline=$(( $(date +%s%3N) + 30000 ))
+  local remaining_ms
+  while (( $(date +%s%3N) < deadline )); do
+    process_is_running "$pid" || return 1
+    announcement_logged "$log" "$pattern" && return 0
+    remaining_ms=$((deadline - $(date +%s%3N)))
+    (( remaining_ms > 100 )) && remaining_ms=100
+    (( remaining_ms > 0 )) && sleep "0.$(printf '%03d' "$remaining_ms")"
+  done
+  return 1
+}
 checks_announcement() {
   local id=$1 pattern=$2; shift 2
   selected "$id" || return 0
@@ -329,7 +351,8 @@ checks_announcement ZW-D1-spots 'zone spot: announcement delivered' \
 selected ZW-D2 && {
   if [[ "$d1_published" != 1 || -z "$announcement_id" ]]; then
     fail ZW-D2 'D1 announcement was not published'
-  elif announcement_logged zone-node-3.log 'fanout subscriber received announcement'; then
+  elif wait_announcement_while_running zone-node-3.log \
+      'fanout subscriber received announcement' "${node_pid[zone-node-3]}"; then
     pass ZW-D2
   else
     fail ZW-D2 'third subscriber missed D1 announcement'

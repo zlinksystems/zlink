@@ -32,8 +32,10 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
   M6bServiceWireCommand,
+  encodeActorHeader,
   encodeInstanceSpotHeader,
-  encodeInstanceSpotFollow
+  encodeInstanceSpotFollow,
+  encodeSpotHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
   encodeMultipartPayload
@@ -182,24 +184,35 @@ function fixture(t, route) {
   return {
     sent,
     backend,
+    queue,
+    raw,
+    runtime,
     pending: () => raw.mailbox.pendingMessages('application'),
     diagnostics,
     protocolErrors,
-    async receive(parts, peer) {
+    async receive(parts, peer, options = {}) {
       const now = performance.now();
       const received = {
         sourceRid: peer.rid,
         sourceRoute: Buffer.from(peer.rid),
         routeGeneration: 1n,
         parts: serviceRecord(parts),
-        close() {}
+        ...(options.requestSequence === undefined
+          ? {}
+          : { requestSeq: options.requestSequence }),
+        ...(options.onReply === undefined ? {} : { reply: options.onReply }),
+        close() {
+          options.onRecordClosed?.();
+        }
       };
       admitRawMeshPeer(raw, serviceNodeDescriptor(peer.rid, {
         lifecycleGeneration: peer.generation
       }), received.routeGeneration, now);
+      const permit = await queue.acquire(undefined, 'remote');
+      options.onPermit?.(permit);
       const owner = ApplicationIngressRecordOwner.create(
         queue,
-        await queue.acquire(undefined, 'remote'),
+        permit,
         received,
         0
       );
@@ -228,6 +241,141 @@ function fixture(t, route) {
     }
   };
 }
+
+function observedIngress(queue, requestSequence) {
+  const observation = { replies: 0, releases: 0, recordCloses: 0 };
+  let resolveReply;
+  const replyObserved = new Promise((resolve) => { resolveReply = resolve; });
+  const options = {
+    requestSequence,
+    onPermit(permit) {
+      const release = permit.releaseAfterInternalProcessing.bind(permit);
+      permit.releaseAfterInternalProcessing = () => {
+        const wasReleased = permit.isReleased;
+        release();
+        if (!wasReleased && permit.isReleased) observation.releases += 1;
+      };
+    },
+    onReply(replyParts) {
+      observation.replies += 1;
+      assert.equal(queue.snapshot().permitsInUse, 0n, 'permit is released before the reply');
+      resolveReply(replyParts);
+    },
+    onRecordClosed() {
+      observation.recordCloses += 1;
+    }
+  };
+  return { options, observation, replyObserved };
+}
+
+test('RouteMesh Follow holds an ingress permit until terminal cleanup', async (t) => {
+  const current = fixture(t, source);
+  const seal = current.seal();
+  const observed = observedIngress(current.queue, undefined);
+  assert.equal(
+    await current.receive(readyParts(), original, observed.options),
+    'application'
+  );
+  // A held message keeps the permit it arrived with, and the queue does not count it as waiting.
+  assert.deepEqual(
+    [observed.observation.replies, observed.observation.releases, observed.observation.recordCloses],
+    [0, 0, 0]
+  );
+
+  assert.equal(await current.runtime.commitSpotMessageFollowIngress(seal, null, 0), true);
+  assert.deepEqual(
+    [observed.observation.replies, observed.observation.releases, observed.observation.recordCloses],
+    [0, 1, 1]
+  );
+});
+
+test('temporary Actor rejection releases before its reply once', async (t) => {
+  const current = fixture(t, source);
+  const actorFence = {
+    actor: { nodeRid: source.targetNodeRid, actorId: 'actor', generation: 1n },
+    targetNodeGeneration: source.targetNodeGeneration,
+    authorityOwnerGeneration: source.authorityOwnerGeneration,
+    ownerLeaseGeneration: source.leaseGeneration
+  };
+  current.runtime.setRelocationRequestAdmission((request) =>
+    request.kind === 'actor'
+      ? {
+          kind: 'actor',
+          route: (...args) => {
+            args[4](new Error('terminal'));
+            return true;
+          }
+        }
+      : undefined
+  );
+  const parts = [
+    encodeActorHeader(
+      'actorRequest',
+      actorFence,
+      2n,
+      undefined,
+      undefined,
+      { high: 0n, low: 2n },
+      0,
+      application
+    ),
+    payload
+  ];
+  const observed = observedIngress(current.queue, 2n);
+  await current.receive(parts, original, observed.options);
+  await observed.replyObserved;
+  assert.deepEqual(
+    [observed.observation.replies, observed.observation.releases, observed.observation.recordCloses],
+    [1, 1, 1]
+  );
+});
+
+test('stale direct Spot request releases before its reply once', async (t) => {
+  const current = fixture(t, source);
+  const staleFence = {
+    ...directFence(source),
+    targetNodeGeneration: source.targetNodeGeneration + 1n
+  };
+  const parts = [
+    encodeSpotHeader('spotRequest', 'caller-spot', staleFence, 3n, undefined, 0, application),
+    payload
+  ];
+  const observed = observedIngress(current.queue, 3n);
+  await current.receive(parts, original, observed.options);
+  await observed.replyObserved;
+  assert.deepEqual(
+    [observed.observation.replies, observed.observation.releases, observed.observation.recordCloses],
+    [1, 1, 1]
+  );
+});
+
+test('Spot confirmation rejection releases the queued lease before its reply once', async (t) => {
+  const current = fixture(t, source);
+  current.runtime.setRelocationRequestAdmission(() => ({
+    kind: 'spot',
+    activation: {},
+    confirm: async () => 'stale'
+  }));
+  const parts = [
+    encodeSpotHeader(
+      'spotRequest',
+      'caller-spot',
+      directFence(source),
+      4n,
+      undefined,
+      0,
+      application
+    ),
+    payload
+  ];
+  const observed = observedIngress(current.queue, 4n);
+  assert.equal(await current.receive(parts, original, observed.options), 'application');
+  await observed.replyObserved;
+  assert.deepEqual(
+    [observed.observation.replies, observed.observation.releases, observed.observation.recordCloses],
+    [1, 1, 1]
+  );
+});
 
 const previousPeer = { rid: source.targetNodeRid, generation: source.targetNodeGeneration };
 

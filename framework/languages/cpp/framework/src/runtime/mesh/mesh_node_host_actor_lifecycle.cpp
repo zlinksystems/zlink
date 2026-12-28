@@ -10,6 +10,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/protocol/operation_id_sequence.hpp"
 #include "runtime/timers/async_delay.hpp"
 
 #include <algorithm>
@@ -18,7 +19,6 @@
 
 namespace zlink::framework::runtime
 {
-using mesh_node_host_service_detail::next_mesh_operation;
 
 actor_manager_t mesh_node_host_service_t::actor_manager ()
 {
@@ -238,7 +238,7 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
             co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
                                                "Actor owner is not RouteMesh-admitted");
         protocol::actor_destroy_command_t command{
-          next_mesh_operation.fetch_add (1, std::memory_order_relaxed),
+          protocol::next_operation_sequence (),
           {std::string (actor.actor_id ().value ()), actor.object_generation (),
            target_rid.to_bytes (), target.node_lifecycle_generation,
            snapshot->authority_owner_generation,

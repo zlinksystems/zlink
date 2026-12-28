@@ -17,7 +17,10 @@ namespace Zlink.Framework.Runtime.Host;
 /// The topology monitor wakes the publisher without putting observers on the
 /// dispatch path.
 /// </summary>
-internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAsyncDisposable
+internal sealed class ZLinkRouteMeshRuntimeService
+    : IZLinkRouteMeshRuntime,
+        IAsyncDisposable,
+        IDisposable
 {
     private static readonly TimeSpan DescriptorPollInterval = TimeSpan.FromMilliseconds(100);
 
@@ -114,6 +117,8 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
     }
 
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private IReadOnlyList<ZLinkRuntimeMetricMeshSnapshot> BuildMetricSnapshots() =>
         _runtime

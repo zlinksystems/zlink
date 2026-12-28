@@ -81,7 +81,9 @@ public final class ZLinkSpotCloseCallAccess {
                 ZLinkSerialExecutionQueue queue);
 
         CompletionStage<Boolean> abortRelocation(
-                ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
+                ZLinkSerialExecutionQueue queue,
+                ZLinkQueuedWireRecord.Seal seal,
+                Runnable beforeDispatch);
 
         CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeRelocationIngress(
                 ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
@@ -97,6 +99,11 @@ public final class ZLinkSpotCloseCallAccess {
         void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy);
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
+
+        CompletionStage<Void> admitIngress(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<CompletionStage<Void>> admission,
+                boolean rejectRelocated);
 
         CompletionStage<Void> enqueueClosing(
                 ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation);
@@ -157,6 +164,13 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static void requireExecution(ZLinkSerialExecutionQueue queue, boolean application) {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
+    }
+
+    public static CompletionStage<Void> admitIngress(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<CompletionStage<Void>> admission,
+            boolean rejectRelocated) {
+        return selectedAccess().admitIngress(queue, admission, rejectRelocated);
     }
 
     /** Runs OnClosing after a relocation that seals the queue, whether it kept its work or not. */
@@ -330,7 +344,14 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static CompletionStage<Boolean> abortRelocation(
             ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
-        return selectedAccess().abortRelocation(queue, seal);
+        return abortRelocation(queue, seal, () -> {});
+    }
+
+    public static CompletionStage<Boolean> abortRelocation(
+            ZLinkSerialExecutionQueue queue,
+            ZLinkQueuedWireRecord.Seal seal,
+            Runnable beforeDispatch) {
+        return selectedAccess().abortRelocation(queue, seal, beforeDispatch);
     }
 
     public static CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeRelocationIngress(

@@ -597,6 +597,18 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         this.ownsContext = ownsContext;
     }
 
+    ZLinkApplicationJobQueue applicationJobQueue() {
+        return applicationJobQueue;
+    }
+
+    ExecutorService receiveExecutor() {
+        return receiveExecutor;
+    }
+
+    ScheduledExecutorService livenessExecutor() {
+        return livenessExecutor;
+    }
+
     static ScheduledExecutorService newReplyRetryExecutor() {
         return Executors.newSingleThreadScheduledExecutor(
                 task -> {
@@ -1190,46 +1202,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (!transportSource.equals(actor.nodeRid())) {
             return;
         }
-        SessionState state = findSessionForReplacement(retired);
-        if (state != null) {
-            var owner =
-                    state.ownerNode == null
-                            ? null
-                            : state.ownerNode.localSessionOwner().orElse(null);
-            if (owner == null
-                    || !state.ownerNode.matchesLocalSessionOwner(
-                            retired.sessionOwnerNodeRid(),
-                            retired.sessionOwnerNodeGeneration(),
-                            retired.sessionOwnerId(),
-                            retired.sessionOwnerLeaseGeneration())
-                    || owner.ownerLeaseGeneration() != retired.sessionOwnerLeaseGeneration()
-                            && (state.actorRuntime() == null
-                                    || state.actorRuntime()
-                                                    .boundBindingGeneration(actor.actorId())
-                                                    .orElse(0)
-                                            != retired.retiredBindingGeneration())) {
-                flow.traceBindingControlDrop(
-                        transportSource,
-                        actor.actorId(),
-                        "boundSessionReplaced",
-                        owner == null
-                                ? ZLinkDispatchErrorReason.LOCATION_UNAVAILABLE
-                                : ZLinkDispatchErrorReason.STALE_TARGET,
-                        null);
-                return;
-            }
-        }
-        if (state == null
-                || state.actorRuntime() == null
-                || state.actorRuntime()
-                        .find(actor.actorId())
-                        .filter(
-                                bound ->
-                                        bound.ref().objectGeneration() == actor.generation()
-                                                && bound.ref().nodeRid().equals(actor.nodeRid()))
-                        .isEmpty()) {
-            return;
-        }
+        SessionState state = inStateLane(() -> replacementTarget(transportSource, replacement));
+        if (state == null) return;
         ReplacementIdentity identity =
                 new ReplacementIdentity(
                         actor.actorId(), retired.sessionRid(), retired.retiredBindingGeneration());
@@ -1296,16 +1270,57 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
-    private SessionState findSessionForReplacement(
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
-                            .RetiredSessionRouteFence
-                    retired) {
-        return inStateLane(
-                () ->
-                        sessionStates()
-                                .filter(state -> state.routingId().equals(retired.sessionRid()))
-                                .findFirst()
-                                .orElse(null));
+    private SessionState replacementTarget(
+            RoutingId transportSource, ZLinkServiceM6BWireCodec.BoundSessionReplaced replacement) {
+        var actor = replacement.actorAuthority().actor();
+        var retired = replacement.retiredSession();
+        SessionState state =
+                sessionStates()
+                        .filter(candidate -> candidate.routingId().equals(retired.sessionRid()))
+                        .findFirst()
+                        .orElse(null);
+        if (state == null) return null;
+        var owner =
+                state.ownerNode == null ? null : state.ownerNode.localSessionOwner().orElse(null);
+        if (owner == null
+                || !state.ownerNode.matchesLocalSessionOwner(
+                        retired.sessionOwnerNodeRid(),
+                        retired.sessionOwnerNodeGeneration(),
+                        retired.sessionOwnerId(),
+                        retired.sessionOwnerLeaseGeneration())) {
+            flow.traceBindingControlDrop(
+                    transportSource,
+                    actor.actorId(),
+                    "boundSessionReplaced",
+                    owner == null
+                            ? ZLinkDispatchErrorReason.LOCATION_UNAVAILABLE
+                            : ZLinkDispatchErrorReason.STALE_TARGET,
+                    null);
+            return null;
+        }
+        var runtime = state.actorRuntime();
+        if (runtime == null) return null;
+        if (bindingIndex.retirePending(runtime, actor, retired.retiredBindingGeneration())) {
+            return state;
+        }
+        if (runtime.boundBindingGeneration(actor.actorId()).orElse(0)
+                != retired.retiredBindingGeneration()) {
+            flow.traceBindingControlDrop(
+                    transportSource,
+                    actor.actorId(),
+                    "boundSessionReplaced",
+                    ZLinkDispatchErrorReason.STALE_TARGET,
+                    null);
+            return null;
+        }
+        return runtime.find(actor.actorId())
+                        .filter(
+                                bound ->
+                                        bound.ref().objectGeneration() == actor.generation()
+                                                && bound.ref().nodeRid().equals(actor.nodeRid()))
+                        .isPresent()
+                ? state
+                : null;
     }
 
     private ScheduledFuture<?> scheduleReplacementClose(
@@ -1325,10 +1340,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private void closeReplacedSessionIfExact(SessionState state, ReplacementIdentity identity) {
-        if (forcedStop.isDone()
-                || !isCurrentSessionState(state)
-                || !state.matchesReplacement(identity)
-                || !state.closeScheduled().compareAndSet(false, true)) {
+        if (forcedStop.isDone() || !inStateLane(() -> claimReplacementClose(state, identity))) {
             return;
         }
         logSessionEnd(state, "local", "bound_session_replaced");
@@ -1347,11 +1359,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
-    private boolean isCurrentSessionState(SessionState state) {
-        return inStateLane(
-                () ->
-                        findSessionState(state.streamNode.name(), state.routingId()) == state
-                                && !state.serials().admissionSealed());
+    private boolean claimReplacementClose(SessionState state, ReplacementIdentity identity) {
+        return findSessionState(state.streamNode.name(), state.routingId()) == state
+                && !state.serials().admissionSealed()
+                && state.matchesReplacement(identity)
+                && !bindingIndex.hasNewerBinding(
+                        state.actorRuntime(),
+                        identity.actorId(),
+                        identity.retiredBindingGeneration())
+                && state.closeScheduled().compareAndSet(false, true);
     }
 
     private final class StreamReceiveLoop implements AutoCloseable {

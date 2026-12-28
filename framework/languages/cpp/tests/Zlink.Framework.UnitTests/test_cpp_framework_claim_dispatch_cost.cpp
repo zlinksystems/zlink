@@ -803,13 +803,13 @@ void verify_multicast_failure_admission ()
       jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (permit.has_value (), "failed multicast fixture admission failed");
     permit->mark_queued (0);
-    task_completion_source_t<std::vector<runtime::stateful::object_ref_t>> snapshot;
+    task_completion_source_t<std::vector<runtime::stateful::multicast_target_t>> snapshot;
     std::optional<task_t<void>> pending;
     pending.emplace (host::public_host_runtime_test_access_t::forward_multicast (
       *target, snapshot.task (), std::move (*permit)));
     require (!pending->await_ready () && jobs->snapshot ().queued_application_jobs == 1,
              "failed multicast did not retain suspended admission");
-    snapshot.complete (result_t<std::vector<runtime::stateful::object_ref_t>>::failure (
+    snapshot.complete (result_t<std::vector<runtime::stateful::multicast_target_t>>::failure (
       framework_error_kind_t::unavailable, "multicast snapshot fixture"));
     require (!pending->result (), "multicast snapshot failure was lost");
     pending.reset ();

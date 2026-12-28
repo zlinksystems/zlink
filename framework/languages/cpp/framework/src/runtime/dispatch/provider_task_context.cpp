@@ -3,7 +3,7 @@
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include "completion_turn.hpp"
-#include "runtime/dispatch/framework_thread.hpp"
+#include "framework_thread.hpp"
 
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>

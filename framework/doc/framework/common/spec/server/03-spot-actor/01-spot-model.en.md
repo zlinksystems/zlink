@@ -212,6 +212,12 @@ termination reason and absolute deadline when running the callback.
 | 2 | `RelocationOut` | X | O | O | Called after committing a User/Instance Spot owner to the target, cleaning up the source local instance. |
 | 3 | `IdleEvicted` | X | X | O | Called when an Instance Spot exceeds the idle criterion and the local instance is evicted. |
 
+The `RelocationOut` deadline is the time at which the framework calls the
+callback plus the source host's default request timeout. It doesn't carry over
+the deadline of the relocation operation, so the callback is called even when
+the relocation is committed after that deadline. When the host is `Draining`
+and the stop deadline is earlier, the stop deadline is used.
+
 If a User Spot still has Actor membership and explicit close ends `false`,
 `OnClosingAsync` isn't called. A move of only a standalone Actor to a
 different Entry Spot also doesn't close the Entry Spot instance, so the Entry
@@ -639,6 +645,11 @@ application observes).
   at target Object Server startup.
 - A User Spot moves as an aggregate with member Actors; an Instance Spot
   moves as a single, Actor-less relocation unit.
+- Even when a relocation is committed after the deadline of its operation, the
+  source Spot's `OnClosingAsync(RelocationOut)` is called once. If the host's
+  stop deadline hasn't passed, the deadline it receives is later than the time of
+  the call and cancellation hasn't been requested yet. The result of `Relocate`
+  stays the same even when this callback fails.
 
 The verification requirements for the Entry Spot ID format, replacement
 lifecycle, and active conflict are owned by

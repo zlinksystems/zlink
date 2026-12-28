@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 
 import java.nio.charset.StandardCharsets;
@@ -20,10 +21,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -44,6 +46,14 @@ public final class ZLinkAggregateRelocationCoordinator {
     private final Predicate<ZLinkLocationOwnerToken> ownerLeaseValid;
     private final BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>>
             recordWrite;
+    private final Cleanup cleanup;
+
+    @FunctionalInterface
+    public interface Cleanup {
+        CompletionStage<Void> submit(
+                ZLinkLocationOwnerToken owner,
+                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation);
+    }
 
     public ZLinkAggregateRelocationCoordinator(
             ZLinkLocationRepository authorityStore,
@@ -59,6 +69,15 @@ public final class ZLinkAggregateRelocationCoordinator {
             Predicate<ZLinkLocationOwnerToken> ownerLeaseValid,
             BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>>
                     recordWrite) {
+        this(authorityStore, ownerLeaseValid, recordWrite, null);
+    }
+
+    public ZLinkAggregateRelocationCoordinator(
+            ZLinkLocationRepository authorityStore,
+            Predicate<ZLinkLocationOwnerToken> ownerLeaseValid,
+            BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>> recordWrite,
+            Cleanup cleanup) {
+        this.cleanup = cleanup;
         this.authorityStore = Objects.requireNonNull(authorityStore, "authorityStore");
         this.ownerLeaseValid = Objects.requireNonNull(ownerLeaseValid, "ownerLeaseValid");
         this.recordWrite = Objects.requireNonNull(recordWrite, "recordWrite");
@@ -148,171 +167,208 @@ public final class ZLinkAggregateRelocationCoordinator {
      */
     public CompletionStage<Void> normalizePublished(
             Prepared prepared, ZLinkStoreCancellation cancellation) {
-        var expected = expectedParticipants(prepared);
-        var activatedFence = prepared.fence();
-        var targetOwner = prepared.request().targetOwner();
-        Objects.requireNonNull(activatedFence, "activatedFence");
-        Objects.requireNonNull(targetOwner, "targetOwner");
-        Objects.requireNonNull(cancellation, "cancellation");
-        if (expected.isEmpty()) {
-            throw new IllegalArgumentException("completed aggregate participant fence is invalid");
+        var owner = prepared.request().targetOwner();
+        // Dispatch waits for first results. The next Join waits for all successful writes.
+        var markers = new ArrayList<CompletableFuture<Void>>();
+        var authorities = new ArrayList<CompletableFuture<Void>>();
+        var writes = new ArrayList<CompletableFuture<Void>>();
+        for (var participant : prepared.request().participants()) {
+            var row = new PublishedRow(participant, prepared);
+            markers.add(row.firstMarker);
+            authorities.add(row.firstAuthority);
+            var write =
+                    ZLinkHandlerStages.fromStageSupplier(
+                                    () -> submitCleanup(owner, cancellation, row::normalize))
+                            .toCompletableFuture();
+            write.whenComplete(row::recordAuthority);
+            writes.add(write);
         }
-        return advancePublished(expected, activatedFence, "activated", cancellation)
-                .thenCompose(
-                        ignored ->
-                                advancePublished(
-                                        expected, activatedFence, "cleaning", cancellation))
-                .thenCompose(
-                        ignored ->
-                                advancePublished(
-                                        expected, activatedFence, "completed", cancellation))
-                .thenCompose(
-                        ignoredPhase -> {
-                            List<Participant> steady =
-                                    java.util.Collections.synchronizedList(new ArrayList<>());
-                            var knownSnapshots =
-                                    new java.util.concurrent.ConcurrentHashMap<
-                                            String, ZLinkAuthoritySnapshot>();
-                            var alreadySteady = new AtomicInteger();
-                            CompletableFuture<?>[] participantReads =
-                                    expected.stream()
-                                            .map(
-                                                    participant ->
-                                                            authorityStore
-                                                                    .read(
-                                                                            participant
-                                                                                    .authorityKey(),
-                                                                            cancellation)
-                                                                    .thenCompose(
-                                                                            read -> {
-                                                                                if (read
-                                                                                        instanceof
-                                                                                        ZLinkAuthoritySnapshot
-                                                                                                snapshot) {
-                                                                                    knownSnapshots
-                                                                                            .put(
-                                                                                                    participant
-                                                                                                            .authorityKey(),
-                                                                                                    snapshot);
-                                                                                }
-                                                                                return collectSteadyParticipant(
-                                                                                        participant,
-                                                                                        activatedFence,
-                                                                                        targetOwner,
-                                                                                        read,
-                                                                                        steady,
-                                                                                        alreadySteady);
-                                                                            })
-                                                                    .toCompletableFuture())
-                                            .toArray(CompletableFuture[]::new);
-                            CompletionStage<Void> reads = CompletableFuture.allOf(participantReads);
-                            CompletionStage<Optional<ZLinkAggregateProgressSnapshot>> progress =
-                                    prepared.markerless()
-                                            ? CompletableFuture.completedFuture(Optional.empty())
-                                            : authorityStore.readAggregateProgress(
-                                                    activatedFence, cancellation);
-                            return progress.thenCompose(
-                                    marker ->
-                                            reads.thenCompose(
-                                                    ignored -> {
-                                                        if (alreadySteady.get() + steady.size()
-                                                                != expected.size()) {
-                                                            return failed(
-                                                                    new RelocationDataLostException(
-                                                                            "published relocation normalization has"
-                                                                                    + " an unknown participant state"));
-                                                        }
-                                                        CompletableFuture<?>[] writes =
-                                                                steady.stream()
-                                                                        .map(
-                                                                                participant ->
-                                                                                        normalizeParticipant(
-                                                                                                        participant,
-                                                                                                        knownSnapshots
-                                                                                                                .get(
-                                                                                                                        participant
-                                                                                                                                .authorityKey()),
-                                                                                                        targetOwner,
-                                                                                                        cancellation)
-                                                                                                .toCompletableFuture())
-                                                                        .toArray(
-                                                                                CompletableFuture[]
-                                                                                        ::new);
-                                                        return CompletableFuture.allOf(writes)
-                                                                .thenCompose(
-                                                                        ignoredWrite ->
-                                                                                removeProgressAfterNormalization(
-                                                                                        activatedFence,
-                                                                                        marker,
-                                                                                        cancellation));
-                                                    }));
+        CompletableFuture.allOf(markers.toArray(CompletableFuture[]::new))
+                .thenRun(() -> prepared.firstMarker().complete(null));
+        CompletableFuture.allOf(authorities.toArray(CompletableFuture[]::new))
+                .thenRun(() -> prepared.firstAuthority().complete(null));
+        var normalized = CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new));
+        if (prepared.markerless()) return normalized;
+        normalized.thenRun(() -> discardProgress(owner, cancellation, prepared));
+        return normalized;
+    }
+
+    private void discardProgress(
+            ZLinkLocationOwnerToken owner, ZLinkStoreCancellation cancellation, Prepared prepared) {
+        var fence = prepared.fence();
+        InventoryCleanup inventory =
+                signal ->
+                        removeProgress(fence, signal)
+                                .whenComplete(
+                                        (ignored, error) -> {
+                                            if (error != null) prepared.warnOnce(error);
+                                        });
+        ZLinkHandlerStages.fromStageSupplier(() -> submitCleanup(owner, cancellation, inventory))
+                .exceptionally(
+                        failure -> {
+                            prepared.warnOnce(failure);
+                            return null;
                         });
     }
 
-    private CompletionStage<Void> normalizeParticipant(
-            Participant participant,
-            ZLinkAuthoritySnapshot knownSnapshot,
-            ZLinkLocationOwnerToken targetOwner,
-            ZLinkStoreCancellation cancellation) {
-        CompletionStage<ZLinkAuthorityWriteResult> cas =
-                knownSnapshot != null
-                        ? authorityStore.compareExchange(
-                                participant.authorityKey(),
-                                ZLinkAuthorityExpectFound.of(knownSnapshot),
-                                ZLinkAuthorityPut.relocation(
-                                        participant.applicationAuthorityPayload(), null),
-                                cancellation)
-                        : authorityStore.compareExchange(
-                                participant.authorityKey(),
-                                new ZLinkAuthorityExpectFound(participant.expectedStoreVersion()),
-                                ZLinkAuthorityPut.relocation(
-                                        participant.applicationAuthorityPayload(), null),
-                                cancellation);
-        return cas.thenCompose(
-                result -> {
-                    if (result instanceof ZLinkAuthorityStored stored) {
-                        return recordAuthorityWrite(
-                                participant.authorityKey(),
-                                () -> stored.snapshot(participant.authorityKey()));
-                    }
-                    return authorityStore
-                            .read(participant.authorityKey(), cancellation)
-                            .thenCompose(
-                                    read ->
-                                            read instanceof ZLinkAuthoritySnapshot snapshot
-                                                            && isSteadySnapshot(
-                                                                    snapshot,
-                                                                    participant,
-                                                                    targetOwner)
-                                                    ? recordAuthorityWrite(
-                                                            participant.authorityKey(),
-                                                            () -> snapshot)
-                                                    : failed(
-                                                            result instanceof ZLinkAuthorityConflict
-                                                                    ? new AuthorityConflictException(
-                                                                            result)
-                                                                    : new RelocationDataLostException(
-                                                                            "steady"
-                                                                                    + " authority"
-                                                                                    + " normalization"
-                                                                                    + " CAS"
-                                                                                    + " conflicted:"
-                                                                                    + " "
-                                                                                    + participant
-                                                                                            .authorityKey())));
-                });
+    @FunctionalInterface
+    public interface InventoryCleanup
+            extends Function<ZLinkStoreCancellation, CompletionStage<Void>> {}
+
+    private CompletionStage<Void> submitCleanup(
+            ZLinkLocationOwnerToken owner,
+            ZLinkStoreCancellation cancellation,
+            Function<ZLinkStoreCancellation, CompletionStage<Void>> operation) {
+        return cleanup == null ? operation.apply(cancellation) : cleanup.submit(owner, operation);
     }
 
-    private static boolean isSteadySnapshot(
-            ZLinkAuthoritySnapshot snapshot,
-            Participant participant,
-            ZLinkLocationOwnerToken targetOwner) {
-        return snapshot.objectGeneration() == participant.objectGeneration()
-                && snapshot.authorityOwnerGeneration() == participant.authorityOwnerGeneration()
-                && snapshot.ownerId().equals(targetOwner.ownerId())
-                && snapshot.ownerLeaseGeneration() == targetOwner.leaseGeneration()
-                && snapshot.relocation() == null
-                && ZLinkCanonicalRelocationAuthorityStateCodec.decode(snapshot.payload()) == null;
+    private CompletionStage<Void> removeProgress(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return authorityStore
+                .readAggregateProgress(fence, cancellation)
+                .thenCompose(
+                        marker -> removeProgressAfterNormalization(fence, marker, cancellation));
+    }
+
+    private final class PublishedRow {
+        private final Participant participant;
+        private final ZLinkAggregateFence fence;
+        private final ZLinkLocationOwnerToken owner;
+        private final CompletableFuture<Void> firstMarker = new CompletableFuture<>();
+        private final CompletableFuture<Void> firstAuthority = new CompletableFuture<>();
+        private final Prepared prepared;
+        private long generation;
+
+        PublishedRow(Participant participant, Prepared prepared) {
+            this.participant = participant;
+            this.fence = prepared.fence();
+            this.prepared = prepared;
+            this.owner = prepared.request().targetOwner();
+            this.generation =
+                    prepared.targetGenerations().getOrDefault(participant.authorityKey(), 0L);
+        }
+
+        CompletionStage<Void> normalize(ZLinkStoreCancellation cancellation) {
+            String key = participant.authorityKey();
+            var marker =
+                    ZLinkHandlerStages.fromStageSupplier(
+                            () ->
+                                    authorityStore.normalizeCommittedMarker(
+                                            fence, key, cancellation));
+            return marker.whenComplete(
+                            (ignored, error) -> {
+                                if (error != null) prepared.warnOnce(error);
+                                firstMarker.complete(null);
+                            })
+                    .thenCompose(ignored -> prepared.publication().dispatch)
+                    .thenCompose(ignored -> normalizeAuthority(key, cancellation))
+                    .whenComplete(this::recordAuthority);
+        }
+
+        private void recordAuthority(Void ignored, Throwable error) {
+            if (error != null) prepared.warnOnce(error);
+            firstMarker.complete(null);
+            firstAuthority.complete(null);
+        }
+
+        private CompletionStage<Void> normalizeAuthority(
+                String key, ZLinkStoreCancellation cancellation) {
+            if (cancellation.isCancellationRequested()) return failed(new CancellationException());
+            return authorityStore
+                    .read(key, cancellation)
+                    .thenCompose(
+                            read -> {
+                                if (read instanceof ZLinkAuthorityMissing) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                var snapshot = (ZLinkAuthoritySnapshot) read;
+                                if (!matches(snapshot)) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                generation = snapshot.authorityOwnerGeneration();
+                                CompletionStage<ZLinkAuthoritySnapshot> row =
+                                        CompletableFuture.completedFuture(snapshot);
+                                for (String phase : List.of("activated", "cleaning", "completed")) {
+                                    if (!snapshot.relocation().hasReached(phase)) {
+                                        row =
+                                                row.thenCompose(
+                                                        current ->
+                                                                advance(
+                                                                        current,
+                                                                        phase,
+                                                                        cancellation));
+                                    }
+                                }
+                                return row.thenCompose(current -> clear(current, cancellation))
+                                        .exceptionallyCompose(
+                                                failure -> {
+                                                    var cause = unwrap(failure);
+                                                    if (cause
+                                                                    instanceof
+                                                                    AuthorityConflictException e
+                                                            && obsolete(e.result())) {
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    }
+                                                    return failed(cause);
+                                                });
+                            });
+        }
+
+        private boolean matches(ZLinkAuthoritySnapshot snapshot) {
+            var relocation = snapshot.relocation();
+            return relocation != null
+                    && !relocation.aborted()
+                    && relocation.relocationId().equals(fence.aggregateId())
+                    && (snapshot.aggregateGeneration() == 0
+                            || snapshot.aggregateGeneration() == fence.aggregateGeneration())
+                    && snapshot.objectGeneration() == participant.objectGeneration()
+                    && ownerGenerationMatches(participant, snapshot.authorityOwnerGeneration())
+                    && (generation == 0 || generation == snapshot.authorityOwnerGeneration())
+                    && snapshot.ownerId().equals(owner.ownerId())
+                    && snapshot.ownerLeaseGeneration() == owner.leaseGeneration();
+        }
+
+        private CompletionStage<ZLinkAuthoritySnapshot> advance(
+                ZLinkAuthoritySnapshot current, String phase, ZLinkStoreCancellation cancellation) {
+            if (cancellation.isCancellationRequested()) {
+                return failed(new CancellationException());
+            }
+            return writeRelocation(
+                    participant.authorityKey(),
+                    current,
+                    current.payload(),
+                    current.relocation().phase(phase),
+                    cancellation);
+        }
+
+        private boolean obsolete(Object result) {
+            return result instanceof ZLinkAuthorityConflict conflict
+                    && (conflict.current() instanceof ZLinkAuthorityMissing
+                            || (conflict.current() instanceof ZLinkAuthoritySnapshot snapshot
+                                    && !matches(snapshot)));
+        }
+
+        private CompletionStage<Void> clear(
+                ZLinkAuthoritySnapshot current, ZLinkStoreCancellation cancellation) {
+            if (cancellation.isCancellationRequested()) {
+                return failed(new CancellationException());
+            }
+            String key = participant.authorityKey();
+            return authorityStore
+                    .compareExchange(
+                            key,
+                            ZLinkAuthorityExpectFound.of(current),
+                            ZLinkAuthorityPut.relocation(current.payload(), null),
+                            cancellation)
+                    .thenCompose(
+                            result -> {
+                                if (result instanceof ZLinkAuthorityStored stored) {
+                                    return recordAuthorityWrite(key, () -> stored.snapshot(key));
+                                }
+                                return failed(new AuthorityConflictException(result));
+                            });
+        }
     }
 
     private CompletionStage<Void> removeProgressAfterNormalization(
@@ -322,116 +378,16 @@ public final class ZLinkAggregateRelocationCoordinator {
         if (marker.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
+        if (cancellation.isCancellationRequested()) return failed(new CancellationException());
         return authorityStore
                 .removeAggregateProgress(fence, marker.get().storeVersion(), cancellation)
-                .thenCompose(
+                .thenAccept(
                         removed -> {
-                            if (removed) {
-                                return CompletableFuture.completedFuture(null);
+                            if (!removed) {
+                                throw new RelocationDataLostException(
+                                        "Aggregate progress removal conflicted");
                             }
-                            return authorityStore
-                                    .readAggregateProgress(fence, cancellation)
-                                    .thenCompose(
-                                            current -> {
-                                                if (current.isEmpty()) {
-                                                    return CompletableFuture.completedFuture(null);
-                                                }
-                                                return authorityStore
-                                                        .removeAggregateProgress(
-                                                                fence,
-                                                                current.get().storeVersion(),
-                                                                cancellation)
-                                                        .thenCompose(
-                                                                retried ->
-                                                                        retried
-                                                                                ? CompletableFuture
-                                                                                        .completedFuture(
-                                                                                                null)
-                                                                                : failed(
-                                                                                        new RelocationDataLostException(
-                                                                                                "aggregate"
-                                                                                                        + " progress"
-                                                                                                        + " removal"
-                                                                                                        + " lost"
-                                                                                                        + " its StoreVersion"
-                                                                                                        + " race")));
-                                            });
                         });
-    }
-
-    private CompletionStage<Void> collectSteadyParticipant(
-            ExpectedParticipant participant,
-            ZLinkAggregateFence activatedFence,
-            ZLinkLocationOwnerToken targetOwner,
-            ZLinkAuthorityReadResult read,
-            List<Participant> steady,
-            AtomicInteger alreadySteady) {
-        if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                || !matchesSteadyOwner(snapshot, participant, targetOwner)) {
-            return failed(
-                    new RelocationDataLostException(
-                            "completed relocation participant has a different owner fence: "
-                                    + participant.authorityKey()));
-        }
-        var publication =
-                ZLinkAuthorityRelocation.publication(
-                        snapshot, activatedFence.aggregateGeneration());
-        if (publication == null) {
-            alreadySteady.incrementAndGet();
-            return CompletableFuture.completedFuture(null);
-        }
-        if (!matchesCompletedParticipant(
-                snapshot, publication, participant, activatedFence, targetOwner)) {
-            return failed(
-                    new RelocationDataLostException(
-                            "completed relocation participant has a different normalization fence: "
-                                    + participant.authorityKey()));
-        }
-        steady.add(
-                new Participant(
-                        participant.authorityKey(),
-                        snapshot.allocation().objectKind(),
-                        snapshot.objectGeneration(),
-                        snapshot.authorityOwnerGeneration(),
-                        snapshot.storeVersion(),
-                        ZLinkAuthorityGenerationTransition.PRESERVE,
-                        publication.applicationPayload(),
-                        new byte[0]));
-        return CompletableFuture.completedFuture(null);
-    }
-
-    private static boolean matchesCompletedParticipant(
-            ZLinkAuthoritySnapshot snapshot,
-            ZLinkCanonicalRelocationAuthorityStateCodec.Published publication,
-            ExpectedParticipant participant,
-            ZLinkAggregateFence activatedFence,
-            ZLinkLocationOwnerToken targetOwner) {
-        return publication != null
-                && snapshot.objectGeneration() == participant.objectGeneration()
-                && ownerGenerationAdvanced(
-                        participant.sourceAuthorityOwnerGeneration(),
-                        snapshot.authorityOwnerGeneration())
-                && snapshot.ownerId().equals(targetOwner.ownerId())
-                && snapshot.ownerLeaseGeneration() == targetOwner.leaseGeneration()
-                && publication.aggregateId().equals(activatedFence.aggregateId())
-                && publication.aggregateGeneration() == activatedFence.aggregateGeneration()
-                && publication.targetOwnerId().equals(targetOwner.ownerId())
-                && publication.targetOwnerLeaseGeneration() == targetOwner.leaseGeneration()
-                && publication.targetNodeRid().equals(snapshot.allocation().descriptor().rid())
-                && publication.targetNodeGeneration()
-                        == snapshot.allocation().descriptorLifecycleGeneration();
-    }
-
-    private static boolean matchesSteadyOwner(
-            ZLinkAuthoritySnapshot snapshot,
-            ExpectedParticipant participant,
-            ZLinkLocationOwnerToken targetOwner) {
-        return snapshot.objectGeneration() == participant.objectGeneration()
-                && ownerGenerationAdvanced(
-                        participant.sourceAuthorityOwnerGeneration(),
-                        snapshot.authorityOwnerGeneration())
-                && snapshot.ownerId().equals(targetOwner.ownerId())
-                && snapshot.ownerLeaseGeneration() == targetOwner.leaseGeneration();
     }
 
     /** Returns a confirmed publication, or null when the target can discard its stage. */
@@ -1824,11 +1780,53 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
     }
 
+    public static final class Publication {
+        private volatile CompletableFuture<Void> dispatch = CompletableFuture.completedFuture(null);
+        private final java.util.concurrent.atomic.AtomicBoolean warned =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        public CompletableFuture<Void> deferAuthorityCleanup() {
+            dispatch = new CompletableFuture<>();
+            return dispatch;
+        }
+    }
+
     public record Prepared(
             ZLinkAggregateFence fence,
             Request request,
             byte[] inventoryDigest,
-            ZLinkAuthoritySnapshot representativeAuthority) {
+            ZLinkAuthoritySnapshot representativeAuthority,
+            Map<String, Long> targetGenerations,
+            CompletableFuture<Void> firstMarker,
+            CompletableFuture<Void> firstAuthority,
+            Publication publication) {
+        public void warnOnce(Throwable failure) {
+            if (publication.warned.compareAndSet(false, true)) {
+                ZLinkTelemetryOwner.log(
+                        null,
+                        Logger.getLogger(ZLinkAggregateRelocationCoordinator.class.getName()),
+                        Level.WARNING,
+                        () -> "Relocation cleanup incomplete for " + fence,
+                        unwrap(failure));
+            }
+        }
+
+        public Prepared(
+                ZLinkAggregateFence fence,
+                Request request,
+                byte[] inventoryDigest,
+                ZLinkAuthoritySnapshot representativeAuthority) {
+            this(
+                    fence,
+                    request,
+                    inventoryDigest,
+                    representativeAuthority,
+                    new ConcurrentHashMap<>(),
+                    new CompletableFuture<>(),
+                    new CompletableFuture<>(),
+                    new Publication());
+        }
+
         public Prepared(ZLinkAggregateFence fence, Request request, byte[] inventoryDigest) {
             this(fence, request, inventoryDigest, null);
         }
@@ -2013,7 +2011,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                 .thenCompose(
                         marker -> {
                             Map<String, ZLinkAuthoritySnapshot> snapshots =
-                                    new java.util.concurrent.ConcurrentHashMap<>();
+                                    new ConcurrentHashMap<>();
                             CompletableFuture<?>[] reads =
                                     expected.stream()
                                             .map(
@@ -2053,7 +2051,17 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                     .toCompletableFuture())
                                             .toArray(CompletableFuture[]::new);
                             return CompletableFuture.allOf(reads)
-                                    .thenApply(ignored -> Map.copyOf(snapshots));
+                                    .thenApply(
+                                            ignored -> {
+                                                var generations = prepared.targetGenerations();
+                                                for (var entry : snapshots.entrySet()) {
+                                                    var row = entry.getValue();
+                                                    generations.putIfAbsent(
+                                                            entry.getKey(),
+                                                            row.authorityOwnerGeneration());
+                                                }
+                                                return Map.copyOf(snapshots);
+                                            });
                         });
     }
 

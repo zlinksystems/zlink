@@ -360,9 +360,12 @@ static void verify_same_target_activation_order (
               .result ()
               .value ();
         });
-        const auto batch_status = batch.wait_for (fw::test::spot_host_relocation::wait_budget);
+        const auto until_ready =
+          std::chrono::steady_clock::now () + fw::test::spot_host_relocation::wait_budget;
+        const auto batch_status = batch.wait_until (until_ready);
         EXPECT_EQ (std::future_status::ready, batch_status);
-        EXPECT_TRUE (next_ready_preparation.task ().await_ready ());
+        EXPECT_TRUE (next_ready_preparation.task ().result_for (
+          rt::messaging::remaining_request_timeout (until_ready)));
         next_ready_preparation.complete (fw::result_t<void>::success ());
         EXPECT_EQ (2u, batch.get ());
         ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));

@@ -171,6 +171,17 @@ effective receive chunk limit the target advertised in a reply that already exis
 before the seal, and the effective in-flight budget of §5.3. On a path where no such
 negotiation reply exists, the source uses a conservative 32 KiB chunk size that is safe in any deployment.
 
+**The source sends the last payload chunk after it confirms that everything it sent to Sessions has been handled.** For each participant
+that received `sealed` in §4.1, once its last turn has ended, the source puts the same command 42 at the end of that binding's line and
+sends it once more ([Session and Actor binding §5](../04-session/02-session-actor-binding.en.md#5-bind-and-relay)). It leaves after the
+earlier commands 36, 54 and 56, and after command 33 for a Request taken over in a previous relocation, have been submitted, so the
+command 43 received again means that all of the source's records have entered the STREAM submission order. That participant's check is
+complete whether `sealResult` is `sealed` or `bindingAbsent`, and the last chunk is sent only after every participant's check. Earlier chunks may be sent alongside this check. If command 43 does not arrive within
+`SessionRelocationSealTimeout` of the end of the last turn, or the connection to the Session owner ends first, the relocation fails.
+The target has not received the whole payload and cannot report that it is ready for the relay, so the source is restored under
+[Location runtime §9.4](01-location-runtime.en.md#94-cancellation-before-relay-ready-is-accepted). When the Session owner is in the same process as the source, the source
+confirms on the same line, without commands, that the earlier records have entered the STREAM submission order.
+
 The source doesn't put the existing queue prefix and timers fixed by capture on the
 relay lane again. Relay must not recreate this saved-work reference, and the target must
 not deduplicate saved-work records against relay records. Before relay-ready, an explicit target failure reply restores the source from the memory payload in original queue order without re-reading the Location Store. After relay-ready, source resumption follows authority settlement in [§4.4](#44-ordered-relay-and-one-way-cutover).
@@ -653,7 +664,8 @@ defined by [Complete Host Relocation Flow](05-host-relocation-flow.en.md).
 |---|---|---|
 | Failure before target selection or preparation | Source | Doesn't block source dispatch and fails the operation. |
 | Command 43 is `bindingAbsent` | Source, relocation continues | Treats that participant as unbound and leaves it out of `sessionBindings` and command 44 ([Session and Actor Binding §8.3](../04-session/02-session-actor-binding.en.md#83-sealing-an-already-cleaned-binding)). |
-| No command 43 received by the seal wait deadline (including command 42 rejection by the Session owner) | Source | Confirms restoration of every participant capture already started to the source queue, then sends the matching command 44 abort to participants already `sealed`, and fails the operation. The order is the abort order of [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.md#81-seal-held-messages-and-route-switchover). |
+| No command 43 received by the seal wait deadline (including command 42 rejection by the Session owner) | Source | Confirms restoration of every participant capture already started to the source queue, then sends the matching command 44 abort to every participant whose command 42 was submitted and that got neither `bindingAbsent` nor a rejection, and fails the operation. The order is the abort order of [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.md#81-seal-held-messages-and-route-switchover). |
+| The order-check command 43 does not arrive ([§4.2](#42-stop-source-execution-not-message-reception)) | Source | The last payload chunk is not sent. The source queue and the matching Session seal are restored under [Location runtime §9.4](01-location-runtime.en.md#94-cancellation-before-relay-ready-is-accepted), and the operation then fails. |
 | Explicit failure after Session seal but before the ready-to-receive-relay reply reaches its accepted state | Source | Doesn't run the target's temporary queue. Restores source queue and matching Session seal from the payload kept in memory. |
 | A PREPARE request or chunk transfer fails from connection loss or handover after it started, before the ready-to-receive-relay reply reaches its accepted state | Source | PREPARE and chunks aren't sent again ([Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification)). If the target's explicit failure was received, restore as in the row above. If the result is unknown, the source isn't reopened just because a failure was received; authority is confirmed with the `Preserve` fence of [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received) before restoring. |
 | Chunk assembly result doesn't match the Restore request's checksum | Source | Target doesn't start restoration, sends an explicit failure reply, and removes the chunks being assembled. Source restores the queue from the memory payload and fails the operation. No retry. |

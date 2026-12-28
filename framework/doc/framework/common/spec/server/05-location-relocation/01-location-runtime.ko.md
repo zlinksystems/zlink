@@ -1985,7 +1985,7 @@ Spot admission 준비가 끝나면 `ToSpot`, Create와 Join에 대해 Ready가 �
 값을 모두 사용하면 runtime이 더 진행할 수 없는 오류다.
 
 **Source request 정보의 `OwnerId`와 `LeaseGeneration`은 request를 보낸 admitted peer의 MeshNode descriptor에서
-얻는다. Descriptor를 고르는 규칙과 찾지 못했을 때의 결과는 bind의 Session owner identity와 같다([Session·Actor
+얻는다. Bound session tail이 있는 Actor request는 그 binding이 이미 가리키는 Session owner identity를 쓴다. Descriptor를 고르는 규칙과 찾지 못했을 때의 결과는 bind의 Session owner identity와 같다([Session·Actor
 binding §4](../04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)).** Request를 처음 수락하는
 owner가 수락할 때 이 값을 한 번 읽어 기록한다. Relay나 relocation으로 넘겨받은 request는 기록한 값을 그대로 쓰고
 Store를 다시 읽지 않는다. Peer admission은 Store에서 이 descriptor를 읽을 때까지 기다리지 않는다.
@@ -2283,7 +2283,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 정상 record의 과거 generation과 병렬 발급 응답 역전은 후퇴가 아니다. 이전 counter 현재값
   관측 뒤에 수행한 더 작은 현재값 관측만 후퇴로 판정한다.
 - Session owner 자신의 lease가 바뀌면 binding identity·sequence를 유지한 채 Session fence만 갱신하고 relay·seal·replacement·close를
-  허용한다. 바로 이전 generation을 실은 command 42·51·54는 Session binding §5의 같은 binding 조건에서 Store read 없이 수락하고 사본을
+  허용한다. 바로 이전 generation을 실은 command 42·51·54·57은 Session binding §5의 같은 binding 조건에서 Store read 없이 수락하고 사본을
   갱신한다. 다른 lifecycle·binding·그 밖의 generation은 거부한다. Command 42의 Actor owner 값은 Session binding §8.3을, command 51의
   source fence는 같은 문서 §6의 기존 판정을 따른다.
 - 최초 owner lease claim이 renew timeout까지 lease를 확인하지 못하면 startup은 성공하고 host는

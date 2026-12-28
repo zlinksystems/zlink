@@ -361,12 +361,31 @@ function Test-AnnouncementEveryLog {
     param([string[]]$Roles, [string]$Pattern, [string]$AnnouncementId)
     if ([string]::IsNullOrWhiteSpace($AnnouncementId)) { return $false }
     foreach ($role in $Roles) {
-        $idPattern = [regex]::Escape("id=$AnnouncementId") + '(?=\s|$)'
+        $idPattern = '(?:^|\s)' + [regex]::Escape("id=$AnnouncementId") + '(?=\s|$)'
         $found = @((Get-LogText @($role)) -split "`r`n|`n|`r" |
             Where-Object { $_.Contains($Pattern) -and $_ -match $idPattern })
         if ($found.Count -eq 0) { return $false }
     }
     return $true
+}
+
+function Wait-AnnouncementWhileRunning {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Pattern,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$AnnouncementId,
+        [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process
+    )
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($Process.HasExited) { return $false }
+        if (Test-AnnouncementEveryLog @($Name) $Pattern $AnnouncementId) { return $true }
+        $remainingMilliseconds = [Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if ($remainingMilliseconds -gt 0) {
+            Start-Sleep -Milliseconds ([Math]::Min(100, $remainingMilliseconds))
+        }
+    }
+    return $false
 }
 
 function Assert-Phase {
@@ -570,8 +589,9 @@ try {
         Add-Verdict "ZW-D1-spots" $passed "missing D1 announcement id in zone spot logs"
     }
     if (Test-Scenario "ZW-D2") {
-        $passed = $d1Published -and (Test-AnnouncementEveryLog @("zone-node-3") `
-            "fanout subscriber received announcement" $d1AnnouncementId)
+        $passed = $d1Published -and (Wait-AnnouncementWhileRunning "zone-node-3" `
+            "fanout subscriber received announcement" $d1AnnouncementId `
+            $NodeProcesses["zone-node-3"])
         Add-Verdict "ZW-D2" $passed "third subscriber missed D1 announcement"
     }
 

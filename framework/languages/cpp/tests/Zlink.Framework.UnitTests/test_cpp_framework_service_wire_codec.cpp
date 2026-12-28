@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/cpp_source_root.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 
@@ -32,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace service_wire_codec_tests;

@@ -29,7 +29,7 @@ internal sealed class ZLinkOwnerLeaseCancellationCleanupException(
 /// wiring (Location runtime §5 and §5.1). All execution-right decisions come from
 /// <see cref="ZLinkExecutionRight"/>.
 /// </summary>
-internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
+internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposable
 {
     private readonly ZLinkLocationOptions _options;
     private readonly IZLinkLocationRepository _store;
@@ -209,6 +209,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     /// Raised from the single execution-right notification path when open/closed changes.
     /// </summary>
     internal event Action<bool>? OwnerAdmissionChanged;
+
+    internal event Action? OwnerTermChanged;
 
     internal void NotifyDescriptorPublished(ZLinkLocationOwnerToken owner) =>
         _executionRight.DescriptorPublished(owner);
@@ -625,6 +627,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             )
         );
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private Task StartDisposeCore()
     {
@@ -1283,7 +1287,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
         }
         if (discard)
+        {
+            OwnerTermChanged?.Invoke();
             ScheduleDiscardOnTermChange(judgment.Term);
+        }
         if (confirmation is { RenewalNeeded: true })
             WakeHeartbeat();
         if (confirmation is not null)

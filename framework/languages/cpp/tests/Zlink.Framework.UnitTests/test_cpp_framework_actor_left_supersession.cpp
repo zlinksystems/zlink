@@ -160,7 +160,7 @@ class ActorLeftSupersession : public ::testing::Test
     }
 };
 
-TEST_F (ActorLeftSupersession, RejectedSealPreservesBoundNotice)
+TEST_F (ActorLeftSupersession, PendingJoinPreservesBoundNotice)
 {
     node->pending_remote_source_cleanups.front ().settled_leave = prior_target;
     ASSERT_TRUE (node->actor_transfer_coordinator->try_begin_source_remote (
@@ -168,7 +168,7 @@ TEST_F (ActorLeftSupersession, RejectedSealPreservesBoundNotice)
 
     const auto next = start_next_join ();
     ASSERT_FALSE (next);
-    EXPECT_EQ (next.error_kind (), framework_error_kind_t::rejected);
+    EXPECT_EQ (next.error_kind (), framework_error_kind_t::unavailable);
     expect_bound_leave_once ();
 }
 

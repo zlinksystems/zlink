@@ -391,8 +391,8 @@ accept the message. This wait has no time limit and no caller cancellation
 
 A regular direct send to a Ready Spot completes with no return value once the
 source's send path accepts the message. This completion doesn't mean the target
-Spot's handler ran. If there is no Spot or route, it fails with `NotFound`; if the runtime is
-shutting down, `ShuttingDown`.
+Spot's handler ran. If there is no Spot or route, it fails with `NotFound`; if the runtime
+has stopped new admission, `ShuttingDown`.
 
 A submit needing cold activation also completes once the send path to the selected
 target accepts the activation envelope. It doesn't wait for the target to secure

@@ -4,15 +4,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
+import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -23,6 +27,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTur
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -43,6 +48,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 
 import java.lang.reflect.Proxy;
@@ -58,6 +64,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Drives the canonical Actor Join relocation temporary queue (spec 15 §4.2) end to end through
@@ -307,17 +314,14 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 false)) {
                     harness.admit();
                     harness.stageAndCommit();
+                    var injected = new IllegalStateException("replay or publish");
+                    var failure = harness.inject(injected, closing);
                     if (failReplay) {
                         harness.arrive(
                                 harness.sourceFence(), "REPLAY_FAIL", new AtomicReference<>());
-                        harness.recordingBackend.failReplay =
-                                new IllegalStateException("injected replay failure");
+                        harness.recordingBackend.failReplay = failure;
                     } else {
-                        harness.recordingBackend.failPublish =
-                                new IllegalStateException("injected publish failure");
-                    }
-                    if (closing) {
-                        harness.targetSpots.beginClose();
+                        harness.recordingBackend.failPublish = failure;
                     }
                     var completions =
                             harness.endpoint.prepareCompletions(
@@ -330,7 +334,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                                     .publish(harness.request, completions)
                                                     .toCompletableFuture()
                                                     .get(5, TimeUnit.SECONDS));
-                    assertInstanceOf(IllegalStateException.class, failed.getCause());
+                    assertSame(injected, failed.getCause());
                     if (closing) {
                         assertEquals(
                                 0,
@@ -366,17 +370,14 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 false)) {
                     harness.admit();
                     harness.stageAndCommit();
+                    var injected = new IllegalStateException("read or sync replay");
+                    var failure = harness.inject(injected, closing);
                     if (failRead) {
-                        harness.authority.failReadProgress =
-                                new IllegalStateException("injected non-retryable read failure");
+                        harness.authority.failReadProgress = failure;
                     } else {
                         harness.arrive(
                                 harness.sourceFence(), "REPLAY_SYNC", new AtomicReference<>());
-                        harness.recordingBackend.failReplaySync =
-                                new IllegalStateException("injected sync replay failure");
-                    }
-                    if (closing) {
-                        harness.targetSpots.beginClose();
+                        harness.recordingBackend.failReplaySync = failure;
                     }
                     var completions =
                             harness.endpoint.prepareCompletions(
@@ -389,7 +390,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                                     .publish(harness.request, completions)
                                                     .toCompletableFuture()
                                                     .get(5, TimeUnit.SECONDS));
-                    assertInstanceOf(IllegalStateException.class, failed.getCause());
+                    assertSame(injected, failed.getCause());
                     if (closing) {
                         assertEquals(
                                 0,
@@ -409,6 +410,85 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    void directJoinNotifiesTheActorOnlyAfterTheLastParticipantIsSteady() throws Exception {
+        PlayerActor.completions.clear();
+        var entered = new CompletableFuture<Void>();
+        var cleared = new CompletableFuture<Void>();
+        try (var harness =
+                Harness.start(
+                        (request, cancellation) -> {
+                            entered.complete(null);
+                            return cleared;
+                        })) {
+            harness.admit();
+            harness.stageAndCommit();
+            var replies =
+                    harness.endpoint.prepareCompletions(harness.request, List.of(), Runnable::run);
+            var published =
+                    harness.endpoint.publish(harness.request, replies).toCompletableFuture();
+            try {
+                entered.get(5, TimeUnit.SECONDS);
+                assertTrue(PlayerActor.completions.isEmpty());
+                assertFalse(published.isDone());
+            } finally {
+                cleared.complete(null);
+            }
+            published.get(5, TimeUnit.SECONDS);
+            assertEquals(1, PlayerActor.completions.size());
+            assertInstanceOf(
+                    systems.zlink.framework.actors.ZLinkActorJoinCompletion.Accepted.class,
+                    PlayerActor.completions.getFirst());
+        }
+    }
+
+    @Test
+    void unresponsiveStoreDelaysJoinCallbackOnlyUntilRenewTimeout() throws Exception {
+        PlayerActor.completions.clear();
+        var entered = new CompletableFuture<Void>();
+        var reply = new CompletableFuture<Void>();
+        PlayerActor.firstCompletion = new CompletableFuture<>();
+        try (var harness =
+                Harness.start(
+                        (prepared, cancellation) -> {
+                            entered.complete(null);
+                            return reply;
+                        })) {
+            harness.admit();
+            var failure = new AtomicReference<Throwable>();
+            assertTrue(harness.arrive(harness.sourceFence(), "FIRST", failure));
+            assertEquals(null, failure.get());
+            harness.stageAndCommit();
+            var replies =
+                    harness.endpoint.prepareCompletions(harness.request, List.of(), Runnable::run);
+            var published =
+                    harness.endpoint.publish(harness.request, replies).toCompletableFuture();
+            try {
+                entered.get(5, TimeUnit.SECONDS);
+                var timeout =
+                        new systems.zlink.framework.locations.ZLinkLocationOptions()
+                                .ownerLeaseRenewTimeout();
+                assertFalse(PlayerActor.firstCompletion.isDone());
+                PlayerActor.firstCompletion.get(timeout.toMillis() + 500, TimeUnit.MILLISECONDS);
+                assertInstanceOf(
+                        systems.zlink.framework.actors.ZLinkActorJoinCompletion.Accepted.class,
+                        PlayerActor.completions.getFirst());
+                assertFalse(published.isDone());
+            } finally {
+                reply.complete(null);
+            }
+            published.get(5, TimeUnit.SECONDS);
+            harness.recordingBackend
+                    .actors
+                    .actorRelocationLaneAsync(harness.actorId)
+                    .thenCompose(ZLinkSerialExecutionQueue::awaitQuiescence)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("FIRST"), harness.recordingBackend.replayed);
+            assertEquals(1, PlayerActor.completions.size());
         }
     }
 
@@ -462,6 +542,109 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"false, 0", "true, 0", "false, 2", "true, 2", "true, 1"})
+    void pendingJoinEndsOnLeaseLossOrDrain(boolean drain, int heldAttempt) throws Exception {
+        PlayerActor.completions.clear();
+        var entered = new CompletableFuture<Void>();
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var running = new CompletableFuture<ZLinkStoreCancellation>();
+        var storeReply = new CompletableFuture<Void>();
+        var active = new AtomicReference<Harness>();
+        try (var harness =
+                new Harness(
+                        (prepared, cancellation) -> {
+                            var target = active.get();
+                            var location =
+                                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(
+                                            target.targetHost);
+                            return target.targetSpots.cleanCommitted(
+                                    location.currentOwnerToken(),
+                                    signal -> {
+                                        int attempt = attempts.incrementAndGet();
+                                        entered.complete(null);
+                                        if (attempt == heldAttempt) {
+                                            running.complete(signal);
+                                            return storeReply;
+                                        }
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException("Store unavailable"));
+                                    });
+                        },
+                        false,
+                        heldAttempt == 2)) {
+            active.set(harness);
+            harness.admit();
+            harness.stageAndCommit();
+            var replies =
+                    harness.endpoint.prepareCompletions(harness.request, List.of(), Runnable::run);
+            var published =
+                    harness.endpoint.publish(harness.request, replies).toCompletableFuture();
+            entered.get(5, TimeUnit.SECONDS);
+            assertFalse(published.isDone());
+            assertTrue(PlayerActor.completions.isEmpty());
+            var followingJoin =
+                    ZLinkActorJoinCanonicalAdapter.waitForPublication(
+                            published.thenRun(harness.endpoint::checkAdmissionAfterPublication),
+                            System.nanoTime() + TimeUnit.SECONDS.toNanos(10),
+                            System::nanoTime);
+            assertFalse(followingJoin.isDone());
+            var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(harness.targetHost);
+            if (heldAttempt > 0) {
+                assertFalse(running.get(5, TimeUnit.SECONDS).isCancellationRequested());
+            }
+            if (drain) {
+                harness.targetSpots.beginDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            } else {
+                var owner = location.currentOwnerToken();
+                harness.repository
+                        .releaseOwnerLease(owner)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+                harness.repository
+                        .readOwnerLease(owner.ownerId())
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+            }
+            if (drain) {
+                published.get(5, TimeUnit.SECONDS);
+                assertInstanceOf(
+                        ZLinkActorJoinCompletion.Accepted.class,
+                        PlayerActor.completions.getFirst());
+                assertTrue(harness.recordingBackend.admissionOpened);
+            } else {
+                var failure =
+                        org.junit.jupiter.api.Assertions.assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> published.get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                var completion =
+                        assertInstanceOf(
+                                ZLinkActorJoinCompletion.Failed.class,
+                                PlayerActor.completions.getFirst());
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, completion.kind());
+                assertFalse(harness.recordingBackend.admissionOpened);
+            }
+            var stopped =
+                    org.junit.jupiter.api.Assertions.assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> followingJoin.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    drain
+                            ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                            : ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, stopped.getCause()).kind());
+            assertEquals(Math.max(1, heldAttempt), attempts.get());
+            if (heldAttempt > 0) {
+                assertTrue(running.getNow(null).isCancellationRequested());
+                storeReply.complete(null);
+            }
+            assertEquals(1, PlayerActor.completions.size());
+        }
+    }
+
     /**
      * One relocation of one Actor driven through the production target endpoint: admission (spec 15
      * §4.2 step 2), PREPARE + target-only CAS (steps 4/6) and publish (step 7) each run for real;
@@ -475,6 +658,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
         final String actorAuthorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
         final java.util.concurrent.atomic.AtomicBoolean joinedCalled =
                 new java.util.concurrent.atomic.AtomicBoolean();
+        final ZLinkInMemoryProviderLocationStore store = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkProviderLocationRepository repository =
+                new ZLinkProviderLocationRepository(store);
         final ZLinkFrameworkRuntime targetHost;
         final ZLinkSpotRuntime targetSpots;
         final AuthorityState authority = new AuthorityState();
@@ -488,10 +674,27 @@ final class ZLinkActorJoinPrewarmIngressTest {
         private Harness(
                 ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer, boolean boundSession)
                 throws Exception {
-            var options = hostOptions();
+            this(normalizer, boundSession, false);
+        }
+
+        private Harness(
+                ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer,
+                boolean boundSession,
+                boolean awaitRetry)
+                throws Exception {
+            var options = hostOptions(store);
+            if (awaitRetry) {
+                options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(1));
+            }
             targetHost =
                     ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
-                            ZLinkFrameworkRuntimeTestAccess.start(options));
+                            ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                                    options,
+                                    new ZLinkJavaBackendAdapterFactory(),
+                                    ZLinkHandlerActivator.reflection(),
+                                    null,
+                                    new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                            .hostLocationStore(repository)));
             this.targetSpots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             targetHost);
@@ -616,6 +819,14 @@ final class ZLinkActorJoinPrewarmIngressTest {
         static Harness start(ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer)
                 throws Exception {
             return new Harness(normalizer, false);
+        }
+
+        // Closing before publication cancels the authority read before the injected failure.
+        Supplier<RuntimeException> inject(RuntimeException failure, boolean closing) {
+            return () -> {
+                if (closing) targetSpots.beginClose();
+                return failure;
+            };
         }
 
         /**
@@ -769,10 +980,10 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 actorId, 0, packetName, Map.of(), new byte[] {1});
     }
 
-    private static DefaultZLinkFrameworkOptions hostOptions() {
+    private static DefaultZLinkFrameworkOptions hostOptions(
+            ZLinkInMemoryProviderLocationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(
-                new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
+        options.addLocationStore(store);
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(TARGET_RID)
@@ -819,9 +1030,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            java.util.function.Supplier<WireRecord> record,
+                            Supplier<WireRecord> record,
                             long recordSizeHint,
-                            java.util.function.Supplier<CompletionStage<Void>> turn,
+                            Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
                         var failure =
                                 new AssertionError(
@@ -909,6 +1120,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
      */
     private static final class RecordingActorBackend
             implements ZLinkStandaloneActorRelocationStagingOwner.Backend {
+        private boolean admissionOpened;
+
         @Override
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
@@ -917,13 +1130,13 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 java.util.function.BiFunction<
                                 ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
-                                java.util.function.Supplier<CompletionStage<Void>>>
+                                Supplier<CompletionStage<Void>>>
                         replay) {
             if (failReplaySync != null) {
-                throw failReplaySync;
+                throw failReplaySync.get();
             }
             if (failReplay != null) {
-                return CompletableFuture.failedFuture(failReplay);
+                return CompletableFuture.failedFuture(failReplay.get());
             }
             return spots.admitActorRelocationPrefix(
                     actors,
@@ -939,9 +1152,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
         private final ZLinkRelocationAdapterRegistry adapters;
         private final ZLinkSpotRuntime spots;
         final List<String> replayed = new CopyOnWriteArrayList<>();
-        volatile RuntimeException failReplaySync;
-        volatile RuntimeException failReplay;
-        volatile RuntimeException failPublish;
+        volatile Supplier<RuntimeException> failReplaySync;
+        volatile Supplier<RuntimeException> failReplay;
+        volatile Supplier<RuntimeException> failPublish;
         ZLinkBoundSessionSequence installedSequence;
 
         RecordingActorBackend(
@@ -979,6 +1192,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 ZLinkActorAcceptedJournal.Record record) {
+            if (record.header().packetName().equals("FIRST")) {
+                assertTrue(PlayerActor.firstCompletion.isDone());
+            }
             replayed.add(record.header().packetName());
             return CompletableFuture.completedFuture(Optional.empty());
         }
@@ -997,6 +1213,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         @Override
         public void openAdmission(Object actor) {
             actors.openRelocatedActorAdmission((ZLinkActorRuntime.PreparedTransferredActor) actor);
+            admissionOpened = true;
         }
 
         @Override
@@ -1010,7 +1227,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 long targetOwnerGeneration) {
             if (failPublish != null) {
-                throw failPublish;
+                throw failPublish.get();
             }
             actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
@@ -1028,7 +1245,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
     private static final class AuthorityState {
         private final Map<String, ZLinkAuthoritySnapshot> rows = new ConcurrentHashMap<>();
-        volatile RuntimeException failReadProgress;
+        volatile Supplier<RuntimeException> failReadProgress;
         private ZLinkAggregatePrepareRequest prepared;
         private boolean progress;
         private String progressStoreVersion;
@@ -1106,7 +1323,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                         case "readAggregateProgress" ->
                                                 failReadProgress != null
                                                         ? CompletableFuture.failedFuture(
-                                                                failReadProgress)
+                                                                failReadProgress.get())
                                                         : readAggregateProgress(
                                                                 (ZLinkAggregateFence) arguments[0]);
                                         case "removeAggregateProgress" ->
@@ -1217,6 +1434,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
     }
 
     public static final class PlayerActor implements ZLinkActor {
+        static volatile CompletableFuture<Void> firstCompletion = new CompletableFuture<>();
         static final List<systems.zlink.framework.actors.ZLinkActorJoinCompletion> completions =
                 new CopyOnWriteArrayList<>();
         private final systems.zlink.framework.actors.ZLinkActorContext context;
@@ -1234,6 +1452,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         public CompletionStage<Void> onJoinCompleted(
                 systems.zlink.framework.actors.ZLinkActorJoinCompletion completion) {
             completions.add(completion);
+            firstCompletion.complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }

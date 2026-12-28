@@ -130,8 +130,10 @@ public final class ZLinkSerialExecutionQueue {
                     }
 
                     public CompletionStage<Boolean> abortRelocation(
-                            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
-                        return queue.abortRelocationWire(seal);
+                            ZLinkSerialExecutionQueue queue,
+                            ZLinkQueuedWireRecord.Seal seal,
+                            Runnable beforeDispatch) {
+                        return queue.abortRelocationWire(seal, beforeDispatch);
                     }
 
                     public CompletionStage<Optional<List<ZLinkQueuedWireRecord>>>
@@ -164,6 +166,13 @@ public final class ZLinkSerialExecutionQueue {
                     public void requireExecution(
                             ZLinkSerialExecutionQueue queue, boolean application) {
                         queue.requireExecution(application);
+                    }
+
+                    public CompletionStage<Void> admitIngress(
+                            ZLinkSerialExecutionQueue queue,
+                            Supplier<CompletionStage<Void>> admission,
+                            boolean rejectRelocated) {
+                        return queue.admitIngress(admission, rejectRelocated);
                     }
 
                     public CompletionStage<Void> enqueueClosing(
@@ -1066,7 +1075,7 @@ public final class ZLinkSerialExecutionQueue {
         return admitIngress(admission, true);
     }
 
-    public synchronized CompletionStage<Void> admitIngress(
+    private synchronized CompletionStage<Void> admitIngress(
             Supplier<CompletionStage<Void>> admission, boolean rejectRelocated) {
         Objects.requireNonNull(admission, "admission");
         CompletionStage<Void> rejection =
@@ -1256,29 +1265,35 @@ public final class ZLinkSerialExecutionQueue {
         return underSharedSpotGateAsync(
                 () -> {
                     List<Entry> pending;
-                    List<Entry> continuations;
+                    List<CompletableFuture<Void>> quiescent;
                     boolean schedule;
                     synchronized (this) {
                         closingAdmissionSeal = CLOSING_SEAL;
                         materializePublished();
+                        // Owner discard (Location runtime §5.1) releases the target hold so
+                        // OnClosing can proceed (Host relocation §14, Location runtime §8.3).
+                        if (relocation != null && relocation.retained == null) {
+                            restoreRelocationLocked();
+                        }
                         pending = new ArrayList<>(applicationPending);
-                        continuations =
+                        applicationPending.clear();
+                        updatePendingApplicationTailDurable();
+                        var continuations =
                                 continuationPending.stream()
                                         .filter(entry -> !isLifecycleTurn(entry))
                                         .toList();
                         continuationPending.removeAll(continuations);
-                        continuations.forEach(entry -> decrementOutstanding());
+                        pending.addAll(continuations);
+                        pending.forEach(entry -> decrementOutstanding());
+                        quiescent = takeQuiescenceWaitersIfReady();
                         schedule = requestDrainLocked();
                     }
                     for (Entry entry : pending) {
-                        completeDiscardedApplication(entry);
-                        cancelPending(entry);
-                    }
-                    for (Entry entry : continuations) {
                         release(entry);
                         entry.relocationRelease.run();
                         completeDiscardedApplication(entry);
                     }
+                    quiescent.forEach(waiter -> waiter.complete(null));
                     scheduleDrainIfNeeded(schedule, null);
                     return null;
                 });
@@ -2953,38 +2968,42 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public CompletionStage<Boolean> abortRelocation(RelocationSeal seal) {
-        return abortRelocationWire(wireSeal(seal));
+        return abortRelocationWire(wireSeal(seal), () -> {});
     }
 
-    private CompletionStage<Boolean> abortRelocationWire(ZLinkQueuedWireRecord.Seal seal) {
-        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal));
+    private CompletionStage<Boolean> abortRelocationWire(
+            ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
+        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal, beforeDispatch));
     }
 
-    private boolean abortRelocationDirect(ZLinkQueuedWireRecord.Seal seal) {
+    private boolean abortRelocationDirect(
+            ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
         boolean scheduleDrain;
         synchronized (this) {
             if (!matches(seal) || relocation.retained != null) {
                 return false;
             }
-            ArrayDeque<Entry> restored = new ArrayDeque<>(relocation.captured);
-            while (!restored.isEmpty()) {
-                appendApplicationPending(restored.removeFirst());
-            }
-            relocation.held.forEach(
-                    entry -> {
-                        if (entry.lane == Lane.LIFECYCLE) {
-                            lifecyclePending.addLast(entry);
-                        } else if (entry.continuation) {
-                            continuationPending.addLast(entry);
-                        } else {
-                            appendApplicationPending(entry);
-                        }
-                    });
-            relocation = null;
+            // A direct executor can replay the backlog as soon as the seal is lifted.
+            beforeDispatch.run();
+            restoreRelocationLocked();
             scheduleDrain = requestDrainLocked();
         }
         scheduleDrainIfNeeded(scheduleDrain, null);
         return true;
+    }
+
+    private void restoreRelocationLocked() {
+        relocation.captured.forEach(this::appendApplicationPending);
+        for (Entry entry : relocation.held) {
+            if (entry.lane == Lane.LIFECYCLE) {
+                lifecyclePending.addLast(entry);
+            } else if (entry.continuation) {
+                continuationPending.addLast(entry);
+            } else {
+                appendApplicationPending(entry);
+            }
+        }
+        relocation = null;
     }
 
     /** Captures the current ingress high-water before authority prepare. */

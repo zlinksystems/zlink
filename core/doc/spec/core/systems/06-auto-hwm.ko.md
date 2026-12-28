@@ -471,14 +471,28 @@ Multipart는 각 frame의 charge를 누적한다. Decoder는 wire header에서 f
 확인한 뒤 buffer allocation 전에 그 frame의 charge를 reservation token에 기록한다. 마지막 frame은 앞에서
 예약한 값을 다시 증가시키지 않고 multipart 전체를 읽을 수 있게 공개한다.
 
-최종 크기를 아직 모르는 multipart가 HWM에 도달하면 다음 `MORE` frame의 buffer를 할당하기
-전에 멈춘다. 다만 앞의 message가 모두 빠져 queue에 그 multipart만 남으면, 보내는 쪽과 받는 쪽
-모두 마지막 frame이 HWM을 넘더라도 그 final frame을 받아 record 한 건을 완성한다. 이 자격은 첫
-frame 때 고정하지 않고 마지막 frame을 판정할 때 정한다. 따라서 HWM을 넘을 수 있는 것은 언제나 연결
-방향마다 record 한 건이다. 받는 쪽은 중간 `MORE` frame에는 이 예외를 적용하지 않는다. 따라서 가운데
-frame까지의 합이 받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로
-보내거나 받는 쪽의 HWM을 키운다. Allocation 실패나 protocol
-오류로 multipart를 폐기하면 그 multipart가 예약하거나 queue에 기록한 charge를 모두 반환한다.
+최종 크기를 아직 모르는 multipart가 HWM에 도달하면 다음 frame의 buffer를 할당하기 전에 멈춘다. 앞의
+message가 모두 빠져 queue에 그 multipart만 남으면 HWM을 넘는 frame도 받아 record 한 건을 완성한다. 가운데
+`MORE` frame과 마지막 frame, 보내는 쪽과 받는 쪽에 모두 같은 규칙을 쓴다. 이 자격은 첫 frame 때 고정하지
+않고 frame을 판정할 때마다 정한다. 따라서 HWM을 넘을 수 있는 것은 언제나 연결 방향마다 record 한 건이다.
+Allocation 실패나 protocol 오류로 multipart를 폐기하면 그 multipart가 예약하거나 queue에 기록한 charge를
+모두 반환한다.
+
+<a id="record-limit"></a>
+**Record 하나의 상한.** 모든 Application record의 charge는 다음 상한을 넘을 수 없다. HWM의 값이나 유무와
+관계없고, HWM을 적용하지 않는 Completion lane에도 적용한다. Charge에는 frame마다의 고정 비용이 들어 있으므로
+빈 frame만 이어 보내는 record도 이 상한에서 끝난다.
+
+> 상한 = 받는 쪽의 payload 상한 + 1 MiB(1,048,576 byte)
+
+- 받는 쪽의 payload 상한은 양수 `ZLINK_OPT_MAXMSGSIZE`다. 무제한이면 frame 하나에 실을 수 있는 가장 큰 payload인
+  4,294,967,295 byte를 쓴다. 양수일 때 payload의 합을 제한하는 규칙은 그대로다.
+- 보내는 쪽은 상대의 payload 상한을 넘는지 보는 자리에서 이 상한도 함께 본다. 쓰는 값, 상대마다 따로 판정하는 것,
+  넘었을 때의 결과가 모두 그 검사와 같다. 상대가 상한을 알리지 않았으면 무제한으로 계산한다. Inproc은 상대 socket의
+  option을 쓰며 판정이 이것으로 끝난다.
+- ZMP 연결의 받는 쪽은 frame header를 읽었을 때, buffer를 할당하기 전에 다시 판정한다. 상한을 넘기는 header를
+  읽으면 HWM의 자리를 기다리지 않고 [`BODY_TOO_LARGE`](../protocol/01-zmp.ko.md#7-decode-유효성-검사)로 연결을 끝내고, monitor의
+  [`DISCONNECTED`](../06-monitoring.ko.md)가 까닭을 알린다.
 
 비어 있는 queue에는 전체 charge를 admission 시점에 아는 complete message 한 건을 HWM보다 크더라도 받아들일 수 있다. 이 예외는 두 message에 동시에 적용하지 않으며 `ZLINK_OPT_MAXMSGSIZE` 검사를 건너뛰지 않는다.
 
@@ -501,6 +515,9 @@ HWM을 늘리면 현재 queue generation에 새 값을 적용한다. HWM을 줄�
 한 번에 받아들인 record를 queue에 넣는 도중에 HWM을 줄이면 그 record의 charge를 더하기 전에 applied 값이 새
 목표로 바뀔 수 있고, 더한 뒤의 보관량은 applied 값보다 클 수 있다. 이미 받아들인 record는 그대로 전달하며,
 그 뒤의 판정에는 새 목표를 쓴다.
+
+목표가 내려가도 [이미 시작한 record](#multipart와-큰-message)는 보내는 쪽과 받는 쪽 모두 끝까지 받아들인다. 앞의
+message가 모두 빠져 그 record만 남으면 남은 frame이 새 목표를 넘어도 받는다. 그래서 끝나지 않은 record가 새 목표보다 크게 남아 멈추는 일이 없다.
 
 Completion lane과 DEALER-ROUTER reply의 HWM·회계는 [§2의 lane 회계](#2-auto-hwm-budget-계산)를 따른다. Monitor
 queue도 application budget을 나누는 queue 목록에서 제외한다.
@@ -649,14 +666,18 @@ admission 결과, errno)만으로 관찰할 수 있는 동작이며, 각 항목�
 
 **admission (byte 회계)**
 - Frame·multipart·oversize 수용 검증은 [Message 처리 순서](#message-처리-순서), pending work·count 검증은 [Pending request 수용](#pending-request-수용)을 참조한다.
-- 앞의 message가 남은 inbound queue에 마지막 frame이 HWM을 넘는 multipart가 도착하면, 앞의 message가 남아 있는 동안에는 그 record를 받지 않는다. 앞의 message를 모두 recv하면 그 record와 뒤의 message를 차례로 recv한다.
+- 앞의 message가 남은 inbound queue에 HWM을 넘는 multipart가 도착하면, 앞의 message가 남아 있는 동안에는 그 record를 받지 않는다. 앞의 message를 모두 recv하면 그 record와 뒤의 message를 차례로 recv한다. 가운데 frame까지의 합이 이미 HWM을 넘는 record도 같다.
+- 상대 하나에게 보낸 record가 payload 상한을 지키고 charge가 [상한](#record-limit)과 같으면 recv되고, 상한을 넘는 record의 제출은 `ZLINK_SUBMIT_INVALID_ARGUMENT`+`EMSGSIZE`로 끝나며 연결은 유지된다. HWM이 `0`이어도 같다.
+- 보내는 쪽의 검사를 거치지 않고 빈 frame만 이어 wire로 보내 상한을 넘기면, 받는 쪽은 연결을 끝내고 그 record를 recv하지 않는다. 받는 쪽 monitor의 `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. HWM이 `0`이어도, Completion lane에서도 같다.
+- 앞의 message가 HWM을 채운 채 남아 있어도, 첫 frame의 header가 받는 쪽의 payload 상한을 넘으면 recv를 기다리지 않고 같은 결과로 연결을 끝낸다.
 
 **credit·dequeue·generation**
 - complete message를 recv하면 Core queue charge가 종료되고 sender가 다시 보낼 수 있다. Application이 payload를 계속 보유해도 snapshot의 `application_accounted_bytes`는 0이다.
 - Socket detach·reconnect 후 이전 generation의 accounting이 새 generation의 charge를 줄이거나 writer credit을 늘리지 않는다(snapshot).
 
 **HWM 변경**
-- HWM을 낮추면 이미 받은 frame은 유지되고, 새 frame의 admission은 즉시 새 목표를 기준으로 거절되며, snapshot의 applied 값은 보관량이 새 목표 이하가 된 뒤에 새 목표를 보고한다.
+- Multipart를 받는 도중에 HWM을 그 record의 이미 받은 크기보다 낮춰도, 앞의 message를 모두 recv하면 그 record를 recv한다.
+- HWM을 낮추면 이미 받은 frame은 유지되고, 새 record의 첫 frame은 즉시 새 목표를 기준으로 거절되며, snapshot의 applied 값은 보관량이 새 목표 이하가 된 뒤에 새 목표를 보고한다.
 
 **Topology별 reply 회계**
 - Controlled DEALER-ROUTER reply를 queue에 남기면 그 byte delta가

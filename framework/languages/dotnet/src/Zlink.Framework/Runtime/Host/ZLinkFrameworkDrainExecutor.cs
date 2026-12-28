@@ -16,6 +16,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline;
+    private readonly TaskCompletionSource _shutdownRequested = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly object _shutdownGate = new();
     private (DateTimeOffset WallTime, TimeSpan MonotonicTime)? _shutdownAt;
     private IDisposable? _shutdownDeadlineTimer;
@@ -154,8 +157,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     _timeProvider,
                     OnShutdownDeadlineExpired
                 );
-            return true;
         }
+        _shutdownRequested.TrySetResult();
+        return true;
     }
 
     private void OnShutdownDeadlineExpired()
@@ -196,7 +200,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         timer?.Dispose();
     }
 
-    public void Dispose() => FinishShutdownDeadline();
+    public void Dispose()
+    {
+        FinishShutdownDeadline();
+    }
 
     public ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
         TimeSpan deadline,
@@ -303,6 +310,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 //  빼도록 요구한다. Shutdown 경로는 serving weight를 내리며 함께
                 //  게시하지만 Relocate는 그 경로를 타지 않는다.
                 _operations.PublishDrainingToPeers();
+                using var pollStop = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
                 while (true)
                 {
                     if (ShutdownRequested())
@@ -336,51 +344,58 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     committedUnitCount = checked(committedUnitCount + workloads.CommittedUnitCount);
                     if (ShutdownRequested())
                         return ShutdownBlocked();
-                    if (workloads.TerminalReason is not null || workloads.AuthorityError)
+                    if (workloads.AuthorityError)
+                        return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
+                    var reason = workloads.TerminalReason;
+                    if (reason is null)
                     {
-                        if (workloads.AuthorityError)
-                            return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
-                        if (
-                            workloads.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
-                            && committedUnitCount == 0
-                            && !workloads.HasNonCancelUnknownCommit
-                        )
-                            return await RollBackBlockedRetireAsync(
-                                    workloads.TerminalReason!.Value,
-                                    relocationFence
-                                )
+                        if (workloads.Completed)
+                            break;
+                        var now = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
+                        var nextPoll = now + _locationOptions.PollingInterval;
+                        var wakeAt = nextPoll < monotonicDeadline ? nextPoll : monotonicDeadline;
+                        try
+                        {
+                            var pollDelay = ZLinkDeadlineDelay.WaitAsync(
+                                wakeAt,
+                                _timeProvider,
+                                pollStop.Token
+                            );
+                            await Task.WhenAny(pollDelay, _shutdownRequested.Task)
                                 .ConfigureAwait(false);
-                        return RelocationErrorResult(
-                            workloads.CommitKnowledge != ZLinkRelocationCommitKnowledge.Unknown
-                            && workloads.SourceTerminalized
-                                ? ZLinkDrainForceReason.RelocationFailed
-                                : ZLinkDrainForceReason.TeardownFailed
-                        );
-                    }
-                    if (workloads.Completed)
-                        break;
-                    try
-                    {
-                        await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested)
-                    {
+                            if (!pollDelay.IsCompleted)
+                                pollStop.Cancel();
+                            await pollDelay.ConfigureAwait(false);
+                            if (!IsDeadlineExpired(pollStop.Token, monotonicDeadline))
+                                continue;
+                        }
+                        catch (OperationCanceledException) when (pollStop.IsCancellationRequested)
+                        {
+                            // Resolve the pending pass before another target lookup.
+                        }
                         if (ShutdownRequested())
                             return ShutdownBlocked();
-                        if (
-                            committedUnitCount == 0
-                            && workloads.CommitKnowledge
-                                == ZLinkRelocationCommitKnowledge.NotCommitted
-                            && !workloads.HasNonCancelUnknownCommit
-                        )
-                            return await RollBackBlockedRetireAsync(
-                                    ZLinkFrameworkRelocationReason.DeadlineExceeded,
-                                    relocationFence
-                                )
-                                .ConfigureAwait(false);
-                        return RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
+                        if (workloads.WaitingForTarget)
+                            reason = ZLinkFrameworkRelocationReason.TargetUnavailable;
                     }
+                    if (
+                        committedUnitCount == 0
+                        && workloads.CommitKnowledge == ZLinkRelocationCommitKnowledge.NotCommitted
+                        && !workloads.HasNonCancelUnknownCommit
+                    )
+                        return await RollBackBlockedRetireAsync(
+                                reason ?? ZLinkFrameworkRelocationReason.DeadlineExceeded,
+                                relocationFence
+                            )
+                            .ConfigureAwait(false);
+                    if (reason is null)
+                        return RelocationErrorResult(ZLinkDrainForceReason.DeadlineExceeded);
+                    return RelocationErrorResult(
+                        workloads.CommitKnowledge != ZLinkRelocationCommitKnowledge.Unknown
+                        && workloads.SourceTerminalized
+                            ? ZLinkDrainForceReason.RelocationFailed
+                            : ZLinkDrainForceReason.TeardownFailed
+                    );
                 }
 
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
