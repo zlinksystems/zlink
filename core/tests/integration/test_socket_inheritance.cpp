@@ -7,6 +7,7 @@
 #include "testutil_unity.hpp"
 
 #if defined __unix__ || defined __APPLE__
+#include <errno.h>
 #include <arpa/inet.h>
 #include <cstdlib>
 #include <cstring>
@@ -425,14 +426,6 @@ socket_roles_t find_socket_roles (unsigned short port_)
         socklen_t local_size = sizeof (local);
         if (getsockname (fd, reinterpret_cast<struct sockaddr *> (&local), &local_size) != 0)
             continue;
-        int accepting = 0;
-        socklen_t accepting_size = sizeof (accepting);
-        if (getsockopt (fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &accepting_size) == 0
-            && accepting && ntohs (local.sin_port) == port_) {
-            TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
-            roles.listening = true;
-            continue;
-        }
         struct sockaddr_in peer = {};
         socklen_t peer_size = sizeof (peer);
         if (getpeername (fd, reinterpret_cast<struct sockaddr *> (&peer), &peer_size) == 0) {
@@ -443,6 +436,11 @@ socket_roles_t find_socket_roles (unsigned short port_)
                 TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
                 roles.connecting = true;
             }
+        } else if (errno == ENOTCONN && ntohs (local.sin_port) == port_) {
+            //  A bound socket with no peer on the endpoint port is the listener.
+            //  macOS does not report SO_ACCEPTCONN.
+            TEST_ASSERT_BITS_HIGH (FD_CLOEXEC, descriptor_flags);
+            roles.listening = true;
         }
     }
     return roles;
@@ -520,6 +518,7 @@ void test_posix_socket_inheritance_and_termination ()
     address.sin_port = htons (port);
     TEST_ASSERT_EQUAL_INT (0, bind (replacement, reinterpret_cast<struct sockaddr *> (&address),
                                     sizeof (address)));
+    TEST_ASSERT_EQUAL_INT (0, listen (replacement, 1));
     close (replacement);
     close (child_stdin);
     int status = 0;

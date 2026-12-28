@@ -581,6 +581,10 @@ bool zlink::asio_engine_t::speculative_read ()
         // An empty WebSocket message carries no ZMP bytes. It is not EOF.
         if (transport_has_message_boundaries () && errno == 0)
             return false;
+        if (_decoder && _decoder->stream_end () != 0) {
+            error (protocol_error);
+            return true;
+        }
         const bool is_peer_eof =
           errno == 0
           || (_transport_adapter.transport
@@ -907,6 +911,10 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
     if (ec) {
         if (ec == boost::asio::error::operation_aborted)
             return;
+        if (_decoder && _decoder->stream_end () != 0) {
+            error (protocol_error);
+            return;
+        }
         const bool is_peer_eof =
           ec == boost::asio::error::eof
 #if defined ZLINK_HAVE_ASIO_SSL
@@ -934,6 +942,10 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
         // An empty WebSocket message carries no ZMP bytes. It is not EOF.
         if (transport_has_message_boundaries ()) {
             start_async_read ();
+            return;
+        }
+        if (_decoder && _decoder->stream_end () != 0) {
+            error (protocol_error);
             return;
         }
         error (peer_eof);
