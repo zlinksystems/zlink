@@ -2,6 +2,27 @@ namespace Zlink.Framework.Runtime.Messaging;
 
 internal static class ZLinkRequestSubmissionOutcome
 {
+    internal static bool WasDefinitelyNotSubmitted(Exception failure) =>
+        failure is ZlinkSubmitException;
+
+    internal static async ValueTask AbortIfNotSubmittedAsync(
+        bool targetDispatched,
+        Exception failure,
+        Func<ValueTask> abort
+    )
+    {
+        if (targetDispatched && !WasDefinitelyNotSubmitted(failure))
+            return;
+        try
+        {
+            await abort().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep the original creation outcome.
+        }
+    }
+
     internal static Task<IReadOnlyList<Message>> SubmitAndAwaitReplyAsync(
         RequestSubmitOperation operation,
         TimeSpan timeout,

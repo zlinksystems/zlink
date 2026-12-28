@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -15,6 +16,35 @@ namespace Zlink.Framework.UnitTests;
 public sealed class AcceptedCreationHoldTests
 {
     private const string Mesh = "accepted-create";
+
+    [Fact]
+    public async Task RemoteSubmissionOutcomeReleasesOnlyReservationsKnownNotToHaveBeenSent()
+    {
+        const string actorId = "same-actor-id";
+        var reservedIds = new HashSet<string> { actorId };
+        await ZLinkRequestSubmissionOutcome.AbortIfNotSubmittedAsync(
+            true,
+            new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected),
+            () =>
+            {
+                reservedIds.Remove(actorId);
+                return ValueTask.CompletedTask;
+            }
+        );
+        Assert.DoesNotContain(actorId, reservedIds);
+
+        Assert.True(reservedIds.Add(actorId));
+        await ZLinkRequestSubmissionOutcome.AbortIfNotSubmittedAsync(
+            true,
+            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DeadlineExceeded, "deadline"),
+            () =>
+            {
+                reservedIds.Remove(actorId);
+                return ValueTask.CompletedTask;
+            }
+        );
+        Assert.Contains(actorId, reservedIds);
+    }
 
     [Fact]
     public async Task AcceptedActorAndUserSpotCreationResumeOnce()

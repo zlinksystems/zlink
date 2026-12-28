@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -385,21 +386,18 @@ internal sealed class ZLinkSpotRuntimeManager(
                     result = await remoteOperation.ConfigureAwait(false);
                 }
             }
-            catch
+            catch (Exception error)
             {
-                if (!targetDispatched)
-                {
-                    try
+                await ZLinkRequestSubmissionOutcome.AbortIfNotSubmittedAsync(
+                    targetDispatched,
+                    error,
+                    async () =>
                     {
                         await locationStore
                             .AbortAsync(snapshot, CancellationToken.None)
                             .ConfigureAwait(false);
                     }
-                    catch
-                    {
-                        // Keep the accepted creation's deadline or owner-loss result.
-                    }
-                }
+                ).ConfigureAwait(false);
                 throw;
             }
             ZLinkMessage? reply = null;

@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -646,17 +647,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     if (retained is not null)
                         return retained;
                 }
-                if (
-                    !targetDispatched
-                    && error
-                        is ZlinkSubmitException
-                        or OperationCanceledException
-                        or TimeoutException
-                        or ZLinkFrameworkException
-                )
-                    await store
-                        .AbortAsync(reservation, CancellationToken.None)
-                        .ConfigureAwait(false);
+                await ZLinkRequestSubmissionOutcome.AbortIfNotSubmittedAsync(
+                    targetDispatched,
+                    error,
+                    async () =>
+                    {
+                        await store
+                            .AbortAsync(reservation, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                ).ConfigureAwait(false);
                 if (!IsTargetHostRunUnavailable(error))
                     throw;
             }
