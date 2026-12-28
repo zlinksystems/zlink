@@ -256,6 +256,15 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
 
 void mesh_node_host_service_t::stop () noexcept
 {
+    auto deadline =
+      std::chrono::steady_clock::now () + runtime::default_offload_executor_drain_grace;
+    {
+        std::lock_guard lock (_dispatch_gate_mutex);
+        if (_shutdown_deadline)
+            deadline = *_shutdown_deadline;
+        else if (_linger_disabled)
+            deadline = std::chrono::steady_clock::now ();
+    }
     if (_actor_destroy_gate)
         _runtime_failures->capture ([&] {
             _actor_destroy_gate->stop_and_wait ();
@@ -263,16 +272,13 @@ void mesh_node_host_service_t::stop () noexcept
         });
     request_stop ();
     if (_application_dispatch)
-        _runtime_failures->capture ([&] { _application_dispatch->drain_application (); });
+        _runtime_failures->capture ([&] { _application_dispatch->drain_application (deadline); });
     _stop.store (true, std::memory_order_release);
     for (const auto &node : _nodes)
         node->signal_dispatch_activity ();
     if (_application_dispatch)
-        _runtime_failures->capture ([&] {
-            runtime::drain_or_retire (_application_dispatch,
-                                      std::chrono::steady_clock::now ()
-                                        + runtime::default_offload_executor_drain_grace);
-        });
+        _runtime_failures->capture (
+          [&] { runtime::drain_or_retire (_application_dispatch, deadline); });
     _completion_dispatcher.reset ();
     for (auto &node : _nodes)
         _runtime_failures->capture ([&] { node->bind_descriptor_publisher ({}); });

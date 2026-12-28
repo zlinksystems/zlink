@@ -247,10 +247,10 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
     // that existing terminal has settled, including cancellation cleanup.
     for (const auto &creation : plan.creations)
         (void) detail::task_result_access_t::read (creation);
-    if (plan.deadline_executor)
-        (void) plan.deadline_executor->drain_until (deadline);
-    if (plan.worker_executor)
-        (void) plan.worker_executor->drain_until (deadline);
+    if (plan.deadline_executor && !plan.deadline_executor->drain_until (deadline))
+        plan.deadline_executor->detach ();
+    if (plan.worker_executor && !plan.worker_executor->drain_until (deadline))
+        plan.worker_executor->detach ();
 
     node.lane.run_sync ([&] {
         for (const auto &context : plan.contexts) {

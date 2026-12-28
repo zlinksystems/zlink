@@ -363,28 +363,69 @@ bool verify_submissions_racing_final_host_detach ()
         return false;
 
     auto completed = std::make_shared<std::array<std::atomic<int>, total_work>> ();
-    std::barrier detach_and_submit{2};
-    std::atomic<bool> rejected{false};
-    std::thread submitter ([completed, &detach_and_submit, &rejected] {
-        detach_and_submit.arrive_and_wait ();
-        for (int i = 0; i < work_per_executor; ++i) {
-            if (!detail::submit_blocking_call (
-                  [completed, i] { (*completed)[i].fetch_add (1, std::memory_order_relaxed); })) {
-                rejected.store (true, std::memory_order_relaxed);
-            }
-            if (!observation_detail::schedule_runtime_observation_work ([completed, i] {
-                    (*completed)[work_per_executor + i].fetch_add (1, std::memory_order_relaxed);
-                })) {
-                rejected.store (true, std::memory_order_relaxed);
-            }
-        }
-    });
-    detach_and_submit.arrive_and_wait ();
-    host.app.request_stop ();
-    submitter.join ();
-    if (host.result.wait_for (5s) != std::future_status::ready)
+    auto blocked = std::make_shared<shared_work_state_t> ();
+    release_gate_t release_gate (blocked);
+    if (!submit_blocked_work (blocked)
+        || blocked->call_started_future.wait_for (5s) != std::future_status::ready
+        || blocked->observation_started_future.wait_for (5s) != std::future_status::ready)
         return false;
+    std::promise<void> initial_submissions;
+    auto initial_submissions_ready = initial_submissions.get_future ();
+    std::promise<void> detach_completed;
+    auto detach_completed_ready = detach_completed.get_future ().share ();
+    std::promise<void> submissions_finished;
+    auto submissions_finished_ready = submissions_finished.get_future ();
+    std::atomic<bool> rejected{false};
+    const auto submit_item = [&] (int i) {
+        if (!detail::submit_blocking_call (
+              [completed, i] { (*completed)[i].fetch_add (1, std::memory_order_relaxed); })) {
+            rejected.store (true, std::memory_order_relaxed);
+        }
+        if (!observation_detail::schedule_runtime_observation_work ([completed, i] {
+                (*completed)[work_per_executor + i].fetch_add (1, std::memory_order_relaxed);
+            })) {
+            rejected.store (true, std::memory_order_relaxed);
+        }
+    };
+    const int before_stop_count = work_per_executor / 4;
+    const int during_stop_end = (work_per_executor * 3) / 4;
+    std::thread submitter ([submit_item, &initial_submissions, detach_completed_ready,
+                            &submissions_finished, before_stop_count, during_stop_end] {
+        for (int i = 0; i < before_stop_count; ++i)
+            submit_item (i);
+        initial_submissions.set_value ();
+        // Submit concurrently while host shutdown and executor detach run.
+        for (int i = before_stop_count; i < during_stop_end; ++i) {
+            submit_item (i);
+            std::this_thread::yield ();
+        }
+        detach_completed_ready.wait ();
+        for (int i = during_stop_end; i < work_per_executor; ++i)
+            submit_item (i);
+        submissions_finished.set_value ();
+    });
+    if (initial_submissions_ready.wait_for (5s) != std::future_status::ready) {
+        detach_completed.set_value ();
+        submitter.join ();
+        return false;
+    }
+    host.app.request_stop ();
+    if (host.result.wait_for (5s) != std::future_status::ready) {
+        detach_completed.set_value ();
+        submitter.join ();
+        return false;
+    }
     host.runner.join ();
+    detach_completed.set_value ();
+    if (submissions_finished_ready.wait_for (5s) != std::future_status::ready) {
+        submitter.join ();
+        return false;
+    }
+    submitter.join ();
+    release_gate.open ();
+    if (blocked->call_completed_future.wait_for (5s) != std::future_status::ready
+        || blocked->observation_completed_future.wait_for (5s) != std::future_status::ready)
+        return false;
     if (host.result.get () != 0 || rejected.load (std::memory_order_relaxed))
         return false;
     const auto deadline = std::chrono::steady_clock::now () + 5s;
@@ -412,6 +453,8 @@ bool verify_detached_worker_outlives_executor_handle ()
     auto started_ready = started->get_future ();
     auto release = std::make_shared<std::promise<void>> ();
     const auto release_ready = release->get_future ().share ();
+    auto replacement_started = std::make_shared<std::promise<void>> ();
+    auto replacement_started_ready = replacement_started->get_future ();
     auto completed = std::make_shared<std::array<std::atomic<int>, total_work>> ();
     auto callback_completed = std::make_shared<std::atomic<int>> (0);
     auto executor = std::make_unique<offload_executor_t> (1, "executor-lifecycle");
@@ -435,9 +478,15 @@ bool verify_detached_worker_outlives_executor_handle ()
     executor.reset ();
     auto replacement = std::make_unique<offload_executor_t> (1, "executor-replacement");
     for (int i = work_per_executor; i < total_work; ++i)
-        if (!replacement->try_submit (
-              [completed, i] { (*completed)[i].fetch_add (1, std::memory_order_relaxed); }))
+        if (!replacement->try_submit ([completed, replacement_started, release_ready, i] {
+                if (i == work_per_executor)
+                    replacement_started->set_value ();
+                release_ready.wait ();
+                (*completed)[i].fetch_add (1, std::memory_order_relaxed);
+            }))
             return false;
+    if (replacement_started_ready.wait_for (5s) != std::future_status::ready)
+        return false;
     release->set_value ();
     if (!replacement->drain_until (std::chrono::steady_clock::now () + 5s))
         return false;

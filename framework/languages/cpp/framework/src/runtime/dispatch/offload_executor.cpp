@@ -26,19 +26,6 @@ namespace
 {
 struct infrastructure_executor_storage_tag_t;
 
-struct retired_executor_storage_t
-{
-    std::mutex mutex;
-    std::vector<std::shared_ptr<offload_executor_t>> executors;
-};
-
-retired_executor_storage_t &retired_executors ()
-{
-    // A timed-out executor owns live workers. Do not run its blocking
-    // destructor during static teardown; the process reclaims it at exit.
-    static auto *storage = new retired_executor_storage_t ();
-    return *storage;
-}
 }
 
 thread_local offload_executor_t *offload_executor_t::_publishing_executor = nullptr;
@@ -99,9 +86,7 @@ void drain_or_retire (std::shared_ptr<offload_executor_t> executor,
 {
     if (!executor || executor->drain_until (deadline))
         return;
-    auto &retired = retired_executors ();
-    std::lock_guard lock (retired.mutex);
-    retired.executors.push_back (std::move (executor));
+    executor->detach ();
 }
 
 thread_local const offload_executor_t *offload_executor_t::_current_worker_executor = nullptr;
@@ -212,12 +197,27 @@ offload_executor_t::~offload_executor_t ()
         return;
     owner->handle.store (nullptr, std::memory_order_release);
     auto &executor = *owner->executor;
-    if (executor._drain_join_safe.load (std::memory_order_acquire))
+    if (_detached.load (std::memory_order_acquire)
+        || executor._detached.load (std::memory_order_acquire)
+        || executor._drain_join_safe.load (std::memory_order_acquire))
         return;
     if (executor.drain_until (std::chrono::steady_clock::now ()
                               + default_offload_executor_drain_grace))
         return;
     executor.detach_workers ();
+}
+
+void offload_executor_t::detach () noexcept
+{
+    if (_detached.exchange (true, std::memory_order_acq_rel))
+        return;
+    if (_impl) {
+        _impl->handle.store (nullptr, std::memory_order_release);
+        _impl->executor->_detached.store (true, std::memory_order_release);
+        _impl->executor->detach_workers ();
+    } else {
+        detach_workers ();
+    }
 }
 
 void offload_executor_t::detach_workers () noexcept
@@ -504,10 +504,10 @@ bool offload_executor_t::start_role (std::shared_ptr<role_t> role)
     return true;
 }
 
-void offload_executor_t::drain_application ()
+void offload_executor_t::drain_application (std::chrono::steady_clock::time_point deadline)
 {
     if (_impl) {
-        _impl->executor->drain_application ();
+        _impl->executor->drain_application (deadline);
         return;
     }
     {
@@ -517,8 +517,9 @@ void offload_executor_t::drain_application ()
     request_stop ();
     wake_workers ();
     std::unique_lock lock (_mutex);
-    _empty.wait (lock,
-                 [this] { return application_queue_empty_locked () && _active == _role_active; });
+    (void) _empty.wait_until (lock, deadline, [this] {
+        return application_queue_empty_locked () && _active == _role_active;
+    });
 }
 
 void offload_executor_t::request_stop () noexcept
@@ -553,6 +554,8 @@ void offload_executor_t::drain ()
 
 bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point deadline)
 {
+    if (detached ())
+        return false;
     if (_impl)
         return _impl->executor->drain_until (deadline);
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");

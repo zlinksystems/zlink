@@ -32,7 +32,7 @@ namespace zlink::framework::detail
 {
 
 void acquire_handler_invocation_executor_host ();
-void shutdown_handler_invocation_executor () noexcept;
+void shutdown_handler_invocation_executor (std::chrono::steady_clock::time_point deadline) noexcept;
 void acquire_blocking_call_executor_host ();
 void release_blocking_call_executor_host (std::chrono::steady_clock::time_point deadline) noexcept;
 
@@ -170,7 +170,7 @@ void app_state_t::release_executor_hosts () noexcept
     const auto deadline =
       std::min (delays.stop_deadline ().value_or (grace_deadline), grace_deadline);
     if (std::exchange (handler_invocation_executor_configured, false))
-        shutdown_handler_invocation_executor ();
+        shutdown_handler_invocation_executor (deadline);
     if (std::exchange (stream_dispatch_executor_configured, false))
         release_stream_dispatch_executor ();
     if (std::exchange (blocking_call_executor_configured, false))

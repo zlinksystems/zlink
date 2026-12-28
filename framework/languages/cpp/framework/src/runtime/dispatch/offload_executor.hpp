@@ -198,11 +198,15 @@ class offload_executor_t
     void start_transport (std::shared_ptr<role_t> role);
     // Seals submission and drains application work while receive roles keep
     // progressing.
-    void drain_application ();
+    void drain_application (
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now ()
+                                                       + default_offload_executor_drain_grace);
     void submit (std::function<void ()> work);
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
+    void detach () noexcept;
+    bool detached () const noexcept { return _detached.load (std::memory_order_acquire); }
     bool wait_for_application_until (std::chrono::steady_clock::time_point deadline);
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
@@ -229,6 +233,7 @@ class offload_executor_t
                                  std::size_t max_batch_parallelism,
                                  std::shared_ptr<shared_worker_budget_t> shared_budget);
     std::shared_ptr<impl_t> _impl;
+    std::atomic<bool> _detached{false};
     std::weak_ptr<impl_t> _worker_owner;
     void start_owned_workers (const std::shared_ptr<impl_t> &owner);
     void detach_workers () noexcept;

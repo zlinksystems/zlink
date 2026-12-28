@@ -160,16 +160,22 @@ void coroutine_executor_t::drain ()
 
 bool coroutine_executor_t::drain_until (std::chrono::steady_clock::time_point deadline)
 {
-    if (_drained.exchange (true, std::memory_order_acq_rel))
+    if (_drained.load (std::memory_order_acquire))
         return true;
     // Like the former thread_pool join: spawned asio coroutines finish first.
     {
         std::unique_lock lock (_asio_work_mutex);
-        if (!_asio_work_idle.wait_until (
-              lock, deadline, [this] { return _asio_work.load (std::memory_order_acquire) == 0; }))
-            return false;
+        (void) _asio_work_idle.wait_until (
+          lock, deadline, [this] { return _asio_work.load (std::memory_order_acquire) == 0; });
     }
-    return _transport_workers->drain_until (deadline);
+    const bool asio_drained = _asio_work.load (std::memory_order_acquire) == 0;
+    const bool transport_drained = _transport_workers->drain_until (deadline);
+    if (!asio_drained || !transport_drained) {
+        _transport_workers->detach ();
+        return false;
+    }
+    _drained.store (true, std::memory_order_release);
+    return true;
 }
 
 void coroutine_executor_t::release_asio_work () noexcept
