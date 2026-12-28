@@ -69,7 +69,6 @@ const uint8_t zmp_error_handshake_timeout = 0x06;
 const uint8_t zmp_error_kind_invalid = 0x07;
 const uint8_t zmp_error_sequence_invalid = 0x08;
 const uint8_t zmp_error_multipart_invalid = 0x09;
-const uint8_t zmp_error_frame_incomplete = 0x0a;
 const uint8_t zmp_error_internal = 0x7f;
 
 inline const char *zmp_error_reason (uint8_t code_)
@@ -93,8 +92,6 @@ inline const char *zmp_error_reason (uint8_t code_)
             return "request sequence invalid";
         case zmp_error_multipart_invalid:
             return "multipart frame invalid";
-        case zmp_error_frame_incomplete:
-            return "frame incomplete";
         case zmp_error_internal:
             return "internal error";
         default:
