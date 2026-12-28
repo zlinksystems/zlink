@@ -1322,6 +1322,9 @@ final class ZLinkStreamRuntimeIngressTest {
                 assertEquals(
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                         ZLinkStreamErrorPayload.decode(reply.body()).frameworkKind());
+                assertEquals(
+                        "The request failed.",
+                        ZLinkStreamErrorPayload.decode(reply.body()).message());
             } else {
                 assertTrue(failureTraces.isEmpty());
             }

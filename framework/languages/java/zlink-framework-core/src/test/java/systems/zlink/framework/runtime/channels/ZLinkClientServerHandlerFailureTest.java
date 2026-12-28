@@ -106,9 +106,7 @@ final class ZLinkClientServerHandlerFailureTest {
         assertOutcome(
                 new Outcome(
                         "CompletionException <- ZLinkFrameworkException(nested)",
-                        "internal_failure|"
-                                + ZLinkFrameworkException.class.getName()
-                                + " [NOT_FOUND]: nested",
+                        "internal_failure|nested",
                         "handler_exception|ZLinkFrameworkException|nested"));
     }
 
@@ -118,7 +116,7 @@ final class ZLinkClientServerHandlerFailureTest {
         assertOutcome(
                 new Outcome(
                         "CancellationException(stop-now)",
-                        "internal_failure|stop-now",
+                        "internal_failure|The request failed.",
                         "handler_exception|CancellationException|stop-now"));
     }
 
@@ -134,7 +132,7 @@ final class ZLinkClientServerHandlerFailureTest {
         assertOutcome(
                 new Outcome(
                         "CancellationException + [IllegalStateException(close-fail)]",
-                        "internal_failure|HANDLER_EXCEPTION for packet 'Op'",
+                        "internal_failure|The request failed.",
                         "handler_exception|CancellationException|"));
     }
 
@@ -146,7 +144,7 @@ final class ZLinkClientServerHandlerFailureTest {
                 new Outcome(
                         "IllegalArgumentException(handler-fail)"
                                 + " + [IllegalStateException(close-fail)]",
-                        "internal_failure|handler-fail",
+                        "internal_failure|The request failed.",
                         "handler_exception|IllegalArgumentException|handler-fail"));
     }
 
@@ -157,7 +155,7 @@ final class ZLinkClientServerHandlerFailureTest {
         assertOutcome(
                 new Outcome(
                         "IllegalStateException(close-fail)",
-                        "internal_failure|close-fail",
+                        "internal_failure|The request failed.",
                         "handler_exception|IllegalStateException|close-fail"));
     }
 

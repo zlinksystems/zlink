@@ -8,6 +8,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -22,9 +26,12 @@ import systems.zlink.contracts.messaging.Received
 import systems.zlink.contracts.messaging.ReceivedTesting
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.ZLinkCoroutineSuspendHandlerInvoker
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
@@ -49,6 +56,7 @@ class KotlinClientServerDeferredParseTest {
                 )
                 .use { queue ->
                     val options = ZLinkDispatchOptionsRegistration()
+                    options.messageFlow(ZLinkMessageFlowLogMode.NORMAL)
                     val errors =
                         ZLinkDispatchErrorReporter(
                             options,
@@ -116,6 +124,56 @@ class KotlinClientServerDeferredParseTest {
                     checkNotNull(SuspendingEchoHandler.suspended.getAndSet(null)).resume(Unit)
                     assertEquals("first", firstReply.get(5, TimeUnit.SECONDS))
 
+                    val failureLogs = mutableListOf<String>()
+                    val collector =
+                        object : Handler() {
+                            override fun publish(record: LogRecord) {
+                                val message = record.message
+                                if (message?.contains("event_id=zlink.dispatch_error") == true) {
+                                    failureLogs.add(message)
+                                }
+                            }
+
+                            override fun flush() = Unit
+
+                            override fun close() = Unit
+                        }
+                    val logger = Logger.getLogger(ZLinkMessageFlowTracer::class.java.name)
+                    val previousLevel = logger.level
+                    ZLinkTelemetryTestFence.awaitIdle()
+                    logger.level = Level.ALL
+                    logger.addHandler(collector)
+                    try {
+                        val errorReply = CompletableFuture<Pair<String?, String?>>()
+                        val failed =
+                            singlePartRequest(
+                                encodedRequest("orders", "SuspendEcho", "fail", "corr-k3")
+                            ) { parts ->
+                                val header =
+                                    ZLinkChannelEnvelope.decodeRecord(
+                                            ZLinkRecordCodec.messages(parts),
+                                            false,
+                                        )
+                                        .header()
+                                errorReply.complete(header.errorCode() to header.errorMessage())
+                                parts.forEach(Message::close)
+                            }
+                        val p3 = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE)
+                        assertTrue(dispatcher.dispatchClientServerRaw("orders", failed, p3))
+                        assertEquals(
+                            "internal_failure" to "The request failed.",
+                            errorReply.get(5, TimeUnit.SECONDS),
+                        )
+                        ZLinkTelemetryTestFence.awaitIdle()
+                        assertTrue(
+                            failureLogs.any { it.contains("error_message=kotlin-handler-secret") },
+                            failureLogs.toString(),
+                        )
+                    } finally {
+                        logger.removeHandler(collector)
+                        logger.level = previousLevel
+                    }
+
                     // Uncorrelatable malformed header does not reply and releases cleanly.
                     val badReplies = AtomicInteger()
                     val badFrame =
@@ -152,6 +210,7 @@ class KotlinClientServerDeferredParseTest {
 
         @Suppress("UNUSED_PARAMETER")
         suspend fun handle(request: SamplePayload, context: ZLinkMessageContext?): SamplePayload {
+            if (request.text == "fail") throw IllegalStateException("kotlin-handler-secret")
             if (request.text == "first") {
                 assertEquals(0, queue.snapshot().permitsInUse())
                 suspendCoroutine<Unit> {

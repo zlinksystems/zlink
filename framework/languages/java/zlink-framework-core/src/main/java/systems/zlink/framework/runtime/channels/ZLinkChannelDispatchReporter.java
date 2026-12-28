@@ -548,8 +548,8 @@ final class ZLinkChannelDispatchReporter {
 
     private static String errorText(
             ZLinkDispatchErrorReason reason, String packetName, Throwable error) {
-        if (error != null && error.getMessage() != null) {
-            return error.getMessage();
+        if (error != null) {
+            return ZLinkFrameworkErrorReply.remoteErrorMessage(error);
         }
         return reason + " for packet '" + packetName + "'";
     }
