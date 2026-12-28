@@ -46,10 +46,6 @@ void test_auto_hwm_blocked_ratio_counts_only_first_physical_attempt ()
         return rc;
     };
 
-    char payload[message_size];
-    memset (payload, 'b', sizeof (payload));
-    TEST_ASSERT_EQUAL_INT (static_cast<int> (sizeof (payload)),
-                           raw_send (payload, sizeof (payload), ZLINK_DONTWAIT));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_reset_auto_hwm_budget_metrics (ctx));
     std::vector<char> oversized_more (
       static_cast<size_t> (physical_hwm), 'm');
@@ -60,7 +56,9 @@ void test_auto_hwm_blocked_ratio_counts_only_first_physical_attempt ()
     TEST_ASSERT_EQUAL_UINT32 (
       1000000, read_auto_hwm_budget_snapshot (ctx).blocked_ratio_ppm);
 
-    int queued = 1;
+    char payload[message_size];
+    memset (payload, 'b', sizeof (payload));
+    int queued = 0;
     while (raw_send (payload, sizeof (payload), ZLINK_DONTWAIT)
            == static_cast<int> (sizeof (payload)))
         ++queued;

@@ -876,7 +876,7 @@ void test_empty_pipe_incomplete_multipart_stops_at_max_message_size ()
     close_sync_socket (owner_handle);
 }
 
-void test_empty_pipe_oversize_exception_applies_to_started_multipart ()
+void test_empty_pipe_oversize_exception_applies_only_to_complete_message ()
 {
     void *owner_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
     zlink::object_t *owner = static_cast<zlink::object_t *> (
@@ -894,29 +894,20 @@ void test_empty_pipe_oversize_exception_applies_to_started_multipart ()
     pipes[0]->set_event_sink (&cleanup_sink);
     pipes[1]->set_event_sink (&cleanup_sink);
 
-    zlink::msg_t frames[4];
-    for (size_t i = 0; i < 4; ++i) {
+    zlink::msg_t frames[3];
+    for (size_t i = 0; i < 3; ++i) {
         TEST_ASSERT_SUCCESS_ERRNO (frames[i].init_size (1));
-        if (i + 1 != 4)
-            frames[i].set_flags (zlink::msg_t::more);
+        frames[i].set_flags (zlink::msg_t::more);
     }
     TEST_ASSERT_TRUE (pipes[0]->write (&frames[0]));
     TEST_ASSERT_TRUE (pipes[0]->write (&frames[1]));
-    TEST_ASSERT_TRUE (pipes[0]->write (&frames[2]));
-    TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&frames[3]));
-
-    for (size_t i = 0; i < 4; ++i)
-        TEST_ASSERT_SUCCESS_ERRNO (frames[i].close ());
-
-    for (size_t i = 0; i < 4; ++i) {
-        zlink::msg_t received;
-        TEST_ASSERT_SUCCESS_ERRNO (received.init ());
-        TEST_ASSERT_TRUE (pipes[1]->read (&received));
-        TEST_ASSERT_EQUAL_UINT64 (1, received.size ());
-        TEST_ASSERT_EQUAL_INT (i != 3, (received.flags () & zlink::msg_t::more) != 0);
-        TEST_ASSERT_SUCCESS_ERRNO (received.close ());
-    }
+    TEST_ASSERT_FALSE (pipes[0]->write (&frames[2]));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
     TEST_ASSERT_FALSE (pipes[1]->check_read ());
+    pipes[0]->rollback ();
+
+    for (size_t i = 0; i < 3; ++i)
+        TEST_ASSERT_SUCCESS_ERRNO (frames[i].close ());
 
     zlink::msg_t complete;
     TEST_ASSERT_SUCCESS_ERRNO (complete.init_size (5));
@@ -2987,7 +2978,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_single_pipe_dist_rolls_back_byte_hwm_rejected_multipart);
     RUN_TEST (test_pipe_rejects_multipart_before_partial_bytes_exceed_hwm);
     RUN_TEST (test_empty_pipe_incomplete_multipart_stops_at_max_message_size);
-    RUN_TEST (test_empty_pipe_oversize_exception_applies_to_started_multipart);
+    RUN_TEST (test_empty_pipe_oversize_exception_applies_only_to_complete_message);
     RUN_TEST (test_owner_held_complete_record_uses_one_empty_pipe_exception);
     RUN_TEST (test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read);
     RUN_TEST (test_drained_pipe_oversize_multipart_uses_fresh_peer_credit);
