@@ -25,6 +25,7 @@
 
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
+#include "runtime/protocol/operation_id_sequence.hpp"
 
 
 #include <zlink/Contracts/Core/byte_count.hpp>
@@ -1959,6 +1960,12 @@ raw_mesh_node_owner_t::request_to_spot (const std::vector<std::uint8_t> &target_
 {
     const auto deadline = capture_request_deadline (timeout);
     const auto local = _topology.local_descriptor ();
+    if (!operation) {
+        const auto sequence = co_await next_operation_sequence_async ();
+        if (!sequence)
+            co_return false;
+        operation = protocol::wire_operation_id_t{local.lifecycle_generation, *sequence};
+    }
     co_return co_await request_with_header (
       target_routing_id,
       [source_spot_id, target, local, operation, message_follow_hop_count,
@@ -3305,12 +3312,7 @@ std::optional<std::uint64_t> raw_mesh_node_owner_t::next_operation_sequence_on_l
 
 std::uint64_t raw_mesh_node_owner_t::take_operation_sequence_locked ()
 {
-    if (_next_operation_sequence == 0)
-        throw std::overflow_error ("raw mesh operation sequence is exhausted");
-    const auto sequence = _next_operation_sequence;
-    _next_operation_sequence =
-      sequence == std::numeric_limits<std::uint64_t>::max () ? 0 : sequence + 1;
-    return sequence;
+    return protocol::next_operation_sequence ();
 }
 
 std::size_t raw_mesh_node_owner_t::last_pump_bytes () const

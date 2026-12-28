@@ -37,6 +37,7 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
 void verify_public_host_send_uses_authority_generation ();
 void verify_entry_spot_descriptor_mapping_survives_node_removal ();
 void verify_raw_spot_and_actor_routing ();
+void verify_public_spot_request_and_raw_spot_send_share_operation_sequence ();
 void verify_dispatch_callbacks_survive_suspension (bool through_mesh, bool dispatch_marker);
 
 void verify_user_spot_execution_mode_registration ();
