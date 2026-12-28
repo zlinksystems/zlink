@@ -158,6 +158,40 @@ public sealed class FrameworkHostDisposeTests
         await provider.DisposeAsync().AsTask().WaitAsync(Limit);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_after_listener_bind_failure_is_safe(bool asynchronous)
+    {
+        using var blocker = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        blocker.Start();
+        var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var builder = Host.CreateApplicationBuilder();
+        Configure(builder.Services, store, port);
+        var host = builder.Build();
+        var locationRuntime = host.Services.GetRequiredService<ZLinkLocationRuntime>();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+        var ownerId = locationRuntime.OwnerId;
+
+        if (asynchronous)
+            await Task.Run(() => ((IAsyncDisposable)host).DisposeAsync().AsTask()).WaitAsync(Limit);
+        else
+            await Task.Run(host.Dispose).WaitAsync(Limit);
+
+        Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+            await new ZLinkProviderLocationRepository(store)
+                .ReadOwnerLeaseAsync(ownerId)
+                .AsTask()
+                .WaitAsync(Limit)
+        );
+        blocker.Stop();
+        using var rebound = new TcpListener(IPAddress.Loopback, port);
+        rebound.Server.ExclusiveAddressUse = true;
+        rebound.Start();
+    }
+
     [Fact]
     public async Task Stop_and_dispose_share_one_shutdown_operation()
     {
@@ -398,7 +432,11 @@ public sealed class FrameworkHostDisposeTests
         await ((IAsyncDisposable)host).DisposeAsync();
     }
 
-    private static void Configure(IServiceCollection services, IZLinkLocationStore store) =>
+    private static void Configure(
+        IServiceCollection services,
+        IZLinkLocationStore store,
+        int port = 0
+    ) =>
         services.AddZLinkFramework(options =>
         {
             options.AddLocationStore(store);
@@ -406,7 +444,7 @@ public sealed class FrameworkHostDisposeTests
             options
                 .AddClientServerChannel("work")
                 .Server()
-                .Listen(0)
+                .Listen(port)
                 .AddSendHandler<WorkHandler, WorkMessage>();
         });
 
