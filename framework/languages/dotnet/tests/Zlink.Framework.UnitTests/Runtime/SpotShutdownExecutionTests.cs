@@ -481,6 +481,7 @@ public sealed class SpotShutdownExecutionTests
                 reported.TrySetResult(error);
         };
         var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+        var catalog = runtime.GetSpotNodeRuntime("forced-close").Catalog;
         probe.Target = (await spots.Create("target").InMesh("forced-close").Async()).Spot.SpotId;
         probe.Release.TrySetResult("reply");
         await spots.Create("source").InMesh("forced-close").Async();
@@ -501,6 +502,16 @@ public sealed class SpotShutdownExecutionTests
             );
             Assert.False(probe.Disposed.Task.IsCompleted);
             Assert.False(probe.EntryDisposed.Task.IsCompleted);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                catalog
+                    .GetOrCreateAsync(
+                        typeof(Target),
+                        "late",
+                        ZLinkMessage.Empty,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
 
             probe.ReleaseClosing.TrySetResult();
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
