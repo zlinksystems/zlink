@@ -462,9 +462,18 @@ public sealed class SpotShutdownExecutionTests
                 await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await probe.TimerCancelled!.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(
-                    new[] { "target-started", "target-ended", "target-closing", "target-disposed" },
+                    complete
+                        ? new[]
+                        {
+                            "target-started",
+                            "target-ended",
+                            "target-closing",
+                            "target-disposed",
+                        }
+                        : new[] { "target-started", "target-ended", "target-disposed" },
                     probe.Events.ToArray()
                 );
+                Assert.Equal(complete ? 1 : 0, probe.ClosingCount);
                 Assert.Equal(1, probe.RequestTerminals);
             }
         }
@@ -617,7 +626,7 @@ public sealed class SpotShutdownExecutionTests
         public ValueTask DisposeAsync()
         {
             Assert.Equal(
-                probe.WaitForCancellation ? "target-ended" : "target-closing",
+                probe.ClosingCount > 0 ? "target-closing" : "target-ended",
                 probe.Events.Last()
             );
             probe.Events.Enqueue("target-disposed");

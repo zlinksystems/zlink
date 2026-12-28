@@ -500,7 +500,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 admission.ErrorKind(),
                 "SPOT lifecycle admission is sealed."
             );
-        await item!.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (initialize == ZLinkSpotClosingInvocation.PrepareWorkItem)
+            await _queue.WaitCancellableAsync(item!, joinStarted: true, cancellationToken)
+                .ConfigureAwait(false);
+        else
+            await item!.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal async ValueTask<T> ExecuteActorLifecycleAsync<T>(
