@@ -902,8 +902,8 @@ final class EntrySpotActorDispatchTests {
             DecodedFrame frame = decodeFrame(reply.parts().get(0));
             assertEquals(ZLinkStreamMessageKind.ERROR, frame.header().kind());
             var error =
-                    systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload
-                            .decode(frame.body());
+                    systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload.decode(
+                            frame.body());
             assertEquals("internal_failure", error.code());
             assertEquals("The request failed.", error.message());
             assertTrue(backend.node.boundSessionReplies.isEmpty());
