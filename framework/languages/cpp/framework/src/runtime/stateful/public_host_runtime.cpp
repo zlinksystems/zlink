@@ -844,11 +844,21 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
     return _sessions;
 }
 
-task_t<void>
-public_host_runtime_t::complete_bound_session_send (mesh::service_mailbox_record_t record,
-                                                    std::shared_ptr<void> reservation)
+task_t<void> public_host_runtime_t::complete_bound_session_send (
+  std::shared_ptr<application_claim_batch_t> batch,
+  std::size_t index,
+  std::shared_ptr<void> reservation)
 {
-    (void) co_await dispatch_bound_session_send (record);
+    try {
+        auto &record = *batch->entries[index].original;
+        auto permit = std::exchange (record.application_permit, std::nullopt);
+        (void) co_await dispatch_bound_session_send (record);
+        permit.reset ();
+    }
+    catch (...) {
+        fail_application_claim (batch, std::current_exception (), {}, index);
+        co_return;
+    }
     reservation.reset ();
 }
 
@@ -2014,15 +2024,32 @@ public_host_runtime_t::dispatch_application_claim (
             if (wire.kind == protocol::service_command_t::kBoundSessionSend) {
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
-                mailbox_record.application_permit.reset ();
-                // submit_outbound takes its binding position before its first suspension.
-                // Retain the record in the admitted task, not the entire receive claim.
-                if (auto reservation = reserve_owned_infrastructure_task ())
-                    observe_owned_infrastructure_task (complete_bound_session_send (
-                      std::move (mailbox_record), std::move (reservation)));
+                // Admission runs synchronously. Keep the receive permit until the
+                // pending binding settles, while the next record can be admitted.
+                if (auto reservation = reserve_owned_infrastructure_task ()) {
+                    observe_owned_infrastructure_task (
+                      complete_bound_session_send (batch, index, std::move (reservation)));
+                } else {
+                    mailbox_record.application_permit.reset ();
+                    detail::message_flow_tracer_t tracer (_options.mesh.dispatch);
+                    tracer.trace (message_flow_outcome_t::dropped, [&] {
+                        return message_flow_event_t{
+                          .outcome = message_flow_outcome_t::dropped,
+                          .surface = dispatch_error_surface_t::stream_session,
+                          .message_kind = dispatch_message_kind_t::send,
+                          .actor_id =
+                            mailbox_record.service_control
+                              ? mailbox_record.service_control->record.bound_session_send ()
+                                  .actor ()
+                                  .actor_id ()
+                              : std::string{},
+                          .error_action = dispatch_error_action_t::drop,
+                          .detail_stage = "session_owner_push",
+                          .reason = message_flow_reason_t::shutdown};
+                    });
+                }
+                release_mailbox_reservation ();
                 ++batch->count;
-                if (!entry.retained.load (std::memory_order_acquire))
-                    release_mailbox_reservation ();
                 continue;
             }
             const auto wire_kind = mailbox_record.application_kind ();
@@ -2131,10 +2158,11 @@ public_host_runtime_t::dispatch_application_claim (
 void public_host_runtime_t::fail_application_claim (
   const std::shared_ptr<application_claim_batch_t> &batch,
   std::exception_ptr error,
-  mesh::service_mailbox_settlement_t release_mailbox_reservation)
+  mesh::service_mailbox_settlement_t release_mailbox_reservation,
+  std::optional<std::size_t> failed_index)
 {
     const auto &claim = batch->claim;
-    const auto index = batch->index;
+    const auto index = failed_index ? *failed_index : batch->index;
     const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
     auto &entry = batch->entries[index];
     std::variant<std::monostate, messaging::request_wire_failure_t, std::exception_ptr> rejection;

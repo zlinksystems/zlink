@@ -1202,7 +1202,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void
     fail_application_claim (const std::shared_ptr<application_claim_batch_t> &batch,
                             std::exception_ptr error,
-                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {});
+                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {},
+                            std::optional<std::size_t> failed_index = {});
     task_t<void>
     admit_spot_application (const stateful::object_ref_t &object,
                             const std::shared_ptr<runtime::serial_execution_queue_t> &gate,
@@ -1237,7 +1238,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
-    task_t<void> complete_bound_session_send (mesh::service_mailbox_record_t record,
+    task_t<void> complete_bound_session_send (std::shared_ptr<application_claim_batch_t> batch,
+                                              std::size_t index,
                                               std::shared_ptr<void> reservation);
 
     host_options_t _options;

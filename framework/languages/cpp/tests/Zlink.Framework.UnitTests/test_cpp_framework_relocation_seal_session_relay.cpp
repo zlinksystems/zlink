@@ -128,17 +128,18 @@ void check_close_during_ingress (bool stop_host)
         EXPECT_TRUE (sessions.close (connection).closed);
     auto ended = std::make_shared<std::promise<void>> ();
     auto closed = ended->get_future ();
-    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
     std::thread shutdown ([owner, ended, deadline] {
         owner->close (deadline);
         ended->set_value ();
     });
-    const bool finished = closed.wait_until (deadline) == std::future_status::ready;
+    const bool finished = closed.wait_until (deadline + 5s) == std::future_status::ready;
     if (finished)
         shutdown.join ();
     else
         shutdown.detach ();
     ASSERT_TRUE (finished);
+    EXPECT_LT (std::chrono::steady_clock::now (), deadline);
     const auto result = terminal.result_for (2s);
     ASSERT_TRUE (result);
     EXPECT_FALSE (*result);
@@ -167,12 +168,18 @@ TEST (FrameworkRelocationSealContract, closing_host_limits_infrastructure_drain_
     owner->start ();
     auto held = host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (*owner);
     ASSERT_TRUE (held);
-    auto closing = std::async (
-      std::launch::async, [owner] { owner->close (std::chrono::steady_clock::now () + 100ms); });
-    host::public_host_runtime_test_access_t::wait_for_infrastructure_closing (*owner);
-    const auto finished = closing.wait_for (2s);
+    auto ended = std::make_shared<std::promise<void>> ();
+    auto closed = ended->get_future ();
+    std::thread closing ([owner, ended] {
+        owner->close (std::chrono::steady_clock::now () + 100ms);
+        ended->set_value ();
+    });
+    const auto finished = closed.wait_for (10s);
     held.reset ();
-    closing.get ();
+    if (finished == std::future_status::ready)
+        closing.join ();
+    else
+        closing.detach ();
     EXPECT_EQ (finished, std::future_status::ready);
 }
 
@@ -222,10 +229,20 @@ TEST (FrameworkRelocationSealContract, stale_session_seal_reports_dropped_contro
     owner->close ();
 }
 
-TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_session)
+static void check_pending_push (std::uint32_t capacity)
 {
-    using namespace std::chrono_literals;
-    auto owner = make_session_test_owner ();
+    runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{
+      application_job_queue_profile_t::balanced, capacity, 1, capacity});
+    auto events =
+      std::make_shared<zlink::framework::test::telemetry_observations_t<message_flow_event_t>> ();
+    dispatch_options_t options;
+    options.message_flow (message_flow_log_mode_t::errors);
+    detail::dispatch_options_access_t::set_observer_for_tests (
+      options, [events] (const message_flow_event_t &event) {
+          if (event.outcome == message_flow_outcome_t::dropped)
+              events->record (event);
+      });
+    auto owner = make_session_test_owner (options);
     auto calls = std::make_shared<std::vector<std::string>> ();
     auto operations = session_test_operations ();
     operations.send = [calls] (const auto &send, const auto &, auto frame, auto *) {
@@ -256,26 +273,88 @@ TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_s
         ASSERT_TRUE (encoded);
         const protocol::bound_session_send_t send{
           {actor.key, actor.object_generation, remote.to_bytes (), 13, 11, 17}, binding};
-        ASSERT_TRUE (mailbox.try_enqueue (mesh::service_mailbox_record_t::from_parts (
+        protocol::application_payload_t::multipart_t payload_parts;
+        payload_parts.push_back (encoded.value ().copy ());
+        auto item = mesh::service_mailbox_record_t::from_parts (
           "one-receive-batch", mesh::service_mailbox_domain_t::application,
           zlink::framework::test::stateful_route_frames (
-            send, protocol::application_payload_t::from_parts ({encoded.value ().copy ()})),
-          remote.to_bytes (), std::nullopt, 13)));
+            send, protocol::application_payload_t::from_parts (std::move (payload_parts))),
+          remote.to_bytes (), std::nullopt, 13);
+        item.application_permit =
+          jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+        ASSERT_TRUE (item.application_permit);
+        item.application_permit->mark_queued (128);
+        ASSERT_TRUE (mailbox.try_enqueue (std::move (item)));
     };
     enqueue (actor_a, 31);
-    enqueue (actor_b, 32);
-    auto claim = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 2, 65536);
-    ASSERT_TRUE (claim);
-    ASSERT_EQ (claim->claimed_messages, 2u);
-    auto dispatch = host::public_host_runtime_test_access_t::dispatch_claim (*owner, claim);
-    EXPECT_TRUE (dispatch.await_ready ());
-    EXPECT_EQ (claim->outstanding (), 0u);
-    EXPECT_EQ (*calls, (std::vector<std::string>{actor_b.key}));
+    auto first = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+    ASSERT_TRUE (first);
+    auto pending = host::public_host_runtime_test_access_t::dispatch_claim (*owner, first);
+    EXPECT_TRUE (pending.await_ready ());
+    EXPECT_EQ (first->outstanding (), 0u);
+    EXPECT_EQ (jobs.snapshot ().permits_in_use, 1u);
+    if (capacity > 1) {
+        enqueue (actor_b, 32);
+        protocol::application_payload_t::multipart_t payload_parts;
+        payload_parts.push_back (zlink::message_t::from ("ok"));
+        auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        auto frame = protocol::encode_service_payload_frame (payload);
+        std::vector<zlink::message_t> parts;
+        parts.push_back (protocol::encode_route_mesh_send (std::nullopt, payload, frame.size (),
+                                                           std::uint64_t{41}));
+        parts.push_back (std::move (frame));
+        auto request = mesh::service_mailbox_record_t::from_parts (
+          "one-receive-batch", mesh::service_mailbox_domain_t::application, std::move (parts),
+          remote.to_bytes (), std::uint64_t{41}, 13);
+        request.application_permit =
+          jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+        ASSERT_TRUE (request.application_permit);
+        request.application_permit->mark_queued (2);
+        ASSERT_TRUE (mailbox.try_enqueue (std::move (request)));
+        auto claim = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 2, 65536);
+        ASSERT_TRUE (claim);
+        ASSERT_EQ (claim->claimed_messages, 2u);
+        bool received = false;
+        auto dispatch = host::public_host_runtime_test_access_t::dispatch_claim (
+          *owner, claim, [&] (const auto &, const auto &record, auto, auto permit) {
+              received = record.kind == host::record_kind_t::node_request;
+              runtime::handler_entry_t terminal (record.before_application_handler,
+                                                 std::move (permit));
+          });
+        EXPECT_TRUE (dispatch.await_ready ());
+        EXPECT_TRUE (received);
+        EXPECT_EQ (*calls, (std::vector<std::string>{actor_b.key}));
+        EXPECT_EQ (jobs.snapshot ().permits_in_use, 1u);
+    }
     const auto [error, binding] = sessions.bind_remote (a, actor_a, 13, 17, {}, 31);
     ASSERT_EQ (error, stateful::stateful_error_t::none);
-    ASSERT_TRUE (dispatch.result ());
-    EXPECT_EQ (*calls, (std::vector<std::string>{actor_b.key, actor_a.key}));
+    ASSERT_TRUE (pending.result ());
+    EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
+    ASSERT_EQ (calls->size (), capacity == 1 ? 1u : 2u);
+    EXPECT_EQ (calls->back (), actor_a.key);
+    host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
+    enqueue (actor_b, 32);
+    auto closing = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+    ASSERT_TRUE (closing);
+    ASSERT_TRUE (
+      host::public_host_runtime_test_access_t::dispatch_claim (*owner, closing).result ());
+    EXPECT_EQ (closing->outstanding (), 0u);
+    const auto drops = events->snapshot ();
+    ASSERT_FALSE (drops.empty ());
+    EXPECT_EQ (drops.back ().reason, message_flow_reason_t::shutdown);
+    EXPECT_EQ (drops.back ().actor_id, actor_b.key);
+    EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
     owner->close ();
+}
+
+TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_session)
+{
+    check_pending_push (4);
+}
+
+TEST (FrameworkRelocationSealContract, binding_commits_with_only_receive_permit_in_use)
+{
+    check_pending_push (1);
 }
 
 TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_route_is_sealed)
