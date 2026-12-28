@@ -540,13 +540,15 @@ the Store's answer is indeterminate, the call waits until it is settled accordin
 lease expires first.
 
 - The call waits for the commit wherever it is made: a handler, a timer, or a lifecycle callback. Meanwhile the runtime
-  releases the execution rights that the commit needs. The commit of a leave called from a lifecycle callback doesn't
-  wait for the [lifecycle lane](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-lanes) item that the
-  callback belongs to. A callback that moves itself or another member out and waits therefore never deadlocks.
-- A User Spot's `OnJoinedActor` can move out the Actor that has just joined. That Join is already committed, so the call
-  isn't refused as "moving", and the result of the Join stays `Accepted`.
-- After the commit, the Entry Spot's `OnJoinedActor` starts before the Actor's other messages and before the cleanup of
-  a destroy. The source User Spot's `OnLeaveActor` runs before a later Close of that Spot.
+  releases the execution rights that the commit needs. The commit of a leave called from a lifecycle callback runs
+  inside the [lifecycle lane](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-lanes) item that the
+  callback belongs to, and doesn't start the lane's next item. A callback that moves itself or another member out and waits therefore never deadlocks.
+- A User Spot's `OnJoinedActor` can move out the Actor that has just joined. The "moving" check of that Join doesn't
+  apply to this call. The result of the Join stays `Accepted`, and the same Actor, now in the Entry Spot, receives it in
+  its completion callback after `OnJoinedActor` ends. The Actor's next message runs after both this completion callback
+  and the Entry Spot's `OnJoinedActor` have ended.
+- After the commit, the Actor's next message doesn't run until the Entry Spot's `OnJoinedActor` ends, and the cleanup of a
+  destroy doesn't start before that callback. The source User Spot's `OnLeaveActor` runs before a later Close of that Spot.
 - If the Actor is already in that node's Entry Spot, the call succeeds without changing anything. If the Actor is a
   member of another User Spot, the call ends with `NotFound` and doesn't move it.
 - Cancellation by the caller ends only the wait. A commit that has started continues.
@@ -1191,8 +1193,9 @@ The Session route contract is defined by
   relocation-specific item-count or byte bound, and it preserves
   [operation identity](../00-foundation/02-glossary.en.md#operation-identity).
 - `LeaveActor` completes successfully after the commit even while the Entry Spot's `OnJoinedActor` is kept from
-  starting. Once it is allowed to start, it runs before the Actor's next message.
-- When the commit fails, `LeaveActor` ends with an error and the Actor keeps receiving messages in the source User Spot.
+  starting. After it starts, the Actor's next message still doesn't run until it ends.
+- When it is confirmed that the commit wasn't made, `LeaveActor` ends with an error and the Actor receives messages in
+  the source User Spot again.
 - Waiting for another member's `LeaveActor` in a User Spot's `OnActorJoin` and `OnJoinedActor`, for the `LeaveActor` of
   the Actor that has just joined in `OnJoinedActor`, and for an Actor's own `LeaveActor` in its handler completes
   successfully in both `SpotWide` and `PerActor`.
