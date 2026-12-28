@@ -646,7 +646,7 @@ TEST_P (LocationOutageDuringCreation, SameIdWaitsForDiscardedLocalCleanup)
                    mesh->native_node ()
                      .destroy_application_actor_async (created_actor, reserved->object_generation)
                      .result ()
-                     .error_kind ());
+                     .value ());
         const auto still_live = ask (caller (), object);
         ASSERT_TRUE (still_live) << (still_live.error () ? still_live.error ()->what () : "");
         EXPECT_EQ (reply.value ().value, still_live.value ().value);
