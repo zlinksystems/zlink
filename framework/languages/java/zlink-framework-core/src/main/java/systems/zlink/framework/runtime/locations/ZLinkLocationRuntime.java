@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
@@ -448,6 +449,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 return cause;
                             })
                     .thenCompose(CompletableFuture::failedFuture);
+        }
+
+        /** Only a refusal before submission leaves the caller responsible for the reservation. */
+        public static <T> CompletionStage<T> failAfterSubmission(
+                Creation creation,
+                ZLinkLocationRepository store,
+                ZLinkObjectReservation held,
+                CompletionStage<?> request,
+                Throwable failure) {
+            Throwable cause = unwrap(failure);
+            if (ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request)) {
+                return abortBeforeSubmission(creation, store, held, cause);
+            }
+            return CompletableFuture.failedFuture(cause);
         }
 
         private void retryAbort(ZLinkObjectReservation held) {

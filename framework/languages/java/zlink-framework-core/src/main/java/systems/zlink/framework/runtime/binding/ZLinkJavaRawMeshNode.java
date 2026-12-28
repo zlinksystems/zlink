@@ -5359,27 +5359,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     .exceptionallyCompose(
                             failure -> CompletableFuture.failedFuture(requestFailure(failure)));
         }
-        long startedAt = System.nanoTime();
-        return inSourceTurn(
+        long attemptCorrelation = allocateCorrelation();
+        var request =
+                ZLinkServiceOperationRegistry
+                        .<ZLinkInternalMeshNode.UserSpotCreateResponse>prepareOperation(
+                                ZLinkServiceOperationIds.next());
+        request.sentFor(application);
+        return requestDurable(
+                targetNodeRid,
                 () -> {
-                    Duration remainingTimeout =
-                            ZLinkRequestCalls.remainingTimeout(
-                                    timeout, startedAt, System::nanoTime);
-                    if (localDescriptor == null) {
-                        return CompletableFuture.failedFuture(
-                                new IllegalStateException(
-                                        "remote User Spot create target is not connected"));
+                    if (localDescriptor == null
+                            || !intent.reservation().targetNodeRid().equals(targetNodeRid)) {
+                        return null;
                     }
-                    if (!intent.reservation().targetNodeRid().equals(targetNodeRid)) {
-                        return CompletableFuture.failedFuture(
-                                new IllegalStateException(
-                                        "remote User Spot create target is not connected"));
-                    }
-                    ZLinkServiceOperationRegistry.Operation<
-                                    ZLinkInternalMeshNode.UserSpotCreateResponse>
-                            operation = operations.registerOnOwner(remainingTimeout);
-                    operation.sentFor(application);
-                    long attemptCorrelation = allocateCorrelation();
                     ZLinkServiceM6BWireCodec.UserSpotCreate command =
                             new ZLinkServiceM6BWireCodec.UserSpotCreate(
                                     attemptCorrelation,
@@ -5391,45 +5383,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                     intent.stableType(),
                                     intent.reservation(),
                                     intent.deadlineUnixMs());
-                    admitRequest(
-                            targetNodeRid,
-                            operations,
-                            operation,
-                            (value, failure) -> {
-                                if (failure != null)
-                                    operations.completeExceptionally(operation.id(), failure);
-                                else operations.complete(operation.id(), value);
-                            },
-                            List.of(),
-                            null,
-                            admittedTimeout ->
-                                    port.requestTo(
-                                            requireStarted(),
-                                            targetNodeRid,
-                                            List.of(
-                                                    statefulWire.encodeUserSpotCreateHeader(
-                                                            command)),
-                                            admittedTimeout,
-                                            null,
-                                            (replyFrames, failure) -> {
-                                                if (failure != null) {
-                                                    operations.completeExceptionally(
-                                                            operation.id(),
-                                                            requestFailure(failure));
-                                                    return;
-                                                }
-                                                completeUserSpotCreate(
-                                                        operation.id(),
-                                                        attemptCorrelation,
-                                                        RequestResult.OK,
-                                                        replyFrames == null
-                                                                ? List.of()
-                                                                : replyFrames);
-                                            },
-                                            operation),
-                            intent.reservation().targetNodeGeneration());
-                    return operation.completion();
-                });
+                    return List.of(statefulWire.encodeUserSpotCreateHeader(command));
+                },
+                timeout,
+                frames ->
+                        decodeUserSpotCreate(
+                                attemptCorrelation,
+                                frames.stream().map(Message::toByteArray).toList()),
+                null,
+                intent.reservation().targetNodeGeneration(),
+                request);
     }
 
     static RequestResult requestTerminal(Throwable failure) {
@@ -5659,15 +5622,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         ((ZLinkJavaRawSpotNode) spotNode()).forgetInstanceSpotAuthority(route);
     }
 
-    private void completeUserSpotCreate(
-            UUID operationId, long correlation, RequestResult result, List<byte[]> frames) {
-        if (result != RequestResult.OK) {
-            operations.completeExceptionally(
-                    operationId,
-                    new IllegalStateException(
-                            "remote User Spot create transport failed: " + result));
-            return;
-        }
+    private ZLinkInternalMeshNode.UserSpotCreateResponse decodeUserSpotCreate(
+            long correlation, List<byte[]> frames) {
         try {
             ZLinkServiceM6BWireCodec.UserSpotCreateReply reply =
                     statefulWire.decodeUserSpotCreateReply(frames);
@@ -5699,30 +5655,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             } else {
                 applicationReply = List.of();
             }
-            ZLinkInternalMeshNode.UserSpotCreateResponse response =
-                    new ZLinkInternalMeshNode.UserSpotCreateResponse(
-                            reply.success().result(),
-                            reply.success().spotId(),
-                            reply.success().objectGeneration(),
-                            applicationReply);
-            if (!operations.complete(operationId, response)) {
-                response.applicationReply().forEach(Message::close);
-            }
-        } catch (ZLinkFrameworkException failure) {
-            operations.completeExceptionally(operationId, failure);
+            return new ZLinkInternalMeshNode.UserSpotCreateResponse(
+                    reply.success().result(),
+                    reply.success().spotId(),
+                    reply.success().objectGeneration(),
+                    applicationReply);
         } catch (IllegalArgumentException failure) {
-            //  A codec/malformed-wire failure (ZLinkServiceWireException and
-            //  friends derive from IllegalArgumentException) means the reply
-            //  can't be processed -> ProtocolError
-            //  (spec 32-framework-error-model:91-92).
-            operations.completeExceptionally(
-                    operationId,
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                            "remote User Spot create reply could not be processed",
-                            failure));
-        } catch (RuntimeException failure) {
-            operations.completeExceptionally(operationId, failure);
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                    "remote User Spot create reply could not be processed",
+                    failure);
         }
     }
 

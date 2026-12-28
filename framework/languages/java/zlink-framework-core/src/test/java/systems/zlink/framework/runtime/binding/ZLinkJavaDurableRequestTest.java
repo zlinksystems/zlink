@@ -1234,6 +1234,7 @@ final class ZLinkJavaDurableRequestTest {
                         () -> entry.getKey() + " should stay pending before draining");
             }
 
+            assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(spotCreate));
             node.markServiceDraining();
 
             for (var entry : named) {

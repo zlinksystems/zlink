@@ -659,6 +659,22 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     @Test
+    void aUserSpotRefusedBeforeSubmissionReleasesItsReservation() throws Exception {
+        try (var hosts = new Fixture(true, true)) {
+            String id = "unsent-spot";
+            var key = ZLinkAuthorityKeyCodec.spot(id);
+            var abort = hosts.sourceStore.holdFirstAbort(key);
+            hosts.rejectSpotSubmission = true;
+            var call =
+                    hosts.source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, awaitFailedStage(() -> call).kind());
+            assertTrue(abort.entered.isDone());
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertMissingInStore(hosts, key);
+        }
+    }
+
+    @Test
     void remoteUserSpotCreationContinuesAfterRequesterDeadline() throws Exception {
         try (var hosts = new Fixture(false, true)) {
             int before = spotFactoryCalls(TARGET);
@@ -784,7 +800,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     };
             assertEquals(TARGET, actor.nodeRid());
             assertEquals(targetFactoryCallsBefore + 1, actorFactoryCalls(TARGET));
-            assertTrue(!unexpectedAbort.entered.isDone());
+            assertFalse(unexpectedAbort.entered.isDone());
         }
     }
 
@@ -1098,6 +1114,35 @@ final class ZLinkCreationAdmissionErrorKindTest {
                 new ZLinkProviderLocationRepository(locations);
         final CountingStore sourceStore = new CountingStore(locations);
         final CountingStore targetStore = new CountingStore(locations);
+        volatile boolean rejectSpotSubmission;
+
+        private ZLinkInternalMeshNode wrapSource(ZLinkInternalMeshNode node) {
+            var api = ZLinkInternalMeshNode.class;
+            return api.cast(
+                    java.lang.reflect.Proxy.newProxyInstance(
+                            api.getClassLoader(),
+                            new Class<?>[] {api},
+                            (proxy, method, args) -> {
+                                if (rejectSpotSubmission
+                                        && method.getName()
+                                                .equals("requestAcceptedUserSpotCreate")) {
+                                    var request =
+                                            ZLinkServiceOperationRegistry.prepareOperation(
+                                                    java.util.UUID.randomUUID());
+                                    request.completeExceptionally(
+                                            new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                    "no connection"));
+                                    return request;
+                                }
+                                try {
+                                    return method.invoke(node, args);
+                                } catch (java.lang.reflect.InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            }));
+        }
+
         final AtomicLong sourceClock = new AtomicLong();
         final ZLinkLocationRuntime sourceLocationRuntime;
         final ZLinkFrameworkRuntime source;
@@ -1128,7 +1173,8 @@ final class ZLinkCreationAdmissionErrorKindTest {
                 source =
                         ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                                 sourceOptions,
-                                new ZLinkJavaBackendAdapterFactory(),
+                                ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                        new ZLinkJavaBackendAdapterFactory(), this::wrapSource),
                                 ZLinkHandlerActivator.reflection(),
                                 null,
                                 new ZLinkFrameworkRuntimeTestAccess.Construction()

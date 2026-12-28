@@ -17,7 +17,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -426,11 +425,13 @@ public final class ZLinkActorCreationCoordinator
                                                                                                                 .completedFuture(
                                                                                                                         found
                                                                                                                                 .terminalEnvelope())
-                                                                                                        : failAfterSubmission(
-                                                                                                                acceptedCreation,
-                                                                                                                reservation,
-                                                                                                                submittedRequest,
-                                                                                                                failure)))
+                                                                                                        : Creation
+                                                                                                                .failAfterSubmission(
+                                                                                                                        acceptedCreation,
+                                                                                                                        locations,
+                                                                                                                        reservation,
+                                                                                                                        submittedRequest,
+                                                                                                                        failure)))
                                                         .thenCompose(
                                                                 envelope ->
                                                                         completedOrExcluded(
@@ -467,18 +468,6 @@ public final class ZLinkActorCreationCoordinator
                         failure ->
                                 Creation.abortBeforeSubmission(
                                         creation, locations, reservation, unwrap(failure)));
-    }
-
-    private CompletionStage<byte[]> failAfterSubmission(
-            Creation creation,
-            ZLinkObjectReservation reservation,
-            CompletionStage<?> request,
-            Throwable failure) {
-        Throwable cause = unwrap(failure);
-        if (!ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request)) {
-            return CompletableFuture.failedFuture(cause);
-        }
-        return Creation.abortBeforeSubmission(creation, locations, reservation, cause);
     }
 
     /**

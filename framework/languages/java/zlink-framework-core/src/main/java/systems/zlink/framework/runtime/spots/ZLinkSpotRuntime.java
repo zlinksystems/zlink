@@ -2014,13 +2014,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     reservation,
                                                                     unwrapCompletion(error)))
                                     .thenCompose(
-                                            ignored ->
-                                                    source.requestAcceptedUserSpotCreate(
-                                                            target.rid(),
-                                                            intent,
-                                                            timeout,
-                                                            terminal,
-                                                            acceptedCreation))
+                                            ignored -> {
+                                                var request =
+                                                        source.requestAcceptedUserSpotCreate(
+                                                                target.rid(),
+                                                                intent,
+                                                                timeout,
+                                                                terminal,
+                                                                acceptedCreation);
+                                                return request.exceptionallyCompose(
+                                                        failure ->
+                                                                ZLinkLocationRuntime.Creation
+                                                                        .failAfterSubmission(
+                                                                                acceptedCreation,
+                                                                                locations,
+                                                                                reservation,
+                                                                                request,
+                                                                                failure));
+                                            })
                                     .thenApply(
                                             response -> {
                                                 ZLinkMessage reply =
