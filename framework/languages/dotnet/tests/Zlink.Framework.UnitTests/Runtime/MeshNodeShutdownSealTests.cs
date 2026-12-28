@@ -2321,14 +2321,29 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         }
         else
         {
-            await WaitUntilAsync(() =>
-                left.ObservePeerRoute(rightRid).SelectedGeneration == leftCurrentGeneration
-                && left.ObservePeerRoute(rightRid).ReadyGeneration == leftCurrentGeneration
-                && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
-                && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
-                && right.ObservePeerRoute(leftRid).ReadyGeneration
-                    == right.ObservePeerRoute(leftRid).SelectedGeneration
-            );
+            try
+            {
+                await WaitUntilAsync(() =>
+                    left.ObservePeerRoute(rightRid).SelectedGeneration == leftCurrentGeneration
+                    && left.ObservePeerRoute(rightRid).ReadyGeneration == leftCurrentGeneration
+                    && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
+                    && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+                    && right.ObservePeerRoute(leftRid).ReadyGeneration
+                        == right.ObservePeerRoute(leftRid).SelectedGeneration
+                );
+            }
+            catch (TimeoutException error)
+            {
+                var leftRoute = left.ObservePeerRoute(rightRid);
+                var rightRoute = right.ObservePeerRoute(leftRid);
+                throw new TimeoutException(
+                    $"Unchanged-route removal did not settle. left_selected={leftRoute.SelectedGeneration} "
+                        + $"left_ready={leftRoute.ReadyGeneration} "
+                        + $"right_selected={rightRoute.SelectedGeneration} "
+                        + $"right_ready={rightRoute.ReadyGeneration}.",
+                    error
+                );
+            }
         }
 
         Assert.Equal(1U, left.Status().AdmittedPeerCount);
@@ -2403,9 +2418,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             {
                 ready.Reset();
                 received.Reset();
-                if (!target.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait))
+                target.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+                applicationReadyObserved = ready.Count != 0;
+                if (!applicationReadyObserved)
                     return false;
-                applicationReadyObserved = true;
                 using var claim = ready.TakeClaim(0);
                 if (!claim.Receive(received, RecvFlags.DontWait))
                     return false;
@@ -2437,7 +2453,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         {
             ready.Reset();
             received.Reset();
-            if (!source.DrainReady(MeshReadyDomains.Infrastructure, ready, RecvFlags.DontWait))
+            source.DrainReady(MeshReadyDomains.Infrastructure, ready, RecvFlags.DontWait);
+            if (ready.Count == 0)
                 return false;
             using var claim = ready.TakeClaim(0);
             if (!claim.Receive(received, RecvFlags.DontWait))
