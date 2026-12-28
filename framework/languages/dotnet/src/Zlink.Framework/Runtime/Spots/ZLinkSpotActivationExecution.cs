@@ -1454,6 +1454,7 @@ internal abstract partial class ZLinkSpotActivation
                     )
                         return false;
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (activation.TryBeginClosing())
                         await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;

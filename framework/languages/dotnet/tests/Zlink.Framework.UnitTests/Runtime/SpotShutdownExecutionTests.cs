@@ -5,7 +5,9 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Timers;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -69,6 +71,96 @@ public sealed class SpotShutdownExecutionTests
             continueClose.TrySetResult();
             probe.Release.TrySetResult("late reply");
             if (stopping is not null)
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    stopping.WaitAsync(TimeSpan.FromSeconds(10))
+                );
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Forced_stop_skips_user_spot_closing_when_queued_lifecycle_work_is_cancelled()
+    {
+        var probe = new Probe();
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(probe);
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh("forced-stop-queued-closing")
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddSpotFactory<Target>("target", factory => factory.DisableRelocation())
+                        .AddSpotFactory<Source>("source", factory => factory.DisableRelocation());
+                });
+            })
+            .Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+        var firstLifecycleQueued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var finalLifecycleQueued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFinalLifecycle = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var acquireCount = 0;
+        Task? stopping = null;
+        try
+        {
+            probe.Target = (
+                await spots.Create("target").InMesh("forced-stop-queued-closing").Async()
+            ).Spot.SpotId;
+            await spots.Create("source").InMesh("forced-stop-queued-closing").Async();
+            await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var target = runtime
+                .GetSpotNodeRuntime("forced-stop-queued-closing")
+                .Spots.Single(spot => spot.SpotId == probe.Target);
+            var gate = target._serial.ActorIngressOwner!;
+            gate.GateOperation = operation =>
+            {
+                if (operation != ZLinkSerialGateOperation.Acquire)
+                    return;
+                switch (Interlocked.Increment(ref acquireCount))
+                {
+                    case 1:
+                        firstLifecycleQueued.TrySetResult();
+                        break;
+                    case 2:
+                        finalLifecycleQueued.TrySetResult();
+                        releaseFinalLifecycle.Task.GetAwaiter().GetResult();
+                        break;
+                }
+            };
+
+            runtime.GetSpotNodeRuntime("forced-stop-queued-closing").Catalog
+                .BeforeShutdownCloseForTest = _ => ValueTask.CompletedTask;
+            using var forceStop = new CancellationTokenSource();
+            stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+            await firstLifecycleQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            probe.Release.TrySetResult("reply");
+            await probe.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await finalLifecycleQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            forceStop.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                stopping.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            releaseFinalLifecycle.TrySetResult();
+            await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, probe.ClosingCount);
+        }
+        finally
+        {
+            releaseFinalLifecycle.TrySetResult();
+            probe.Release.TrySetResult("late reply");
+            if (stopping is not null && !stopping.IsCompleted)
                 await Assert.ThrowsAsync<OperationCanceledException>(() =>
                     stopping.WaitAsync(TimeSpan.FromSeconds(10))
                 );
