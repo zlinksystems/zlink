@@ -1,5 +1,6 @@
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Errors;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
 
@@ -109,7 +110,8 @@ public sealed class ReconciliationRunnerTests
         );
         var attempts = 0;
         var releases = 0;
-        await using var scope = ZLinkBoundSessionDispatchScope.Enter("actor-1");
+        var scope = ZLinkBoundSessionDispatchScope.Enter("actor-1");
+        await using var boundSession = new ZLinkActorBoundSessionDispatch(false, scope);
         Assert.True(
             ZLinkBoundSessionDispatchScope.TryDefer(
                 "actor-1",
@@ -128,13 +130,13 @@ public sealed class ReconciliationRunnerTests
         {
             try
             {
-                await scope.DrainAsync(cancellationToken);
+                await boundSession.DrainAsync(cancellationToken);
             }
             catch (Exception exception) when (
                 !ZLinkLocationStoreFailure.IsUnavailable(exception, CancellationToken.None)
             )
             {
-                await scope.ReleaseDeferredAsync();
+                await boundSession.ReleaseDeferredAsync();
                 throw;
             }
         }

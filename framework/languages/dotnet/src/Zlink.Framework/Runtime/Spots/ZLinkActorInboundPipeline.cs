@@ -1125,7 +1125,7 @@ internal sealed class ZLinkActorInboundPipeline(
     }
 
     private async ValueTask DrainBoundSessionAsync(
-        ZLinkBoundSessionDispatchScope boundSession,
+        ZLinkActorBoundSessionDispatch boundSession,
         CancellationToken cancellationToken
     )
     {

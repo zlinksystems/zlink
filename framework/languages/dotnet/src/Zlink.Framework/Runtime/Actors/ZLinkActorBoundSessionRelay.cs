@@ -419,6 +419,11 @@ internal readonly struct ZLinkActorBoundSessionDispatch(
         return scope.DrainAsync(cancellationToken);
     }
 
+    internal ValueTask ReleaseDeferredAsync()
+    {
+        return scope.ReleaseDeferredAsync();
+    }
+
     public ValueTask DisposeAsync()
     {
         return scope.DisposeAsync();
