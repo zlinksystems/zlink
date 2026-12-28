@@ -107,6 +107,8 @@ class settlement_authority_t final : public authority_relocation_port_t
     int preserve_calls = 0;
     int observe_calls = 0;
     int settle_after_observes = 0;
+    int settlement_calls = 0;
+    int settle_after_calls = 0;
 };
 
 } // namespace m6c_test

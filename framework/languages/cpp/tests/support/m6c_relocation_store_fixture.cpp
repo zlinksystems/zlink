@@ -125,7 +125,9 @@ settlement_authority_t::settle_source_relocation (const relocation_authority_fen
     if (preserve) {
         ++preserve_calls;
         outcome = preserved_authority;
-    } else if (settle_after_observes != 0 && ++observe_calls < settle_after_observes)
+    } else if (settle_after_calls != 0 && ++settlement_calls < settle_after_calls)
+        outcome = relocation_authority_t::unsettled;
+    else if (settle_after_observes != 0 && ++observe_calls < settle_after_observes)
         outcome = relocation_authority_t::unsettled;
     else
         outcome = observed_authority;

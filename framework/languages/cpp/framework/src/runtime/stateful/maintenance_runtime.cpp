@@ -39,6 +39,38 @@ authority_key_t relocation_authority_key (const object_ref_t &object)
 namespace
 {
 
+template <typename T> class wait_owner_detached_task_t
+{
+  public:
+    explicit wait_owner_detached_task_t (task_t<T> task) : _task (std::move (task)) {}
+
+    bool await_ready () const noexcept { return _task.await_ready (); }
+
+    template <typename TPromise>
+    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        auto previous = ::zlink::framework::detail::exchange_wait_owner ({});
+        try {
+            _task.await_suspend (continuation);
+        }
+        catch (...) {
+            ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
+            throw;
+        }
+        ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
+    }
+
+    decltype (auto) await_resume () { return _task.await_resume (); }
+
+  private:
+    task_t<T> _task;
+};
+
+template <typename T> wait_owner_detached_task_t<T> detach_wait_owner (task_t<T> task)
+{
+    return wait_owner_detached_task_t<T> (std::move (task));
+}
+
 bool participant_order_less (const object_ref_t &, const object_ref_t &) noexcept;
 
 std::vector<const frozen_object_state_t *>
@@ -722,14 +754,14 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
                 co_await submit_cutover (state->context, *state->cutover_record);
         }
         try {
-            co_await ::zlink::framework::detail::delay (
-              _delay_owner, dispatch_limits::management_retry_interval, stop_at.has_value ());
+            co_await detach_wait_owner (::zlink::framework::detail::delay (
+              _delay_owner, dispatch_limits::management_retry_interval, stop_at.has_value ()));
         }
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::shutting_down)
                 throw;
             // Host drain wakes the management wait. The authority decision
-            // remains with the Store until the stop deadline.
+            // remains with the Store until the stop deadline (Relocation flow §4.4, Host relocation §14).
         }
     }
 }

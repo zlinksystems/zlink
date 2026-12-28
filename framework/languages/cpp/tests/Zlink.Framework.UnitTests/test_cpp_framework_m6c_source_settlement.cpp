@@ -29,7 +29,8 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                                                   bool cancel_management_delay,
                                                   bool cancel_cutover_submit,
                                                   bool cancel_pending_wait,
-                                                  bool expired_teardown)
+                                                  bool expired_teardown,
+                                                  bool wait_owner_probe)
 {
     using namespace std::chrono_literals;
     namespace framework = zlink::framework;
@@ -48,12 +49,13 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         std::vector<object_ref_t> unavailable;
         std::optional<relocation_authority_fence_t> observed;
         int preserve_calls = 0;
+        int settlement_calls = 0;
         bool registered_wait = false;
     };
     /* One unit whose cutover submit first misses the connection; `settle`
      * scripts the Store after that submit terminal. */
-    const auto run = [cancel_management_delay, cancel_cutover_submit, cancel_pending_wait,
-                      expired_teardown] (
+    const auto run = [&test, cancel_management_delay, cancel_cutover_submit, cancel_pending_wait,
+                      expired_teardown, wait_owner_probe] (
                        std::chrono::milliseconds restore_after,
                        const std::function<void (settlement_authority_t &)> &settle,
                        bool expire_source_lease = false, bool inject_late = false,
@@ -81,6 +83,10 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         if (cancel_pending_wait) {
             authority->observed_authority = relocation_authority_t::unsettled;
             authority->settle_after_observes = 0;
+        }
+        if (wait_owner_probe) {
+            authority->observed_authority = relocation_authority_t::target_committed;
+            authority->settle_after_calls = 32;
         }
         std::mutex delay_mutex;
         zlink::framework::detail::delay_owner_t delays (delay_mutex);
@@ -163,8 +169,23 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                 return std::pair{std::uint64_t{changed ? 2u : 1u}, true};
             },
           .abort_target_before_cutover = [] { return true; }};
-        auto moving = relocation.relocate (actor, "target-node", {"target-owner", 9}, 1024 * 1024,
-                                           digest_with (0x41), wire);
+        auto moving = [&] {
+            if (!wait_owner_probe)
+                return relocation.relocate (actor, "target-node", {"target-owner", 9},
+                                            1024 * 1024, digest_with (0x41), wire);
+            std::stop_source owner;
+            owner.request_stop ();
+            const framework::detail::ambient_context_scope_t scope (
+              nullptr, nullptr, owner.get_token ());
+            return relocation.relocate (actor, "target-node", {"target-owner", 9}, 1024 * 1024,
+                                        digest_with (0x41), wire);
+        } ();
+        if (wait_owner_probe) {
+            std::lock_guard lock (authority->mutex);
+            test.require (authority->settlement_calls == 1 && !moving.await_ready (),
+                          "source authority remains pending after its first observation");
+            authority->settle_after_calls = 1;
+        }
         if (cancel_pending_wait) {
             {
                 std::lock_guard lock (authority->mutex);
@@ -187,6 +208,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
             std::lock_guard lock (authority->mutex);
             outcome.observed = authority->observed;
             outcome.preserve_calls = authority->preserve_calls;
+            outcome.settlement_calls = authority->settlement_calls;
         }
         (void) objects.enqueue (actor, turn_domain_t::application, {1, {0x42}});
         const auto [claim_error, claimed] = objects.try_claim (actor, turn_domain_t::application);
@@ -196,6 +218,16 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
         return outcome;
     };
 
+    if (wait_owner_probe) {
+        const auto settled = run (10s, [] (settlement_authority_t &) {});
+        test.require (!settled.operation_error
+                        && settled.result.terminal == relocation_terminal_t::completed
+                        && settled.result.settlement.outcome
+                             == relocation_authority_t::target_committed
+                        && settled.settlement_calls == 2,
+                      "source relocation must finish from the Store authority result");
+        return;
+    }
     if (expired_teardown) {
         const auto unknown = run (10s, [] (settlement_authority_t &) {}, false, true, true);
         test.require (!unknown.operation_error
