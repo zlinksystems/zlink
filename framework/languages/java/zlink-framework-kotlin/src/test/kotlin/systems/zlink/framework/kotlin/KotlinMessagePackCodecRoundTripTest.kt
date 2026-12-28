@@ -99,6 +99,29 @@ class KotlinMessagePackCodecRoundTripTest {
         }
     }
 
+    @Test
+    fun omittedValuesPreserveKotlinConstructorDefaults() {
+        val codec = ZLinkMessagePackCodec.defaultCodec()
+        val message = Message.from(byteArrayOf(0x80.toByte()))
+        try {
+            val decoded =
+                codec.decode(
+                    ZLinkStreamEncodedPayload(
+                        "KotlinDefaults",
+                        message,
+                        emptyMap(),
+                        ZLinkStreamCodec.MESSAGE_PACK,
+                    ),
+                    KotlinDefaults::class.java,
+                )
+            assertEquals(KotlinDefaults(5, "x"), decoded)
+        } finally {
+            message.close()
+        }
+    }
+
+    data class KotlinDefaults(val count: Int = 5, val name: String = "x")
+
     private fun decodePrimitives(codec: ZLinkMessagePackCodec, bytes: ByteArray): KotlinPrimitives {
         val message = Message.from(bytes)
         return try {

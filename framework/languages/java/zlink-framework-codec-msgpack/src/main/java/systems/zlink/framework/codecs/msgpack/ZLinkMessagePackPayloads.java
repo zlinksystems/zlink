@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -97,6 +98,8 @@ final class ZLinkMessagePackPayloads {
 
     private static Module messagePackValueModule() {
         SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.addDeserializer(byte.class, new CheckedByteDeserializer(byte.class));
+        module.addDeserializer(Byte.class, new CheckedByteDeserializer(Byte.class));
         module.addDeserializer(
                 String.class,
                 new JsonDeserializer<>() {
@@ -177,6 +180,34 @@ final class ZLinkMessagePackPayloads {
                     }
                 });
         return module;
+    }
+
+    // TokenBuffer replays polymorphic properties with a parser that accepts unsigned bytes.
+    private static final class CheckedByteDeserializer extends StdDeserializer<Byte> {
+        private CheckedByteDeserializer(Class<Byte> type) {
+            super(type);
+        }
+
+        @Override
+        public Byte deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            if (parser.currentToken() != JsonToken.VALUE_NUMBER_INT) {
+                return (Byte) context.handleUnexpectedToken(handledType(), parser);
+            }
+            int value = parser.getIntValue();
+            if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
+                throw JsonMappingException.from(parser, "integer value is outside the byte range");
+            }
+            return (byte) value;
+        }
+
+        @Override
+        public Byte getNullValue(DeserializationContext context) throws JsonMappingException {
+            if (handledType().isPrimitive()) {
+                return context.reportInputMismatch(byte.class, "primitive byte cannot be null");
+            }
+            return null;
+        }
     }
 
     private static final class CheckedParser extends JsonParserDelegate {

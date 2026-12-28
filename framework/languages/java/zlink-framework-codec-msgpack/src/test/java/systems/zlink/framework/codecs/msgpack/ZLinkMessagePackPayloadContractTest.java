@@ -1,12 +1,16 @@
 package systems.zlink.framework.codecs.msgpack;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -176,6 +180,97 @@ final class ZLinkMessagePackPayloadContractTest {
             assertArrayEquals(
                     new byte[] {(byte) 0xff},
                     ZLinkMessagePackPayloads.decode(vector(vectors, key), byte[].class, "payload"));
+        }
+    }
+
+    @Test
+    void checksByteRangeWhenTypeDiscriminatorFollowsValue() {
+        // {"b": <value>, "type": "dto"}
+        String type = "a474797065a364746f";
+        assertEquals(
+                new ByteDto((byte) 127),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("82a1627f" + type), TypedDto.class, "payload"));
+        assertDecodeFails(TypedDto.class, HEX.parseHex("82a162ccc8" + type));
+    }
+
+    @Test
+    void preservesPrimitiveAndBoxedByteNullAndScalarRules() {
+        byte[] nil = HEX.parseHex("c0");
+        assertNull(ZLinkMessagePackPayloads.decode(nil, Byte.class, "payload"));
+        assertDecodeFails(byte.class, nil);
+        for (Class<?> type : List.of(byte.class, Byte.class)) {
+            assertDecodeFails(type, HEX.parseHex("a131"));
+            assertDecodeFails(type, HEX.parseHex("c3"));
+            assertDecodeFails(type, HEX.parseHex("ca3f800000"));
+        }
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "type")
+    @JsonSubTypes(@JsonSubTypes.Type(value = ByteDto.class, name = "dto"))
+    interface TypedDto {}
+
+    record ByteDto(byte b) implements TypedDto {}
+
+    @Test
+    void checksIntegerRangesForSettersBeforeCreatorArguments() throws IOException {
+        JsonNode failures = fixture().path("vectors").path("typed-failures");
+        String id = "a2696401";
+        // Known setters buffer decoded values. Subtype-only setters replay buffered tokens.
+        for (Class<? extends CreatorValues> type :
+                List.of(SetterValues.class, CreatorValues.class)) {
+            SetterValues decoded =
+                    (SetterValues)
+                            ZLinkMessagePackPayloads.decode(
+                                    HEX.parseHex("84a1627fa17302a16903" + id), type, "payload");
+            assertEquals(1, decoded.id);
+            assertEquals(127, decoded.b);
+            assertEquals(2, decoded.s);
+            assertEquals(3, decoded.i);
+            byte[] b = HEX.parseHex("82a162" + failures.path("unsigned-8-over-byte").asText() + id);
+            byte[] s = HEX.parseHex("82a173" + failures.path("unsigned-64-over-int").asText() + id);
+            byte[] i = HEX.parseHex("82a169" + failures.path("unsigned-64-max").asText() + id);
+            assertAll(
+                    type.getSimpleName(),
+                    () -> assertDecodeFails(type, b),
+                    () -> assertDecodeFails(type, s),
+                    () -> assertDecodeFails(type, i));
+        }
+    }
+
+    static class CreatorValues {
+        final int id;
+
+        CreatorValues(int id) {
+            this.id = id;
+        }
+
+        @JsonCreator
+        public static CreatorValues create(@JsonProperty("id") int id) {
+            return new SetterValues(id);
+        }
+    }
+
+    static final class SetterValues extends CreatorValues {
+        private byte b;
+        private short s;
+        private int i;
+
+        @JsonCreator
+        public SetterValues(@JsonProperty("id") int id) {
+            super(id);
+        }
+
+        public void setB(byte value) {
+            b = value;
+        }
+
+        public void setS(short value) {
+            s = value;
+        }
+
+        public void setI(int value) {
+            i = value;
         }
     }
 
