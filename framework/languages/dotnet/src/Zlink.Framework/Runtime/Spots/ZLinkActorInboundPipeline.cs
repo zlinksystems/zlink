@@ -1113,7 +1113,7 @@ internal sealed class ZLinkActorInboundPipeline(
                 exception =>
                     ZLinkFrameworkDebugLog.SpotDiscovery($"{operation} retry: {exception.Message}"),
                 runtime.ShutdownToken,
-                exception => ZLinkLocationStoreFailure.IsUnavailable(
+                exception => !ZLinkLocationStoreFailure.IsUnavailable(
                     exception,
                     runtime.ShutdownToken
                 )

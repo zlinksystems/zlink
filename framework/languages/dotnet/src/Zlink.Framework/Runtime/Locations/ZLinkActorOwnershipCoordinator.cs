@@ -1489,7 +1489,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                             $"failed actor activation claim release retry for '{actorId}': {exception.Message}"
                         ),
                     stopToken,
-                    exception => ZLinkLocationStoreFailure.IsUnavailable(exception, stopToken)
+                    exception => !ZLinkLocationStoreFailure.IsUnavailable(exception, stopToken)
                 )
                 .ConfigureAwait(false);
         }
