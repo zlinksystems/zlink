@@ -112,10 +112,7 @@ public sealed partial class StatefulServiceRuntimeTests
         if (removeExpectationFirst)
         {
             source.RemovePeerExpectation(target.RoutingId, targetEndpoint);
-            Assert.DoesNotContain(
-                DrainRecords(source),
-                record => record.OperationId == operation
-            );
+            Assert.DoesNotContain(DrainRecords(source), record => record.OperationId == operation);
         }
         if (ownerDisconnects)
             source.DisconnectPeer(target.RoutingId);
@@ -136,13 +133,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await completionReady.Task.WaitAsync(timeout);
         var completion = Assert.Single(
             DrainRecords(source),
-            record =>
-                record.OperationId == operation && record.Kind == MeshRecordKind.Completion
+            record => record.OperationId == operation && record.Kind == MeshRecordKind.Completion
         );
-        Assert.Equal(
-            (int)RequestResult.NotConnected,
-            completion.TerminalResult
-        );
+        Assert.Equal((int)RequestResult.NotConnected, completion.TerminalResult);
         Assert.Equal(1, Volatile.Read(ref replySubmissions));
         Assert.Equal(1, createTarget.CreateCount);
         if (ownerDisconnects)

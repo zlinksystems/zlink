@@ -98,6 +98,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal readonly Dictionary<RoutingId, Peer> _peersByRid;
     private readonly Dictionary<RoutingId, ZLinkMeshPeerExpectation> _peerExpectations = new();
     private readonly Dictionary<RoutingId, EndedAdmission> _endedAdmissions = new();
+
     // Intent removals wait here until the single route observer sees no route.
     private readonly HashSet<RoutingId> _retirePeerWhenRouteEnds = new();
 
@@ -934,9 +935,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 var intents = _peersByIntent
                     .Values.Where(intent =>
                         lifecycleGeneration == 0
-                            ? (
-                                intent.ResolvedRid == peerRid || intent.ExpectedRid == peerRid
-                            )
+                            ? (intent.ResolvedRid == peerRid || intent.ExpectedRid == peerRid)
                                 && (
                                     endpoint is null
                                     || string.Equals(
@@ -12623,8 +12622,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         catch (ZlinkRequestException error)
         {
             physicalFailure = new ZlinkRequestException(
-                (ZlinkRequestException.ErrorCode)(int)
-                    NormalizeNativeRequestFailure(error.Result, AcceptsApplicationOperations)
+                (ZlinkRequestException.ErrorCode)
+                    (int)NormalizeNativeRequestFailure(error.Result, AcceptsApplicationOperations)
             );
         }
         catch (Exception error)

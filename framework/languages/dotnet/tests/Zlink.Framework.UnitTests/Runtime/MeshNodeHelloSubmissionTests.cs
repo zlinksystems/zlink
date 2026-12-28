@@ -34,8 +34,7 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.Equal(0UL, route.ReadyGeneration);
 
         using var payload = Message.From("waiting-for-admit");
-        var request = node
-            .RequestToNodeDirectAsync(
+        var request = node.RequestToNodeDirectAsync(
                 peerRid,
                 [payload],
                 SendFlags.None,
