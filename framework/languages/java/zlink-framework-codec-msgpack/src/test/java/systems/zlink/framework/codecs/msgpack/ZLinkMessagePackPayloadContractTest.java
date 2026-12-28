@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -45,7 +46,7 @@ final class ZLinkMessagePackPayloadContractTest {
                 Long.parseLong(expected.path("negativeSafeOutside").asText()),
                 decoded.negativeSafeOutside());
         assertEquals(expected.path("fraction").doubleValue(), decoded.fraction());
-        assertEquals(State.valueOf(expected.path("enum").asText()), decoded.enumValue());
+        assertEquals(State.valueOf(expected.path("enum").asText()), decoded.enumeration());
         assertNull(decoded.nil());
         assertEquals(
                 List.of(
@@ -57,9 +58,7 @@ final class ZLinkMessagePackPayloadContractTest {
         assertEquals(new BigDecimal(expected.path("decimal").asText()), decoded.decimal());
         assertEquals(UUID.fromString(expected.path("uuid").asText()), decoded.uuid());
 
-        byte[] encoded = ZLinkMessagePackPayloads.encode(decoded, "payload");
-        assertArrayEquals(
-                bytes, encoded, "re-encoded MessagePack: " + HEX.formatHex(encoded));
+        assertArrayEquals(bytes, ZLinkMessagePackPayloads.encode(decoded, "payload"));
         assertArrayEquals(
                 new byte[] {(byte) 0xa2, 'h', 'i'},
                 ZLinkMessagePackPayloads.encode("hi", "payload"));
@@ -174,6 +173,24 @@ final class ZLinkMessagePackPayloadContractTest {
         READY
     }
 
+    @JsonPropertyOrder({
+        "str",
+        "bin",
+        "i64min",
+        "i64max",
+        "safeEdge",
+        "safeOutside",
+        "negativeSafeEdge",
+        "negativeSafeOutside",
+        "fraction",
+        "enum",
+        "nil",
+        "array",
+        "map",
+        "date",
+        "decimal",
+        "uuid"
+    })
     record WireValues(
             String str,
             byte[] bin,
@@ -184,18 +201,13 @@ final class ZLinkMessagePackPayloadContractTest {
             long negativeSafeEdge,
             long negativeSafeOutside,
             double fraction,
-            @JsonProperty("enum") State enumValue,
+            @JsonProperty("enum") State enumeration,
             String nil,
             List<Integer> array,
             Map<String, Integer> map,
             LocalDate date,
             BigDecimal decimal,
-            UUID uuid) {
-        @JsonProperty("enum")
-        public State enumValue() {
-            return enumValue;
-        }
-    }
+            UUID uuid) {}
 
     record OptionalValues(String str, String missing) {}
 
