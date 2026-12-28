@@ -884,14 +884,19 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
         case i_engine::peer_eof:
             [[fallthrough]];
         case i_engine::connection_error:
+            if (_active && !pipe_ended) {
+                reconnect ();
+                break;
+            }
+            [[fallthrough]];
         case i_engine::protocol_error:
+            if (_active && !pipe_ended && !_pending) {
+                reconnect ();
+                break;
+            }
             if (_pending) {
                 if (_pipe)
                     _pipe->terminate (false);
-                break;
-            }
-            if (_active && !pipe_ended) {
-                reconnect ();
                 break;
             }
             terminate ();
