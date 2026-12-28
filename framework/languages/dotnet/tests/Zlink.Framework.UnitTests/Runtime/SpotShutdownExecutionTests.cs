@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
@@ -37,6 +38,10 @@ public sealed class SpotShutdownExecutionTests
                         )
                         .AddSpotFactory<LateClosingSpot>(
                             "late",
+                            factory => factory.DisableRelocation()
+                        )
+                        .AddActorFactory<MemberActor, MemberActorFactory>(
+                            "member",
                             factory => factory.DisableRelocation()
                         );
                 });
@@ -112,6 +117,10 @@ public sealed class SpotShutdownExecutionTests
                         .AddSpotFactory<LateClosingSpot>(
                             "late",
                             factory => factory.DisableRelocation()
+                        )
+                        .AddActorFactory<MemberActor, MemberActorFactory>(
+                            "member",
+                            factory => factory.DisableRelocation()
                         );
                 });
             })
@@ -123,23 +132,55 @@ public sealed class SpotShutdownExecutionTests
             .GetOrCreate("late", "late")
             .InMesh("forced-stop-close-fallback")
             .Async();
-        var closeStarted = new TaskCompletionSource(
+        var node = runtime.GetSpotNodeRuntime("forced-stop-close-fallback");
+        var activation = Assert.Single(node.Spots);
+        var spot = Assert.IsType<LateClosingSpot>(activation.Spot);
+        var joinedClose = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var closeQueued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseClose = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         using var forceStop = new CancellationTokenSource();
-        runtime.GetSpotNodeRuntime("forced-stop-close-fallback").Catalog.BeforeShutdownCloseForTest =
-            _ =>
-            {
-                closeStarted.TrySetResult();
-                forceStop.Cancel();
-                throw new InvalidOperationException("close transaction failed");
-            };
-        var stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+        node.Catalog.CloseTransactionJoined = () => joinedClose.TrySetResult();
+        var member = (
+            await runtime.CreateActorAsync("member", "member")
+        ).Actor;
+        Assert.True(
+            (await activation.JoinActorAsync(member, ZLinkMessage.Empty, CancellationToken.None))
+                .Accepted
+        );
+        var gate = activation._serial.ActorIngressOwner!;
+        var gateEntered = 0;
+        gate.GateOperation = operation =>
+        {
+            if (
+                operation != ZLinkSerialGateOperation.Acquire
+                || Interlocked.Exchange(ref gateEntered, 1) != 0
+            )
+                return;
+            closeQueued.TrySetResult();
+            releaseClose.Task.GetAwaiter().GetResult();
+        };
+        var explicitClose = spot.Context.CloseAsync(CancellationToken.None).AsTask();
+        Task? stopping = null;
         try
         {
-            await closeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await closeQueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stopping = runtime.ForceStopAsync(forceStop.Token).AsTask();
+            await joinedClose.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            forceStop.Cancel();
+            releaseClose.TrySetResult();
+            var closeFailure = await Record.ExceptionAsync(async () =>
+            {
+                Assert.False(await explicitClose.WaitAsync(TimeSpan.FromSeconds(5)));
+            });
+            Assert.True(closeFailure is null or OperationCanceledException);
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                stopping.WaitAsync(TimeSpan.FromSeconds(5))
+                stopping!.WaitAsync(TimeSpan.FromSeconds(5))
             );
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, probe.HostShutdownClosingCount);
@@ -147,6 +188,15 @@ public sealed class SpotShutdownExecutionTests
         finally
         {
             forceStop.Cancel();
+            releaseClose.TrySetResult();
+            if (stopping is { IsCompleted: false })
+            {
+                try
+                {
+                    await stopping.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (OperationCanceledException) { }
+            }
             await host.StopAsync();
         }
     }
@@ -695,7 +745,7 @@ public sealed class SpotShutdownExecutionTests
         IZLinkSpotContext context,
         LateSpotProbe probe,
         LateSpotLifetime lifetime
-    ) : IZLinkSpot
+    ) : IZLinkSpot<MemberActor>
     {
         public IZLinkSpotContext Context { get; } = context;
         public LateSpotLifetime Lifetime { get; } = lifetime;
@@ -718,6 +768,22 @@ public sealed class SpotShutdownExecutionTests
                 Interlocked.Increment(ref probe.HostShutdownClosingCount);
             return ValueTask.CompletedTask;
         }
+
+        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public ValueTask OnJoinedActorAsync(
+            MemberActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(
+            MemberActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
     }
 
     public sealed record Hold(string Value);
@@ -746,6 +812,20 @@ public sealed class SpotShutdownExecutionTests
             scope.Closing();
             return ValueTask.CompletedTask;
         }
+
+    }
+
+    public sealed class MemberActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+    }
+
+    public sealed class MemberActorFactory : IZLinkActorFactory<MemberActor>
+    {
+        public ValueTask<MemberActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromResult(new MemberActor(context));
     }
 
     public sealed class Target(IZLinkSpotContext context, Probe probe) : IZLinkSpot
