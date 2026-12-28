@@ -110,12 +110,6 @@ public final class ZLinkExecutionRight {
     private final Runnable listener;
 
     private final Object lock = new Object();
-
-    void underLock(Runnable work) {
-        synchronized (lock) {
-            work.run();
-        }
-    }
     private final Set<Waiter> waiters = new LinkedHashSet<>();
     private boolean waitersStopped;
     private volatile Decision decision = new Decision(State.CLOSED, 0, null);
@@ -144,6 +138,12 @@ public final class ZLinkExecutionRight {
      * @param listener runs outside the lock after the decision or the confirmation changed. It
      *     carries no value: read the current one. It runs on the thread of the event or the check.
      */
+    void underLock(Runnable work) {
+        synchronized (lock) {
+            work.run();
+        }
+    }
+
     public ZLinkExecutionRight(
             ZLinkElapsedTime clock,
             Duration renewInterval,
