@@ -1037,6 +1037,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     _ = CompleteDeferredSpotCleanupAsync(
                         lifecycleTask,
                         deadline,
+                        forceStopToken,
                         reportTaskFailure
                     );
                     throw;
@@ -1053,7 +1054,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
         if (!deferSpotCleanup)
-            await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
+            await CaptureAsync(() => _spots.DisposeAsync(deadline, forceStopToken))
+                .ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);
         if (!deferSpotCleanup)
             await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
@@ -1080,6 +1082,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         async Task CompleteDeferredSpotCleanupAsync(
             Task closeTask,
             ZLinkSpotClosingDeadline closeDeadline,
+            CancellationToken cancellationToken,
             Action<string, Exception> reportFailure
         )
         {
@@ -1094,7 +1097,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
             try
             {
-                await _spots.DisposeAsync(closeDeadline).ConfigureAwait(false);
+                await _spots.DisposeAsync(closeDeadline, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
