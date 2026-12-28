@@ -430,7 +430,6 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
           || _out_incomplete_bytes > UINT64_MAX - frame_bytes
         ? UINT64_MAX
         : _out_incomplete_bytes + frame_bytes;
-    const bool more = (msg_flags_ & msg_t::more) != 0;
     const auto admission_ready = [&] {
         return decoder_admission_ready (
           _out_planned_hwm->load (std::memory_order_acquire),
