@@ -703,8 +703,12 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     hosts.source.actorManager().create(id, "actor").submit().toCompletableFuture();
             await(held.entered);
             var abort = source.holdFirstAbort(key);
-            assertTrue(call.cancel(false));
-            held.release.complete(null);
+            try {
+                assertTrue(call.cancel(false));
+                await(source.waitUntil(() -> pendingRequests(hosts) == 0));
+            } finally {
+                held.release.complete(null);
+            }
             await(abort.entered);
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
             assertMissingInStore(hosts, key);
@@ -728,11 +732,17 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     org.junit.jupiter.api.Assertions.assertInstanceOf(
                             ZLinkActorCreateResult.Created.class, result);
             assertEquals(TARGET, created.actor().nodeRid());
-            assertEquals(
-                    0,
-                    systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
-                            .pendingCreations(
-                                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source)));
+            assertEquals(0, pendingRequests(hosts));
+        }
+    }
+
+    private static int pendingRequests(Fixture hosts) {
+        try {
+            return systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
+                    .pendingCreations(
+                            ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
         }
     }
 
@@ -748,6 +758,8 @@ final class ZLinkCreationAdmissionErrorKindTest {
                             .create(actorId, "actor")
                             .timeout(Duration.ofSeconds(2))
                             .submit();
+            var unexpectedAbort =
+                    hosts.sourceStore.holdFirstAbort(ZLinkAuthorityKeyCodec.actor(actorId));
             gate.entered.get(5, TimeUnit.SECONDS);
             try {
                 assertEquals(
@@ -772,6 +784,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     };
             assertEquals(TARGET, actor.nodeRid());
             assertEquals(targetFactoryCallsBefore + 1, actorFactoryCalls(TARGET));
+            assertTrue(!unexpectedAbort.entered.isDone());
         }
     }
 
