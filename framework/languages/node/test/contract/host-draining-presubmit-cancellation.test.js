@@ -166,6 +166,13 @@ function observeRouteWait(t) {
       assert.equal(activeIntentSubscriptions, 0);
       assert.equal(serviceRequests, 0);
       assert.equal(routerRequests, 0);
+    },
+    assertReleasedAfterSend() {
+      assert.equal(routeUnsubscriptions, 1);
+      assert.equal(intentUnsubscriptions, 1);
+      assert.equal(activeRouteSubscriptions, 0);
+      assert.equal(activeIntentSubscriptions, 0);
+      assert.equal(serviceRequests, 1);
     }
   };
 }
@@ -322,11 +329,12 @@ test('draining cancels an unsent actor request without delaying shutdown', GUARD
 });
 
 test(
-  'draining cancels an unsent remote entry spot join without delaying shutdown',
+  'draining keeps an unsent remote entry spot join alive until its route is ready',
   GUARD,
   async (t) => {
     const routeWait = observeRouteWait(t);
     const { server, client } = await startHosts(t, { connect: false });
+    const { endpoint } = server.host.getListenerStatus('routeMesh', NAME);
     const targetStatus = server.node.status();
     const targetEntrySpotId = server.node.entrySpot().routingId;
     const targetSpotGeneration = server.node.entrySpot().status().lifecycleGeneration;
@@ -360,16 +368,19 @@ test(
       });
     await routeWait.waitUntilSubscribed(() => settled);
 
-    const startedAt = performance.now();
-    const result = await client.shutdown(SHUTDOWN_DEADLINE_MS);
-    const elapsedMs = performance.now() - startedAt;
-
-    assertStopped(result);
-    assert.ok(elapsedMs < FAST_SHUTDOWN_BOUND_MS, `shutdown took ${Math.round(elapsedMs)}ms`);
+    await client.node.publishDraining();
+    await client.node.connectPeer({ endpoint, expectedRid: SERVER_RID });
+    await waitUntil(
+      () =>
+        client.host.routeMeshRuntime
+          .snapshot(NAME)
+          .peers.some(({ state }) => state === framework.ZLinkPeerState.Ready),
+      'client did not reach ready peer state after draining'
+    );
     const completion = await completionPromise;
-    assert.equal(completion.terminalResult, RequestResult.Terminated);
+    assert.notEqual(completion.terminalResult, RequestResult.Terminated);
     assert.equal(completion.failureCode, 0);
-    routeWait.assertReleasedWithoutSend();
+    routeWait.assertReleasedAfterSend();
   }
 );
 
