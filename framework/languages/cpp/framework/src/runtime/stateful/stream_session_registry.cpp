@@ -106,12 +106,18 @@ stream_session_registry_t::close_step_t stream_session_registry_t::close_step_un
 
 task_t<void>
 stream_session_registry_t::close_current (protocol::bound_session_close_t request,
-                                          protocol::retired_bound_session_route_fence_t owner)
+                                          protocol::retired_bound_session_route_fence_t owner,
+                                          std::function<bool ()> request_pending)
 {
     const auto session_rid =
       connection_key (zlink::routing_id_t::from (request.session.session_routing_id));
     for (;;) {
-        auto step = co_await _lane.run_task ([this, request, owner, session_rid] () mutable {
+        auto step = co_await _lane.run_task ([this, request, owner, session_rid,
+                                              request_pending] () mutable {
+            if (!request_pending ()) {
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Session close request is no longer pending");
+            }
             const auto &session = request.session;
             const auto found = _connections.find (session_rid);
             const auto indexed = _actor_bindings.find (request.actor_id);
@@ -130,9 +136,9 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
                     auto completion = std::make_shared<
                       task_completion_source_t<std::shared_ptr<pending_close_result_t>>> ();
                     pending->second.operations.emplace_back (
-                      [this, request, owner,
-                       completion] (const stream_binding_t *binding,
-                                    pending_submission_t::completion_list_t &completions) {
+                      [this, request, owner, completion,
+                       request_pending] (const stream_binding_t *binding,
+                                         pending_submission_t::completion_list_t &completions) {
                           auto result = std::make_shared<pending_close_result_t> ();
                           if (binding == nullptr) {
                               try {
@@ -143,6 +149,10 @@ stream_session_registry_t::close_current (protocol::bound_session_close_t reques
                               catch (...) {
                                   result->failure = std::current_exception ();
                               }
+                          } else if (!request_pending ()) {
+                              result->failure = std::make_exception_ptr (framework_exception_t (
+                                framework_error_kind_t::unavailable,
+                                "Session close request is no longer pending"));
                           } else {
                               try {
                                   result->step = close_step_unlocked (request, owner);

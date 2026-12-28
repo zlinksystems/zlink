@@ -127,7 +127,8 @@ class stream_session_registry_t
                               std::function<task_t<void> ()> physical_close = {});
     stream_close_result_t close (const stream_connection_t &connection);
     task_t<void> close_current (protocol::bound_session_close_t request,
-                                protocol::retired_bound_session_route_fence_t owner);
+                                protocol::retired_bound_session_route_fence_t owner,
+                                std::function<bool ()> request_pending = [] { return true; });
 
     std::vector<stream_binding_t> bindings (const stream_connection_t &connection) const;
     std::pair<stateful_error_t, stream_binding_t> bind (const stream_connection_t &connection,

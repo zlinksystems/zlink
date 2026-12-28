@@ -385,14 +385,23 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   session_route_owner_resolver ? session_route_owner_resolver () : std::nullopt;
                 auto closed = result_t<void>::failure (framework_error_kind_t::unavailable,
                                                        "Session owner has no live descriptor");
-                if (owner && owner->lease_generation > 0)
+                if (owner && owner->lease_generation > 0) {
+                    const auto same_host_request = mailbox_record.source_routing_id
+                                                   == local.routing_id ().to_bytes ();
+                    const auto operations = _transport->operation_registry ();
+                    const foundation::call_id_t operation{local.lifecycle_generation (),
+                                                          request.correlation};
                     closed = co_await runtime::await_result (_sessions.close_current (
                       request, {local.routing_id ().to_bytes (),
                                 local.lifecycle_generation (),
                                 owner->owner_id,
                                 static_cast<std::uint64_t> (owner->lease_generation),
                                 {},
-                                0}));
+                                0},
+                      [operations, operation, same_host_request] {
+                          return !same_host_request || operations->contains (operation);
+                      }));
+                }
                 const auto failure =
                   closed
                     ? std::optional<messaging::request_wire_failure_t>{}
