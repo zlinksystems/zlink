@@ -533,12 +533,20 @@ only runs `OnJoinedActor`, while the source User Spot runs `OnLeaveActor`.
 <a id="leave-actor-completion"></a>
 **`LeaveActor` completes successfully once the membership commit to the Entry Spot is settled.** It doesn't wait
 for the Entry Spot's `OnJoinedActor` or the source User Spot's `OnLeaveActor`, which run afterward, and a failure of
-those callbacks doesn't change the result. When the commit can't be made, the Actor stays in the source User Spot,
-and the call ends with an error of the same kind as [Join's `Failed.Kind`](#join-failed-kind).
+those callbacks doesn't change the result. When it is confirmed that the commit wasn't made, the Actor stays in the
+source User Spot, and the call ends with an error of the same kind as [Join's `Failed.Kind`](#join-failed-kind). While
+the Store's answer is indeterminate, the call waits until it is settled according to
+[Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received), and ends with `Unavailable` if the owner
+lease expires first.
 
-- The call waits for the commit wherever it is made: a handler, a timer, or a lifecycle callback. While it waits, the
-  runtime releases the execution rights that the commit needs, and the caller continues afterward. A callback that
-  moves itself or another member out and waits therefore never deadlocks.
+- The call waits for the commit wherever it is made: a handler, a timer, or a lifecycle callback. Meanwhile the runtime
+  releases the execution rights that the commit needs. The commit of a leave called from a lifecycle callback doesn't
+  wait for the [lifecycle lane](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-lanes) item that the
+  callback belongs to. A callback that moves itself or another member out and waits therefore never deadlocks.
+- A User Spot's `OnJoinedActor` can move out the Actor that has just joined. That Join is already committed, so the call
+  isn't refused as "moving", and the result of the Join stays `Accepted`.
+- After the commit, the Entry Spot's `OnJoinedActor` starts before the Actor's other messages and before the cleanup of
+  a destroy. The source User Spot's `OnLeaveActor` runs before a later Close of that Spot.
 - If the Actor is already in that node's Entry Spot, the call succeeds without changing anything. If the Actor is a
   member of another User Spot, the call ends with `NotFound` and doesn't move it.
 - Cancellation by the caller ends only the wait. A commit that has started continues.
@@ -1182,11 +1190,13 @@ The Session route contract is defined by
 - Message Follow only uses a committed route. Its relay queue has no
   relocation-specific item-count or byte bound, and it preserves
   [operation identity](../00-foundation/02-glossary.en.md#operation-identity).
-- `LeaveActor` completes successfully after the commit even while the Entry Spot's `OnJoinedActor` hasn't
-  finished. When the commit fails, it ends with an error and the Actor keeps receiving messages in the source
-  User Spot.
-- Waiting in a User Spot's `OnJoinedActor` for another member's `LeaveActor`, and in an Actor handler for its own
-  `LeaveActor`, completes in both `SpotWide` and `PerActor`.
+- `LeaveActor` completes successfully after the commit even while the Entry Spot's `OnJoinedActor` is kept from
+  starting. Once it is allowed to start, it runs before the Actor's next message.
+- When the commit fails, `LeaveActor` ends with an error and the Actor keeps receiving messages in the source User Spot.
+- Waiting for another member's `LeaveActor` in a User Spot's `OnActorJoin` and `OnJoinedActor`, for the `LeaveActor` of
+  the Actor that has just joined in `OnJoinedActor`, and for an Actor's own `LeaveActor` in its handler completes
+  successfully in both `SpotWide` and `PerActor`.
+- When the last member's `LeaveActor` is awaited and the Spot is closed right after, `OnLeaveActor` runs before `OnClosing`.
 - `LeaveActor` for a member of another User Spot ends with `NotFound` and leaves that membership unchanged. For an
   Actor already in the Entry Spot it succeeds and calls no callback.
 - A bound STREAM connection doesn't move. In one Session owner, current
