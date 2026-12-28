@@ -107,6 +107,7 @@ struct cold_route_deadline_harness_t
     std::shared_ptr<ordered_reads_t> store;
     std::mutex mutex;
     std::vector<int> received;
+    std::vector<int> dispatch_started;
     zlink::framework::location_owner_token_t owner;
     std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t> target;
     std::atomic_int prepares{0};
@@ -175,6 +176,10 @@ struct cold_route_deadline_harness_t
                const auto item = command->metadata && command->metadata->contains ("item")
                                    ? std::stoi (command->metadata->at ("item"))
                                    : 0;
+               if (item != 0) {
+                   std::lock_guard lock (mutex);
+                   dispatch_started.push_back (item);
+               }
                const bool pause_dispatch = item == 1 && pause_first_dispatch;
                if (pause_dispatch && accept)
                    accept ();
@@ -244,6 +249,12 @@ struct cold_route_deadline_harness_t
     {
         std::lock_guard lock (mutex);
         return received;
+    }
+
+    std::vector<int> dispatch_started_items ()
+    {
+        std::lock_guard lock (mutex);
+        return dispatch_started;
     }
 
     void seed (const std::string &id)
@@ -539,10 +550,10 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     ASSERT_TRUE (first.result ());
     ASSERT_TRUE (joined.result ());
     ASSERT_TRUE (host.dispatched.task ().result_for (2s));
-    const auto until = std::chrono::steady_clock::now () + 2s;
-    while (host.dispatches < 2 && std::chrono::steady_clock::now () < until)
-        std::this_thread::yield ();
-    EXPECT_EQ (host.items (), (std::vector<int>{1, 2}));
+    EXPECT_EQ (host.dispatch_started_items (), (std::vector<int>{1, 2}));
+    auto completed_items = host.items ();
+    std::sort (completed_items.begin (), completed_items.end ());
+    EXPECT_EQ (completed_items, (std::vector<int>{1, 2}));
     EXPECT_EQ (host.dispatches.load (), 2);
 }
 
