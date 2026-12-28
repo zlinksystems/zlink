@@ -114,7 +114,7 @@ struct cold_route_deadline_harness_t
     std::atomic_int dispatches{0};
     bool pause_first_dispatch = false;
     fw::task_completion_source_t<void> prepared, dispatched, first_dispatch_started,
-      first_dispatch_release;
+      first_dispatch_release, two_dispatches_completed;
 
     explicit cold_route_deadline_harness_t (
       std::string_view rid_name,
@@ -192,7 +192,8 @@ struct cold_route_deadline_harness_t
                    std::lock_guard lock (mutex);
                    received.push_back (item);
                }
-               ++dispatches;
+               if (++dispatches == 2)
+                   two_dispatches_completed.complete (fw::result_t<void>::success ());
                dispatched.complete (fw::result_t<void>::success ());
                if (!pause_dispatch && accept)
                    accept ();
@@ -549,7 +550,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     host.first_dispatch_release.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (first.result ());
     ASSERT_TRUE (joined.result ());
-    ASSERT_TRUE (host.dispatched.task ().result_for (2s));
+    ASSERT_TRUE (host.two_dispatches_completed.task ().result_for (2s));
     EXPECT_EQ (host.dispatch_started_items (), (std::vector<int>{1, 2}));
     auto completed_items = host.items ();
     std::sort (completed_items.begin (), completed_items.end ());
