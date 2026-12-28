@@ -1448,7 +1448,22 @@ public sealed partial class HostRelocationSealStageTests
                         bindingToken
                     );
                     Assert.NotNull(binding);
-                    await context.SendFromSessionNodeAsync("after-source-stop");
+                    try
+                    {
+                        await context.SendFromSessionNodeAsync("after-source-stop");
+                    }
+                    catch (ZLinkFrameworkException error)
+                    {
+                        var mesh = owner.GetMeshNodeRuntime(binding.MeshName).Node;
+                        var peerRoute = mesh.ObservePeerRoute(
+                            binding.Route.Ref.NodeRid,
+                            binding.TargetNodeGeneration
+                        );
+                        throw new InvalidOperationException(
+                            $"Actor send after source stop failed with route_node={binding.Route.Ref.NodeRid} target_node_generation={binding.TargetNodeGeneration} authority_owner_generation={binding.AuthorityOwnerGeneration} owner_lease_generation={binding.OwnerLeaseGeneration} selected_route_generation={peerRoute.SelectedGeneration} ready_route_generation={peerRoute.ReadyGeneration}.",
+                            error
+                        );
+                    }
                     Assert.False(received.Task.IsCompleted);
                     release.TrySetResult();
                     await trace.WaitAsync("sealStagePushed:after-source-stop@target");
