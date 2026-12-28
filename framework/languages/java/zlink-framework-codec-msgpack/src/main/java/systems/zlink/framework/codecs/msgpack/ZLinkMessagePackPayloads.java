@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.util.JsonParserDelegate;
+import com.fasterxml.jackson.databind.BeanDescription;
+import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -14,11 +16,15 @@ import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.deser.BeanDeserializerModifier;
+import com.fasterxml.jackson.databind.deser.std.DelegatingDeserializer;
+import com.fasterxml.jackson.databind.deser.std.FromStringDeserializer;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import org.msgpack.core.MessageFormat;
 import org.msgpack.core.MessagePack;
 import org.msgpack.core.MessageUnpacker;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
@@ -57,7 +63,7 @@ final class ZLinkMessagePackPayloads {
             if (unpacker.hasNext()) {
                 throw new IllegalArgumentException("MessagePack payload contains trailing bytes");
             }
-            try (JsonParser parser = new CheckedParser(MAPPER.createParser(bytes))) {
+            try (JsonParser parser = new CheckedParser(MAPPER.createParser(bytes), bytes)) {
                 return MAPPER.readValue(parser, type);
             }
         } catch (IOException ex) {
@@ -98,6 +104,18 @@ final class ZLinkMessagePackPayloads {
 
     private static Module messagePackValueModule() {
         SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.setDeserializerModifier(
+                new BeanDeserializerModifier() {
+                    @Override
+                    public JsonDeserializer<?> modifyDeserializer(
+                            DeserializationConfig config,
+                            BeanDescription description,
+                            JsonDeserializer<?> deserializer) {
+                        return deserializer instanceof FromStringDeserializer<?>
+                                ? new CheckedTextDeserializer(deserializer)
+                                : deserializer;
+                    }
+                });
         module.addDeserializer(byte.class, new CheckedByteDeserializer(byte.class));
         module.addDeserializer(Byte.class, new CheckedByteDeserializer(Byte.class));
         module.addDeserializer(
@@ -210,9 +228,45 @@ final class ZLinkMessagePackPayloads {
         }
     }
 
+    private static final class CheckedTextDeserializer extends DelegatingDeserializer {
+        private CheckedTextDeserializer(JsonDeserializer<?> delegate) {
+            super(delegate);
+        }
+
+        @Override
+        protected JsonDeserializer<?> newDelegatingInstance(JsonDeserializer<?> delegate) {
+            return new CheckedTextDeserializer(delegate);
+        }
+
+        @Override
+        public Object deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            if (parser.currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT) {
+                throw JsonMappingException.from(parser, "text values require MessagePack str");
+            }
+            return super.deserialize(parser, context);
+        }
+    }
+
     private static final class CheckedParser extends JsonParserDelegate {
-        private CheckedParser(JsonParser parser) {
+        private final byte[] bytes;
+
+        private CheckedParser(JsonParser parser, byte[] bytes) {
             super(parser);
+            this.bytes = bytes;
+        }
+
+        @Override
+        public JsonToken nextToken() throws IOException {
+            JsonToken token = super.nextToken();
+            // MessagePackParser exposes keys as field names after converting them to text.
+            if (token == JsonToken.FIELD_NAME
+                    && !MessageFormat.valueOf(bytes[(int) currentTokenLocation().getByteOffset()])
+                            .getValueType()
+                            .isStringType()) {
+                throw JsonMappingException.from(this, "map keys require MessagePack str");
+            }
+            return token;
         }
 
         @Override

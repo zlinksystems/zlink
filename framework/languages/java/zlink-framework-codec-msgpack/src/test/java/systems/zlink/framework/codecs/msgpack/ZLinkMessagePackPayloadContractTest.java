@@ -15,17 +15,21 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
+import org.msgpack.jackson.dataformat.MessagePackExtensionType;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.Currency;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -184,6 +188,50 @@ final class ZLinkMessagePackPayloadContractTest {
     }
 
     @Test
+    void conformsToSection12_1() {
+        byte[] bin = HEX.parseHex("c403010203");
+        byte[] ext = HEX.parseHex("d401ff");
+        byte[] bytes = {1, 2, 3};
+        assertArrayEquals(bytes, ZLinkMessagePackPayloads.decode(bin, byte[].class, "payload"));
+        assertArrayEquals(
+                new byte[] {(byte) 0xff},
+                ZLinkMessagePackPayloads.decode(ext, byte[].class, "payload"));
+        assertArrayEquals(
+                bytes, (byte[]) ZLinkMessagePackPayloads.decode(bin, Object.class, "payload"));
+        MessagePackExtensionType extension =
+                (MessagePackExtensionType)
+                        ZLinkMessagePackPayloads.decode(ext, Object.class, "payload");
+        assertEquals(1, extension.getType());
+        assertArrayEquals(new byte[] {(byte) 0xff}, extension.getData());
+        assertEquals(
+                Map.of("a", 1),
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("81a16101"), Map.class, "payload"));
+        assertEquals(
+                URI.create("abc"),
+                ZLinkMessagePackPayloads.decode(HEX.parseHex("a3616263"), URI.class, "payload"));
+        String uriType = "a474797065a3757269";
+        assertEquals(
+                new UriDto(URI.create("abc")),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("82a175a3616263" + uriType), TypedDto.class, "payload"));
+        assertAll(
+                () -> assertDecodeFails(StringBuilder.class, bin),
+                () -> assertDecodeFails(Locale.class, bin),
+                () -> assertDecodeFails(UUID.class, bin),
+                () -> assertDecodeFails(Currency.class, bin),
+                () -> assertDecodeFails(URI.class, bin),
+                () -> assertDecodeFails(URI.class, ext),
+                () -> assertDecodeFails(Locale.class, ext),
+                () -> assertDecodeFails(StringBuilder.class, ext),
+                () -> assertDecodeFails(Map.class, HEX.parseHex("81c4016101")),
+                () -> assertDecodeFails(Map.class, HEX.parseHex("81d4016101")),
+                () -> assertDecodeFails(TypedDto.class, HEX.parseHex("82a175c403010203" + uriType)),
+                () -> assertDecodeFails(TypedDto.class, HEX.parseHex("82a175d401ff" + uriType)));
+    }
+
+    record UriDto(URI u) implements TypedDto {}
+
+    @Test
     void checksByteRangeWhenTypeDiscriminatorFollowsValue() {
         // {"b": <value>, "type": "dto"}
         String type = "a474797065a364746f";
@@ -207,7 +255,10 @@ final class ZLinkMessagePackPayloadContractTest {
     }
 
     @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "type")
-    @JsonSubTypes(@JsonSubTypes.Type(value = ByteDto.class, name = "dto"))
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = ByteDto.class, name = "dto"),
+        @JsonSubTypes.Type(value = UriDto.class, name = "uri")
+    })
     interface TypedDto {}
 
     record ByteDto(byte b) implements TypedDto {}
