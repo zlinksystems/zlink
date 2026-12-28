@@ -404,11 +404,38 @@ public final class ZLinkActorCreationCoordinator
                                                                         terminal,
                                                                         acceptedCreation);
                                                 return submittedRequest
+                                                        .thenApply(
+                                                                ZLinkInternalMeshNode
+                                                                                .ActorCreateResponse
+                                                                        ::terminalEnvelope)
+                                                        .exceptionallyCompose(
+                                                                failure ->
+                                                                        ZLinkStoreLifetime
+                                                                                .afterFailure(
+                                                                                        unwrap(
+                                                                                                failure),
+                                                                                        locations
+                                                                                                .readCreationTerminal(
+                                                                                                        operation,
+                                                                                                        OPEN))
+                                                                                .thenCompose(
+                                                                                        read ->
+                                                                                                read
+                                                                                                                instanceof
+                                                                                                                ZLinkCreationTerminalFound
+                                                                                                                        found
+                                                                                                        ? CompletableFuture
+                                                                                                                .completedFuture(
+                                                                                                                        found
+                                                                                                                                .terminalEnvelope())
+                                                                                                        : failAfterSubmission(
+                                                                                                                reservation,
+                                                                                                                submittedRequest,
+                                                                                                                failure)))
                                                         .thenCompose(
-                                                                response ->
+                                                                envelope ->
                                                                         completedOrExcluded(
-                                                                                response
-                                                                                        .terminalEnvelope(),
+                                                                                envelope,
                                                                                 target,
                                                                                 () ->
                                                                                         resumeOrCreate(
@@ -422,46 +449,7 @@ public final class ZLinkActorCreationCoordinator
                                                                                                         excludedTargets,
                                                                                                         target),
                                                                                                 terminal,
-                                                                                                acceptedCreation)))
-                                                        .exceptionallyCompose(
-                                                                failure -> {
-                                                                    Throwable cause =
-                                                                            unwrap(failure);
-                                                                    return ZLinkStoreLifetime
-                                                                            .afterFailure(
-                                                                                    cause,
-                                                                                    locations
-                                                                                            .readCreationTerminal(
-                                                                                                    operation,
-                                                                                                    OPEN))
-                                                                            .thenCompose(
-                                                                                    read ->
-                                                                                            read
-                                                                                                            instanceof
-                                                                                                            ZLinkCreationTerminalFound
-                                                                                                                    found
-                                                                                                    ? completedOrExcluded(
-                                                                                                            found
-                                                                                                                    .terminalEnvelope(),
-                                                                                                            target,
-                                                                                                            () ->
-                                                                                                                    resumeOrCreate(
-                                                                                                                            newOperation(),
-                                                                                                                            actorId,
-                                                                                                                            actorType,
-                                                                                                                            requestEnvelope,
-                                                                                                                            getOrCreate,
-                                                                                                                            deadline,
-                                                                                                                            excluding(
-                                                                                                                                    excludedTargets,
-                                                                                                                                    target),
-                                                                                                                            terminal,
-                                                                                                                            acceptedCreation))
-                                                                                                    : failAfterSubmission(
-                                                                                                            reservation,
-                                                                                                            submittedRequest,
-                                                                                                            failure));
-                                                                });
+                                                                                                acceptedCreation)));
                                             });
                         });
     }
@@ -487,7 +475,7 @@ public final class ZLinkActorCreationCoordinator
                                                                 unwrap(failure))));
     }
 
-    private CompletionStage<ZLinkActorCreateResult> failAfterSubmission(
+    private CompletionStage<byte[]> failAfterSubmission(
             ZLinkObjectReservation reservation, CompletionStage<?> request, Throwable failure) {
         Throwable cause = unwrap(failure);
         if (!ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request)) {
@@ -497,9 +485,7 @@ public final class ZLinkActorCreationCoordinator
             return locations
                     .abort(reservation, OPEN)
                     .handle((ignored, abortFailure) -> null)
-                    .thenCompose(
-                            ignored ->
-                                    CompletableFuture.<ZLinkActorCreateResult>failedFuture(cause));
+                    .thenCompose(ignored -> CompletableFuture.<byte[]>failedFuture(cause));
         } catch (RuntimeException abortFailure) {
             return CompletableFuture.failedFuture(cause);
         }
