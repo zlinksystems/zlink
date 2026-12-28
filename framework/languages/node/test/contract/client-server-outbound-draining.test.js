@@ -43,25 +43,39 @@ function createOutbound(options = {}) {
   const result = options.result ?? framework.SubmitResult.Backpressured;
   const admitted =
     result === framework.SubmitResult.Ok ? Promise.resolve() : admission.promise;
-  const withdrawResult = options.withdrawResult ?? true;
   let waiting = result === framework.SubmitResult.Backpressured;
   const endWait = () => { waiting = false; };
   void admission.promise.then(endWait, endWait);
   // As in the binding, only a submission that still waits for room can be withdrawn.
-  const withdraw = () => {
+  const withdraw = (includesReply) => {
     if (!waiting) return false;
     withdrawals += 1;
-    if (withdrawResult) waiting = false;
-    if (withdrawResult) admission.reject(new DOMException('withdrawn', 'AbortError'));
-    return withdrawResult;
+    waiting = false;
+    const failure = new DOMException('withdrawn', 'AbortError');
+    admission.reject(failure);
+    if (includesReply) reply.reject(failure);
+    return true;
   };
-  const sendSubmission = { result, admitted, withdraw };
+  const acceptRetry = () => {
+    if (!waiting) return false;
+    waiting = false;
+    admission.resolve();
+    return true;
+  };
+  const failRetry = (failure, includesReply = false) => {
+    if (!waiting) return false;
+    waiting = false;
+    admission.reject(failure);
+    if (includesReply) reply.reject(failure);
+    return true;
+  };
+  const sendSubmission = { result, admitted, withdraw: () => withdraw(false) };
   const requestSubmission = {
     result,
     admitted,
     reply: reply.promise
   };
-  Object.defineProperty(requestSubmission, WITHDRAW, { value: withdraw });
+  Object.defineProperty(requestSubmission, WITHDRAW, { value: () => withdraw(true) });
   const dealer = {
     submitSend: options.submitSend ?? (() => sendSubmission),
     submitRequest: options.submitRequest ?? (() => requestSubmission)
@@ -88,6 +102,8 @@ function createOutbound(options = {}) {
   return {
     admission,
     reply,
+    acceptRetry,
+    failRetry,
     draining,
     outbound,
     requests,
@@ -254,62 +270,86 @@ test('a waiting send withdraws when its last ready Server disappears', async () 
   }
 });
 
-test('a racing accepted send retry completes successfully', async () => {
-  const h = createOutbound({ targets: [], withdrawResult: false });
+test('a retry accepted before Draining completes the send successfully', async () => {
+  const h = createOutbound();
   try {
     const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
+    h.acceptRetry();
     h.draining.abort();
-    await Promise.resolve();
-    assert.equal(h.withdrawals, 1);
-    h.admission.resolve();
     assert.equal((await pending).status, ZLinkSubmitStatus.Submitted);
+    assert.equal(h.withdrawals, 0);
   } finally {
     h.close();
   }
 });
 
-test('a racing send retry error is preserved', async () => {
-  const h = createOutbound({ targets: [], withdrawResult: false });
+test('a send retry error is preserved', async () => {
+  const h = createOutbound();
   try {
     const pending = h.outbound.send('orders', 'Ping', Buffer.from('send'));
-    h.draining.abort();
-    await Promise.resolve();
     const failure = new Error('retry submit failed');
-    h.admission.reject(failure);
+    h.failRetry(failure);
     await assert.rejects(pending, (error) => error === failure);
   } finally {
     h.close();
   }
 });
 
-test('a racing accepted request ends ShuttingDown without waiting for its reply', async () => {
-  const h = createOutbound({ targets: [], withdrawResult: false });
+test('an accepted request ends ShuttingDown and disposes its late reply once', async () => {
+  const h = createOutbound();
+  let closeCount = 0;
   try {
     const pending = h.outbound.requestResult(
       'orders', 'Ping', Buffer.from('request'), 30_000
     ).pending;
+    h.acceptRetry();
     h.draining.abort();
-    await Promise.resolve();
-    h.admission.resolve();
     await assert.rejects(pending, isShuttingDown);
-    assert.equal(h.withdrawals, 1);
+    assert.equal(h.withdrawals, 0);
+    const replyParts = encodeChannelReplyParts(
+      {
+        kind: 1,
+        channelName: 'orders',
+        messageName: 'Ping',
+        contentType: JSON_CONTENT_TYPE,
+        correlationId: '00000000000000000000000000000001',
+        deadline: null,
+        topic: null,
+        metadata: {}
+      },
+      { accepted: true },
+      undefined,
+      'late reply'
+    ).map((part) => {
+      const message = ZLinkBufferMessage.from(part);
+      message.close = () => { closeCount += 1; };
+      return message;
+    });
+    h.reply.resolve(replyParts);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closeCount, replyParts.length);
+    await assert.rejects(pending, isShuttingDown);
   } finally {
     h.close();
   }
 });
 
-test('a racing request retry error is preserved', async () => {
-  const h = createOutbound({ targets: [], withdrawResult: false });
+test('a request retry error rejects admitted and reply without an unhandled rejection', async () => {
+  const h = createOutbound();
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
   try {
     const pending = h.outbound.requestResult(
       'orders', 'Ping', Buffer.from('request'), 30_000
     ).pending;
-    h.draining.abort();
-    await Promise.resolve();
     const failure = new Error('request retry failed');
-    h.admission.reject(failure);
+    h.failRetry(failure, true);
     await assert.rejects(pending, (error) => error === failure);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
   } finally {
+    process.off('unhandledRejection', onUnhandled);
     h.close();
   }
 });
