@@ -724,6 +724,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /** Admission is checked here as well: a closed host starts no creation (§5). */
+    int pendingCreations() {
+        return creations.size();
+    }
+
+    void replaceStore() {
+        right.storeReplaced();
+    }
+
     public Creation startCreation() {
         ensureOwnerAdmissionOpen();
         var creation = new Creation(right.decision().term());
