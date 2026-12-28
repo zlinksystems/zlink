@@ -265,6 +265,7 @@ dependencies {
     testImplementation(testFixtures(project(":zlink-framework-locations-etcd")))
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-stream-connector"))
+    add("integrationTestImplementation", project(":zlink-framework-codec-msgpack"))
     api(project(":zlink-framework-json-internal"))
     implementation(project(":zlink-framework-binding-internal"))
     api(project(":zlink-framework-provider-abstractions"))

@@ -1,0 +1,40 @@
+{
+  "format": "MessagePack bytes are lowercase hex; expected values use JSON types, with binary values also represented as hex.",
+  "vectors": {
+    "all-types": {
+      "hex": "de0010a3737472a568656c6c6fa362696ec40300ff7fa66936346d696ed38000000000000000a66936346d6178d37fffffffffffffffa87361666545646765d3001fffffffffffffab736166654f757473696465d30020000000000000af6e656761746976655361666545646765d3ffe0000000000001b36e65676174697665536166654f757473696465d3ffe0000000000000a86672616374696f6ecb3ff8000000000000a4656e756da55245414459a36e696cc0a56172726179920102a36d617081a17801a464617465aa323032362d31322d3238a7646563696d616ca631322e333430a475756964d92431323365343536372d653839622d313264332d613435362d343236363134313734303030",
+      "expected": {
+        "str": "hello",
+        "bin": "00ff7f",
+        "i64min": "-9223372036854775808",
+        "i64max": "9223372036854775807",
+        "safeEdge": "9007199254740991",
+        "safeOutside": "9007199254740992",
+        "negativeSafeEdge": "-9007199254740991",
+        "negativeSafeOutside": "-9007199254740992",
+        "fraction": 1.5,
+        "enum": "READY",
+        "nil": null,
+        "array": [1, 2],
+        "map": {"x": 1},
+        "date": "2026-12-28",
+        "decimal": "12.340",
+        "uuid": "123e4567-e89b-12d3-a456-426614174000"
+      }
+    },
+    "missing-and-unknown": {
+      "hex": "82a3737472a26869a7667574757265c0",
+      "expected": {"str": "hi"}
+    },
+    "integer-widths": {
+      "hex": "81a676616c7565739901d0ffcc80d1ffffcd0100d200010000ce00010000d30000000100000000cf7fffffffffffffff",
+      "expected": {"values": [1, -1, 128, -1, 256, 65536, 65536, 4294967296, "9223372036854775807"]}
+    },
+    "trailing-value": {
+      "hex": "c0c0"
+    },
+    "dto-place-json-bytes": {
+      "hex": "7b22737472223a226869227d"
+    }
+  }
+}
