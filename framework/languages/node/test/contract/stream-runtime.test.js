@@ -8367,7 +8367,7 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
   let requestSeq = 0n;
   const packetName = 'HandlerErrorPacket';
   framework.ZLinkPacket(packetName, {
-    payload: { type: 'object', properties: { value: { type: 'string' } } }
+    payload: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] }
   })(class HandlerErrorPacket {});
   for (const [rejected, handler] of [
     [false, () => { throw new Error('private handler detail'); }],
@@ -8426,6 +8426,25 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
         rejected
           ? { code: 'rejected', message: 'Join denied' }
           : { code: 'internal_failure', message: 'The request failed.' });
+    }
+  }
+  for (const wireError of [{ code: 'future_error', message: 'server detail' }, { code: 'rejected' }]) {
+    requestSeq++;
+    const payload = encodeRemoteBoundSessionErrorPayload({
+      actorId, boundPacketName: packetName, requestSeq, error: new Error(), metadata: new Map()
+    });
+    payload.error = wireError;
+    assert.deepEqual(await relay.receiveRemoteBoundSessionError(payload), { ok: true });
+    const frame = decodeFrame(stream.writes.at(-1).bytes);
+    assert.equal(frame.header.requestSeq, requestSeq);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(frame.payload)), {
+      code: 'internal_failure',
+      message: 'The request failed.'
+    });
+    for (const key of ['actorId', 'requestSeq']) {
+      const malformed = { ...payload };
+      delete malformed[key];
+      await assert.rejects(relay.receiveRemoteBoundSessionError(malformed), /payload is invalid/);
     }
   }
 });

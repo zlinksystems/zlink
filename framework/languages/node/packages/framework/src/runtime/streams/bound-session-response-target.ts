@@ -111,9 +111,7 @@ export class DefaultZLinkBoundSessionResponseTarget implements ZLinkBoundSession
   }
 }
 
-export function boundSessionErrorPayload(
-  error: unknown
-): {
+export function boundSessionErrorPayload(error: unknown): {
   readonly code: string;
   readonly message: string;
 } {

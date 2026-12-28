@@ -220,14 +220,18 @@ export function decodeRemoteBoundSessionErrorPayload(payload: unknown): {
   }
   const wire = (payload as { error?: { code?: unknown; message?: unknown } }).error;
   const kind = typeof wire?.code === 'string' ? channelErrorKindFromCode(wire.code) : undefined;
-  if (kind === undefined || typeof wire?.message !== 'string') {
-    throw new Error('Remote bound session error requires a known code and message.');
-  }
+  const error =
+    kind !== undefined && typeof wire?.message === 'string'
+      ? new ZLinkFrameworkException(kind, wire.message)
+      : new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.InternalFailure,
+          remoteErrorMessage(undefined)
+        );
   return {
     actorId: (payload as { actorId: string }).actorId,
     boundPacketName: (payload as { boundPacketName: string }).boundPacketName,
     requestSeq: BigInt((payload as { requestSeq: string }).requestSeq),
-    error: new ZLinkFrameworkException(kind, wire.message),
+    error,
     metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
     actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
   };
