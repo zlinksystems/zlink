@@ -4,6 +4,7 @@
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
 
 #include "engine/asio/asio_engine.hpp"
+#include "protocol/zmp_decoder.hpp"
 #include "engine/asio/asio_stream_fastpath_policy.hpp"
 #include "engine/asio/asio_poller.hpp"
 #include "engine/asio/i_asio_transport.hpp"
@@ -1808,10 +1809,15 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     }
 
     uint64_t disconnect_reason = ZLINK_DISCONNECT_UNKNOWN;
+    const zmp_decoder_t *const zmp_decoder =
+      dynamic_cast<zmp_decoder_t *> (_decoder);
     if (_connection_facade.socket && _connection_facade.socket->is_ctx_terminated ()) {
         disconnect_reason = ZLINK_DISCONNECT_CTX_TERM;
     } else if (_connection_facade.handshaking) {
         disconnect_reason = ZLINK_DISCONNECT_HANDSHAKE_FAILED;
+    } else if (reason_ == protocol_error && zmp_decoder
+               && zmp_decoder->application_body_too_large ()) {
+        disconnect_reason = ZLINK_DISCONNECT_MESSAGE_TOO_LARGE;
     } else if (reason_ == timeout_error || reason_ == connection_error
                || reason_ == peer_eof || reason_ == protocol_error) {
         disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;
