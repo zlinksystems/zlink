@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -20,25 +21,45 @@ import org.msgpack.jackson.dataformat.MessagePackExtensionType;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 
+import java.io.File;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.URI;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.MonthDay;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.Period;
+import java.time.Year;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Currency;
+import java.util.Date;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 final class ZLinkMessagePackPayloadContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -186,11 +207,12 @@ final class ZLinkMessagePackPayloadContractTest {
                 (short) 32767,
                 ZLinkMessagePackPayloads.decode(HEX.parseHex("cd7fff"), short.class, "payload"));
         JsonNode vectors = fixture().path("vectors");
-        for (String key : List.of("binary", "extension")) {
+        for (String key : List.of("binary")) {
             assertArrayEquals(
                     new byte[] {(byte) 0xff},
                     ZLinkMessagePackPayloads.decode(vector(vectors, key), byte[].class, "payload"));
         }
+        assertDecodeFails(byte[].class, vector(vectors, "extension"));
     }
 
     @Test
@@ -199,9 +221,7 @@ final class ZLinkMessagePackPayloadContractTest {
         byte[] ext = HEX.parseHex("d401ff");
         byte[] bytes = {1, 2, 3};
         assertArrayEquals(bytes, ZLinkMessagePackPayloads.decode(bin, byte[].class, "payload"));
-        assertArrayEquals(
-                new byte[] {(byte) 0xff},
-                ZLinkMessagePackPayloads.decode(ext, byte[].class, "payload"));
+        assertDecodeFails(byte[].class, ext);
         assertArrayEquals(
                 bytes, (byte[]) ZLinkMessagePackPayloads.decode(bin, Object.class, "payload"));
         MessagePackExtensionType extension =
@@ -314,9 +334,7 @@ final class ZLinkMessagePackPayloadContractTest {
         assertEquals(
                 ByteBuffer.wrap(new byte[] {1, 2, 3}),
                 ZLinkMessagePackPayloads.decode(bin, ByteBuffer.class, "payload"));
-        assertEquals(
-                ByteBuffer.wrap(new byte[] {(byte) 0xff}),
-                ZLinkMessagePackPayloads.decode(ext, ByteBuffer.class, "payload"));
+        assertDecodeFails(ByteBuffer.class, ext);
     }
 
     @Test
@@ -335,9 +353,181 @@ final class ZLinkMessagePackPayloadContractTest {
         }
     }
 
+    @Test
+    void validatesEmbeddedValueTypes() {
+        byte[] bin = HEX.parseHex("c403010203");
+        byte[] ext = HEX.parseHex("d401ff");
+        byte[] uuidBin = HEX.parseHex("c41000000000000000000000000000000000");
+        List<Class<?>> types =
+                List.of(
+                        boolean.class,
+                        Boolean.class,
+                        byte.class,
+                        Byte.class,
+                        short.class,
+                        Short.class,
+                        int.class,
+                        Integer.class,
+                        long.class,
+                        Long.class,
+                        float.class,
+                        Float.class,
+                        double.class,
+                        Double.class,
+                        char.class,
+                        Character.class,
+                        AtomicBoolean.class,
+                        AtomicInteger.class,
+                        AtomicLong.class,
+                        BigInteger.class,
+                        BigDecimal.class,
+                        Clock.class,
+                        String.class,
+                        StringBuilder.class,
+                        UUID.class,
+                        State.class,
+                        URI.class,
+                        URL.class,
+                        Locale.class,
+                        Currency.class,
+                        Pattern.class,
+                        File.class,
+                        Class.class,
+                        Date.class,
+                        Calendar.class,
+                        Duration.class,
+                        Instant.class,
+                        LocalDate.class,
+                        LocalDateTime.class,
+                        LocalTime.class,
+                        MonthDay.class,
+                        OffsetDateTime.class,
+                        OffsetTime.class,
+                        Period.class,
+                        Year.class,
+                        YearMonth.class,
+                        ZonedDateTime.class,
+                        ZoneId.class,
+                        ZoneOffset.class,
+                        String[].class,
+                        int[].class,
+                        Known.class);
+        List<String> accepted = new ArrayList<>();
+        for (Class<?> type : types) {
+            if (accepts(type, bin)) accepted.add(type.getTypeName() + " bin");
+            if (accepts(type, ext)) accepted.add(type.getTypeName() + " ext");
+        }
+        if (accepts(byte[].class, ext)) accepted.add("byte[] ext");
+        if (accepts(ByteBuffer.class, ext)) accepted.add("ByteBuffer ext");
+        if (accepts(UUID.class, uuidBin)) accepted.add("UUID 16-byte bin");
+        if (accepts(ByteArrayField.class, HEX.parseHex("81a56279746573d401ff"))) {
+            accepted.add("byte[] field ext");
+        }
+        if (accepts(ByteArrayList.class, extList())) accepted.add("List<byte[]> element ext");
+        if (accepts(ByteBufferField.class, HEX.parseHex("81a6627566666572d401ff"))) {
+            accepted.add("ByteBuffer field ext");
+        }
+        if (accepts(ByteBufferList.class, extList())) accepted.add("List<ByteBuffer> element ext");
+        assertTrue(accepted.isEmpty(), () -> "accepted embedded values: " + accepted);
+
+        assertDecodeFails(TextList.class, textList(bin));
+        assertDecodeFails(TextList.class, extList());
+        assertDecodeFails(IntegerMap.class, HEX.parseHex("81a676616c75657381a178c403010203"));
+        assertDecodeFails(IntegerMap.class, HEX.parseHex("81a676616c75657381a178d401ff"));
+        assertDecodeFails(OptionalText.class, wrapValue(bin));
+        assertDecodeFails(OptionalText.class, wrapValue(ext));
+        assertDecodeFails(OptionalNumber.class, wrapValue(bin));
+        assertDecodeFails(OptionalNumber.class, wrapValue(ext));
+        assertDecodeFails(ByteArrayField.class, HEX.parseHex("81a56279746573d401ff"));
+        assertDecodeFails(ByteArrayField.class, HEX.parseHex("81a56279746573a161"));
+        assertDecodeFails(ByteArrayList.class, extList());
+        assertDecodeFails(ByteArrayList.class, byteArrayList(HEX.parseHex("a161")));
+        assertDecodeFails(ByteBufferField.class, HEX.parseHex("81a6627566666572d401ff"));
+        assertDecodeFails(ByteBufferField.class, HEX.parseHex("81a6627566666572a161"));
+        assertDecodeFails(ByteBufferList.class, extList());
+        assertDecodeFails(ByteBufferList.class, byteBufferList(HEX.parseHex("a161")));
+    }
+
+    @Test
+    void preservesByteSequenceTypes() {
+        byte[] bytes = {1, 2, 3};
+        byte[] bin = HEX.parseHex("c403010203");
+        assertArrayEquals(bytes, ZLinkMessagePackPayloads.decode(bin, byte[].class, "payload"));
+        assertEquals(
+                ByteBuffer.wrap(bytes),
+                ZLinkMessagePackPayloads.decode(bin, ByteBuffer.class, "payload"));
+        assertDecodeFails(byte[].class, HEX.parseHex("d401ff"));
+        assertDecodeFails(ByteBuffer.class, HEX.parseHex("d401ff"));
+        assertArrayEquals(
+                bytes,
+                ZLinkMessagePackPayloads.decode(
+                                HEX.parseHex("81a56279746573c403010203"),
+                                ByteArrayField.class,
+                                "payload")
+                        .bytes());
+        assertEquals(
+                new ByteBufferField(ByteBuffer.wrap(bytes)),
+                ZLinkMessagePackPayloads.decode(
+                        HEX.parseHex("81a6627566666572c403010203"),
+                        ByteBufferField.class,
+                        "payload"));
+        assertArrayEquals(
+                bytes,
+                ZLinkMessagePackPayloads.decode(byteArrayList(bin), ByteArrayList.class, "payload")
+                        .values()
+                        .get(0));
+        assertEquals(
+                new ByteBufferList(List.of(ByteBuffer.wrap(bytes))),
+                ZLinkMessagePackPayloads.decode(
+                        byteBufferList(bin), ByteBufferList.class, "payload"));
+        assertDecodeFails(byte[].class, HEX.parseHex("a161"));
+        assertDecodeFails(ByteBuffer.class, HEX.parseHex("a161"));
+    }
+
+    private static boolean accepts(Class<?> type, byte[] bytes) {
+        try {
+            ZLinkMessagePackPayloads.decode(bytes, type, "payload");
+            return true;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static byte[] extList() {
+        return HEX.parseHex("81a676616c75657391d401ff");
+    }
+
+    private static byte[] textList(byte[] value) {
+        return HEX.parseHex("81a676616c75657391" + HEX.formatHex(value));
+    }
+
+    private static byte[] byteArrayList(byte[] value) {
+        return textList(value);
+    }
+
+    private static byte[] byteBufferList(byte[] value) {
+        return textList(value);
+    }
+
     record TemporalValues(List<ZoneId> zones, List<Period> periods) {}
 
     record Known(int a) {}
+
+    record TextList(List<String> values) {}
+
+    record IntegerMap(Map<String, Integer> values) {}
+
+    record OptionalText(Optional<String> value) {}
+
+    record OptionalNumber(OptionalInt value) {}
+
+    record ByteArrayField(byte[] bytes) {}
+
+    record ByteBufferField(ByteBuffer buffer) {}
+
+    record ByteArrayList(List<byte[]> values) {}
+
+    record ByteBufferList(List<ByteBuffer> values) {}
 
     @Test
     void checksByteRangeWhenTypeDiscriminatorFollowsValue() {

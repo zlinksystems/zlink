@@ -1,5 +1,6 @@
 package systems.zlink.framework.codecs.msgpack;
 
+import com.fasterxml.jackson.core.Base64Variant;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
@@ -300,6 +301,24 @@ final class ZLinkMessagePackPayloads {
                 }
             }
             return token;
+        }
+
+        @Override
+        public byte[] getBinaryValue() throws IOException {
+            requireByteSequence();
+            return super.getBinaryValue();
+        }
+
+        @Override
+        public byte[] getBinaryValue(Base64Variant variant) throws IOException {
+            requireByteSequence();
+            return super.getBinaryValue(variant);
+        }
+
+        private void requireByteSequence() throws IOException {
+            if (currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT
+                    && getEmbeddedObject() instanceof byte[]) return;
+            throw JsonMappingException.from(this, "byte sequences require MessagePack bin");
         }
 
         @Override
