@@ -1381,6 +1381,8 @@ public sealed partial class HostRelocationSealStageTests
                 await context.SendFromSessionNodeAsync("before-request");
                 await trace.WaitAsync("sealStagePushed:before-request@source");
                 await beforeRequest.Task.WaitAsync(token);
+                // Expire the ID-based route before the pending request starts its deadline.
+                context.SessionTime.Advance(TimeSpan.FromSeconds(15));
                 Assert.Equal(new[] { ZlinkStreamMessageKind.Send }, order.ToArray());
                 Assert.True(source.Runtime.TryGetActorBoundSession(context.ActorId, out route));
                 var request = context
@@ -1507,6 +1509,7 @@ public sealed partial class HostRelocationSealStageTests
         RelocationBehaviorHost Source,
         RelocationBehaviorHost Target,
         IServiceProvider SessionServices,
+        ControllableTimeProvider SessionTime,
         IZlinkStreamConnector Connector,
         SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider Backlog,
         SessionOwnerLog SessionLog,
@@ -1645,6 +1648,7 @@ public sealed partial class HostRelocationSealStageTests
                     source,
                     target,
                     session.Services,
+                    sessionTime,
                     connector,
                     backlog,
                     sessionLog,
