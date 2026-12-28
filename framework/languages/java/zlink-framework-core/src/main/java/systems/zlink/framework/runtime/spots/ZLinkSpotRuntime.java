@@ -1931,7 +1931,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         owner,
                         creating);
         return locations
-                .reserve(reserve, () -> System.currentTimeMillis() >= deadline)
+                .reserve(reserve, () -> System.currentTimeMillis() >= deadline || terminal.isDone())
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectConflict conflict

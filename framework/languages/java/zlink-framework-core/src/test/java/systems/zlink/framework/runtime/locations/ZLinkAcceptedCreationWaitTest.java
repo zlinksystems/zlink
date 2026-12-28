@@ -709,6 +709,14 @@ final class ZLinkAcceptedCreationWaitTest {
             store.conflict.complete(
                     new systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict(
                             java.time.Instant.now()));
+            if (cancel) {
+                try {
+                    store.conflictResolutionRead.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+                    store.retriedReserve.get(5, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.TimeoutException expectedNoRetry) {
+                    // The canceled operation's deadline closes the observation window.
+                }
+            }
             assertEquals(
                     0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
             assertEquals(1, store.reserves.get());
@@ -961,7 +969,11 @@ final class ZLinkAcceptedCreationWaitTest {
         private volatile Hold hold;
         private String conflictKey;
         final AtomicInteger reserves = new AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicBoolean conflictReturned =
+                new java.util.concurrent.atomic.AtomicBoolean();
         final CompletableFuture<Void> conflicting = new CompletableFuture<>();
+        final CompletableFuture<Void> conflictResolutionRead = new CompletableFuture<>();
+        final CompletableFuture<Void> retriedReserve = new CompletableFuture<>();
         final CompletableFuture<ZLinkStoreWriteResult> conflict = new CompletableFuture<>();
 
         Hold hold(String key) {
@@ -973,6 +985,8 @@ final class ZLinkAcceptedCreationWaitTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (key.value().equals(conflictKey) && conflictReturned.get())
+                conflictResolutionRead.complete(null);
             return available
                     ? inner.read(key, cancellation)
                     : CompletableFuture.failedFuture(new IllegalStateException("Store paused"));
@@ -989,9 +1003,11 @@ final class ZLinkAcceptedCreationWaitTest {
                                     m ->
                                             m instanceof ZLinkStorePut put
                                                     && put.key().value().equals(conflictKey))) {
-                reserves.incrementAndGet();
-                conflicting.complete(null);
-                return conflict;
+                if (reserves.incrementAndGet() > 1) retriedReserve.complete(null);
+                if (conflictReturned.compareAndSet(false, true)) {
+                    conflicting.complete(null);
+                    return conflict;
+                }
             }
             Hold current = hold;
             boolean aborting =

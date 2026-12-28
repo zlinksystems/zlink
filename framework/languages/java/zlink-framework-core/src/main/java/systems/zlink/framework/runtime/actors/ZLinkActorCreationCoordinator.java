@@ -308,7 +308,7 @@ public final class ZLinkActorCreationCoordinator
                         creating,
                         ZLinkPlacementCapacityBundle.actor(1));
         return locations
-                .reserve(request, () -> System.currentTimeMillis() >= deadline)
+                .reserve(request, () -> System.currentTimeMillis() >= deadline || terminal.isDone())
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectAlreadyExists exists) {
