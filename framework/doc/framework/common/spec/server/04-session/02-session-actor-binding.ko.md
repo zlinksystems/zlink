@@ -458,7 +458,7 @@ application payload를 싣지 않는다. Payload가 있는 close reply는 protoc
 |---|---|---|---|
 | 38 | `boundSessionBind` | Session owner → Actor owner: bind 요청, 중복 bind의 콘텐츠 판정은 §6 | request/reply, terminal 1회 |
 | 24 | `actorSend` | Session owner → Actor owner: session→Actor one-way(bound-session tail 포함) | send |
-| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request(bound-session tail 포함) | request — 결과는 command 56, 기존 correlation·deadline 계약 그대로 |
+| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request(bound-session tail 포함) | request — 결과를 전하는 command는 §5를 따른다. 기존 correlation·deadline 계약 그대로 |
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 56 | `boundSessionReply` | Actor owner → Session owner: Actor turn이 끝낸 relay Request의 결과 | send, Request마다 1회 |
 | 51 | `boundSessionReplaced` | Actor owner → 이전 Session owner: binding 교체 통지 | one-way, 최대 1회 |
@@ -1094,7 +1094,8 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
 - Command 33을 보낸 connection이 끊겨 결과가 도착하지 않았으면, 다시 이어진 connection에서 그 결과가 뒤의 push·close보다 먼저 나간다.
 - 순서 확인 command 43을 받지 못해 이전이 실패하고 matching command 44 abort가 seal timeout 전에 도착하면, source가 다시 실행하는 turn의
   record는 앞서 보낸 record 뒤에 나간다. 그 전에 seal timeout이 끝나면 physical Session이 닫히고, 그 record는 다른 Session에 가지 않는다.
-- 이전이 확정된 뒤 source host가 바로 종료해도, target이 실행한 Request의 결과는 client에 한 번 나간다.
+- 이전으로 옮겨진 Request에서 Session owner가 `boundSessionReplied`를 받은 뒤 source host가 종료하고, 원래 deadline이나 취소보다 먼저
+  command 33을 받으면, target이 실행한 결과가 client에 한 번 나간다.
 - 위 순서는 Session owner와 Actor owner의 언어가 달라도 같다.
 - Bind가 끝나기를 기다리는 record가 있는 동안 같은 Session의 다른 binding으로 가는 push와 reply는 기다리지 않는다.
 - Request 제출 뒤 timeout·cancellation이 나도 같은 request가 다른 Actor·owner·MeshNode로 다시

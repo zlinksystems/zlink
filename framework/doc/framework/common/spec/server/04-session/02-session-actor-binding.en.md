@@ -557,7 +557,7 @@ The control commands this section and §8.2 use are as follows.
 |---|---|---|---|
 | 38 | `boundSessionBind` | Session owner → Actor owner: bind request; §6 owns the duplicate-bind content decision | request/reply, terminal once |
 | 24 | `actorSend` | Session owner → Actor owner: session→Actor one-way (includes bound-session tail) | send |
-| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request (includes bound-session tail) | request — the result is command 56; the existing correlation/deadline contract as-is |
+| 25 | `actorRequest` | Session owner → Actor owner: session→Actor Request (includes bound-session tail) | request — §5 defines which command carries the result; the existing correlation/deadline contract as-is |
 | 36 | `boundSessionSend` | Actor owner → Session owner: Actor→session push | send |
 | 56 | `boundSessionReply` | Actor owner → Session owner: the result of a relayed Request an Actor turn finished | send, once per Request |
 | 51 | `boundSessionReplaced` | Actor owner → previous Session owner: binding-replacement notification | one-way, at most once |
@@ -1348,8 +1348,9 @@ here.
 - When the relocation fails because the order-check command 43 does not arrive, and the matching command 44 abort arrives before the
   seal timeout, the records of the turns the source runs again go out after the records it sent before. If the seal timeout ends
   first, the physical Session closes, and those records do not go to another Session.
-- Even if the source host shuts down right after the relocation is committed, the result of a Request the target executed goes out to
-  the client once.
+- For a Request moved by relocation, when the source host shuts down after the Session owner received `boundSessionReplied`, and the
+  Session owner then receives command 33 before the original deadline or cancellation, the result the target produced goes out to the
+  client once.
 - The orders above are the same when the Session owner and the Actor owner use different languages.
 - While a record waits for a bind to finish, pushes and replies of other bindings on the same Session do not wait.
 - Even after a timeout/cancellation following request submission, the same
