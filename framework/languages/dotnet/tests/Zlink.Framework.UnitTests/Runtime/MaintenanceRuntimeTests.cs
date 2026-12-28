@@ -781,12 +781,12 @@ public sealed class MaintenanceRuntimeTests
         var outboundDraining = fixture.Drain.OutboundDrainingToken;
         fixture.Drain.ResetOutboundDrainingSignal();
         Assert.Equal(outboundDraining, fixture.Drain.OutboundDrainingToken);
-        fixture.Executor.Complete.TrySetResult(null);
 
         var shutdown = fixture.Runtime.ShutdownAsync().AsTask();
 
         Assert.Equal(ZLinkFrameworkRuntimeState.Draining, fixture.Runtime.Status.State);
         Assert.True(outboundDraining.IsCancellationRequested);
+        fixture.Executor.Complete.TrySetResult(null);
         await shutdown;
         fixture.Drain.ResetOutboundDrainingSignal();
         Assert.False(fixture.Drain.OutboundDrainingToken.IsCancellationRequested);
