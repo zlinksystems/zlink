@@ -17,12 +17,15 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <iterator>
 #include <locale>
 #include <new>
 #include <semaphore>
+#include <string>
 #include <stop_token>
 #include <thread>
 #include <type_traits>
@@ -719,7 +722,7 @@ TEST (EtcdProvider, NoResponseDeadlineMovesNextOperation)
 {
     fake_etcd_t first, second;
     auto options = first.options ();
-    options.endpoints.push_back (second.endpoint ());
+    options.endpoints = {first.endpoint (false, false), second.endpoint (false, false)};
     options.operation_timeout = 250ms;
     etcd_location_store_t store (options);
     std::promise<bool> cancelled;
@@ -732,11 +735,36 @@ TEST (EtcdProvider, NoResponseDeadlineMovesNextOperation)
         return grpc::Status (grpc::StatusCode::CANCELLED, "deadline passed");
     };
     EXPECT_THROW (await (store.read ({"k"})), framework_exception_t);
-    EXPECT_TRUE (std::holds_alternative<store_missing_t> (await (store.read ({"k"}))));
+    const auto second_start = std::chrono::steady_clock::now ();
+    const auto second_result = store.read ({"k"}).result ();
+    const auto second_elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - second_start);
+    const auto cancellation_ready = observed.wait_for (2s) == std::future_status::ready;
+    const auto was_cancelled = cancellation_ready && observed.get ();
+    std::string second_outcome;
+    bool second_is_missing = false;
+    if (const auto error = second_result.exception ()) {
+        try {
+            std::rethrow_exception (error);
+        }
+        catch (const std::exception &exception) {
+            second_outcome = std::string ("error: ") + exception.what ();
+        }
+        catch (...) {
+            second_outcome = "error: unknown exception";
+        }
+    } else {
+        second_is_missing = std::holds_alternative<store_missing_t> (second_result.value ());
+        second_outcome = second_is_missing ? "missing" : "unexpected value";
+    }
+    EXPECT_TRUE (second_is_missing)
+      << "Second endpoint result: " << second_outcome << "; elapsed_ms=" << second_elapsed.count ()
+      << "; first_txn_calls=" << first.txn_calls << "; second_txn_calls=" << second.txn_calls
+      << "; first_rpc_cancelled=" << was_cancelled;
     EXPECT_EQ (first.txn_calls, 1);
     EXPECT_EQ (second.txn_calls, 1);
-    ASSERT_EQ (observed.wait_for (2s), std::future_status::ready);
-    EXPECT_TRUE (observed.get ()) << "Operation deadline must cancel the physical RPC";
+    EXPECT_TRUE (cancellation_ready) << "First RPC cancellation was not observed within 2s";
+    EXPECT_TRUE (was_cancelled) << "Operation deadline must cancel the physical RPC";
 }
 
 TEST (EtcdProvider, AuthenticationAndAllWriteCallsShareAbsoluteDeadline)
