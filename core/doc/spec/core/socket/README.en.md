@@ -478,8 +478,8 @@ separate parts. When the whole record fits the byte HWM, Core can admit it to th
 otherwise it applies the HWM one frame at a time
 ([Auto HWM](../systems/06-auto-hwm.en.md#message-processing-sequence)). A record admitted one
 frame at a time also gets this exception once every earlier message has left the pipe and only that
-record remains. The sending and the receiving side follow the same rule. A record beyond the HWM has
-[a limit](../systems/06-auto-hwm.en.md#oversize-record-limit) even when `ZLINK_OPT_MAXMSGSIZE` is
+record remains. The sending and the receiving side follow the same rule. One record has
+[a limit](../systems/06-auto-hwm.en.md#record-limit) even when `ZLINK_OPT_MAXMSGSIZE` is
 unlimited, so frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 

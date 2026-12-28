@@ -574,7 +574,7 @@ status snapshot, 반환값·errno)만으로 다음을 확인한다. 각 항목�
 **Event 내용**
 - `DISCONNECTED`의 `value`는 `zlink_disconnect_reason_t`, `HANDSHAKE_FAILED_PROTOCOL`의 `value`는 `zlink_protocol_error_t`, `PEER_WEIGHT_CHANGED`의 `value`는 새 `0..10000` weight, 다른 실패 event의 `value`는 해당 실패의 errno다.
 - 준비된 ZMP 연결에서 받은 Application part나 record가 `ZLINK_OPT_MAXMSGSIZE` 또는
-  [HWM을 넘긴 record의 상한](systems/06-auto-hwm.ko.md#oversize-record-limit)을 넘으면, 받는 쪽이 낸 그 연결의
+  [record 하나의 상한](systems/06-auto-hwm.ko.md#record-limit)을 넘으면, 받는 쪽이 낸 그 연결의
   `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. 받는 쪽이 connect한 쪽이면
   연결 상태의 `last_failure.disconnect_reason`도 같은 값이다.
 - 잘못된 HELLO는 `ZLINK_PROTOCOL_ERROR_ZMP_MALFORMED_COMMAND_HELLO`, 01-zmp가 READY protocol error로

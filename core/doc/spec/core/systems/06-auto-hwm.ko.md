@@ -478,20 +478,19 @@ message가 모두 빠져 queue에 그 multipart만 남으면 HWM을 넘는 frame
 Allocation 실패나 protocol 오류로 multipart를 폐기하면 그 multipart가 예약하거나 queue에 기록한 charge를
 모두 반환한다.
 
-<a id="oversize-record-limit"></a>
-**HWM을 넘긴 record의 상한.** HWM보다 큰 record의 charge는 다음 상한을 넘을 수 없다. Charge에는 frame마다의
-고정 비용이 들어 있으므로 빈 frame만 이어 보내는 record도 이 상한에서 끝난다.
+<a id="record-limit"></a>
+**Record 하나의 상한.** 모든 Application record의 charge는 다음 상한을 넘을 수 없다. HWM의 값이나 유무와
+관계없고, HWM을 적용하지 않는 Completion lane에도 적용한다. Charge에는 frame마다의 고정 비용이 들어 있으므로
+빈 frame만 이어 보내는 record도 이 상한에서 끝난다.
 
 > 상한 = 받는 쪽의 payload 상한 + 1 MiB(1,048,576 byte)
 
 - 받는 쪽의 payload 상한은 양수 `ZLINK_OPT_MAXMSGSIZE`다. 무제한이면 frame 하나에 실을 수 있는 가장 큰 payload인
   4,294,967,295 byte를 쓴다. 양수일 때 payload의 합을 제한하는 규칙은 그대로다.
-- 적용된 HWM이 `0`이거나 record의 charge가 HWM 안이면 이 상한을 적용하지 않는다.
-- 보내는 쪽은 상대가 알린 payload 상한으로 계산한다. 자기 HWM과 이 상한을 모두 넘는 record는 상대의
-  `Zlink-Max-Message-Size`를 넘는 record와 똑같이 거절한다.
-- 받는 쪽은 frame header를 읽었을 때, buffer를 할당하기 전에 판정한다. 앞의 message가 남아 있어도 기다리지
-  않고 [`BODY_TOO_LARGE`](../protocol/01-zmp.ko.md#7-decode-유효성-검사)로 연결을 끝낸다. 보내는 쪽의 HWM이
-  받는 쪽보다 크면 보내는 쪽은 성공을 받고 받는 쪽에서 이렇게 끝날 수 있다. Monitor의
+- 보내는 쪽은 상대가 알린 payload 상한으로 계산하고, 넘는 record를 상대의 `Zlink-Max-Message-Size`를 넘는
+  record와 똑같이 거절한다. Inproc의 판정은 이것으로 끝난다.
+- ZMP 연결의 받는 쪽은 frame header를 읽었을 때, buffer를 할당하기 전에 다시 판정한다. 넘으면 앞의 message를
+  기다리지 않고 [`BODY_TOO_LARGE`](../protocol/01-zmp.ko.md#7-decode-유효성-검사)로 연결을 끝내고, monitor의
   [`DISCONNECTED`](../06-monitoring.ko.md)가 까닭을 알린다.
 
 비어 있는 queue에는 전체 charge를 admission 시점에 아는 complete message 한 건을 HWM보다 크더라도 받아들일 수 있다. 이 예외는 두 message에 동시에 적용하지 않으며 `ZLINK_OPT_MAXMSGSIZE` 검사를 건너뛰지 않는다.
@@ -515,6 +514,9 @@ HWM을 늘리면 현재 queue generation에 새 값을 적용한다. HWM을 줄�
 한 번에 받아들인 record를 queue에 넣는 도중에 HWM을 줄이면 그 record의 charge를 더하기 전에 applied 값이 새
 목표로 바뀔 수 있고, 더한 뒤의 보관량은 applied 값보다 클 수 있다. 이미 받아들인 record는 그대로 전달하며,
 그 뒤의 판정에는 새 목표를 쓴다.
+
+목표가 내려가도 [이미 받기 시작한 record](#multipart와-큰-message)는 끝까지 받는다. 앞의 message가 모두 빠져 그
+record만 남으면 남은 frame이 새 목표를 넘어도 받는다. 그래서 끝나지 않은 record가 새 목표보다 크게 남아 멈추는 일이 없다.
 
 Completion lane과 DEALER-ROUTER reply의 HWM·회계는 [§2의 lane 회계](#2-auto-hwm-budget-계산)를 따른다. Monitor
 queue도 application budget을 나누는 queue 목록에서 제외한다.
@@ -664,15 +666,15 @@ admission 결과, errno)만으로 관찰할 수 있는 동작이며, 각 항목�
 **admission (byte 회계)**
 - Frame·multipart·oversize 수용 검증은 [Message 처리 순서](#message-처리-순서), pending work·count 검증은 [Pending request 수용](#pending-request-수용)을 참조한다.
 - 앞의 message가 남은 inbound queue에 HWM을 넘는 multipart가 도착하면, 앞의 message가 남아 있는 동안에는 그 record를 받지 않는다. 앞의 message를 모두 recv하면 그 record와 뒤의 message를 차례로 recv한다. 가운데 frame까지의 합이 이미 HWM을 넘는 record도 같다.
-- HWM을 넘긴 record의 charge가 [상한](#oversize-record-limit)과 같으면 recv한다. 상한을 넘으면 연결이 끝나고 그 record는 recv되지 않으며, 받는 쪽 monitor의 `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. 빈 frame만으로 상한을 넘겨도 같다.
-- 보내는 쪽의 HWM과 상한을 모두 넘는 record의 제출은 `ZLINK_SUBMIT_INVALID_ARGUMENT`+`EMSGSIZE`로 끝나고 연결은 유지된다.
-- HWM이 `0`이거나 record의 charge가 HWM 안이면 charge가 상한보다 커도 recv한다.
+- Charge가 [상한](#record-limit)과 같은 record는 recv되고, 상한을 넘는 record의 제출은 `ZLINK_SUBMIT_INVALID_ARGUMENT`+`EMSGSIZE`로 끝나며 연결은 유지된다. HWM이 `0`이어도 같다.
+- 보내는 쪽의 검사를 거치지 않고 상한을 넘는 frame을 wire로 보내면, 받는 쪽은 앞의 message가 남아 있어도 연결을 끝낸다. 그 record는 recv되지 않고, 받는 쪽 monitor의 `DISCONNECTED` value는 `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`다. 빈 frame만으로 상한을 넘겨도, Completion lane에서도 같다.
 
 **credit·dequeue·generation**
 - complete message를 recv하면 Core queue charge가 종료되고 sender가 다시 보낼 수 있다. Application이 payload를 계속 보유해도 snapshot의 `application_accounted_bytes`는 0이다.
 - Socket detach·reconnect 후 이전 generation의 accounting이 새 generation의 charge를 줄이거나 writer credit을 늘리지 않는다(snapshot).
 
 **HWM 변경**
+- Multipart를 받는 도중에 HWM을 그 record의 이미 받은 크기보다 낮춰도, 앞의 message를 모두 recv하면 그 record를 recv한다.
 - HWM을 낮추면 이미 받은 frame은 유지되고, 새 frame의 admission은 즉시 새 목표를 기준으로 거절되며, snapshot의 applied 값은 보관량이 새 목표 이하가 된 뒤에 새 목표를 보고한다.
 
 **Topology별 reply 회계**

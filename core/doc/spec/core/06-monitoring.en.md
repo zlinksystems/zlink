@@ -608,7 +608,7 @@ and errno. Each item maps to one test.
   failure event is the errno for that failure.
 - When an Application part or record received on a ready ZMP connection exceeds
   `ZLINK_OPT_MAXMSGSIZE` or
-  [the limit for a record beyond the HWM](systems/06-auto-hwm.en.md#oversize-record-limit), the
+  [the limit for one record](systems/06-auto-hwm.en.md#record-limit), the
   receiving side reports `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE` as the `value` of that
   connection's `DISCONNECTED`. When the receiving side is the connecting side, `last_failure.disconnect_reason`
   in its connection state has the same value.
