@@ -1549,6 +1549,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (closed != null) {
             return CompletableFuture.failedFuture(closed);
         }
+        final ZLinkLocationRuntime.Creation acceptedCreation;
+        try {
+            acceptedCreation =
+                    userSpotLocationRuntime == null
+                            ? null
+                            : userSpotLocationRuntime.startCreation();
+        } catch (ZLinkFrameworkException admissionClosed) {
+            return CompletableFuture.failedFuture(admissionClosed);
+        }
         ZLinkLocationRepository locations = requireUserSpotLocationStore();
         String selectedMesh = resolveObjectMesh(meshName);
         String spotId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
@@ -1575,25 +1584,28 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkServiceOperationRegistry.<ZLinkSpotCreateResult>prepareOperation(
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
                                 .next());
-        return operations.submit(
-                caller,
-                effectiveTimeout,
-                () ->
-                        ZLinkObjectCreationDeadline.classify(
-                                placeUserSpot(
-                                        locations,
-                                        selectedMesh,
-                                        spotId,
-                                        stableType,
-                                        envelope,
-                                        deadline,
-                                        effectiveTimeout,
-                                        getOrCreate,
-                                        Set.of(),
-                                        false,
-                                        caller),
-                                deadline),
-                ignored -> {});
+        CompletionStage<ZLinkSpotCreateResult> submission =
+                operations.submit(
+                        caller,
+                        effectiveTimeout,
+                        () ->
+                                ZLinkObjectCreationDeadline.classify(
+                                        placeUserSpot(
+                                                locations,
+                                                selectedMesh,
+                                                spotId,
+                                                stableType,
+                                                envelope,
+                                                deadline,
+                                                effectiveTimeout,
+                                                getOrCreate,
+                                                Set.of(),
+                                                false,
+                                                caller,
+                                                acceptedCreation),
+                                        deadline),
+                        ignored -> {});
+        return acceptedCreation == null ? submission : acceptedCreation.untilLost(submission);
     }
 
     private CompletionStage<ZLinkSpotCreateResult> placeUserSpot(
@@ -1607,7 +1619,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             boolean refreshCapacity,
-            ZLinkServiceOperationRegistry.Operation<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
         Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget =
                 new Supplier<>() {
                     private CompletionStage<ZLinkMeshNodeDescriptor> selection;
@@ -1655,7 +1668,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             timeout,
                                                             getOrCreate,
                                                             excludedTargets,
-                                                            terminal);
+                                                            terminal,
+                                                            acceptedCreation);
                                                 }
                                                 Throwable cause = unwrapCompletion(failure);
                                                 if (!(cause
@@ -1693,7 +1707,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 getOrCreate,
                                                                                 excludedTargets,
                                                                                 false,
-                                                                                terminal);
+                                                                                terminal,
+                                                                                acceptedCreation);
                                                                     }
                                                                     return CompletableFuture
                                                                             .failedFuture(cause);
@@ -1870,7 +1885,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            ZLinkServiceOperationRegistry.Operation<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
         var owner = new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration());
         byte[] creating =
                 userSpotAuthorities.encodeUser(
@@ -1909,7 +1925,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         getOrCreate,
                                         excluding(excludedTargets, target),
                                         false,
-                                        terminal);
+                                        terminal,
+                                        acceptedCreation);
                             }
                             boolean refreshCapacity =
                                     result instanceof ZLinkPlacementCapacityExhausted;
@@ -1928,7 +1945,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         getOrCreate,
                                         excludedTargets,
                                         refreshCapacity,
-                                        terminal);
+                                        terminal,
+                                        acceptedCreation);
                             }
                             if (!(result instanceof ZLinkObjectReserved reserved)) {
                                 return CompletableFuture.failedFuture(
@@ -1964,14 +1982,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             var intent =
                                     new ZLinkInternalMeshNode.UserSpotCreateIntent(
                                             spotId, stableType, fence, deadline);
-                            return ensureManualObjectPeer(meshName, source, target)
+                            return awaitAcceptedUserSpotReservation(
+                                            acceptedCreation, source, target, reservation, deadline)
                                     .thenCompose(
                                             ignored ->
-                                                    source.requestUserSpotCreate(
+                                                    ensureManualObjectPeer(
+                                                            meshName, source, target))
+                                    .thenCompose(
+                                            ignored ->
+                                                    source.requestAcceptedUserSpotCreate(
                                                             target.rid(),
                                                             intent,
                                                             timeout,
-                                                            terminal))
+                                                            terminal,
+                                                            acceptedCreation))
                                     .exceptionallyCompose(
                                             error -> {
                                                 if (unwrapCompletion(error)
@@ -2021,6 +2045,28 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         reply);
                                             });
                         });
+    }
+
+    private CompletionStage<Void> awaitAcceptedUserSpotReservation(
+            ZLinkLocationRuntime.Creation creation,
+            ZLinkInternalMeshNode source,
+            ZLinkMeshNodeDescriptor target,
+            ZLinkObjectReservation reservation,
+            long deadline) {
+        if (creation == null || !target.rid().equals(source.status().routingId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        creation.reservedAs(reservation);
+        return creation.awaitOpen(deadline)
+                .exceptionallyCompose(
+                        failure ->
+                                requireUserSpotLocationStore()
+                                        .abort(reservation, () -> false)
+                                        .handle((ignored, abortFailure) -> null)
+                                        .thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(
+                                                                unwrapCompletion(failure))));
     }
 
     private CompletionStage<Void> ensureManualObjectPeer(

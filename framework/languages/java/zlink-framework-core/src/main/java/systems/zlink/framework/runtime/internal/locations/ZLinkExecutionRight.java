@@ -2,6 +2,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime.Point;
 
 import java.time.Duration;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -45,6 +48,12 @@ public final class ZLinkExecutionRight {
         ALLOWED,
         PAUSED,
         DISCARDED
+    }
+
+    public enum WaitResult {
+        OPEN,
+        DISCARDED,
+        STOPPED
     }
 
     /**
@@ -102,6 +111,8 @@ public final class ZLinkExecutionRight {
     private final Runnable listener;
 
     private final Object lock = new Object();
+    private final Set<Waiter> waiters = new LinkedHashSet<>();
+    private boolean waitersStopped;
     private volatile Decision decision = new Decision(State.CLOSED, 0, null);
     private volatile Instant confirmedStoreTime;
     private volatile StoreNews directNews;
@@ -151,6 +162,107 @@ public final class ZLinkExecutionRight {
                 && clock.hasReached(current.validUntil)) current = decision();
         if (current.term != createdIn) return Admission.DISCARDED;
         return current.state == State.OPEN ? Admission.ALLOWED : Admission.PAUSED;
+    }
+
+    /** Waits for the same owner term to open, or for its creation deadline or host stop. */
+    public CompletableFuture<WaitResult> waitForOpen(long createdIn, long deadlineUnixMs) {
+        var result = new CompletableFuture<WaitResult>();
+        var waiter = new Waiter(createdIn, result);
+        result.whenComplete((ignored, failure) -> removeWaiter(waiter));
+        boolean stopped;
+        synchronized (lock) {
+            stopped = waitersStopped;
+            if (!stopped) waiters.add(waiter);
+        }
+        if (stopped) {
+            result.complete(WaitResult.STOPPED);
+            return result;
+        }
+        Admission current = check(createdIn);
+        if (current != Admission.PAUSED) {
+            completeWaiter(waiter);
+            return result;
+        }
+        long remainingMillis = deadlineUnixMs - System.currentTimeMillis();
+        if (remainingMillis <= 0) {
+            result.completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null));
+        } else if (deadlineUnixMs != Long.MAX_VALUE) {
+            ZLinkExecutionSubmission.orTimeout(
+                    result,
+                    remainingMillis,
+                    TimeUnit.MILLISECONDS,
+                    () -> ZLinkObjectCreationDeadline.exceeded(null));
+        }
+        return result;
+    }
+
+    public void startWaiters() {
+        synchronized (lock) {
+            waitersStopped = false;
+        }
+    }
+
+    public void stopWaiters() {
+        Waiter[] stopped;
+        synchronized (lock) {
+            waitersStopped = true;
+            stopped = waiters.toArray(Waiter[]::new);
+            waiters.clear();
+        }
+        for (var waiter : stopped) {
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> waiter.result().complete(WaitResult.STOPPED));
+        }
+    }
+
+    private void signalWaiters() {
+        Waiter[] signaled;
+        synchronized (lock) {
+            signaled = waiters.toArray(Waiter[]::new);
+            waiters.clear();
+        }
+        for (var waiter : signaled) {
+            ZLinkExecutionSubmission.infrastructureExecutor().execute(() -> advanceWaiter(waiter));
+        }
+    }
+
+    private void advanceWaiter(Waiter waiter) {
+        if (waiter.result().isDone()) return;
+        Admission current = check(waiter.term());
+        if (current != Admission.PAUSED) {
+            completeWaiter(waiter);
+            return;
+        }
+        boolean stopped;
+        synchronized (lock) {
+            stopped = waitersStopped;
+            if (!stopped && !waiter.result().isDone()) waiters.add(waiter);
+        }
+        if (stopped) waiter.result().complete(WaitResult.STOPPED);
+    }
+
+    private void completeWaiter(Waiter waiter) {
+        ZLinkExecutionSubmission.infrastructureExecutor()
+                .execute(
+                        () -> {
+                            if (waiter.result().isDone()) return;
+                            Admission latest = check(waiter.term());
+                            if (latest == Admission.PAUSED) {
+                                advanceWaiter(waiter);
+                            } else {
+                                waiter.result()
+                                        .complete(
+                                                latest == Admission.ALLOWED
+                                                        ? WaitResult.OPEN
+                                                        : WaitResult.DISCARDED);
+                            }
+                        });
+    }
+
+    private void removeWaiter(Waiter waiter) {
+        synchronized (lock) {
+            waiters.remove(waiter);
+        }
     }
 
     /** The decision now, judged again if its {@link Decision#validUntil} has passed. */
@@ -396,8 +508,13 @@ public final class ZLinkExecutionRight {
                             || (after.validUntil != null
                                     && after.validUntil.isBefore(before.validUntil));
         }
-        if (changed) listener.run();
+        if (changed) {
+            signalWaiters();
+            listener.run();
+        }
     }
+
+    private record Waiter(long term, CompletableFuture<WaitResult> result) {}
 
     /** Rule 1 acts on its events. The rules here depend on the Store time and the clock. */
     private void judge(Point now) {

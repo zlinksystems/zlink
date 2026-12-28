@@ -438,13 +438,48 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
             // The object, if there is one, is tracked as an execution once its creation ended.
-            return stepUntilLost(
-                    creation.whenComplete((ignored, failure) -> creations.remove(this)));
+            var result = stepUntilLost(creation).toCompletableFuture();
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        creations.remove(this);
+                        if (result.isCancelled()) creation.toCompletableFuture().cancel(false);
+                    });
+            return result;
+        }
+
+        /** Holds this accepted creation until its owner term opens or its operation ends. */
+        public CompletionStage<Void> awaitOpen(long deadlineUnixMs) {
+            var waiting = right.waitForOpen(term, deadlineUnixMs);
+            var result = new CompletableFuture<Void>();
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        if (result.isCancelled()) waiting.cancel(false);
+                    });
+            waiting.whenComplete(
+                    (status, failure) -> {
+                        if (failure != null) {
+                            result.completeExceptionally(unwrap(failure));
+                        } else if (status == ZLinkExecutionRight.WaitResult.OPEN) {
+                            result.complete(null);
+                        } else if (status == ZLinkExecutionRight.WaitResult.STOPPED) {
+                            result.completeExceptionally(
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                            "Owner admission is closed"));
+                        } else {
+                            result.completeExceptionally(rightLost());
+                        }
+                    });
+            return result;
         }
 
         /** One step of the creation, which it does not wait for either once the right ended. */
         public <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step) {
             var result = new CompletableFuture<T>();
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        if (result.isCancelled()) step.toCompletableFuture().cancel(false);
+                    });
             lost.whenComplete((ignored, failure) -> result.completeExceptionally(failure));
             step.whenComplete(
                     (value, failure) -> {
@@ -1251,6 +1286,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (started) {
                                 return new StartState(startupLifecycle, false, storeJoinEpoch);
                             }
+                            right.startWaiters();
                             started = true;
                             storeId = null;
                             long epoch = ++storeJoinEpoch;
@@ -1441,6 +1477,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> stopAt(long deadlineNanos) {
+        right.stopWaiters();
         StopState state =
                 inStateLane(
                         () -> {
@@ -2695,6 +2732,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     @Override
     public void close() {
+        right.stopWaiters();
         StopState state =
                 inStateLane(
                         () -> {

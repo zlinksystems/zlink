@@ -34,6 +34,10 @@ public final class ZLinkJavaDurableRequest<P, T> {
         return ZLinkJavaRawMeshNode.requestFailure(failure);
     }
 
+    public static boolean wasDefinitelyNotSubmitted(CompletionStage<?> request) {
+        return request instanceof Operation<?> operation && operation.wasDefinitelyNotSubmitted();
+    }
+
     @FunctionalInterface
     public interface Submit<T> {
         CompletionStage<?> apply(
@@ -204,6 +208,13 @@ public final class ZLinkJavaDurableRequest<P, T> {
             ZLinkTelemetryOwner.Host telemetryHost,
             BooleanSupplier failFastWhenDraining) {
         if (requestAdmission != null)
+            requestAdmission.whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) caller.markSubmissionAccepted();
+                        else if (ZLinkJavaRawMeshNode.unwrap(failure)
+                                instanceof ZlinkSubmitException) caller.markSubmissionRejected();
+                    });
+        if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
                         if (failure == null) requestAdmission.complete(null);
@@ -215,7 +226,10 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 terminal -> {
                     attempt(
                             prepare,
-                            submit,
+                            (prepared, remaining, admission, completed) -> {
+                                if (!caller.tryMarkSubmissionStarted()) return SUBMITTING;
+                                return submit.apply(prepared, remaining, admission, completed);
+                            },
                             route,
                             connections,
                             observe,
@@ -477,7 +491,6 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 failDuringDrain(terminal, admission);
                 return null;
             }
-            // §5: after this binding operation starts, route changes cannot resubmit it.
             return Objects.requireNonNull(
                     submit.apply(
                             prepared,
@@ -486,10 +499,12 @@ public final class ZLinkJavaDurableRequest<P, T> {
                             (reply, failure) ->
                                     terminal.accept(
                                             reply,
-                                            failure == null ? null : terminalFailure(failure))),
+                                            failure == null
+                                                    ? null
+                                                    : terminalFailure(caller, failure))),
                     "binding request");
         } catch (RuntimeException failure) {
-            terminal.accept(null, terminalFailure(failure));
+            terminal.accept(null, terminalFailure(caller, failure));
             return SUBMITTING;
         }
     }
@@ -505,9 +520,9 @@ public final class ZLinkJavaDurableRequest<P, T> {
         terminal.accept(null, failure);
     }
 
-    private static Throwable terminalFailure(Throwable failure) {
+    private static Throwable terminalFailure(Operation<?> caller, Throwable failure) {
         Throwable cause = ZLinkJavaRawMeshNode.unwrap(failure);
-        // Preserve the existing lifecycle caller's typed initial rejection.
+        if (cause instanceof ZlinkSubmitException) caller.markSubmissionRejected();
         return cause instanceof ZlinkSubmitException submit
                         && submit.getResult() == SubmitResult.NOT_ADMITTED
                 ? cause
