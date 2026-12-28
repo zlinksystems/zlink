@@ -148,8 +148,8 @@ class KotlinClientServerDeferredParseTest {
                             {},
                         )
                     val bad = singlePartRequest(badFrame) { badReplies.incrementAndGet() }
-                    val p3 = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE)
-                    assertTrue(dispatcher.dispatchClientServerRaw("orders", bad, p3))
+                    val badPermit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    assertTrue(dispatcher.dispatchClientServerRaw("orders", bad, badPermit))
 
                     registry.sealClosingAdmission()
                     registry.awaitQuiescence().toCompletableFuture().get(5, TimeUnit.SECONDS)
