@@ -581,12 +581,13 @@ public sealed partial class ClientServerChannelRuntimeTests(
         using var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
             caller.Token
         );
+        var submissionToken = submission.Token;
         var withdrawnBeforeEntryEnded = false;
         using var entryCancellation = caller.Token.Register(
             () =>
             {
                 submission.Dispose();
-                withdrawnBeforeEntryEnded = submission.Token.IsCancellationRequested;
+                withdrawnBeforeEntryEnded = submissionToken.IsCancellationRequested;
             }
         );
 
