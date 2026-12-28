@@ -176,7 +176,7 @@ final class ZLinkUserSpotOperationHandler
                                     return abortCreation(admission.reservation(), lost);
                                 }
                                 var previous =
-                                        creation.previousSpot(
+                                        creation.precedingLocalGeneration(
                                                 admission.reservation(), intent.deadlineUnixMs());
                                 if (previous != null)
                                     return previous.exceptionallyCompose(

@@ -632,6 +632,23 @@ public final class ZLinkActorCreationCoordinator
                             if (preparationFailure != null) {
                                 return abortReserved(request, reservation, preparationFailure);
                             }
+                            if (creation != null) {
+                                var older =
+                                        creation.precedingLocalGeneration(
+                                                reservation, request.intent().deadlineUnixMs());
+                                if (older != null)
+                                    return older.handle((ignored, failure) -> failure)
+                                            .thenCompose(
+                                                    failure ->
+                                                            failure == null
+                                                                    ? executeReserved(
+                                                                            request, operation,
+                                                                            creation, null)
+                                                                    : abortReserved(
+                                                                            request,
+                                                                            reservation,
+                                                                            unwrap(failure)));
+                            }
                             boolean accepts;
                             try {
                                 accepts = acceptsNewActor.test(request.intent().stableType());

@@ -4196,7 +4196,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             if (userSpotLocationRuntime != null) {
                                 var previous = userSpotLocationRuntime.startCreation();
                                 previous.reservedAs(reservation);
-                                var waiting = previous.previousSpot(reservation, deadlineUnixMs);
+                                var waiting =
+                                        previous.precedingLocalGeneration(
+                                                reservation, deadlineUnixMs);
                                 if (waiting != null)
                                     return previous.untilLost(waiting)
                                             .exceptionallyCompose(
