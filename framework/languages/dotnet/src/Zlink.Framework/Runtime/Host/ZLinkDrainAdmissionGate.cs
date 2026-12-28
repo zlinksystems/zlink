@@ -62,6 +62,7 @@ internal sealed class ZLinkDrainAdmissionGate
     private TaskCompletionSource? _actorAdmissionsDrained;
     private int _draining;
     private CancellationTokenSource _shutdownStarted = new();
+    private CancellationTokenSource _outboundDraining = new();
 
     // Owner and seal share one atomic publication; readers never combine different turns.
     private int _admissionState;
@@ -167,6 +168,25 @@ internal sealed class ZLinkDrainAdmissionGate
     }
 
     internal CancellationToken ShutdownStartedToken => Volatile.Read(ref _shutdownStarted).Token;
+
+    internal CancellationToken OutboundDrainingToken => Volatile.Read(ref _outboundDraining).Token;
+
+    internal void SignalOutboundDraining()
+    {
+        try
+        {
+            Volatile.Read(ref _outboundDraining).Cancel();
+        }
+        catch (AggregateException)
+        {
+            // Outbound admission is already draining; observer failures do not change it.
+        }
+    }
+
+    internal void ResetOutboundDrainingSignal()
+    {
+        Interlocked.Exchange(ref _outboundDraining, new CancellationTokenSource());
+    }
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
 

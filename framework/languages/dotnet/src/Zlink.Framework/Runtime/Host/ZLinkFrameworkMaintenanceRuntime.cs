@@ -864,6 +864,10 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
 
     private void TransitionUnderLock(ZLinkFrameworkRuntimeState state)
     {
+        if (state == ZLinkFrameworkRuntimeState.Draining)
+            _lifecycle.SignalOutboundDraining();
+        else if (state == ZLinkFrameworkRuntimeState.Serving)
+            _lifecycle.ResetOutboundDrainingSignal();
         _hostLifecycle.TransitionTo(state);
         PublishUnderLock();
     }

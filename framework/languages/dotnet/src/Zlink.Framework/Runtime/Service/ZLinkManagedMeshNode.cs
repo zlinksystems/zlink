@@ -73,6 +73,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
+    private readonly Func<CancellationToken>? _getOutboundDrainingToken;
     internal readonly TimeProvider _deadlineTimeProvider;
     internal readonly ZLinkReceiveClock _receiveClock;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
@@ -297,7 +298,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkStateLane? operationLane = null,
         Dictionary<RoutingId, Peer>? peersByRid = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        TimeSpan? relocationStateAssemblyTimeout = null
+        TimeSpan? relocationStateAssemblyTimeout = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -327,6 +329,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _receiveClock = new ZLinkReceiveClock(_deadlineTimeProvider);
         _expireOperations = ExpireOperationsUnderOwner;
         _applicationJobQueue = applicationJobQueue;
+        _getOutboundDrainingToken = getOutboundDrainingToken;
         NativeTerminalReplySubmitOverride = nativeTerminalReplySubmitOverride is null
             ? null
             : (reply, _) => nativeTerminalReplySubmitOverride(reply);
@@ -13089,7 +13092,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                                 );
                                             },
                                             _deadlineTimeProvider,
-                                            completion
+                                            completion,
+                                            _getOutboundDrainingToken
                                         )
                                         .AsTask()
                                 );
@@ -13197,7 +13201,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             token,
                             () => ObservePeerRoute(target, targetNodeGeneration),
                             _deadlineTimeProvider,
-                            terminal
+                            terminal,
+                            _getOutboundDrainingToken
                         )
                         .ConfigureAwait(false);
                 }

@@ -1623,6 +1623,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);
 
+    internal CancellationToken OutboundDrainingToken => _drainAdmission.OutboundDrainingToken;
+
     internal void RequireStartedForCall() => _ = GetOrStartState();
 
     internal CancellationToken GetSendCancellationToken()

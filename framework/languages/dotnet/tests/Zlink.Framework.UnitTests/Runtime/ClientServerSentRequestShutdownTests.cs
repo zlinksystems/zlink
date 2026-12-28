@@ -109,6 +109,23 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     public Task Shutdown_does_not_wait_for_a_request_that_could_not_be_sent() =>
         RequestAdmissionObservationTests.AssertNoUnobservedFailureAsync(StopBeforeAdmissionAsync);
 
+    [Fact]
+    public async Task Shutdown_ends_a_backpressured_send_without_a_ready_server()
+    {
+        await using var hosts = await Hosts.StartAsync(serverWeight: 0);
+        var pending = hosts
+            .Client.GetRequiredService<IZLinkRouteClient>()
+            .SendToChannel(ChannelNameText, new WorkRequest("echo"))
+            .Async()
+            .AsTask();
+
+        var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Null(await shutdown.WaitAsync(Guard));
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.NoInlining
     )]

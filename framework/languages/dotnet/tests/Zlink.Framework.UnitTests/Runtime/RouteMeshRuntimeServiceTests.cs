@@ -1249,6 +1249,19 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
 
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
         Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, error.RetryAdvice);
+
+        source.Runtime.DrainAdmission.SignalOutboundDraining();
+        var sendError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await source
+                .RouteClient.SendToChannel(
+                    RuntimeFixture.MeshName,
+                    new RouteProbe("disconnected-send")
+                )
+                .Async()
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, sendError.Kind);
+        Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, sendError.RetryAdvice);
     }
 
     [Fact]

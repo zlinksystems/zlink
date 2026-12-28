@@ -541,6 +541,40 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task OutboundDrainEndsBackpressuredClientServerSendAndRequestWithoutAReadyServer()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var draining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        var send = client
+            .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
+            .AsTask();
+        var request = client
+            .RequestRecordAsync(
+                new Message(0),
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                outboundDrainingToken: draining.Token
+            )
+            .AsTask();
+        draining.Cancel();
+
+        Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, (await send).Status);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => request);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+    }
+
+    [Fact]
     public async Task ProducerWaitingOnItsOwnCompletionDoesNotReclaimTheReply()
     {
         await using var lane = new ZLinkStateLane();

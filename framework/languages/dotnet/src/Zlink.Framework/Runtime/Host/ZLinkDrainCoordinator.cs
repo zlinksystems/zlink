@@ -235,6 +235,10 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
 
     internal void FinishShutdownDeadline() => _executor.FinishShutdownDeadline();
 
+    internal void SignalOutboundDraining() => _admission.SignalOutboundDraining();
+
+    internal void ResetOutboundDrainingSignal() => _admission.ResetOutboundDrainingSignal();
+
     internal ZLinkDrainForceReason ResolveForceReason(
         CancellationToken deadlineToken,
         ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed

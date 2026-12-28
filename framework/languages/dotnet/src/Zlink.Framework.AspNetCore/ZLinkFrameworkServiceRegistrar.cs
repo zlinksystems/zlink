@@ -100,7 +100,14 @@ internal static class ZLinkFrameworkServiceRegistrar
     )
     {
         services.AddSingleton(_ => registration.CreateHostRegistration());
-        services.TryAddSingleton<IZLinkBackendAdapterFactory, ZLinkDotNetBackendAdapterFactory>();
+        services.TryAddSingleton<ZLinkDrainAdmissionGate>();
+        services.TryAddSingleton<IZLinkBackendAdapterFactory>(provider =>
+            new ZLinkDotNetBackendAdapterFactory(
+                provider.GetService<ILoggerFactory>(),
+                provider.GetService<ZLinkTelemetrySubmission>(),
+                provider.GetRequiredService<ZLinkDrainAdmissionGate>()
+            )
+        );
         services.TryAddSingleton<ZLinkMessageFlowLogger>(provider =>
         {
             var factoryDescriptor = services.LastOrDefault(static descriptor =>
@@ -142,7 +149,6 @@ internal static class ZLinkFrameworkServiceRegistrar
                 submission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
             )
         ));
-        services.TryAddSingleton<ZLinkDrainAdmissionGate>();
         services.TryAddSingleton<ZLinkFrameworkHostLifecycleState>();
         services.AddSingleton(static provider => new ZLinkAutoConnectLifecycleCoordinator(
             provider.GetService<ZLinkLocationAutoConnectHost>()

@@ -13,7 +13,8 @@ internal static class ZLinkDurableRequest
         CancellationToken cancellationToken,
         Func<ZLinkPeerRouteObservation> observeRoute,
         TimeProvider? timeProvider = null,
-        Task? terminal = null
+        Task? terminal = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         var physical = await AdmitAsync(
@@ -24,7 +25,8 @@ internal static class ZLinkDurableRequest
                 cancellationToken,
                 observeRoute,
                 timeProvider,
-                terminal
+                terminal,
+                getOutboundDrainingToken
             )
             .ConfigureAwait(false);
         return await physical.ConfigureAwait(false);
@@ -38,7 +40,8 @@ internal static class ZLinkDurableRequest
         CancellationToken cancellationToken,
         Func<ZLinkPeerRouteObservation> observeRoute,
         TimeProvider? timeProvider = null,
-        Task? terminal = null
+        Task? terminal = null,
+        Func<CancellationToken>? getOutboundDrainingToken = null
     )
     {
         var transferred = false;
@@ -111,17 +114,30 @@ internal static class ZLinkDurableRequest
                     baselineExpectation ??= route.Expectation;
                     endpoint ??= route.Endpoint ?? attempt?.Endpoint;
                     waiting = true;
+                    var outboundDrainingToken = getOutboundDrainingToken?.Invoke() ?? default;
+                    if (outboundDrainingToken.IsCancellationRequested)
+                        throw CreateOutboundDrainingFailure();
                     try
                     {
                         var wait = route.Changed.WaitAsync(cancellationToken);
-                        if (terminal is null)
+                        if (terminal is null && !outboundDrainingToken.CanBeCanceled)
                             await wait.ConfigureAwait(false);
                         else
                         {
-                            var ready = await Task.WhenAny(wait, terminal).ConfigureAwait(false);
-                            await ready.ConfigureAwait(false);
-                            if (ReferenceEquals(ready, terminal))
+                            var draining = new TaskCompletionSource(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                            using var drainRegistration = outboundDrainingToken.Register(
+                                static state => ((TaskCompletionSource)state!).TrySetResult(),
+                                draining
+                            );
+                            var ready = terminal is null
+                                ? await Task.WhenAny(wait, draining.Task).ConfigureAwait(false)
+                                : await Task.WhenAny(wait, terminal, draining.Task).ConfigureAwait(false);
+                            if (terminal is not null && ReferenceEquals(ready, terminal))
                                 throw new OperationCanceledException(cancellationToken);
+                            if (ReferenceEquals(ready, wait))
+                                await wait.ConfigureAwait(false);
                         }
                     }
                     catch (OperationCanceledException)
@@ -169,6 +185,13 @@ internal static class ZLinkDurableRequest
             ZLinkFrameworkErrorKind.DeadlineExceeded,
             "Request deadline elapsed before binding submission.",
             ZLinkRetryAdvice.RetryAfterBackoff
+        );
+
+    private static ZLinkFrameworkException CreateOutboundDrainingFailure() =>
+        new(
+            ZLinkFrameworkErrorKind.ShuttingDown,
+            "The host is draining and the request is waiting for a route to become ready.",
+            ZLinkRetryAdvice.DoNotRetry
         );
 }
 
