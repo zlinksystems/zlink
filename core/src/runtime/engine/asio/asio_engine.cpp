@@ -1800,6 +1800,9 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
         disconnect_reason = ZLINK_DISCONNECT_CTX_TERM;
     } else if (_connection_facade.handshaking) {
         disconnect_reason = ZLINK_DISCONNECT_HANDSHAKE_FAILED;
+    } else if (!_connection_facade.handshaking && reason_ == protocol_error
+               && errno == EMSGSIZE) {
+        disconnect_reason = ZLINK_DISCONNECT_MESSAGE_TOO_LARGE;
     } else if (reason_ == timeout_error || reason_ == connection_error
                || reason_ == peer_eof || reason_ == protocol_error) {
         disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;

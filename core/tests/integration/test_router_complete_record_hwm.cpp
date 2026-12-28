@@ -400,6 +400,26 @@ void test_concurrent_complete_records_share_one_empty_exception ()
     close_pair (pair);
 }
 
+void test_record_charge_limit_rejects_empty_parts_with_unlimited_hwm ()
+{
+    router_pair_t pair = make_pair (0, 1);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (
+                                              pair.receiver, ZLINK_RECEIVE_FLOW_RUNNING));
+    wait_flow (pair, false);
+    const record_t oversized (50000, std::string ());
+    zlink_completion_id_t token = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT,
+                           submit (pair, oversized, &token));
+    TEST_ASSERT_EQUAL_INT (EMSGSIZE, errno);
+    TEST_ASSERT_EQUAL_UINT64 (0, token);
+
+    const record_t valid = {std::string (1, 'v')};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit (pair, valid, &token));
+    receive_record (pair, valid);
+    assert_no_record (pair);
+    close_pair (pair);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -413,5 +433,6 @@ int main ()
     RUN_TEST (test_second_oversize_record_waits_for_first_dequeue);
     RUN_TEST (test_nonempty_queue_refuses_final_without_delivering_prefix);
     RUN_TEST (test_concurrent_complete_records_share_one_empty_exception);
+    RUN_TEST (test_record_charge_limit_rejects_empty_parts_with_unlimited_hwm);
     return UNITY_END ();
 }

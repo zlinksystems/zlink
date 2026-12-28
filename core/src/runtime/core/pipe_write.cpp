@@ -1555,6 +1555,19 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     }
     _out_incomplete_payload_bytes += frame_payload_bytes;
 
+    const uint64_t record_payload_limit =
+      max_message_bytes == 0 ? zmp_max_body_size : max_message_bytes;
+    const uint64_t record_charge_limit =
+      zmp_application_record_charge_limit (record_payload_limit);
+    if (_out_incomplete_bytes > record_charge_limit) {
+        _out_incomplete_bytes = incomplete_before;
+        _out_incomplete_payload_bytes = payload_before;
+        errno = EMSGSIZE;
+        if (admission_out_)
+            *admission_out_ = pipe_message_admission_too_large;
+        return false;
+    }
+
     if (max_message_bytes != 0
         && _out_incomplete_payload_bytes > max_message_bytes) {
         _out_incomplete_bytes = incomplete_before;
@@ -1579,13 +1592,10 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         _out_incomplete_bytes, _out_incomplete_payload_bytes, false,
         &max_message_bytes);
     if (!commit_credit_ready) {
-        // A record may exceed the HWM once every earlier record has left the
-        // pipe, even if some were still queued at its first frame. All parts
-        // of an owner-submitted record are present; incremental input can
-        // extend the exception only to FINAL. Keep ordinary HWM admission
-        // above independent of this exceptional policy.
-        const bool allow_empty_pipe_exception =
-          !more || write_mode_ == pipe_write_complete_record;
+        // Re-evaluate the one-record exception for every frame. If earlier
+        // records remain, the credit requirement waits for their dequeue;
+        // once they leave, this multipart can continue above the HWM.
+        const bool allow_empty_pipe_exception = true;
         commit_credit_ready =
           allow_empty_pipe_exception
           && can_commit_bytes_with_peer_snapshot_unlocked (

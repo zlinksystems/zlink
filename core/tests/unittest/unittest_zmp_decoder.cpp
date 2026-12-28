@@ -27,6 +27,15 @@ void tearDown ()
 {
 }
 
+void test_unlimited_application_record_charge_limit_uses_wire_payload_max ()
+{
+    TEST_ASSERT_EQUAL_UINT64 (
+      UINT64_C (4296015871),
+      zlink::zmp_application_record_charge_limit (zlink::zmp_max_body_size));
+    TEST_ASSERT_EQUAL_UINT64 (
+      UINT64_MAX, zlink::zmp_application_record_charge_limit (UINT64_MAX));
+}
+
 static void build_header (unsigned char *buf_, unsigned char flags_,
                           uint32_t body_len_,
                           unsigned char kind_ = zlink::zmp_kind_data)
@@ -1803,6 +1812,7 @@ void test_error_frame_requires_exact_reason_length ()
 int main (void)
 {
     UNITY_BEGIN ();
+    RUN_TEST (test_unlimited_application_record_charge_limit_uses_wire_payload_max);
     RUN_TEST (test_error_frame_requires_exact_reason_length);
 
     zlink::initialize_network ();
