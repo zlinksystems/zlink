@@ -161,8 +161,6 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=$CoreVersion",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=$BindingVersion",
     "-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=$TestsEnabled",
-    # The Windows process-exit regression must load zlink_framework as a DLL.
-    "-DZLINK_FRAMEWORK_CPP_SHARED=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_TEST_PROBES=$TestsEnabled",
     # Without the issuer the connect token tests are replaced by one that reports a skip.
     "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",

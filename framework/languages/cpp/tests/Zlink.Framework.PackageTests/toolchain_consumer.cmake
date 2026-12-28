@@ -92,6 +92,28 @@ foreach(configuration IN ITEMS Release RelWithDebInfo)
   expect_works(${configuration} connector_app ${configuration})
 endforeach()
 
+function(expect_framework_exit mode)
+  build_app(framework-exit framework_app Release result output)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "framework-exit ${mode}: build failed\n${output}")
+  endif()
+  find_program(program framework_app NO_CACHE NO_DEFAULT_PATH REQUIRED
+    PATHS "${ZLINK_TOOLCHAIN_BUILD_DIR}/framework-exit/Release"
+          "${ZLINK_TOOLCHAIN_BUILD_DIR}/framework-exit")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "${runtime_environment}"
+                  "${program}" "${mode}"
+    RESULT_VARIABLE result TIMEOUT 10)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "framework-exit ${mode}: the process ended with ${result}")
+  endif()
+  message(STATUS "framework-exit ${mode}: works")
+endfunction()
+
+configure_app(framework-exit ${ninja} -DCMAKE_BUILD_TYPE=Release
+  -DZLINK_TOOLCHAIN_FRAMEWORK=ON)
+expect_framework_exit(process-exit)
+expect_framework_exit(process-exit-after-host)
+
 if(WIN32)
   set(debug_reason "MSVC Debug runtime" "RelWithDebInfo" "CMAKE_MSVC_RUNTIME_LIBRARY")
   configure_app(debug-md ${ninja} -DCMAKE_BUILD_TYPE=Debug -DZLINK_TOOLCHAIN_FRAMEWORK=ON
