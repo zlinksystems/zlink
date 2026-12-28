@@ -478,6 +478,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             this.term = term;
         }
 
+        /** Only a local target creates the object under this host's term (section 5.1). */
+        public CompletionStage<Void> awaitDispatch(
+                boolean local, ZLinkObjectReservation held, long deadline) {
+            if (!local) {
+                return creations.remove(this)
+                        ? CompletableFuture.completedFuture(null)
+                        : CompletableFuture.failedFuture(rightLost());
+            }
+            reservedAs(held);
+            return awaitOpen(deadline);
+        }
+
+        /** A placement exclusion returns the choice to the original host. */
+        public void resumeSelection() {
+            creations.add(this);
+            endIfLost();
+            if (ended) throw rightLost();
+        }
+
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
             // The object, if there is one, is tracked as an execution once its creation ended.

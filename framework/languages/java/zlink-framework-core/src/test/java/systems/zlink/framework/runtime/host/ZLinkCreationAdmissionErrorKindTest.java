@@ -61,6 +61,7 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
@@ -675,6 +676,48 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     @Test
+    void remoteActorOutlivesRequesterTerm() throws Exception {
+        try (var hosts = new Fixture(true, true)) {
+            String id = "remote-term-actor";
+            var gate = hosts.targetStore.holdReadyWrite(ZLinkAuthorityKeyCodec.actor(id));
+            var call = hosts.source.actorManager().create(id, "actor").timeout(WAIT).submit();
+            await(gate.entered);
+            try {
+                endRequesterTerm(hosts);
+            } finally {
+                gate.release.complete(null);
+            }
+            assertInstanceOf(ZLinkActorCreateResult.Created.class, await(call));
+        }
+    }
+
+    @Test
+    void remoteUserSpotOutlivesRequesterTerm() throws Exception {
+        try (var hosts = new Fixture(true, true)) {
+            String id = "remote-term-spot";
+            var gate = hosts.targetStore.holdReadyWrite(ZLinkAuthorityKeyCodec.spot(id));
+            var call =
+                    hosts.source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
+            await(gate.entered);
+            try {
+                endRequesterTerm(hosts);
+            } finally {
+                gate.release.complete(null);
+            }
+            assertEquals(TARGET, await(call).spot().nodeRid());
+        }
+    }
+
+    private static void endRequesterTerm(Fixture hosts) throws Exception {
+        var lost =
+                hosts.sourceLocationRuntime
+                        .startCreation()
+                        .untilLost(new CompletableFuture<Void>());
+        ZLinkLocationRuntimeTestAccess.replaceStore(hosts.sourceLocationRuntime);
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, awaitFailedStage(() -> lost).kind());
+    }
+
+    @Test
     void remoteUserSpotCreationContinuesAfterRequesterDeadline() throws Exception {
         try (var hosts = new Fixture(false, true)) {
             int before = spotFactoryCalls(TARGET);
@@ -754,9 +797,8 @@ final class ZLinkCreationAdmissionErrorKindTest {
 
     private static int pendingRequests(Fixture hosts) {
         try {
-            return systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
-                    .pendingCreations(
-                            ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
+            return ZLinkLocationRuntimeTestAccess.pendingCreations(
+                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError(failure);
         }

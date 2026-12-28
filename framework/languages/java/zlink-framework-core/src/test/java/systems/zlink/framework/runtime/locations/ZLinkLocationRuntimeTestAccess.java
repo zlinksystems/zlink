@@ -20,6 +20,16 @@ import java.util.function.Predicate;
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
 
+    public static void replaceStore(ZLinkLocationRuntime runtime)
+            throws ReflectiveOperationException {
+        var field = ZLinkLocationRuntime.class.getDeclaredField("right");
+        field.setAccessible(true);
+        var right =
+                (systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight)
+                        field.get(runtime);
+        runOnStateLane(runtime, right::storeReplaced);
+    }
+
     public static int pendingCreations(ZLinkLocationRuntime runtime)
             throws ReflectiveOperationException {
         var creations = ZLinkLocationRuntime.class.getDeclaredField("creations");

@@ -1640,6 +1640,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean refreshCapacity,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             ZLinkLocationRuntime.Creation acceptedCreation) {
+        if (acceptedCreation != null) acceptedCreation.resumeSelection();
         Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget =
                 new Supplier<>() {
                     private CompletionStage<ZLinkMeshNodeDescriptor> selection;
@@ -2069,11 +2070,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkMeshNodeDescriptor target,
             ZLinkObjectReservation reservation,
             long deadline) {
-        if (creation == null || !target.rid().equals(source.status().routingId())) {
-            return CompletableFuture.completedFuture(null);
-        }
-        creation.reservedAs(reservation);
-        return creation.awaitOpen(deadline);
+        if (creation == null) return CompletableFuture.completedFuture(null);
+        return creation.awaitDispatch(
+                target.rid().equals(source.status().routingId()), reservation, deadline);
     }
 
     private CompletionStage<Void> ensureManualObjectPeer(

@@ -1120,38 +1120,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private CompletionStage<ZLinkActor> createLocalActor(
-            String actorId, String actorType, ZLinkMessage createRequest, boolean failIfExists) {
-        return createLocalActor(actorId, actorType, createRequest, failIfExists, true);
-    }
-
-    private CompletionStage<ZLinkActor> createLocalActor(
-            String actorId,
-            String actorType,
-            ZLinkMessage createRequest,
-            boolean failIfExists,
-            Consumer<ZLinkActorCreateResponse> responseSink) {
-        return createLocalActor(
-                actorId, actorType, createRequest, failIfExists, responseSink, Long.MAX_VALUE);
-    }
-
-    private CompletionStage<ZLinkActor> createLocalActor(
-            String actorId,
-            String actorType,
-            ZLinkMessage createRequest,
-            boolean failIfExists,
-            Consumer<ZLinkActorCreateResponse> responseSink,
-            long deadlineUnixMs) {
-        return createLocalActor(
-                actorId,
-                actorType,
-                createRequest,
-                failIfExists,
-                responseSink,
-                deadlineUnixMs,
-                null);
-    }
-
-    private CompletionStage<ZLinkActor> createLocalActor(
             String actorId,
             String actorType,
             ZLinkMessage createRequest,
@@ -1165,7 +1133,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 createRequest,
                 failIfExists,
                 true,
-                ZLinkLocationWriteIntent.NEW_CLAIM,
                 responseSink,
                 deadlineUnixMs,
                 acceptedCreation);
@@ -1183,47 +1150,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 createRequest,
                 failIfExists,
                 notifyCreated,
-                ZLinkLocationWriteIntent.NEW_CLAIM,
                 ignored -> {},
-                Long.MAX_VALUE);
-    }
-
-    private CompletionStage<ZLinkActor> createLocalActor(
-            String actorId,
-            String actorType,
-            ZLinkMessage createRequest,
-            boolean failIfExists,
-            boolean notifyCreated,
-            ZLinkLocationWriteIntent intent) {
-        return createLocalActor(
-                actorId,
-                actorType,
-                createRequest,
-                failIfExists,
-                notifyCreated,
-                intent,
-                ignored -> {},
-                Long.MAX_VALUE);
-    }
-
-    private CompletionStage<ZLinkActor> createLocalActor(
-            String actorId,
-            String actorType,
-            ZLinkMessage createRequest,
-            boolean failIfExists,
-            boolean notifyCreated,
-            ZLinkLocationWriteIntent intent,
-            Consumer<ZLinkActorCreateResponse> responseSink,
-            long deadlineUnixMs) {
-        return createLocalActor(
-                actorId,
-                actorType,
-                createRequest,
-                failIfExists,
-                notifyCreated,
-                intent,
-                responseSink,
-                deadlineUnixMs,
+                Long.MAX_VALUE,
                 null);
     }
 
@@ -1233,17 +1161,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkMessage createRequest,
             boolean failIfExists,
             boolean notifyCreated,
-            ZLinkLocationWriteIntent intent,
             Consumer<ZLinkActorCreateResponse> responseSink,
             long deadlineUnixMs,
             Creation acceptedCreation) {
         requireActorId(actorId);
-        if (intent != ZLinkLocationWriteIntent.TAKEOVER) {
-            ZLinkFrameworkException closed = closedForCreation(actorId);
-            if (closed != null) {
-                return CompletableFuture.failedFuture(closed);
-            }
-        }
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        if (closed != null) return CompletableFuture.failedFuture(closed);
         if (acceptedCreation == null) locations.ensureOwnerAdmissionOpen();
         if (createRequest == null) {
             throw new ZLinkConfigurationException("createRequest is required");
@@ -1263,7 +1186,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return CompletableFuture.failedFuture(refused);
         }
         boolean startedCreation = false;
-        if (acceptedCreation == null && intent != ZLinkLocationWriteIntent.TAKEOVER) {
+        if (acceptedCreation == null) {
             try {
                 acceptedCreation = locations.startCreation();
                 startedCreation = acceptedCreation != null;
@@ -1281,7 +1204,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             createRequest,
                             factoryType,
                             notifyCreated,
-                            intent,
+                            ZLinkLocationWriteIntent.NEW_CLAIM,
                             responseSink,
                             deadlineUnixMs,
                             acceptedCreation);
@@ -2968,7 +2891,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     if (found.isPresent()) {
                         return CompletableFuture.completedFuture(found.get());
                     }
-                    return createLocalActor(actorId, resolveSingleActorType(), createRequest, false)
+                    return createLocalActor(
+                                    actorId, resolveSingleActorType(), createRequest, false, true)
                             .thenApply(this::publicRefFor)
                             .exceptionallyCompose(
                                     error -> {
@@ -3655,7 +3579,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             RoutingId sourceRoutingId, Message payload) {
         ZLinkActorEntrySpotRoutePackets.JoinRequest request =
                 ZLinkActorEntrySpotRoutePackets.decodeJoinRequest(payload);
-        return createLocalActor(request.actorId(), request.actorType(), ZLinkMessage.empty(), false)
+        return createLocalActor(
+                        request.actorId(), request.actorType(), ZLinkMessage.empty(), false, true)
                 .thenApply(
                         actor -> {
                             ZLinkBackendActorRef actorRef = refFor(actor);
@@ -3691,7 +3616,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (existing != null) {
             return CompletableFuture.completedFuture(existing);
         }
-        return createLocalActor(actorId, actorType, ZLinkMessage.empty(), false, false, null);
+        return createLocalActor(actorId, actorType, ZLinkMessage.empty(), false, false);
     }
 
     private CompletionStage<ZLinkActor> getOrCreateManagedActor(
@@ -4474,7 +4399,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return CompletableFuture.completedFuture(Optional.empty());
         }
         String actorType = factories.keySet().iterator().next();
-        return createLocalActor(actorId, actorType, ZLinkMessage.empty(), false)
+        return createLocalActor(actorId, actorType, ZLinkMessage.empty(), false, true)
                 .thenApply(
                         actor ->
                                 expectedActorType.isInstance(actor)

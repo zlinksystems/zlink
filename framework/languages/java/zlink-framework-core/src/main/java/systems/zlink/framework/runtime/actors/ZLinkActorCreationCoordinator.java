@@ -155,6 +155,7 @@ public final class ZLinkActorCreationCoordinator
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             Creation acceptedCreation) {
+        if (acceptedCreation != null) acceptedCreation.resumeSelection();
         return actors.locations
                 .settleEndedCreation(actorId)
                 .thenCompose(ignored -> locations.readCreationTerminal(operation, OPEN))
@@ -459,11 +460,9 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMeshNodeDescriptor target,
             ZLinkObjectReservation reservation,
             long deadline) {
-        if (creation == null || !target.rid().equals(node.status().routingId())) {
-            return CompletableFuture.completedFuture(null);
-        }
-        creation.reservedAs(reservation);
-        return creation.awaitOpen(deadline)
+        if (creation == null) return CompletableFuture.completedFuture(null);
+        return creation.awaitDispatch(
+                        target.rid().equals(node.status().routingId()), reservation, deadline)
                 .exceptionallyCompose(
                         failure ->
                                 Creation.abortBeforeSubmission(
