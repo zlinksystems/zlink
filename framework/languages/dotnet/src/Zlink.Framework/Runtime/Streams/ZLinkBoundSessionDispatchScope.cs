@@ -146,7 +146,6 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     }
 
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
-    )
     {
         await _drainGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var joinTaken = false;
