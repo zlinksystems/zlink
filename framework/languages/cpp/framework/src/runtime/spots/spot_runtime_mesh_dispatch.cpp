@@ -1022,7 +1022,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               admission_token, record.application_record,
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
                                     : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-              std::move (accepted_handoff), false);
+              std::move (accepted_handoff), false, record.reply_token.stream_reply_submission);
         }();
         if (!*terminal_owner && record.kind != runtime::host::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();
@@ -1070,6 +1070,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   finish_application ();
                   return;
               }
+              bool reply_submitted = false;
               if (!parked && record_kind == runtime::host::record_kind_t::actor_request) {
                   try {
                       detail::channel_reply_writer_t writer;
@@ -1087,10 +1088,25 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                        result.error () ? result.error ()->what ()
                                                                        : "Actor handler failed")),
                               zlink::message_t{});
-                      (void) runtime::host::reply (reply_token, reply.items ());
+                      reply_submitted = runtime::host::reply (reply_token, reply.items ())
+                                        == zlink::submit_result_t::ok;
                   }
                   catch (...) {
                   }
+              }
+              if (reply_submitted && reply_token.stream_reply_submission) {
+                  auto reply_terminal = std::make_shared<task_t<void>> (
+                    reply_token.stream_reply_submission->terminal ());
+                  detail::observe_task_completion (
+                    *reply_terminal, [reply_terminal, terminal_owner, application_completed,
+                                      result] (const result_t<void> &) {
+                        (void) reply_terminal;
+                        if (*terminal_owner)
+                            (*terminal_owner) ();
+                        if (application_completed)
+                            application_completed ([result] { result.value (); });
+                    });
+                  return;
               }
               if (*terminal_owner)
                   (*terminal_owner) ();

@@ -664,6 +664,16 @@ void configure_app_actor_gateway (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           return actor_gateway_runtime.prepare_session_relocation_target_route (
             route, target_owner_lease_generation);
+      },
+      [weak = actor_gateway_runtime.weak_state ()] (
+        const std::string &actor_id, std::uint64_t generation,
+        const std::string &session, std::uint64_t binding_generation,
+        std::function<void ()> on_admission) {
+          return detail::actor_gateway_runtime_t (detail::lock_runtime_owner (weak))
+            .reserve_relocation_reply (
+              actor_id, generation,
+              zlink::routing_id_t::from (std::vector<std::uint8_t> (session.begin (), session.end ())),
+              binding_generation, std::move (on_admission));
       }});
     application_mesh->configure_late_session_route_update (
       [dispatch = options.dispatch_options ()] (

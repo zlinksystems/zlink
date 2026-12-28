@@ -577,6 +577,71 @@ task_t<void> complete_session_actor_disconnect_notification (
 namespace detail
 {
 
+std::function<bool ()> actor_gateway_runtime_t::reserve_relocation_reply (
+  const std::string &actor_id, std::uint64_t object_generation,
+  const zlink::routing_id_t &session_rid, std::uint64_t binding_generation,
+  std::function<void ()> on_admission) const
+{
+    using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
+    const auto key = _state->sync ([&] () -> std::optional<key_t> {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end () || !found->second.bound
+            || found->second.ref.object_generation () != object_generation)
+            return std::nullopt;
+        auto current = bound_session_send_queue_key (actor_id, found->second);
+        if (current.binding_generation != binding_generation
+            || current.session_rid != session_rid.to_hex ())
+            return std::nullopt;
+        return current;
+    });
+    if (!key)
+        return {};
+
+    // The terminal registration owns this barrier until first submission or retirement.
+    struct reservation_t
+    {
+        std::atomic_bool admitted{false};
+        std::function<void ()> notify;
+
+        void admit ()
+        {
+            if (!admitted.exchange (true, std::memory_order_acq_rel) && notify)
+                notify ();
+        }
+
+        task_completion_source_t<result_t<void>> released;
+        ~reservation_t ()
+        {
+            released.complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+        }
+    };
+    auto reservation = std::make_shared<reservation_t> ();
+    reservation->notify = std::move (on_admission);
+    const auto accepted = enqueue_bound_session_send (
+      _state, *key, actor_id,
+      {[weak = std::weak_ptr (reservation)] (auto) -> task_t<result_t<void>> {
+           auto owner = weak.lock ();
+           if (!owner)
+               return task_t<result_t<void>> (
+                 result_t<result_t<void>>::success (result_t<void>::success ()));
+           auto task = owner->released.task ();
+           owner->admit ();
+           return task;
+       },
+       [weak = std::weak_ptr (reservation)] (result_t<void> result) {
+           // A retired queue no longer has a predecessor to wait for.
+           if (!result) {
+               if (auto owner = weak.lock ())
+                   owner->admit ();
+           }
+       },
+       true, {}},
+      key->binding_token);
+    if (!accepted)
+        return {};
+    return [reservation] { return reservation->admitted.load (std::memory_order_acquire); };
+}
+
 namespace
 {
 // Service command correlation owns Actor replies; STREAM requires a nonzero sequence.

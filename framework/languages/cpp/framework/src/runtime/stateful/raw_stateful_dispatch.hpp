@@ -373,6 +373,7 @@ struct raw_relocation_terminal_target_registration_t
       const std::optional<protocol::application_payload_t> &,
       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &)>
       prepare_delivery;
+    std::function<bool ()> binding_turn = {};
 };
 
 class raw_relocation_replay_coordinator_t
@@ -396,6 +397,9 @@ class raw_relocation_replay_coordinator_t
                             std::uint64_t target_attempt_generation,
                             const protocol::relocation_object_t &object);
     bool register_terminal_target (raw_relocation_terminal_target_registration_t registration);
+    void resume_terminal_relay (const protocol::relocation_id_t &relocation,
+                                const protocol::wire_operation_id_t &operation,
+                                const protocol::request_source_fence_t &source);
     // True when a relay retry may be due at now. The
     // coordinator keeps an early bound of its next due instant (spec 08
     // section 4.2), so a rotation with nothing due enters no lane.

@@ -5,6 +5,7 @@
 #include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -233,7 +234,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
   std::shared_ptr<const void> retained_message,
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   std::function<void ()> on_application_export,
-  std::string_view actor_execution_id) const
+  std::string_view actor_execution_id,
+  std::shared_ptr<detail::stream_reply_submission_t> reply_submission) const
 {
     const auto selected = find_handler (
       kind, packet_name, topic, actor_type,
@@ -478,7 +480,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
            actor_execution_spot_id = std::move (actor_execution_spot_id),
            before_invoke = std::move (before_invoke), trace_message_kind, trace_packet_name,
            trace_actor_id, trace_spot_id, admission_terminal, retained_message, application_record,
-           actor_queue_dispatch] (auto complete) mutable {
+           actor_queue_dispatch,
+           reply_submission = std::move (reply_submission)] (auto complete) mutable {
               runtime::flow_context_t::scope_t callback_flow (std::move (dispatch_flow));
               // incarnation을 넘길 때는 원본 activation record를 그대로 사용한다.
               if (state->closed) {
@@ -588,20 +591,35 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
               // A current-turn replay belongs to its enclosing handler task;
               // only a newly acquired queued handler reports a gate terminal.
               auto finish_handler = [completion, admission_terminal, complete,
-                                     turn =
-                                       actor_queue_dispatch == actor_queue_dispatch_t::acquire
-                                         ? detail::capture_current_serial_turn ()
-                                         : nullptr] (result_t<zlink::message_t> result) mutable {
-                  complete (
-                    [completion, admission_terminal, turn, result = std::move (result)] () mutable {
-                        const auto terminal =
-                          result ? result_t<void>::success ()
-                                 : detail::propagate_failure<void> (result, "spot handler failed");
-                        settle_handler_admission_once (admission_terminal);
-                        completion->complete (std::move (result));
-                        if (turn)
-                            terminal.value ();
-                    });
+                                     turn = actor_queue_dispatch == actor_queue_dispatch_t::acquire
+                                              ? detail::capture_current_serial_turn ()
+                                              : nullptr,
+                                     reply_submission] (result_t<zlink::message_t> result) mutable {
+                  const auto terminal =
+                    result ? result_t<void>::success ()
+                           : detail::propagate_failure<void> (result, "spot handler failed");
+                  if (turn && reply_submission) {
+                      completion->complete (std::move (result));
+                      auto reply_terminal =
+                        std::make_shared<task_t<void>> (reply_submission->terminal ());
+                      detail::observe_task_completion (
+                        *reply_terminal, [reply_terminal, admission_terminal, complete,
+                                          terminal] (const result_t<void> &) mutable {
+                            (void) reply_terminal;
+                            complete ([admission_terminal, terminal] {
+                                settle_handler_admission_once (admission_terminal);
+                                terminal.value ();
+                            });
+                        });
+                      return;
+                  }
+                  complete ([completion, admission_terminal, turn, terminal,
+                             result = std::move (result)] () mutable {
+                      settle_handler_admission_once (admission_terminal);
+                      completion->complete (std::move (result));
+                      if (turn)
+                          terminal.value ();
+                  });
               };
               try {
                   if (before_invoke) {

@@ -60,6 +60,7 @@ namespace runtime = zlink::framework::runtime;
 namespace service = zlink::framework::runtime::host;
 
 class actor_dispatch_admission_token_t;
+class stream_reply_submission_t;
 class spot_context_state_t;
 
 // Application-signaled readiness state of one Spot context. Only the node state lane
@@ -1930,7 +1931,8 @@ class spot_node_runtime_t
       spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch =
         spot_handler_registry_t::actor_queue_dispatch_t::acquire,
       std::optional<handoff_identity_t> accepted_handoff = std::nullopt,
-      bool allow_implicit_entry_creation = true);
+      bool allow_implicit_entry_creation = true,
+      std::shared_ptr<stream_reply_submission_t> reply_submission = {});
     task_t<zlink::message_t> notify_actor_disconnected_erased (void *instance,
                                                                std::type_index actor_type,
                                                                actor_gateway_runtime_t gateway,
