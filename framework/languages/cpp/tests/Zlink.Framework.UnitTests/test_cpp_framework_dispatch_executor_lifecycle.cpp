@@ -14,6 +14,7 @@
 #include <memory>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace zlink::framework::detail
 {
@@ -303,6 +304,54 @@ bool stop_last_host_on_executor_worker (bool observation_worker)
     return completed_future.get () == 0;
 }
 
+bool hostless_submissions_survive_host_churn ()
+{
+    using namespace zlink::framework;
+    std::atomic_bool stop{false};
+    std::atomic<std::size_t> rejected{0};
+    std::atomic<std::size_t> submitted{0};
+    std::vector<std::thread> callers;
+    for (int index = 0; index < 4; ++index) {
+        callers.emplace_back ([&] {
+            while (!stop.load (std::memory_order_acquire)) {
+                if (detail::submit_blocking_call ([] {}))
+                    submitted.fetch_add (1, std::memory_order_relaxed);
+                else
+                    rejected.fetch_add (1, std::memory_order_relaxed);
+                if (observation_detail::schedule_runtime_observation_work ([] {}))
+                    submitted.fetch_add (1, std::memory_order_relaxed);
+                else
+                    rejected.fetch_add (1, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    bool hosts_stopped = true;
+    for (int index = 0; index < 12; ++index) {
+        running_app_t host;
+        if (!host.wait_started ()) {
+            hosts_stopped = false;
+            break;
+        }
+        host.app.request_stop ();
+        if (host.result.wait_for (5s) != std::future_status::ready) {
+            hosts_stopped = false;
+            break;
+        }
+        host.runner.join ();
+        if (host.result.get () != 0) {
+            hosts_stopped = false;
+            break;
+        }
+    }
+
+    stop.store (true, std::memory_order_release);
+    for (auto &caller : callers)
+        caller.join ();
+    return hosts_stopped && submitted.load (std::memory_order_relaxed) > 1000
+           && rejected.load (std::memory_order_relaxed) == 0;
+}
+
 } // namespace
 
 int main (int argc, char **argv)
@@ -315,5 +364,7 @@ int main (int argc, char **argv)
         return stop_last_host_on_executor_worker (false) ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "observation-worker-host-shutdown")
         return stop_last_host_on_executor_worker (true) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "hostless-submission-race")
+        return hostless_submissions_survive_host_churn () ? EXIT_SUCCESS : EXIT_FAILURE;
     return verify_host_lifecycle () ? EXIT_SUCCESS : EXIT_FAILURE;
 }
