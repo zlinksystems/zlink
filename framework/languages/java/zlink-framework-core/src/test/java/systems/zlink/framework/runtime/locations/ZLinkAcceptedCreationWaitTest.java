@@ -479,6 +479,40 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
+    @Test
+    void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
+        try (var fixture = startRuntime("unsubmitted-spot-owner")) {
+            var submission =
+                    fixture.runtime()
+                            .spotManager()
+                            .create("user-spot")
+                            .request("x".repeat(1024 * 1024))
+                            .submit();
+            var failure =
+                    org.junit.jupiter.api.Assertions.assertThrows(
+                            ExecutionException.class, () -> await(submission));
+            assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+        }
+    }
+
+    @Test
+    void getOrCreateReleasesRequesterTrackingForExistingActors() throws Exception {
+        try (var fixture = startRuntime("existing-actor-owner")) {
+            var manager = fixture.runtime().actorManager();
+            await(manager.create("existing-actor", "member").submit());
+            for (int i = 0; i < 3; i++) {
+                assertInstanceOf(
+                        systems.zlink.framework.actors.ZLinkActorCreateResult.Existing.class,
+                        await(manager.getOrCreate("existing-actor", "member").submit()));
+                assertEquals(
+                        0,
+                        ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            }
+        }
+    }
+
     private static RuntimeFixture startRuntime(String owner) throws Exception {
         var time = new ZLinkManualElapsedTime(0);
         var store = new CreationStore();

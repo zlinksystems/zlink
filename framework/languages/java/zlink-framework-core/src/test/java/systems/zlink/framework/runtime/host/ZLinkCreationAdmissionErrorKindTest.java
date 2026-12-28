@@ -692,6 +692,23 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     @Test
+    void remoteActorCreationReleasesRequesterTracking() throws Exception {
+        try (var hosts = new Fixture(false, true)) {
+            var result =
+                    await(hosts.source.actorManager().create("remote-tracked", "actor").submit());
+            var created =
+                    org.junit.jupiter.api.Assertions.assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, result);
+            assertEquals(TARGET, created.actor().nodeRid());
+            assertEquals(
+                    0,
+                    systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess
+                            .pendingCreations(
+                                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source)));
+        }
+    }
+
+    @Test
     void remoteActorCreationContinuesAfterRequesterDeadline() throws Exception {
         try (var hosts = new Fixture(false, true)) {
             int targetFactoryCallsBefore = actorFactoryCalls(TARGET);

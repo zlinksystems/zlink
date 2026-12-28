@@ -1047,8 +1047,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
         CreationSubmitter submitter = creationSubmitter;
         if (submitter != null) {
-            return submitter.submit(
-                    actorId, actorType, createRequest, getOrCreate, timeout, acceptedCreation);
+            var submission =
+                    ZLinkHandlerStages.fromStageSupplier(
+                            () ->
+                                    submitter.submit(
+                                            actorId,
+                                            actorType,
+                                            createRequest,
+                                            getOrCreate,
+                                            timeout,
+                                            acceptedCreation));
+            return acceptedCreation == null ? submission : acceptedCreation.untilLost(submission);
         }
         long deadline = System.nanoTime() + timeout.toNanos();
         long deadlineUnixMs = System.currentTimeMillis() + Math.max(1L, timeout.toMillis());

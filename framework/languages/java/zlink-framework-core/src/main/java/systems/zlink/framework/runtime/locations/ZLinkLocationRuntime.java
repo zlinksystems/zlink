@@ -441,7 +441,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             var result = stepUntilLost(creation).toCompletableFuture();
             result.whenComplete(
                     (ignored, failure) -> {
-                        creations.remove(this);
+                        tracked();
                         if (result.isCancelled()) creation.toCompletableFuture().cancel(false);
                     });
             return result;

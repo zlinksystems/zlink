@@ -20,6 +20,13 @@ import java.util.function.Predicate;
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
 
+    public static int pendingCreations(ZLinkLocationRuntime runtime)
+            throws ReflectiveOperationException {
+        var creations = ZLinkLocationRuntime.class.getDeclaredField("creations");
+        creations.setAccessible(true);
+        return ((java.util.Set<?>) creations.get(runtime)).size();
+    }
+
     public static boolean hasCleanupRetry(ZLinkLocationRuntime runtime) {
         return runtime.hasCleanupRetry();
     }

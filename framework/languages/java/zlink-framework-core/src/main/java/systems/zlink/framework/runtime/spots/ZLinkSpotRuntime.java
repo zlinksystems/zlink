@@ -1558,6 +1558,28 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         } catch (ZLinkFrameworkException admissionClosed) {
             return CompletableFuture.failedFuture(admissionClosed);
         }
+        var submission =
+                ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                submitAcceptedUserSpot(
+                                        requestedId,
+                                        stableType,
+                                        meshName,
+                                        request,
+                                        timeout,
+                                        getOrCreate,
+                                        acceptedCreation));
+        return acceptedCreation == null ? submission : acceptedCreation.untilLost(submission);
+    }
+
+    private CompletionStage<ZLinkSpotCreateResult> submitAcceptedUserSpot(
+            String requestedId,
+            String stableType,
+            String meshName,
+            ZLinkMessage request,
+            Duration timeout,
+            boolean getOrCreate,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
         ZLinkLocationRepository locations = requireUserSpotLocationStore();
         String selectedMesh = resolveObjectMesh(meshName);
         String spotId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
@@ -1584,28 +1606,26 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkServiceOperationRegistry.<ZLinkSpotCreateResult>prepareOperation(
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
                                 .next());
-        CompletionStage<ZLinkSpotCreateResult> submission =
-                operations.submit(
-                        caller,
-                        effectiveTimeout,
-                        () ->
-                                ZLinkObjectCreationDeadline.classify(
-                                        placeUserSpot(
-                                                locations,
-                                                selectedMesh,
-                                                spotId,
-                                                stableType,
-                                                envelope,
-                                                deadline,
-                                                effectiveTimeout,
-                                                getOrCreate,
-                                                Set.of(),
-                                                false,
-                                                caller,
-                                                acceptedCreation),
-                                        deadline),
-                        ignored -> {});
-        return acceptedCreation == null ? submission : acceptedCreation.untilLost(submission);
+        return operations.submit(
+                caller,
+                effectiveTimeout,
+                () ->
+                        ZLinkObjectCreationDeadline.classify(
+                                placeUserSpot(
+                                        locations,
+                                        selectedMesh,
+                                        spotId,
+                                        stableType,
+                                        envelope,
+                                        deadline,
+                                        effectiveTimeout,
+                                        getOrCreate,
+                                        Set.of(),
+                                        false,
+                                        caller,
+                                        acceptedCreation),
+                                deadline),
+                ignored -> {});
     }
 
     private CompletionStage<ZLinkSpotCreateResult> placeUserSpot(
