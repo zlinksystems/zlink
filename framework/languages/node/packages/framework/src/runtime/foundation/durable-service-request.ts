@@ -117,22 +117,24 @@ export function admitServiceRequest(
     lifecycleFailure(error);
     pending.fail(error);
   };
-  // A framework-owned signal carries the host terminal when it ends admission;
-  // an explicit caller signal keeps its route-unavailable result.
+  // An explicit caller preSubmitAbortSignal (distinct from the port signal)
+  // owns the pre-submit abort error kind regardless of which signal fires
+  // first or listener registration order. Otherwise, a framework error carried
+  // by the port signal governs so host shutdown and draining publication
+  // produce the same result.
   const preSubmitAborted = () => {
     if (submitted) return;
-    const reason =
-      portPreSubmitAbortSignal?.aborted === true ? portPreSubmitAbortSignal.reason : undefined;
+    if (callerPreSubmitAbortSignal !== undefined) {
+      unavailable('Request peer route is not ready during host shutdown.');
+      return;
+    }
+    const reason = portPreSubmitAbortSignal?.reason;
     if (
       reason instanceof ZLinkFrameworkException &&
       internalFrameworkErrorKind(reason) !== undefined
     ) {
       lifecycleFailure(reason);
       pending.fail(reason);
-      return;
-    }
-    if (callerPreSubmitAbortSignal !== undefined) {
-      unavailable('Request peer route is not ready during host shutdown.');
       return;
     }
     unavailable('Request peer route is not ready during host shutdown.');
