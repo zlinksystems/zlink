@@ -492,6 +492,9 @@ name is owned by the per-language document. A Raw encoded payload can
 use the codec number the payload specifies as is, for external
 protocol interworking.
 
+The MessagePack payload format is defined by
+[Framework API §12.1](../server/00-foundation/06-framework-api.en.md#messagepack-payload).
+
 The TypeScript package root exports a browser-safe
 `ZlinkStreamPayloadCodec`, injected as the `codec` option when building
 a connector. Node framework serializer registration uses the same
