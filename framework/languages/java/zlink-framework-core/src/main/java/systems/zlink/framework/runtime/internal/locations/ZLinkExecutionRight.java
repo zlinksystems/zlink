@@ -169,20 +169,7 @@ public final class ZLinkExecutionRight {
         var result = new CompletableFuture<WaitResult>();
         var waiter = new Waiter(createdIn, result);
         result.whenComplete((ignored, failure) -> removeWaiter(waiter));
-        boolean stopped;
-        synchronized (lock) {
-            stopped = waitersStopped;
-            if (!stopped) waiters.add(waiter);
-        }
-        if (stopped) {
-            result.complete(WaitResult.STOPPED);
-            return result;
-        }
-        Admission current = check(createdIn);
-        if (current != Admission.PAUSED) {
-            completeWaiter(waiter);
-            return result;
-        }
+        if (!advanceWaiter(waiter)) return result;
         long remainingMillis = deadlineUnixMs - System.currentTimeMillis();
         if (remainingMillis <= 0) {
             result.completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null));
@@ -226,19 +213,21 @@ public final class ZLinkExecutionRight {
         }
     }
 
-    private void advanceWaiter(Waiter waiter) {
-        if (waiter.result().isDone()) return;
-        Admission current = check(waiter.term());
-        if (current != Admission.PAUSED) {
-            completeWaiter(waiter);
-            return;
-        }
+    /** Register before reading the decision: either the signal or this check owns the waiter. */
+    private boolean advanceWaiter(Waiter waiter) {
         boolean stopped;
         synchronized (lock) {
+            if (waiter.result().isDone()) return false;
             stopped = waitersStopped;
-            if (!stopped && !waiter.result().isDone()) waiters.add(waiter);
+            if (!stopped) waiters.add(waiter);
         }
-        if (stopped) waiter.result().complete(WaitResult.STOPPED);
+        if (stopped) {
+            waiter.result().complete(WaitResult.STOPPED);
+            return false;
+        }
+        if (check(waiter.term()) == Admission.PAUSED) return true;
+        if (removeWaiter(waiter)) completeWaiter(waiter);
+        return false;
     }
 
     private void completeWaiter(Waiter waiter) {
@@ -259,9 +248,9 @@ public final class ZLinkExecutionRight {
                         });
     }
 
-    private void removeWaiter(Waiter waiter) {
+    private boolean removeWaiter(Waiter waiter) {
         synchronized (lock) {
-            waiters.remove(waiter);
+            return waiters.remove(waiter);
         }
     }
 

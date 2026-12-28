@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
@@ -33,7 +35,9 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkManualElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -43,6 +47,7 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -58,6 +63,59 @@ final class ZLinkAcceptedCreationWaitTest {
     private static final String MESH = "accepted-create";
     private static final AtomicInteger ACTOR_FACTORIES = new AtomicInteger();
     private static final AtomicInteger SPOT_FACTORIES = new AtomicInteger();
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWaiterSeesTheTermChangeWhileRecheckingThePausedDecision(boolean discarded)
+            throws Exception {
+        var checking = new CompletableFuture<Void>();
+        var clock =
+                new ZLinkElapsedTime() {
+                    @Override
+                    public long monotonicNanos() {
+                        return 0;
+                    }
+
+                    @Override
+                    public long wallMillis() {
+                        return 0;
+                    }
+
+                    @Override
+                    public boolean hasReached(Point deadline) {
+                        // check has read its decision. Change it before that same check returns
+                        // PAUSED.
+                        checking.complete(null);
+                        return false;
+                    }
+                };
+        var right =
+                new ZLinkExecutionRight(clock, INTERVAL, RENEW_TIMEOUT, ISOLATION, true, () -> {});
+        var pending = right.waitForOpen(0, Long.MAX_VALUE);
+        var transition =
+                checking.thenRun(
+                        () -> {
+                            if (discarded) {
+                                right.storeReplaced();
+                            } else {
+                                var owner = new ZLinkLocationOwnerToken("owner", 1);
+                                right.leaseClaimed(
+                                        right.startAttempt(),
+                                        owner,
+                                        Instant.EPOCH.plus(TTL),
+                                        Instant.EPOCH);
+                                right.descriptorPublished(owner);
+                            }
+                        });
+        // The first renewal attempt adds a deadline while the term is still paused.
+        right.startAttempt();
+        await(transition);
+        assertEquals(
+                discarded
+                        ? ZLinkExecutionRight.WaitResult.DISCARDED
+                        : ZLinkExecutionRight.WaitResult.OPEN,
+                pending.get(5, TimeUnit.SECONDS));
+    }
 
     @Test
     void ownerWaitersStopAndPreserveCallerCancellationAndDeadline() throws Exception {
