@@ -8406,7 +8406,7 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
         });
         const payload = zlink.Message.from(Buffer.from('{}'));
         try {
-          assert.equal(await local.relayLocalActorPacket(actor, {
+          assert.equal(await local.relayActorPacket(actor, {
             kind: streamProtocol.ZLinkStreamMessageKind.Request,
             codec: streamProtocol.ZLinkStreamCodec.Json,
             flags: streamProtocol.ZLinkStreamHeaderFlags.HasRequestSeq,
