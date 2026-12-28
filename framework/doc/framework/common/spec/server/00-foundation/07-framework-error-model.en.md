@@ -116,7 +116,8 @@ decides the kind of a failure a remote node sent. The cases this node decides it
   When a request waits for connection readiness, and its result, follow [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 - `DeadlineExceeded` if the reply isn't received within the deadline.
 - `ProtocolError` if the wire, payload, or reply type can't be processed.
-- `ShuttingDown` if the runtime is shutting down.
+- `ShuttingDown` if the runtime has stopped new admission. For a request that leaves a `Draining` host,
+  see [Host relocation §15](../05-location-relocation/05-host-relocation-flow.en.md#outgoing-calls-while-draining).
 - `InternalFailure` for a Framework execution failure that can't be expressed by the kinds
   above.
 
