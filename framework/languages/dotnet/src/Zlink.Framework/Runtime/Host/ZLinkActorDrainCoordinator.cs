@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -9,8 +8,7 @@ namespace Zlink.Framework.Runtime.Host;
 internal sealed class ZLinkActorDrainCoordinator(
     ZLinkStandaloneActorRelocationRuntime relocation,
     ZLinkActorSessionManager actorSessions,
-    IServiceProvider services,
-    ZLinkFrameworkRegistration registration
+    ZLinkFrameworkRuntime runtime
 )
 {
     public async ValueTask<ZLinkFrameworkRelocationReason?> PreflightAsync(
@@ -38,7 +36,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                 .Distinct(StringComparer.Ordinal)
         )
         {
-            var sourceNode = registration.SpotNodes.Values.Single(node =>
+            var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
                 node.ActorFactories.ContainsKey(actorType!)
             );
             if (
@@ -159,7 +157,8 @@ internal sealed class ZLinkActorDrainCoordinator(
             commitKnowledge,
             sourceTerminalized,
             authorityError,
-            hasNonCancelUnknownCommit
+            hasNonCancelUnknownCommit,
+            outcomes.Any(static outcome => outcome.Result.WaitingForTarget)
         );
 
         async ValueTask<(
@@ -228,19 +227,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                     ZLinkRelocationCommitKnowledge.NotCommitted,
                     true
                 );
-            //  이유 없이 `Completed=false`만 돌려주면 호출자의 재시도 loop가
-            //  빠져나갈 조건이 없어 deadline을 소진하고 `DeadlineExceeded`로
-            //  보고된다. 실제 이유는 "옮길 대상 node가 없다"이고 그 이름이
-            //  이미 있으므로 그대로 싣는다. Target이 생기기를 기다리는 것은
-            //  drain 이전 preflight의 몫이다(PreflightRetireAsync).
             if (!targetsByActorType.TryGetValue(actorType, out var targets))
-                return new ZLinkActorDrainResult(
-                    false,
-                    ZLinkFrameworkRelocationReason.TargetUnavailable,
-                    0,
-                    ZLinkRelocationCommitKnowledge.NotCommitted,
-                    true
-                );
+                return ZLinkActorDrainResult.PendingTarget;
             var shellPlan = actorState.LiveActivation?.PerActorShellRelocationPlan;
             var eligible = shellPlan is null
                 ? targets.Where(target => target.Target.NodeRid != sourceNode.Value).ToArray()
@@ -255,13 +243,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                     )
                     .ToArray();
             if (eligible.Length == 0)
-                return new ZLinkActorDrainResult(
-                    false,
-                    ZLinkFrameworkRelocationReason.TargetUnavailable,
-                    0,
-                    ZLinkRelocationCommitKnowledge.NotCommitted,
-                    true
-                );
+                return ZLinkActorDrainResult.PendingTarget;
 
             var start = shellPlan is null
                 ? (Interlocked.Increment(ref nextTarget) & int.MaxValue) % eligible.Length
@@ -444,13 +426,10 @@ internal sealed class ZLinkActorDrainCoordinator(
         CancellationToken cancellationToken
     )
     {
-        if (services.GetService<IZLinkMeshNodeLocationResolver>() is not { } peers)
-            return [];
-
-        var meshName = ResolveMeshName(registration, actorType);
+        var meshName = ResolveMeshName(runtime.Registration, actorType);
         if (meshName is null)
             return [];
-        var sourceNode = registration.SpotNodes.Values.Single(node =>
+        var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
             node.ActorFactories.ContainsKey(actorType)
         );
         var sourcePolicy = sourceNode.ActorRelocations[actorType];
@@ -468,33 +447,14 @@ internal sealed class ZLinkActorDrainCoordinator(
         };
         if (requiredPolicy == ZLinkObjectMaintenancePolicyKind.Disabled)
             return [];
-        var descriptors = await peers
-            .ListLiveMeshNodesAsync(meshName, cancellationToken)
+        var descriptors = await runtime
+            .ListRelocationTargetsAsync(meshName, selection, cancellationToken)
             .ConfigureAwait(false);
-        var localNodeRids = registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         var targets = new Dictionary<RoutingId, ZLinkActorDrainCandidate>();
         foreach (var descriptor in descriptors)
             if (
-                !localNodeRids.Contains(descriptor.Rid)
-                && descriptor.State == ZLinkFrameworkRuntimeState.Serving
-                && descriptor.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                && descriptor.PlacementWeight > 0
-                && descriptor.LeaseGeneration > 0
-                && descriptor.Rid is { Size: > 0 }
-                && !string.IsNullOrWhiteSpace(descriptor.EntrySpotId)
-                && selection.Matches(descriptor)
-                && (
-                    registration.MaintenanceWave is null
-                    || !StringComparer.Ordinal.Equals(
-                        registration.MaintenanceWave,
-                        descriptor.MaintenanceWave
-                    )
-                )
+                !string.IsNullOrWhiteSpace(descriptor.EntrySpotId)
                 && ZLinkSpotRetireTargetRuntime.HasHeadroom(descriptor.Capacity.Actors, 1)
-                && descriptor.ActivationConcurrency.Limit - descriptor.ActivationConcurrency.Active
-                    >= 1
                 && descriptor.ObjectCapabilities.Any(capability =>
                     capability.ObjectKind == ZLinkPlacementObjectKind.Actor
                     && StringComparer.Ordinal.Equals(capability.StableType, actorType)
@@ -530,9 +490,13 @@ internal readonly record struct ZLinkActorDrainResult(
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
     bool SourceTerminalized = false,
     bool AuthorityError = false,
-    bool HasNonCancelUnknownCommit = false
+    bool HasNonCancelUnknownCommit = false,
+    bool WaitingForTarget = false
 )
 {
+    internal static ZLinkActorDrainResult PendingTarget =>
+        new(false, null, 0, SourceTerminalized: true, WaitingForTarget: true);
+
     internal bool HasCommitted => CommittedUnitCount != 0;
 
     internal bool HasUnknownCommit => CommitKnowledge == ZLinkRelocationCommitKnowledge.Unknown;
@@ -621,7 +585,8 @@ internal readonly record struct ZLinkRelocationWorkloadDrainResult(
     bool SourceTerminalized = false,
     ZLinkRelocationCommitKnowledge CommitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted,
     bool AuthorityError = false,
-    bool HasNonCancelUnknownCommit = false
+    bool HasNonCancelUnknownCommit = false,
+    bool WaitingForTarget = false
 )
 {
     internal bool HasCommitted => CommittedUnitCount != 0;

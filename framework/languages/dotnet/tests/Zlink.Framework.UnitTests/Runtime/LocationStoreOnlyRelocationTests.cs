@@ -65,7 +65,10 @@ public sealed class LocationStoreOnlyRelocationTests
                     Deadline = Limit,
                 }
             );
-        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+        Assert.Equal(
+            (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+            (relocated.Outcome, relocated.Reason)
+        );
 
         var roomState = await target
             .Services.GetRequiredService<IZLinkSpotClient>()
@@ -114,7 +117,10 @@ public sealed class LocationStoreOnlyRelocationTests
                     Deadline = Limit,
                 }
             );
-        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+        Assert.Equal(
+            (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+            (relocated.Outcome, relocated.Reason)
+        );
 
         var actorState = await target
             .Services.GetRequiredService<IZLinkActorClient>()

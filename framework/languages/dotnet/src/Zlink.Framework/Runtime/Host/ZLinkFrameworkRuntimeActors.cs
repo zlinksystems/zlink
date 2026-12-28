@@ -568,6 +568,53 @@ internal sealed partial class ZLinkFrameworkRuntime
         return null;
     }
 
+    internal async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListRelocationTargetsAsync(
+        string meshName,
+        ZLinkRelocationTargetSelection selection,
+        CancellationToken cancellationToken
+    )
+    {
+        if (Services.GetService<IZLinkMeshNodeLocationResolver>() is not { } resolver)
+            return [];
+
+        var descriptors = await resolver
+            .ListLiveMeshNodesAsync(meshName, cancellationToken)
+            .ConfigureAwait(false);
+        var localNodeRids = Registration
+            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
+            .ToHashSet();
+        var mesh = GetMeshNodeRuntime(meshName).Node;
+        var admitted = ZLinkMeshNodeTargetAvailability.FilterAdmitted(
+            mesh.RoutingId,
+            mesh.LifecycleGeneration,
+            descriptors,
+            mesh.MeshPeers()
+        );
+        return admitted
+            .Where(candidate =>
+                !localNodeRids.Contains(candidate.Rid)
+                && candidate.State == ZLinkFrameworkRuntimeState.Serving
+                && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
+                && candidate.PlacementWeight > 0
+                && candidate.LeaseGeneration > 0
+                && candidate.Rid is { Size: > 0 }
+                && selection.Matches(candidate)
+                && (
+                    Registration.MaintenanceWave is null
+                    || !StringComparer.Ordinal.Equals(
+                        Registration.MaintenanceWave,
+                        candidate.MaintenanceWave
+                    )
+                )
+                && candidate.ActivationConcurrency.Active < candidate.ActivationConcurrency.Limit
+                && mesh.ObservePeerRoute(
+                    candidate.Rid,
+                    candidate.LifecycleGeneration
+                ).ReadyGeneration != 0
+            )
+            .ToArray();
+    }
+
     private async ValueTask<bool> HasEligibleRelocationTargetAsync(
         ZLinkRelocationTargetSelection selection,
         CancellationToken cancellationToken
@@ -575,12 +622,6 @@ internal sealed partial class ZLinkFrameworkRuntime
     {
         if (Registration.SpotNodes.Count == 0)
             return true;
-        if (Services.GetService<IZLinkMeshNodeLocationResolver>() is not { } resolver)
-            return false;
-
-        var localNodeRids = Registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         foreach (var nodeReg in Registration.SpotNodes.Values)
         {
             if (
@@ -590,36 +631,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             )
                 continue;
             var meshName = nodeReg.SpotMeshChannelName ?? nodeReg.SpotNodeName;
-            var descriptors = await resolver
-                .ListLiveMeshNodesAsync(meshName, cancellationToken)
+            var targets = await ListRelocationTargetsAsync(meshName, selection, cancellationToken)
                 .ConfigureAwait(false);
-            var corePeers = GetMeshNodeRuntime(meshName).Node.MeshPeers();
-            if (
-                !descriptors.Any(candidate =>
-                    !localNodeRids.Contains(candidate.Rid)
-                    && candidate.State == ZLinkFrameworkRuntimeState.Serving
-                    && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                    && candidate.PlacementWeight > 0
-                    && candidate.LeaseGeneration > 0
-                    && candidate.Rid is { Size: > 0 }
-                    && selection.Matches(candidate)
-                    && (
-                        Registration.MaintenanceWave is null
-                        || !StringComparer.Ordinal.Equals(
-                            Registration.MaintenanceWave,
-                            candidate.MaintenanceWave
-                        )
-                    )
-                    && candidate.ActivationConcurrency.Limit
-                        - candidate.ActivationConcurrency.Active
-                        >= 1
-                    && corePeers.Any(peer =>
-                        peer.RoutingId == candidate.Rid
-                        && peer.LifecycleGeneration == candidate.LifecycleGeneration
-                        && peer.State == MeshPeerState.Admitted
-                    )
-                )
-            )
+            if (targets.Count == 0)
                 return false;
         }
 

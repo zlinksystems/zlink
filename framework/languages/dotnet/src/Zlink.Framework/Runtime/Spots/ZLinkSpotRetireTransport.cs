@@ -104,35 +104,23 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (services.GetService<IZLinkMeshNodeLocationResolver>() is not { } resolver)
-            return null;
-        var descriptors = await resolver
-            .ListLiveMeshNodesAsync(inventory.MeshName, cancellationToken)
+        var descriptors = await runtime
+            .ListRelocationTargetsAsync(inventory.MeshName, selection, cancellationToken)
             .ConfigureAwait(false);
         var kind = inventory.InstanceSpot
             ? ZLinkPlacementObjectKind.InstanceSpot
             : ZLinkPlacementObjectKind.UserSpot;
-        var localNodeRids = registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         var capacity = new ZLinkCapacityVector(
             plan is not null || !inventory.PerActorShell ? inventory.ActorIds.Count : 0,
             1,
             new ZLinkSpotTypeCapacityDelta(kind, inventory.StableType, 1)
         );
         var targets = descriptors
-            .Where(candidate =>
-                !localNodeRids.Contains(candidate.Rid)
-                && candidate.State == ZLinkFrameworkRuntimeState.Serving
-                && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                && candidate.PlacementWeight > 0
-                && selection.Matches(candidate)
-                && IsCompatibleTarget(candidate, registration, inventory, kind)
-            )
+            .Where(candidate => IsCompatibleTarget(candidate, registration, inventory, kind))
             .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
             .ToArray();
         var target = targets.FirstOrDefault(candidate =>
-            candidate.LeaseGeneration > 0 && (plan is null || plan.TryReserve(candidate, capacity))
+            plan is null || plan.TryReserve(candidate, capacity)
         );
         if (target is null)
             return null;
