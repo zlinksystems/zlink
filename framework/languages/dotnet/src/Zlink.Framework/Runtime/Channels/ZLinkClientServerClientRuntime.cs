@@ -33,11 +33,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         internal CancellationToken Token => _source.Token;
 
-        internal bool DrainCancellationStarted =>
-            Volatile.Read(ref _drainCancellationStarted) != 0;
+        internal bool DrainCancellationStarted => Volatile.Read(ref _drainCancellationStarted) != 0;
 
-        internal bool DrainCancellationIssued =>
-            Volatile.Read(ref _drainCancellationIssued) != 0;
+        internal bool DrainCancellationIssued => Volatile.Read(ref _drainCancellationIssued) != 0;
 
         internal Task DrainCancellation => _drainCancellation.Task;
 
@@ -493,9 +491,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
         catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested
-                || _stopToken.IsCancellationRequested
-            )
+            when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
         {
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
@@ -1063,8 +1059,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             entry.Fail(
                 !cancellationToken.IsCancellationRequested
-                    && (_stopToken.IsCancellationRequested
-                        || submissionCancellation.DrainCancellationIssued)
+                && (
+                    _stopToken.IsCancellationRequested
+                    || submissionCancellation.DrainCancellationIssued
+                )
                     ? ZLinkRequestFailureMapper.CreateShutdownRequestException(
                         $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
                     )

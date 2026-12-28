@@ -618,8 +618,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
         using var acceptSecond = first.Token.Register(
             static state =>
             {
-                var (firstPending, secondPending) =
-                    ((TaskCompletionSource, TaskCompletionSource))state!;
+                var (firstPending, secondPending) = ((TaskCompletionSource, TaskCompletionSource))
+                    state!;
                 firstPending.TrySetCanceled();
                 secondPending.TrySetResult();
             },
@@ -651,9 +651,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         using var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
             CancellationToken.None
         );
-        var admitted = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellationStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
