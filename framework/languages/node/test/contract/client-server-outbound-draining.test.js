@@ -195,6 +195,87 @@ test('a reentrant disconnected snapshot withdraws a waiting send only once', asy
   }
 });
 
+test('a send started inside a withdrawal callback is checked during the same drain', async () => {
+  let h;
+  let submissions = 0;
+  let withdrawals = 0;
+  let second;
+  h = createOutbound({
+    submitSend: () => {
+      submissions += 1;
+      const admission = deferred();
+      let waiting = true;
+      return {
+        result: framework.SubmitResult.Backpressured,
+        admitted: admission.promise,
+        withdraw: () => {
+          if (!waiting) return false;
+          waiting = false;
+          withdrawals += 1;
+          if (submissions === 1)
+            second = h.outbound.send('orders', 'Ping2', Buffer.from('send'));
+          admission.reject(new DOMException('withdrawn', 'AbortError'));
+          return true;
+        }
+      };
+    }
+  });
+  try {
+    const first = h.outbound.send('orders', 'Ping1', Buffer.from('send'));
+    h.draining.abort();
+    await assert.rejects(first, isShuttingDown);
+    await assert.rejects(second, isShuttingDown);
+    assert.equal(withdrawals, 2);
+  } finally {
+    h.close();
+  }
+});
+
+test('a new waiter added during notification is rechecked before the channel waits', async () => {
+  let h;
+  let submissions = 0;
+  let withdrawals = 0;
+  let nested;
+  h = createOutbound({
+    submitSend: () => {
+      submissions += 1;
+      const admission = deferred();
+      let waiting = true;
+      return {
+        result: framework.SubmitResult.Backpressured,
+        admitted: admission.promise,
+        withdraw: () => {
+          if (!waiting) return false;
+          waiting = false;
+          withdrawals += 1;
+          if (submissions === 1)
+            nested = h.outbound.send('orders', 'Ping3', Buffer.from('send'));
+          admission.reject(new DOMException('withdrawn', 'AbortError'));
+          return true;
+        }
+      };
+    }
+  });
+  try {
+    const first = h.outbound.send('orders', 'Ping1', Buffer.from('send'));
+    const second = h.outbound.send('orders', 'Ping2', Buffer.from('send'));
+    h.draining.abort();
+    await assert.rejects(first, isShuttingDown);
+    await assert.rejects(second, isShuttingDown);
+    const nestedResult = await Promise.race([
+      nested.then(
+        () => 'resolved',
+        (error) => error
+      ),
+      new Promise((resolve) => setImmediate(() => resolve('pending')))
+    ]);
+    assert.ok(isShuttingDown(nestedResult));
+    assert.equal(withdrawals, 3);
+  } finally {
+    h.close();
+  }
+});
+
 test('a backpressured request with no Server ends ShuttingDown at Draining', async () => {
   const h = createOutbound();
   try {

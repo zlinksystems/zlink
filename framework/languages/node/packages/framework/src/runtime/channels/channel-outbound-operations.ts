@@ -69,7 +69,7 @@ interface ClientServerDrainChannelState {
   readonly waiters: Set<ClientServerDrainWaiter>;
   observation?: ReturnType<ZLinkChannelSocketRegistry['clientServerMonitoringSource']>;
   checking: boolean;
-  checkAgain: boolean;
+  revision: number;
 }
 
 interface ClientServerDrainSignalState {
@@ -211,7 +211,11 @@ export class ZLinkChannelOutboundOperations {
         onAbort: () => {
           for (const channel of channels.values())
             this.startClientServerDrainObservation(channel);
-          if (channels.size === 0) this.clientServerDrainStates.delete(signal);
+          if (
+            channels.size === 0
+            && this.clientServerDrainStates.get(signal)?.channels === channels
+          )
+            this.clientServerDrainStates.delete(signal);
         }
       };
       signalState = created;
@@ -226,7 +230,7 @@ export class ZLinkChannelOutboundOperations {
         signalState,
         waiters: new Set(),
         checking: false,
-        checkAgain: false
+        revision: 0
       };
       signalState.channels.set(channelName, channel);
     }
@@ -243,36 +247,44 @@ export class ZLinkChannelOutboundOperations {
   }
 
   private startClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
-    if (channel.waiters.size === 0 || channel.observation !== undefined) return;
-    const observation = this.sockets.clientServerMonitoringSource(channel.channelName);
-    channel.observation = observation;
-    observation.onChange(() => this.checkClientServerDrain(channel));
+    if (channel.waiters.size === 0) return;
+    if (channel.observation === undefined) {
+      const observation = this.sockets.clientServerMonitoringSource(channel.channelName);
+      channel.observation = observation;
+      observation.onChange(() => this.checkClientServerDrain(channel));
+    }
     this.checkClientServerDrain(channel);
   }
 
   private checkClientServerDrain(channel: ClientServerDrainChannelState): void {
     if (channel.waiters.size === 0 || channel.observation === undefined) return;
     if (channel.checking) {
-      channel.checkAgain = true;
+      channel.revision += 1;
       return;
     }
     channel.checking = true;
     try {
-      do {
-        channel.checkAgain = false;
+      while (true) {
+        const seen = channel.revision;
         const targets = this.sockets.clientServerActiveTargets(channel.channelName);
         if (channel.waiters.size === 0) return;
-        if (channel.checkAgain) continue;
+        if (channel.revision !== seen) continue;
         const hasServingServer = targets.some(
           (target) => target.state === 'serving' && target.weight > 0
         );
         if (!hasServingServer) {
           const waiters = [...channel.waiters];
-          this.disposeClientServerDrainObservation(channel);
-          for (const waiter of waiters) waiter.onNoServingServer();
+          for (const waiter of waiters) {
+            if (!channel.waiters.delete(waiter)) continue;
+            if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
+            waiter.onNoServingServer();
+          }
+          if (channel.revision !== seen) continue;
+          if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
           return;
         }
-      } while (channel.checkAgain);
+        return;
+      }
     } finally {
       channel.checking = false;
     }
