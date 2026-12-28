@@ -215,8 +215,13 @@ public final class ZLinkFrameworkJsonProfile {
     }
 
     public static ObjectMapper mapper(Module... transportModules) {
+        return mapper(new ProfileJsonFactory(), transportModules);
+    }
+
+    /** Builds the framework-json-v1 typed profile on a transport-specific Jackson factory. */
+    public static ObjectMapper mapper(JsonFactory factory, Module... transportModules) {
         JsonMapper.Builder builder =
-                JsonMapper.builder(new ProfileJsonFactory())
+                JsonMapper.builder(factory)
                         .configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, false)
                         .configure(MapperFeature.USE_STD_BEAN_NAMING, true)
                         .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, false)

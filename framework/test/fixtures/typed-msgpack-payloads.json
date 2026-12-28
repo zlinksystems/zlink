@@ -63,6 +63,9 @@
     "message-object": {
       "hex": "81a5656d707479c2"
     },
+    "nested-message-object": {
+      "hex": "81a76d65737361676581a5656d707479c2"
+    },
     "routing-id": {
       "hex": "81a9726f7574696e674964a6303034313432"
     },

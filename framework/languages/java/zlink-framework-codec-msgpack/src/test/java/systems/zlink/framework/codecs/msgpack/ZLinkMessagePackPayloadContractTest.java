@@ -179,16 +179,21 @@ final class ZLinkMessagePackPayloadContractTest {
     void rejectsMismatchedScalarAndBinaryTypesAtRootAndInFields() throws IOException {
         JsonNode vectors = fixture().path("vectors").path("typed-failures");
 
-        for (String key : List.of(
-                "integer-for-string", "float-for-string", "boolean-for-string", "bin-for-string")) {
+        for (String key :
+                List.of(
+                        "integer-for-string",
+                        "float-for-string",
+                        "boolean-for-string",
+                        "bin-for-string")) {
             assertDecodeFails(String.class, vector(vectors, key));
         }
         assertDecodeFails(byte[].class, vector(vectors, "str-for-bytes"));
-        for (String key : List.of(
-                "nested-integer-for-string",
-                "nested-float-for-string",
-                "nested-boolean-for-string",
-                "nested-bin-for-string")) {
+        for (String key :
+                List.of(
+                        "nested-integer-for-string",
+                        "nested-float-for-string",
+                        "nested-boolean-for-string",
+                        "nested-bin-for-string")) {
             assertDecodeFails(StringValue.class, vector(vectors, key));
         }
         assertDecodeFails(BytesValue.class, vector(vectors, "nested-str-for-bytes"));
@@ -213,15 +218,18 @@ final class ZLinkMessagePackPayloadContractTest {
             assertThrows(
                     IllegalArgumentException.class,
                     () -> ZLinkMessagePackPayloads.encode(message, "payload"));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ZLinkMessagePackPayloads.encode(new MessageValue(message), "payload"));
         }
         assertDecodeFails(Message.class, vector(vectors.path("message-object"), "hex"));
+        assertDecodeFails(MessageValue.class, vector(vectors.path("nested-message-object"), "hex"));
 
         RoutingValue routing = new RoutingValue(RoutingId.from(new byte[] {0, 0x41, 0x42}));
         byte[] expected = vector(vectors.path("routing-id"), "hex");
         assertArrayEquals(expected, ZLinkMessagePackPayloads.encode(routing, "payload"));
         assertEquals(
-                routing,
-                ZLinkMessagePackPayloads.decode(expected, RoutingValue.class, "payload"));
+                routing, ZLinkMessagePackPayloads.decode(expected, RoutingValue.class, "payload"));
     }
 
     private static byte[] vector(JsonNode object, String key) {
@@ -311,4 +319,6 @@ final class ZLinkMessagePackPayloadContractTest {
     record PrimitiveValues(int intValue, boolean boolValue) {}
 
     record RoutingValue(RoutingId routingId) {}
+
+    record MessageValue(Message message) {}
 }
