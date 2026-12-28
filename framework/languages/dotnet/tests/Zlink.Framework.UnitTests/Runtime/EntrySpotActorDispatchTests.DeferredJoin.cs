@@ -122,7 +122,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 if (expires)
                     time.Advance(TimeSpan.FromSeconds(6));
                 if (Interlocked.Increment(ref replies) == 1)
-                    throw new InvalidOperationException("reply");
+                    throw new Systems.Zlink.ZlinkSubmitException(
+                        Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected
+                    );
             };
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
@@ -331,8 +333,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         Assert.Equal(1, Volatile.Read(ref completions));
 
-        await session.DisposeAsync();
-        Assert.Equal(2, Volatile.Read(ref attempts));
+        await session.DisposeAsync(shutdown.Token);
+        Assert.Equal(1, Volatile.Read(ref attempts));
         Assert.Equal(1, Volatile.Read(ref completions));
         Assert.True(disposed.IsCompleted);
     }

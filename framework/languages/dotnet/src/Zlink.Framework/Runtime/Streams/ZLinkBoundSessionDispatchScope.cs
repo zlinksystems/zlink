@@ -37,7 +37,7 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     {
         try
         {
-            await DrainAsync(cancellationToken, skipIfAlreadyDrained: true).ConfigureAwait(false);
+            await DrainAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         finally
@@ -146,28 +146,12 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     }
 
     public async ValueTask DrainAsync(CancellationToken cancellationToken)
-    {
-        await DrainAsync(cancellationToken, skipIfAlreadyDrained: false).ConfigureAwait(false);
-    }
-
-    private async ValueTask DrainAsync(
-        CancellationToken cancellationToken,
-        bool skipIfAlreadyDrained
     )
     {
         await _drainGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var joinTaken = false;
         try
         {
-            if (
-                skipIfAlreadyDrained
-                && await _lane.RunAsync(() => _drained).ConfigureAwait(false)
-            )
-            {
-                joinTaken = true;
-                return;
-            }
-
             while (true)
             {
                 var step = await _lane.RunAsync(PrepareDrain).ConfigureAwait(false);

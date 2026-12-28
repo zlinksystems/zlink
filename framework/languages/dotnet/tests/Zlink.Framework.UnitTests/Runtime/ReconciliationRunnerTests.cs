@@ -86,7 +86,7 @@ public sealed class ReconciliationRunnerTests
                 },
                 reported.Add,
                 CancellationToken.None,
-                exception => ZLinkLocationStoreFailure.IsUnavailable(
+                exception => !ZLinkLocationStoreFailure.IsUnavailable(
                     exception,
                     CancellationToken.None
                 ),
