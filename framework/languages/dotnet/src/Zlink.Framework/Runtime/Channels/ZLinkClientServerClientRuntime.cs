@@ -19,6 +19,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         );
         private Task? _admitted;
         private int _drainCancellationStarted;
+        private int _drainCancellationIssued;
         private int _disposed;
 
         internal SubmissionCancellation(CancellationToken callerCancellation)
@@ -35,6 +36,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         internal bool DrainCancellationStarted =>
             Volatile.Read(ref _drainCancellationStarted) != 0;
 
+        internal bool DrainCancellationIssued =>
+            Volatile.Read(ref _drainCancellationIssued) != 0;
+
         internal Task DrainCancellation => _drainCancellation.Task;
 
         internal void SetAdmission(Task admitted) => Volatile.Write(ref _admitted, admitted);
@@ -48,7 +52,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             try
             {
                 if (admitted is { IsCompleted: false })
+                {
+                    Interlocked.Exchange(ref _drainCancellationIssued, 1);
                     _source.Cancel();
+                }
             }
             catch (AggregateException)
             {
@@ -68,8 +75,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (!DrainCancellationStarted)
                 return false;
             await DrainCancellation.ConfigureAwait(false);
-            await Task.WhenAny(admitted).ConfigureAwait(false);
-            return admitted.IsCanceled && !cancellationToken.IsCancellationRequested;
+            await admitted
+                .ContinueWith(
+                    static _ => { },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                )
+                .ConfigureAwait(false);
+            return DrainCancellationIssued
+                && admitted.IsCanceled
+                && !cancellationToken.IsCancellationRequested;
         }
 
         private void Cancel() => _source.Cancel();
@@ -492,7 +508,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool HasReadyWeightedServer() =>
         SnapshotConnections().Any(static server => server.Ready && server.Weight > 0);
 
-    private async Task<bool> AwaitBackpressuredSubmissionAsync(
+    internal async Task<bool> AwaitBackpressuredSubmissionAsync(
         Task admitted,
         SubmissionCancellation submissionCancellation,
         CancellationToken cancellationToken,
@@ -975,7 +991,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         // Started after the check above, so that until then only the caller's deadline,
         // cancellation or shutdown can have ended the entry.
-        _ = ObserveBackpressuredSubmissionAsync(submission, entry, cancellationToken);
+        _ = ObserveBackpressuredSubmissionAsync(
+            submission,
+            entry,
+            cancellationToken,
+            submissionCancellation
+        );
         try
         {
             return await completion.ConfigureAwait(false);
@@ -1001,7 +1022,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private async Task ObserveBackpressuredSubmissionAsync(
         RequestSubmission submission,
         ZLinkRequestDeadlineIndex.Entry entry,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        SubmissionCancellation submissionCancellation
     )
     {
         try
@@ -1040,7 +1062,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         catch (OperationCanceledException error)
         {
             entry.Fail(
-                _stopToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                !cancellationToken.IsCancellationRequested
+                    && (_stopToken.IsCancellationRequested
+                        || submissionCancellation.DrainCancellationIssued)
                     ? ZLinkRequestFailureMapper.CreateShutdownRequestException(
                         $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
                     )
