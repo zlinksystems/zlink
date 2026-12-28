@@ -466,12 +466,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
             // The object, if there is one, is tracked as an execution once its creation ended.
-            var result = stepUntilLost(creation).toCompletableFuture();
+            var step = stepUntilLost(creation).toCompletableFuture();
+            var result = step.whenComplete((value, failure) -> tracked());
             result.whenComplete(
                     (ignored, failure) -> {
-                        tracked();
                         if (result.isCancelled()) {
                             lost.cancel(false);
+                            tracked();
                             creation.toCompletableFuture().cancel(false);
                         }
                     });
