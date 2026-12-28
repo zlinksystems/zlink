@@ -701,7 +701,18 @@ int netcode_socket_create( struct netcode_socket_t * s, struct netcode_address_t
 
     // create socket
 
-    s->handle = socket( ( address->type == NETCODE_ADDRESS_IPV6 ) ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP );
+#if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS && defined( WSA_FLAG_NO_HANDLE_INHERIT )
+    s->handle = WSASocketW( ( address->type == NETCODE_ADDRESS_IPV6 ) ? AF_INET6 : AF_INET,
+                            SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT );
+#else
+    int socket_type = SOCK_DGRAM;
+#if defined( SOCK_CLOEXEC ) && !defined( __APPLE__ )
+    socket_type |= SOCK_CLOEXEC;
+#endif
+    s->handle = socket( ( address->type == NETCODE_ADDRESS_IPV6 ) ? AF_INET6 : AF_INET,
+                        socket_type, IPPROTO_UDP );
+#endif
 
 #if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS
     if ( s->handle == (uint32_t)INVALID_SOCKET )
@@ -715,12 +726,15 @@ int netcode_socket_create( struct netcode_socket_t * s, struct netcode_address_t
     }
 
 #if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS
+#if !defined( WSA_FLAG_NO_HANDLE_INHERIT )
     if ( !SetHandleInformation( (HANDLE) s->handle, HANDLE_FLAG_INHERIT, 0 ) )
     {
         netcode_socket_destroy( s );
         return NETCODE_SOCKET_ERROR_CREATE_FAILED;
     }
+#endif
 #else
+#if !defined( SOCK_CLOEXEC ) || defined( __APPLE__ )
     {
         const int descriptor_flags = fcntl( s->handle, F_GETFD );
         if ( descriptor_flags == -1 || fcntl( s->handle, F_SETFD, descriptor_flags | FD_CLOEXEC ) == -1 )
@@ -729,6 +743,7 @@ int netcode_socket_create( struct netcode_socket_t * s, struct netcode_address_t
             return NETCODE_SOCKET_ERROR_CREATE_FAILED;
         }
     }
+#endif
 #endif
 
 #if NETCODE_PLATFORM == NETCODE_PLATFORM_WINDOWS

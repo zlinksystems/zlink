@@ -520,6 +520,7 @@ void test_posix_socket_inheritance_and_termination ()
     address.sin_port = htons (port);
     TEST_ASSERT_EQUAL_INT (0, bind (replacement, reinterpret_cast<struct sockaddr *> (&address),
                                     sizeof (address)));
+    TEST_ASSERT_EQUAL_INT (0, listen (replacement, 1));
     close (replacement);
     close (child_stdin);
     int status = 0;
