@@ -14263,7 +14263,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (
             !RunRoutedOperation(async () =>
             {
-                var reservation = pending?.ReserveReply?.Invoke();
+                var reservation = pending?.ReserveReplyAsync();
                 await ProcessReplyRelayAsync(
                         target,
                         sourceNodeRid,
@@ -14271,7 +14271,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         relay,
                         payload,
                         reservation,
-                        pending?.ReleaseReplyReservation
+                        pending is null ? null : pending.ReleaseReplyReservationOnce
                     )
                     .ConfigureAwait(false);
             })
