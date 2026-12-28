@@ -1810,10 +1810,10 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     uint64_t disconnect_reason = ZLINK_DISCONNECT_UNKNOWN;
     if (_connection_facade.socket && _connection_facade.socket->is_ctx_terminated ()) {
         disconnect_reason = ZLINK_DISCONNECT_CTX_TERM;
-    } else if (_connection_facade.handshaking || reason_ == protocol_error) {
+    } else if (_connection_facade.handshaking) {
         disconnect_reason = ZLINK_DISCONNECT_HANDSHAKE_FAILED;
     } else if (reason_ == timeout_error || reason_ == connection_error
-               || reason_ == peer_eof) {
+               || reason_ == peer_eof || reason_ == protocol_error) {
         disconnect_reason = ZLINK_DISCONNECT_TRANSPORT_ERROR;
     }
 
