@@ -902,6 +902,21 @@ Source runtime에서 현재 owner까지 message를 보내는 경로를
 | ClientServer server | 새 selection에서 제외하고 accepted handler와 reply route를 유지한다. | Service connection은 유지하지만 새 selection에서 제외한다. | Handler admission을 닫고 accepted request의 reply route만 유지한다. |
 | Classic fanout publisher | 새 automatic subscriber connection을 만들지 않고 accepted event를 처리한다. | Infrastructure는 유지하지만 새 publish admission을 받지 않는다. | Publish admission을 닫고 accepted event만 처리한다. |
 
+<a id="outgoing-calls-while-draining"></a>
+**위 표는 host가 받는 작업을 정한다. `Draining`인 host에서 나가는 application 호출은 평소 규칙대로 제출하되, 받을 상대가
+준비되기를 기다리지 않는다.** 평소 규칙이 보낼 수 있는 상대나 그 상대로 가는 연결을 기다리게 하는 자리에서 `ShuttingDown`으로
+끝낸다. `Draining`이 시작될 때 이미 그렇게 기다리던 호출도 같다. 종료는 수락한 handler가 끝나기를 기다리므로, handler가 생기지
+않을 상대를 기다리면 stop deadline까지 끝나지 않는다. Publish는 위 표를 따른다.
+
+- 상대는 준비됐고 보낼 자리만 없으면 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)와
+  [§7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)대로 기다린다. 평소에도
+  기다리지 않는 결과(`NotFound`, `Unavailable` 등)는 바뀌지 않는다.
+- ClientServer는 먼저 제출한다. Core가 대기 토큰을 돌려주면 Framework가 관찰한 연결과 weight로 두 경우를 가른다. 연결되어 있고
+  weight가 0보다 큰 Server가 하나도 없으면 상대가 준비되지 않은 것이다. 기다리는 동안 그 관찰이 바뀌면 다시 가른다.
+- 제출한 뒤 기다리던 호출은 [binding의 취소](../../../../../../../bindings/doc/spec/async-execution-model.ko.md#6-caller-wait-cancellation)로
+  전송을 거두고 끝낸다. 거두기 시작할 때 진행 중이던 재제출이 수락되면 send는 전송된 것이므로 정상 완료하고, request는 답을
+  기다리지 않고 `ShuttingDown`으로 끝낸다. 그 재제출이 오류로 실패하면 그 오류로 끝낸다.
+
 이미 수락한 request는 reply, error, timeout 또는 shutdown 중 하나로 한 번만 끝난다.
 Application callback이 대기해도 infrastructure execution은 request completion, peer
 lifecycle, recovery와 session binding을 계속 진행한다. Observer와 monitoring callback은

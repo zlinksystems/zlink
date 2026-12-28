@@ -109,7 +109,8 @@ metric과 [message flow tracing §4](../06-observability/03-message-flow-tracing
   Request가 연결 준비를 기다리는 경우와 그 결과는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정한다.
 - Reply를 deadline 안에 받지 못하면 `DeadlineExceeded`다.
 - Wire, payload 또는 reply type을 처리할 수 없으면 `ProtocolError`다.
-- Runtime이 종료 중이면 `ShuttingDown`이다.
+- Runtime이 신규 admission을 중단했으면 `ShuttingDown`이다. `Draining`인 host에서 나가는 request는
+  [Host relocation §15](../05-location-relocation/05-host-relocation-flow.ko.md#outgoing-calls-while-draining)가 정한다.
 - 위 종류로 표현할 수 없는 Framework 실행 실패는 `InternalFailure`다.
 
 동일 runtime의 application callback 실패를 호출자에게 전달할 때 원래 예외를 보존한다.

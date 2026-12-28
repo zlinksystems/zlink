@@ -373,6 +373,7 @@ client 하나를 선택한다. 선택 결과는 이 절이 정한다. RID를 직
   weight `0`이거나 draining인 경우도 같다
   ([Channel messaging](../02-channel-transport/02-channel-messaging.ko.md#clientserver-ready-wait)). Send의 대기 종료는
   [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout), request의 대기 종료는 [Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)를 따른다.
+  호출하는 host가 `Draining`이면 [Host relocation §15](../05-location-relocation/05-host-relocation-flow.ko.md#outgoing-calls-while-draining)를 따른다.
 
 <a id="no-eligible-select-one-member"></a>
 RouteMesh [select-one](02-glossary.ko.md#select-one) ChannelName에 ready target이 있지만 eligibility와 drain 조건을 적용한

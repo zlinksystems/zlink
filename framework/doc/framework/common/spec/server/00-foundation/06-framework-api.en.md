@@ -428,6 +428,7 @@ request that names the RID doesn't go through this selection and follows "Reques
   ([Channel messaging](../02-channel-transport/02-channel-messaging.en.md#clientserver-ready-wait)).
   A send's wait termination follows [Submit and completion §7](../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and a request's follows
   [Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget).
+  When the calling host is `Draining`, [Host relocation §15](../05-location-relocation/05-host-relocation-flow.en.md#outgoing-calls-while-draining) applies.
 
 <a id="no-eligible-select-one-member"></a>
 When a RouteMesh [select-one](02-glossary.en.md#select-one) ChannelName has a ready target but applying

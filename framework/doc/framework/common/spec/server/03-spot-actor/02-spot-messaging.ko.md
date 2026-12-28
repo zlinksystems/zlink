@@ -360,7 +360,7 @@ Owner MeshNode의 ROUTER queue가 일시적으로 가득 차면 queue가 message
 
 Ready Spot에 보내는 일반 direct send는 source의 송신 경로가 message를 수락하면
 결과값 없이 완료된다. 이 완료는 target Spot의 handler가 실행되었다는 뜻이 아니다.
-Spot이나 route가 없으면 `NotFound`, runtime이 종료 중이면 `ShuttingDown`으로 실패한다.
+Spot이나 route가 없으면 `NotFound`, runtime이 신규 admission을 중단했으면 `ShuttingDown`으로 실패한다.
 
 Cold activation이 필요한 submit도 선택한 target으로 보내는 송신 경로가 activation
 envelope를 수락하면 완료한다. Target이 생성 권한을 확보하고 factory를 실행하여
