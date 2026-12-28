@@ -35,4 +35,17 @@ inline framework_exception_t application_failure_from_current_exception (
       detail::error_origin_t::application));
 }
 
+inline framework_exception_t handler_failure (const std::exception_ptr &failure)
+{
+    try {
+        std::rethrow_exception (failure);
+    }
+    catch (const framework_exception_t &error) {
+        return handler_failure (error);
+    }
+    catch (...) {
+        return application_failure_from_current_exception ();
+    }
+}
+
 } // namespace zlink::framework::runtime::messaging

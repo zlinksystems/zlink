@@ -340,8 +340,9 @@ class serial_deferred_barrier_t final
                 settle (source, detail::result_access_t::failure<void> (error));
             }
             catch (const std::exception &error) {
-                settle (source, result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                         error.what ()));
+                settle (source, detail::result_access_t::failure<void> (
+                                  detail::with_cause (framework_exception_t (
+                                    framework_error_kind_t::internal_failure, error.what ()))));
             }
         };
         detail::task_scheduler_t resume;

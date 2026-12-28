@@ -307,15 +307,8 @@ std::string actor_request_dedup_prefix (std::string_view actor_key)
 
 framework_exception_t spot_application_failure (const result_t<zlink::message_t> &result)
 {
-    if (const auto error = result.error ())
-        return detail::with_error_origin (runtime::messaging::handler_failure (*error),
-                                          detail::error_origin_t::application);
-    try {
-        std::rethrow_exception (result.exception ());
-    }
-    catch (...) {
-        return runtime::messaging::application_failure_from_current_exception ();
-    }
+    return detail::with_error_origin (runtime::messaging::handler_failure (result.exception ()),
+                                      detail::error_origin_t::application);
 }
 
 void report_spot_handler_completed (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
