@@ -667,6 +667,12 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
         try
         {
+            if (closeReason == ZLinkSpotCloseReason.HostShutdown)
+                // Do not mark the claim boundary until accepted queue slots drain: a slot may
+                // acquire its claim after an earlier claim reaches zero.
+                await Task.WhenAll(barrier.ApplicationDrained)
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
             await _queue
                 .RunLifecycleAsync(
                     _ =>
@@ -2390,13 +2396,25 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 );
 
             var previous = _relocationBarrier;
+            // Snapshot runnable queues with the admission seal in this state-lane turn. A prior
+            // QueueSeal belongs to relocation terminalization, so its held items cannot drain here.
             var created = new ZLinkExecutionBarrierState(
                 _nextBarrierGeneration++,
                 allowActorClaims
                     ? _activeApplicationClaims - _activeActorClaims
                     : _activeApplicationClaims,
                 kind,
-                allowActorClaims
+                allowActorClaims,
+                kind == ZLinkExecutionSealKind.Quiescent
+                && closeReason == ZLinkSpotCloseReason.HostShutdown
+                && previous?.QueueSeal is null
+                    ?
+                    [
+                        _queue.ApplicationDrained,
+                        .. _actorLanes.Values.Select(static lane => lane.ApplicationDrained),
+                        .. _timerLanes.Values.Select(static lane => lane.ApplicationDrained),
+                    ]
+                    : []
             );
             _relocationBarrier = created;
             _relocationAdmissionQueueOpened = false;
@@ -2500,7 +2518,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         ulong generation,
         int activeClaims,
         ZLinkExecutionSealKind kind,
-        bool allowActorClaims
+        bool allowActorClaims,
+        Task[] applicationDrained
     )
     {
         public ulong Generation { get; } = generation;
@@ -2513,6 +2532,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         public ZLinkSerialRelocationSeal? QueueSeal { get; set; }
 
         public bool AllowActorClaims { get; } = allowActorClaims;
+
+        public Task[] ApplicationDrained { get; } = applicationDrained;
 
         public bool BoundaryReached { get; set; }
 

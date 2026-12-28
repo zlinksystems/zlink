@@ -230,6 +230,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var trace = new RelocationBehaviorTrace();
+        trace.HoldShutdownSaved = completion == "throw";
         trace.ReleaseJoinHandler.TrySetResult();
         if (order != 3)
             trace.ReleaseTargetLifecycle.TrySetResult();
@@ -363,20 +364,25 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await trace.WaitAsync("initialize");
             }
             var stage = observeWork ? Assert.Single(attempts.ActiveStages) : null;
+            if (failure is not null)
+            {
+                releaseInitialize.TrySetResult();
+                await trace.ShutdownSavedStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
             var shutdown = target
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(TimeSpan.FromSeconds(expire ? 1 : 3))
                 .AsTask();
             await WaitUntilAsync(() => target.Runtime.DrainAdmission.IsSealedForShutdown);
-            if (completion is not null)
+            if (completion is not null && failure is null)
             {
-                Assert.False(shutdown.IsCompleted);
                 Assert.Equal(1, stage!.RelocationReadyDelivered);
                 await WaitUntilAsync(() => stage.RelocatedInitialization is not null);
                 Assert.False(stage.RelocatedInitialization!.IsCompleted);
                 Assert.Equal(0, stage.Published);
                 Assert.DoesNotContain("saved", trace.Events);
                 Assert.Equal(0, stage.AdmissionOpened);
+                Assert.False(shutdown.IsCompleted);
                 if (expire)
                 {
                     var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
@@ -400,6 +406,14 @@ public sealed partial class RelocationBehaviorConformanceTests
                 releaseInitialize.TrySetResult();
                 if (completion == "return")
                     await stage!.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            if (failure is not null)
+            {
+                Assert.False(shutdown.IsCompleted);
+                Assert.DoesNotContain("closing", trace.Events);
+                trace.ReleaseShutdownSaved.TrySetResult();
+                await trace.WaitAsync("independent").WaitAsync(TimeSpan.FromSeconds(5));
+                await trace.WaitAsync("closing").WaitAsync(TimeSpan.FromSeconds(5));
             }
             if (order == 3)
             {
@@ -527,6 +541,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (observeWork)
                 trace.Record("sourceSealed");
             releaseInitialize.TrySetResult();
+            trace.ReleaseShutdownSaved.TrySetResult();
             settlement?.Release.TrySetResult();
             trace.ReleaseTargetLifecycle.TrySetResult();
             probe.ReleaseCutoverSend.TrySetResult();
@@ -561,7 +576,14 @@ internal sealed class ShutdownWorkHandler(RelocationBehaviorTrace trace)
             trace.Record("blocked");
             await trace.ObserveAsync("sourceSealed").WaitAsync(cancellationToken);
         }
+        else if (message.Marker == "saved" && trace.HoldShutdownSaved)
+        {
+            trace.ShutdownSavedStarted.TrySetResult();
+            await trace.ReleaseShutdownSaved.Task.WaitAsync(cancellationToken);
+        }
         else
+            trace.Record(message.Marker);
+        if (message.Marker == "saved" && trace.HoldShutdownSaved)
             trace.Record(message.Marker);
     }
 }

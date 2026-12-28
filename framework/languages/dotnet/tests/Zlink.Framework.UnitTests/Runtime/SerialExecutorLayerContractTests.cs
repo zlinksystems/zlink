@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Zlink.Framework.Contracts.Spots;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -249,6 +250,195 @@ public sealed class SerialExecutorLayerContractTests
             new[] { "tick:first:start", "beat", "tick:first:end", "tick:second" },
             order.ToArray()
         );
+    }
+
+    [Theory]
+    [InlineData("root")]
+    [InlineData("actor")]
+    [InlineData("timer")]
+    public async Task HostShutdown_closes_after_accepted_lane_tail(string laneName)
+    {
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        var firstStarted = NewSignal();
+        var releaseFirst = NewSignal();
+        var secondStarted = NewSignal();
+        var closing = NewSignal();
+        var order = new ConcurrentQueue<string>();
+        Task shutdown;
+        Task first;
+        Task second;
+        var shutdownStarted = new TaskCompletionSource<Task>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var applicationSelections = 0;
+        ZLinkSpotSerialExecutor executor = null!;
+        executor = CreateSpotExecutor(
+            errorSink,
+            ZLinkUserSpotExecutionMode.PerActor,
+            spotLanePolicy: CreatePolicy(ownerTimeBudget: TimeSpan.FromTicks(1)),
+            executionGateObserved: operation =>
+            {
+                if (
+                    laneName == "root"
+                    && operation == ZLinkSerialGateOperation.ConsumerAdmissionLock
+                )
+                {
+                    var selection = Interlocked.Increment(ref applicationSelections);
+                    if (selection == 2)
+                        shutdownStarted.TrySetResult(
+                            executor
+                                .ExecuteQuiescentLifecycleAsync(
+                                    (_, _) =>
+                                    {
+                                        order.Enqueue("closing");
+                                        closing.TrySetResult();
+                                        return ValueTask.FromResult(true);
+                                    },
+                                    CancellationToken.None,
+                                    ZLinkSpotCloseReason.HostShutdown
+                                )
+                                .AsTask()
+                        );
+                }
+            }
+        );
+        await using var executorLifetime = executor;
+
+        Task Run(Func<ValueTask> callback) =>
+            laneName switch
+            {
+                "root" => executor
+                    .ExecuteAsync(
+                        async (_, _) => await callback().ConfigureAwait(false),
+                        CancellationToken.None
+                    )
+                    .AsTask(),
+                "actor" => ExecuteActorAsync(executor, "lane-actor", callback),
+                "timer" => ExecuteTimerAsync(executor, "lane-timer", callback),
+                _ => throw new InvalidOperationException($"Unknown lane {laneName}."),
+            };
+
+        if (laneName == "root")
+        {
+            Assert.Equal(
+                ZLinkAcceptedWorkAdmission.Accepted,
+                executor.QueueAccepted(
+                    ReadOnlyMemory<byte>.Empty,
+                    async (_, _) =>
+                    {
+                        order.Enqueue("first-start");
+                        firstStarted.TrySetResult();
+                        await releaseFirst.Task.ConfigureAwait(false);
+                        order.Enqueue("first-end");
+                    },
+                    static () => { },
+                    out first
+                )
+            );
+            await firstStarted.Task.WaitAsync(TestTimeout);
+            Assert.Equal(
+                ZLinkAcceptedWorkAdmission.Accepted,
+                executor.QueueAccepted(
+                    ReadOnlyMemory<byte>.Empty,
+                    (_, _) =>
+                    {
+                        order.Enqueue("second");
+                        secondStarted.TrySetResult();
+                        return ValueTask.CompletedTask;
+                    },
+                    static () => { },
+                    out second
+                )
+            );
+            Assert.Equal(2, executor.PendingApplicationCount);
+            releaseFirst.TrySetResult();
+            shutdown = await shutdownStarted.Task.WaitAsync(TestTimeout);
+        }
+        else
+        {
+            first = Run(async () =>
+            {
+                order.Enqueue("first-start");
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.ConfigureAwait(false);
+                order.Enqueue("first-end");
+            });
+            await firstStarted.Task.WaitAsync(TestTimeout);
+            second = Run(() =>
+            {
+                order.Enqueue("second");
+                secondStarted.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+            Assert.False(second.IsCompleted);
+            Assert.Equal(2, executor.PendingApplicationCount);
+
+            shutdown = executor
+                .ExecuteQuiescentLifecycleAsync(
+                    (_, _) =>
+                    {
+                        order.Enqueue("closing");
+                        closing.TrySetResult();
+                        return ValueTask.FromResult(true);
+                    },
+                    CancellationToken.None,
+                    ZLinkSpotCloseReason.HostShutdown
+                )
+                .AsTask();
+            Assert.True(executor.HasClosingSeal);
+            Assert.False(closing.Task.IsCompleted);
+            releaseFirst.TrySetResult();
+        }
+
+        await secondStarted.Task.WaitAsync(TestTimeout);
+        await Task.WhenAll(first, second, shutdown).WaitAsync(TestTimeout);
+        Assert.Equal(new[] { "first-start", "first-end", "second", "closing" }, order.ToArray());
+    }
+
+    [Fact]
+    public async Task HostShutdown_deadline_bounds_an_unfinished_accepted_handler()
+    {
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        await using var executor = CreateSpotExecutor(
+            errorSink,
+            ZLinkUserSpotExecutionMode.PerActor
+        );
+        var handlerStarted = NewSignal();
+        var neverRelease = NewSignal();
+        var closing = NewSignal();
+        Assert.Equal(
+            ZLinkAcceptedWorkAdmission.Accepted,
+            executor.QueueAccepted(
+                ReadOnlyMemory<byte>.Empty,
+                async (_, _) =>
+                {
+                    handlerStarted.TrySetResult();
+                    await neverRelease.Task.ConfigureAwait(false);
+                },
+                static () => { },
+                out var completion
+            )
+        );
+        await handlerStarted.Task.WaitAsync(TestTimeout);
+
+        using var deadline = new CancellationTokenSource();
+        var shutdown = executor
+            .ExecuteQuiescentLifecycleAsync(
+                (_, _) =>
+                {
+                    closing.TrySetResult();
+                    return ValueTask.FromResult(true);
+                },
+                deadline.Token,
+                ZLinkSpotCloseReason.HostShutdown
+            )
+            .AsTask();
+        Assert.False(closing.Task.IsCompleted);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => shutdown);
+        Assert.False(completion.IsCompleted);
+        neverRelease.TrySetResult();
+        await completion.WaitAsync(TestTimeout);
     }
 
     [Fact]
@@ -508,7 +698,8 @@ public sealed class SerialExecutorLayerContractTests
         ZLinkUserSpotExecutionMode mode,
         ZLinkExecutionLanePolicy? spotLanePolicy = null,
         ZLinkExecutionLanePolicy? actorLanePolicy = null,
-        ZLinkExecutionLanePolicy? timerLanePolicy = null
+        ZLinkExecutionLanePolicy? timerLanePolicy = null,
+        Action<ZLinkSerialGateOperation>? executionGateObserved = null
     )
     {
         return new ZLinkSpotSerialExecutor(
@@ -519,7 +710,8 @@ public sealed class SerialExecutorLayerContractTests
             executionMode: mode,
             spotLanePolicy: spotLanePolicy,
             actorLanePolicy: actorLanePolicy,
-            timerLanePolicy: timerLanePolicy
+            timerLanePolicy: timerLanePolicy,
+            executionGateObserved: executionGateObserved
         );
     }
 
