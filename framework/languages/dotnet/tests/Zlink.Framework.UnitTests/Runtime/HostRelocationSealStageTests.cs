@@ -14,7 +14,9 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -1163,10 +1165,21 @@ public sealed partial class HostRelocationSealStageTests
     public Task Blocked_spot_relocation_replays_the_bound_request_once_on_the_live_source() =>
         RunCapturedBoundRequestAsync(ackFirst: false, standalone: false, abortCapture: true);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task Blocked_standalone_relocation_completes_the_bound_request_once(
+        bool failRestore,
+        bool shutdown
+    ) => RunCapturedBoundRequestAsync(false, true, true, failRestore, shutdown);
+
     private static async Task RunCapturedBoundRequestAsync(
         bool ackFirst,
         bool standalone,
-        bool abortCapture
+        bool abortCapture,
+        bool failRestore = false,
+        bool shutdown = false
     )
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -1177,6 +1190,9 @@ public sealed partial class HostRelocationSealStageTests
         {
             SourceActorCaptureGate = capture.Task,
             ExpectedDeliveryNode = abortCapture ? "source" : "target",
+            TargetActorRestoreGate = failRestore
+                ? Task.FromException(new IOException("Target restore failed."))
+                : Task.CompletedTask,
             ConfigureEntry = entry =>
                 entry.Handlers.AddActorPacket<SealStageEntryPushHandler, BehaviorActor>(
                     nameof(SealStageWork)
@@ -1185,6 +1201,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSealStageWork.TrySetResult();
         var order = new ConcurrentQueue<ZlinkStreamMessageKind>();
         CommitResponseGateStore? replyStore = null;
+        var reopen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         trace.BeforeTargetWorkReply = ct => new ValueTask(release.Task.WaitAsync(ct));
         await RunBoundMemberRelocationAsync(
             trace,
@@ -1415,12 +1432,91 @@ public sealed partial class HostRelocationSealStageTests
                     Assert.False(core.Task.IsCompleted);
                     if (abortCapture)
                     {
-                        // Abort with the request in the source backlog and both peers connected.
-                        capture.SetException(new IOException("Source capture failed."));
-                        var blocked = await move.WaitAsync(token);
-                        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
+                        var failed = new TaskCompletionSource<Exception>(
+                            TaskCreationOptions.RunContinuationsAsynchronously
+                        );
+                        source.Runtime.ErrorSink.UnhandledCallbackException += error =>
+                            failed.TrySetResult(error);
+                        if (shutdown)
+                            source.Runtime.DrainAdmission.ClaimShutdown();
+                        if (failRestore)
+                            capture.SetResult();
+                        else
+                            capture.SetException(new IOException("Source capture failed."));
                         release.SetResult();
                         allowDelivery.SetResult();
+                        if (standalone && !shutdown)
+                        {
+                            var entered = trace.ObserveAsync("directWorkAdmitted");
+                            await Task.WhenAny(entered, failed.Task, request).WaitAsync(token);
+                            Assert.True(
+                                entered.IsCompleted,
+                                failed.Task.IsCompletedSuccessfully
+                                    ? (await failed.Task).Message
+                                    : "The source handler did not start."
+                            );
+                            var denied = Assert.Throws<ZLinkFrameworkException>(() =>
+                            {
+                                using var fresh = source.Runtime.EnterOperation();
+                            });
+                            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, denied.Kind);
+                        }
+                        if (shutdown)
+                        {
+                            var error = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+                                request.WaitAsync(token)
+                            );
+                            Assert.Equal(ZlinkStreamErrorCode.RemoteError, error.Error.Code);
+                            Assert.StartsWith("shutting_down:", error.Error.Message);
+                            await core.Task.WaitAsync(token);
+                            Assert.Equal(1, Volatile.Read(ref completions));
+                            Assert.Empty(trace.DeliveredMarkers);
+                            // Shutdown rejects new application sends. Submit an already encoded
+                            // push on the same binding to check the Session's ordering slot.
+                            var push = ZLinkStreamPacketPayloadCodec.Encode(
+                                new BehaviorAck("after-source-stop"),
+                                typeof(BehaviorAck),
+                                owner.Registration.Codecs
+                            );
+                            var pushHeader = new ZlinkStreamHeader(
+                                ZlinkStreamMessageKind.Send,
+                                push.Codec,
+                                ZlinkStreamHeaderFlags.None,
+                                null,
+                                nameof(BehaviorAck),
+                                ZlinkStreamMetadata.Empty,
+                                ZlinkStreamCorrelation.Next()
+                            );
+                            var node = Assert.IsAssignableFrom<IZLinkBackendBoundSessionSend>(
+                                source
+                                    .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                                    .Node
+                            );
+                            await node.SendBoundSessionAsync(
+                                session.RoutingId,
+                                BoundSessionSendFixture.Record(
+                                    context.ActorId,
+                                    route.ObjectGeneration,
+                                    sourceRid,
+                                    route.TargetNodeGeneration,
+                                    route.AuthorityOwnerGeneration,
+                                    route.OwnerLeaseGeneration,
+                                    route.BindingGeneration
+                                ),
+                                ZLinkStreamFrameCodec.Encode(
+                                    ZLinkStreamProtocolDefaults.EncodeHeader(pushHeader).Span,
+                                    push.Payload.Span
+                                ),
+                                token
+                            );
+                            await received.Task.WaitAsync(token);
+                            reopen.SetResult();
+                            await move.WaitAsync(token);
+                            return;
+                        }
+                        reopen.TrySetResult();
+                        var blocked = await move.WaitAsync(token);
+                        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
                         await Task.WhenAny(request, handler.Disconnected.Task).WaitAsync(token);
                         Assert.True(request.IsCompletedSuccessfully, request.Exception?.Message);
                         Assert.Equal("direct", (await request).Marker);
@@ -1554,6 +1650,7 @@ public sealed partial class HostRelocationSealStageTests
                     release.TrySetResult();
                     allowDelivery.TrySetResult();
                     replyStore?.Release.TrySetResult();
+                    reopen.TrySetResult();
                 }
             },
             targetStore: ackFirst
@@ -1575,9 +1672,20 @@ public sealed partial class HostRelocationSealStageTests
                     )
                 : null,
             standalone: standalone,
+            beforeReopen: standalone && abortCapture ? reopen.Task : null,
             receiveOrder: order
         );
-        if (abortCapture)
+        if (shutdown)
+            Assert.Equal(
+                new[]
+                {
+                    ZlinkStreamMessageKind.Send,
+                    ZlinkStreamMessageKind.Error,
+                    ZlinkStreamMessageKind.Send,
+                },
+                order.ToArray()
+            );
+        else if (abortCapture)
             Assert.Equal(
                 new[] { ZlinkStreamMessageKind.Send, ZlinkStreamMessageKind.Response },
                 order.ToArray()
@@ -1623,7 +1731,8 @@ public sealed partial class HostRelocationSealStageTests
         Func<IZLinkLocationStore, string, RoutingId, IZLinkLocationStore>? targetStore = null,
         TimeSpan? sealTimeout = null,
         bool standalone = false,
-        ConcurrentQueue<ZlinkStreamMessageKind>? receiveOrder = null
+        ConcurrentQueue<ZlinkStreamMessageKind>? receiveOrder = null,
+        Task? beforeReopen = null
     )
     {
         using var debug = new SealStageDebugCapture();
@@ -1645,7 +1754,34 @@ public sealed partial class HostRelocationSealStageTests
             true,
             relocateSpots: true,
             configureServices: services =>
-                services.AddLogging(logging => logging.AddProvider(backlog))
+            {
+                services.AddLogging(logging => logging.AddProvider(backlog));
+                if (beforeReopen is not null)
+                    services.AddSingleton<IZLinkDrainExecutor>(provider =>
+                    {
+                        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+                        var operations = ZLinkDrainExecutionOperations.Create(
+                            runtime,
+                            provider.GetService<ZLinkLocationAutoConnectHost>(),
+                            provider.GetService<ZLinkLocationRuntime>()
+                        );
+                        return new ZLinkFrameworkDrainExecutor(
+                            runtime.ErrorSink,
+                            operations with
+                            {
+                                DrainRelocationWorkloads = async control =>
+                                {
+                                    var outcome = await operations.DrainRelocationWorkloads(
+                                        control
+                                    );
+                                    await beforeReopen.WaitAsync(control.CancellationToken);
+                                    return outcome;
+                                },
+                            },
+                            runtime.Registration.Locations.Options
+                        );
+                    });
+            }
         );
         if (!standalone)
             _ = await source

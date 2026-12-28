@@ -2747,7 +2747,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorHandoffFrame frame,
         Task start,
         string receiverMeshName,
-        Func<ZLinkActorHandoffFrame, Task>? dispatch = null
+        Func<ZLinkActorHandoffFrame, Task>? dispatch = null,
+        bool restoreSource = false
     )
     {
         var hostQueue = GetOrStartState().ApplicationJobQueue;
@@ -2774,9 +2775,31 @@ internal sealed partial class ZLinkFrameworkRuntime
                         .DispatchOwnedActorFrameAsync(actorRef, frame, null, ShutdownToken)
                         .ConfigureAwait(false);
                 else
+                {
+                    // The source already accepted this work before sealing relocation.
+                    // Only admission can refuse it here. Dispatch owns all later failures.
+                    var lease = ZLinkRuntimeOperationLease.None;
+                    ZLinkFrameworkException? refusal = null;
+                    try
+                    {
+                        if (restoreSource)
+                            lease = (
+                                await AdmitOperationAsync(
+                                        boundExecution: true,
+                                        allowDuringRelocation: true
+                                    )
+                                    .ConfigureAwait(false)
+                            ).Enter();
+                    }
+                    catch (ZLinkFrameworkException error)
+                        when (frame.RequestId != 0 && (frame.Flags & 1U) != 0)
+                    {
+                        refusal = error;
+                    }
+                    using var operation = lease;
                     await new ZLinkActorInboundPipeline(
                         this,
-                        new ZLinkEntrySpotActorInboundEndpoint(this),
+                        new ZLinkEntrySpotActorInboundEndpoint(this, refusal),
                         receiverMeshName
                     )
                         .DispatchOwnedFrameAsync(
@@ -2785,6 +2808,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                             ShutdownToken
                         )
                         .ConfigureAwait(false);
+                }
             },
             async ct =>
             {

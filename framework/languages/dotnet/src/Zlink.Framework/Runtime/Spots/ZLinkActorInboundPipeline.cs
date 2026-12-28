@@ -1157,8 +1157,10 @@ internal sealed class ZLinkActorInboundPipeline(
     );
 }
 
-internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime runtime)
-    : IZLinkActorInboundEndpoint
+internal sealed class ZLinkEntrySpotActorInboundEndpoint(
+    ZLinkFrameworkRuntime runtime,
+    ZLinkFrameworkException? refusal = null
+) : IZLinkActorInboundEndpoint
 {
     public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state) => state.Actor;
 
@@ -1250,6 +1252,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
         Action<ZLinkActorReply>? registerReply = null
     )
     {
+        if (refusal is not null)
+            return ZLinkActorReply.FromError(refusal);
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"actor_dispatch_entry_path actor={actor.Context.ActorId} correlation_id={header.CorrelationId} live_activation={state.LiveActivation is not null}"
         );

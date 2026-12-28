@@ -4141,7 +4141,14 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         actorState.Handoff.AbortCapture(
-            (frame, start) => AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
+            (frame, start) =>
+                AdmitActorHandoffFrame(
+                    actorState,
+                    frame,
+                    start,
+                    receiverMeshName,
+                    restoreSource: true
+                )
         );
         return ValueTask.CompletedTask;
     }
