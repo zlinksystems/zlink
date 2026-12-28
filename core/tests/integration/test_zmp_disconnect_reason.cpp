@@ -311,13 +311,14 @@ void test_context_termination_with_pending_output_finishes_after_reset ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&pending));
 
     const zlink_close_result_t close_result = zlink_close (client);
-    const bool reset_option_set =
-      !first_peer.set_option (tcp_t::socket::linger (true, 0), ignored);
-    const bool reset_option_closed = !first_peer.close (ignored);
+    boost::system::error_code reset_error;
+    first_peer.set_option (tcp_t::socket::linger (true, 0), reset_error);
+    boost::system::error_code reset_close_error;
+    first_peer.close (reset_close_error);
     const zlink_close_result_t term_result = zlink_ctx_term (ctx);
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_result);
-    TEST_ASSERT_TRUE (reset_option_set);
-    TEST_ASSERT_TRUE (reset_option_closed);
+    TEST_ASSERT_FALSE (reset_error);
+    TEST_ASSERT_FALSE (reset_close_error);
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_result);
 }
 
