@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Google.Protobuf;
-using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -34,12 +33,6 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.NotEqual(0UL, route.SelectedGeneration);
         Assert.Equal(0UL, route.ReadyGeneration);
 
-        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ZLinkStateLane.WorkObserver.Value = (stage, _) =>
-        {
-            if (stage == "registered")
-                registered.TrySetResult();
-        };
         using var payload = Message.From("waiting-for-admit");
         var request = node
             .RequestToNodeDirectAsync(
@@ -51,13 +44,11 @@ public sealed class MeshNodeHelloSubmissionTests
                 CancellationToken.None
             )
             .AsTask();
-        try
+        using var registrationBound = new CancellationTokenSource(ObservationTimeout);
+        while (node.PendingOperationCount == 0)
         {
-            await registered.Task.WaitAsync(ObservationTimeout);
-        }
-        finally
-        {
-            ZLinkStateLane.WorkObserver.Value = null;
+            registrationBound.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
         }
 
         node.RemovePeerConnection(intent);
