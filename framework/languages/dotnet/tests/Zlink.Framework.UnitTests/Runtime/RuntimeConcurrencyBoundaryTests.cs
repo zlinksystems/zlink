@@ -293,6 +293,36 @@ public sealed class RuntimeConcurrencyBoundaryTests
     }
 
     [Fact]
+    public async Task HostRelocation_Section14()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var attempts = 0;
+        var releases = 0;
+        var scope = ZLinkBoundSessionDispatchScope.Enter("actor-cancelled-drain");
+        Assert.True(
+            ZLinkBoundSessionDispatchScope.TryDefer(
+                "actor-cancelled-drain",
+                token =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    cancellation.Cancel();
+                    token.ThrowIfCancellationRequested();
+                    return ValueTask.CompletedTask;
+                },
+                () => Interlocked.Increment(ref releases)
+            )
+        );
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            scope.DrainAsync(cancellation.Token).AsTask()
+        );
+        await scope.DisposeAsync(cancellation.Token);
+
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.Equal(1, Volatile.Read(ref releases));
+    }
+
+    [Fact]
     public async Task RuntimeTaskRunner_RejectsStoppingItselfInsteadOfDeadlocking()
     {
         using var shutdown = new CancellationTokenSource();

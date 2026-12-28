@@ -2989,11 +2989,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         var failures = new ZLinkFailureCollector();
         await failures
             .CaptureAsync(() =>
-                activation.CloseAsync(
-                    ZLinkSpotCloseReason.HostShutdown,
-                    deadline,
-                    forceStopToken
-                )
+                activation.CloseAsync(ZLinkSpotCloseReason.HostShutdown, deadline, forceStopToken)
             )
             .ConfigureAwait(false);
         await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
