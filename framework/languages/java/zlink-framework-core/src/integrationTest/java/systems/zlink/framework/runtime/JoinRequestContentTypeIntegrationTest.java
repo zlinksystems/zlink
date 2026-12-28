@@ -12,13 +12,13 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
-import systems.zlink.framework.codecs.msgpack.ZLinkMessagePackCodec;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCall;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
+import systems.zlink.framework.codecs.msgpack.ZLinkMessagePackCodec;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
@@ -93,7 +93,8 @@ final class JoinRequestContentTypeIntegrationTest {
 
     @Test
     void registeredMessagePackCodecDecodesBeforeTheServerHandler() throws Exception {
-        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false, true)) {
+        try (var node =
+                start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false, true)) {
             createActor(node);
 
             assertEquals(
@@ -295,7 +296,8 @@ final class JoinRequestContentTypeIntegrationTest {
             boolean messagePackCodec) {
         var options = new DefaultZLinkFrameworkOptions();
         if (messagePackCodec) {
-            options.codecs().use(ZLinkMessagePackCodec.forPayloadTypes(PackedScheduleJoin.class::equals));
+            options.codecs()
+                    .use(ZLinkMessagePackCodec.forPayloadTypes(PackedScheduleJoin.class::equals));
         }
         if (applicationCodec) {
             options.codecs()
@@ -440,9 +442,8 @@ final class JoinRequestContentTypeIntegrationTest {
     }
 
     public static final class PackedScheduleJoinHandler
-            implements
-                    ZLinkEntrySpotActorRequestHandler<
-                            Lobby, Player, PackedScheduleJoin, String> {
+            implements ZLinkEntrySpotActorRequestHandler<
+                    Lobby, Player, PackedScheduleJoin, String> {
         @Override
         public CompletionStage<String> handle(
                 Lobby spot, Player actor, ZLinkMessageContext context, PackedScheduleJoin request) {

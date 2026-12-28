@@ -97,7 +97,10 @@ final class ZLinkMessagePackProtobufRefusalTest {
 
     @Test
     void decodeRefusesAMessageInsideTheValue() {
-        assertRefusedDecode(hex("81a4626f647981a576616c7565ad7061796c6f61642d736563726574"), StringField.class, "body");
+        assertRefusedDecode(
+                hex("81a4626f647981a576616c7565ad7061796c6f61642d736563726574"),
+                StringField.class,
+                "body");
         assertRefusedDecode(hex("81a56974656d739180"), ListField.class, "items[0]");
         assertRefusedDecode(hex("81a56974656d7381a36b657980"), MapField.class, "items.key");
     }
@@ -106,7 +109,10 @@ final class ZLinkMessagePackProtobufRefusalTest {
     void decodeFailsForAMessageAsAMapKey() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> decode(hex("81a56974656d7381ad7061796c6f61642d736563726574a576616c7565"), KeyField.class));
+                () ->
+                        decode(
+                                hex("81a56974656d7381ad7061796c6f61642d736563726574a576616c7565"),
+                                KeyField.class));
     }
 
     @Test
@@ -120,7 +126,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
         assertEquals(
                 new ListField(Collections.singletonList(null)),
                 decode(hex("81a56974656d7391c0"), ListField.class));
-        assertEquals(nested(), decode(hex("81a4626f647981a36b65799201a474657874"), ObjectField.class));
+        assertEquals(
+                nested(), decode(hex("81a4626f647981a36b65799201a474657874"), ObjectField.class));
     }
 
     @Test
@@ -131,7 +138,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
                 encode.getMessage());
 
         var decode =
-                assertThrows(IllegalArgumentException.class, () -> decode(hex("c1"), ObjectField.class));
+                assertThrows(
+                        IllegalArgumentException.class, () -> decode(hex("c1"), ObjectField.class));
         assertEquals(
                 "failed to decode MessagePack stream payload as " + ObjectField.class.getName(),
                 decode.getMessage());

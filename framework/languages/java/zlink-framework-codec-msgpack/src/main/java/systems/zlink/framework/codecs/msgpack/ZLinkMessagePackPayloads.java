@@ -1,18 +1,21 @@
 package systems.zlink.framework.codecs.msgpack;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+
+import org.msgpack.core.MessagePack;
+import org.msgpack.core.MessageUnpacker;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
 
 import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
@@ -41,9 +44,13 @@ final class ZLinkMessagePackPayloads {
     }
 
     static <T> T decode(byte[] bytes, Class<T> type, String surface) {
-        try {
+        try (MessageUnpacker unpacker = MessagePack.newDefaultUnpacker(bytes)) {
+            unpacker.skipValue();
+            if (unpacker.hasNext()) {
+                throw new IllegalArgumentException("MessagePack payload contains trailing bytes");
+            }
             return MAPPER.readValue(bytes, type);
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             var refusal = ZLinkJsonDiagnostic.fromProtobufRefusal(type, ex);
             if (refusal != null) throw refusal;
             throw new IllegalArgumentException(
@@ -94,7 +101,6 @@ final class ZLinkMessagePackPayloads {
                 .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
                 .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
                 .configure(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
-                .configure(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, true)
                 .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false)
                 .findAndAddModules()
                 .addModule(frameworkStrings)

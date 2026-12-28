@@ -58,7 +58,9 @@ final class ZLinkMessagePackPayloadContractTest {
         assertEquals(UUID.fromString(expected.path("uuid").asText()), decoded.uuid());
 
         assertArrayEquals(bytes, ZLinkMessagePackPayloads.encode(decoded, "payload"));
-        assertArrayEquals(new byte[] {(byte) 0xa2, 'h', 'i'}, ZLinkMessagePackPayloads.encode("hi", "payload"));
+        assertArrayEquals(
+                new byte[] {(byte) 0xa2, 'h', 'i'},
+                ZLinkMessagePackPayloads.encode("hi", "payload"));
         assertArrayEquals(
                 new byte[] {(byte) 0xc4, 0x03, 0, (byte) 0xff, 0x7f},
                 ZLinkMessagePackPayloads.encode(new byte[] {0, (byte) 0xff, 0x7f}, "payload"));
@@ -98,16 +100,7 @@ final class ZLinkMessagePackPayloadContractTest {
                 ZLinkMessagePackPayloads.decode(
                         HEX.parseHex(vector.path("hex").asText()), IntegerWidths.class, "payload");
         assertEquals(
-                List.of(
-                        1L,
-                        -1L,
-                        128L,
-                        -1L,
-                        256L,
-                        65_536L,
-                        65_536L,
-                        4_294_967_296L,
-                        Long.MAX_VALUE),
+                List.of(1L, -1L, 128L, -1L, 256L, 65_536L, 65_536L, 4_294_967_296L, Long.MAX_VALUE),
                 decoded.values());
     }
 
@@ -117,9 +110,7 @@ final class ZLinkMessagePackPayloadContractTest {
                 IllegalArgumentException.class,
                 () ->
                         ZLinkMessagePackPayloads.decode(
-                                new byte[] {
-                                    (byte) 0xcb, 0x3f, (byte) 0xf8, 0, 0, 0, 0, 0, 0
-                                },
+                                new byte[] {(byte) 0xcb, 0x3f, (byte) 0xf8, 0, 0, 0, 0, 0, 0},
                                 Long.class,
                                 "payload"));
         assertThrows(
@@ -131,9 +122,7 @@ final class ZLinkMessagePackPayloadContractTest {
                 IllegalArgumentException.class,
                 () ->
                         ZLinkMessagePackPayloads.decode(
-                                new byte[] {(byte) 0xd2, 0, 1, 0, 0},
-                                Short.class,
-                                "payload"));
+                                new byte[] {(byte) 0xd2, 0, 1, 0, 0}, Short.class, "payload"));
     }
 
     private static JsonNode fixture() throws IOException {

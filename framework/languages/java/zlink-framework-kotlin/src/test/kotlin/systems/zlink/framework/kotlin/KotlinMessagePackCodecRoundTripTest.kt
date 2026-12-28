@@ -10,7 +10,10 @@ class KotlinMessagePackCodecRoundTripTest {
         val value = ProfileReply("kotlin:42", listOf("ready", "done"))
         val codec = ZLinkMessagePackCodec.defaultCodec()
 
-        assertEquals(value, codec.decode(codec.encode("ProfileReply", value), ProfileReply::class.java))
+        assertEquals(
+            value,
+            codec.decode(codec.encode("ProfileReply", value), ProfileReply::class.java),
+        )
     }
 
     data class ProfileReply(val id: String, val states: List<String>)
