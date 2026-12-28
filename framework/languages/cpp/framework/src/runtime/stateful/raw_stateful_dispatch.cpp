@@ -2129,7 +2129,8 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             };
             raw_relocation_delivery_t delivery;
             try {
-                delivery = item.prepare (item.relay, item.reply, outbound);
+                delivery = item.prepare (item.relay, item.reply, outbound,
+                                         static_cast<bool> (item.binding_turn));
             }
             catch (...) {
                 retire ();

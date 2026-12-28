@@ -89,7 +89,8 @@ bool public_host_runtime_t::register_relocation_completion (
        [this, identity = std::move (identity),
         saved_frames] (const protocol::reply_relay_t &wire,
                        const std::optional<protocol::application_payload_t> &payload,
-                       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound) {
+                       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound,
+                       bool holds_binding_turn) {
            using stateful::raw_relocation_delivery_t;
            try {
                if (!*saved_frames) {
@@ -120,9 +121,17 @@ bool public_host_runtime_t::register_relocation_completion (
                    }
                    *saved_frames = std::make_shared<const std::vector<std::vector<std::uint8_t>>> (
                      std::move (frames));
+               } else if (holds_binding_turn
+                          && !infrastructure_result ([&] {
+                                 return relocation_replies ().lease_live (identity.writer);
+                             }).value ()) {
+                   // The fenced writer may no longer submit this saved reply.
+                   return raw_relocation_delivery_t::already_confirmed;
                }
                if (!infrastructure_result ([&] {
-                        return relocation_replies ().source_lease_live (identity.source);
+                        return relocation_replies ().lease_live (
+                          {identity.source.owner_id,
+                           static_cast<std::int64_t> (identity.source.lease_generation)});
                     }).value ())
                    return raw_relocation_delivery_t::source_lease_expired;
                outbound = *saved_frames;
