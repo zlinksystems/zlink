@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/errors/error.hpp>
