@@ -174,6 +174,9 @@ internal sealed class ZLinkSpotRuntimeManager(
             ?? throw new InvalidOperationException(
                 "Remote User Spot creation requires a Location Store."
             );
+        var acceptedCreationTerm = locationLifecycle is not null
+            ? locationLifecycle.CaptureOwnerExecutionTerm()
+            : runtime.CurrentLocationExecutionTerm;
         var deadlineUnixMs = checked(
             (ulong)DateTimeOffset.UtcNow.Add(timeout).ToUnixTimeMilliseconds()
         );
@@ -343,18 +346,25 @@ internal sealed class ZLinkSpotRuntimeManager(
                 1
             );
             (UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply) result;
+            var targetDispatched = false;
             try
             {
                 if (target.Rid == source.Node.RoutingId)
                 {
-                    result = await source
-                        .CreateUserSpotLocalAsync(
-                            requestedSpotId,
-                            stableType,
-                            fence,
-                            deadline,
-                            deadlineToken.Token
-                        )
+                    if (locationLifecycle is not null)
+                        await locationLifecycle
+                            .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                            .ConfigureAwait(false);
+                    var localOperation = source.CreateUserSpotLocalAsync(
+                        requestedSpotId,
+                        stableType,
+                        fence,
+                        deadline,
+                        acceptedCreationTerm,
+                        deadlineToken.Token
+                    );
+                    targetDispatched = true;
+                    result = await localOperation
                         .ConfigureAwait(false);
                 }
                 else
@@ -362,8 +372,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                     var remaining = deadlineAt - Stopwatch.GetElapsedTime(0);
                     if (remaining <= TimeSpan.Zero)
                         throw CreateUserSpotCreationDeadlineException(requestedSpotId);
-                    result = await source
-                        .Node.CreateUserSpotAsync(
+                    var remoteOperation = source.Node.CreateUserSpotAsync(
                             target.Rid,
                             requestedSpotId,
                             stableType,
@@ -371,15 +380,26 @@ internal sealed class ZLinkSpotRuntimeManager(
                             deadline,
                             remaining,
                             cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                        );
+                    targetDispatched = true;
+                    result = await remoteOperation.ConfigureAwait(false);
                 }
             }
             catch
             {
-                await locationStore
-                    .AbortAsync(snapshot, CancellationToken.None)
-                    .ConfigureAwait(false);
+                if (!targetDispatched)
+                {
+                    try
+                    {
+                        await locationStore
+                            .AbortAsync(snapshot, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Keep the accepted creation's deadline or owner-loss result.
+                    }
+                }
                 throw;
             }
             ZLinkMessage? reply = null;

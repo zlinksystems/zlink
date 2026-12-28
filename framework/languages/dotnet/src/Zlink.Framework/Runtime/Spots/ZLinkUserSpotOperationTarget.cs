@@ -46,7 +46,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
     internal async ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken,
-        bool preserveApplicationException
+        bool preserveApplicationException,
+        long? acceptedCreationTerm = null
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -57,9 +58,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.SpotId);
         var reservation = operation.Reservation.ToReservation(key, registration.SpotNodeName);
-        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        var creationTerm = acceptedCreationTerm ?? catalog.Runtime.CurrentLocationExecutionTerm;
         ZLinkFrameworkException? closedAtReceipt = null;
-        if (locationLifecycle is not null)
+        if (locationLifecycle is not null && acceptedCreationTerm is null)
         {
             try
             {

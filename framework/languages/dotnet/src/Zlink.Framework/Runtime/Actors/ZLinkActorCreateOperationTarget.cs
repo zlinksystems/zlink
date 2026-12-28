@@ -19,6 +19,30 @@ internal sealed class ZLinkActorOperationTarget(
         CancellationToken cancellationToken
     )
     {
+        return await CreateCoreAsync(
+                operation,
+                acceptedCreationTerm: null,
+                cancellationToken: cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<ActorCreateOperationTerminal> CreateAcceptedAsync(
+        ActorCreateOperation operation,
+        long creationTerm,
+        CancellationToken cancellationToken
+    )
+    {
+        return await CreateCoreAsync(operation, creationTerm, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ActorCreateOperationTerminal> CreateCoreAsync(
+        ActorCreateOperation operation,
+        long? acceptedCreationTerm,
+        CancellationToken cancellationToken
+    )
+    {
         var operationId = new ZLinkCreationOperationId(
             operation.SourceNodeRid,
             operation.SourceNodeGeneration,
@@ -28,9 +52,9 @@ internal sealed class ZLinkActorOperationTarget(
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(operation.ActorId);
         var reservation = operation.Reservation.ToReservation(key, meshName);
         var locationLifecycle = runtime.LocationLifecycle;
-        var creationTerm = runtime.CurrentLocationExecutionTerm;
+        var creationTerm = acceptedCreationTerm ?? runtime.CurrentLocationExecutionTerm;
         ZLinkFrameworkException? closedAtReceipt = null;
-        if (locationLifecycle is not null)
+        if (locationLifecycle is not null && acceptedCreationTerm is null)
         {
             try
             {
