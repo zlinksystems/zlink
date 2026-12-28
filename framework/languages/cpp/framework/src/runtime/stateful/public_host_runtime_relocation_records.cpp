@@ -123,8 +123,8 @@ bool public_host_runtime_t::register_relocation_completion (
                      std::move (frames));
                } else if (holds_binding_turn
                           && !infrastructure_result ([&] {
-                                 return relocation_replies ().lease_live (identity.writer);
-                             }).value ()) {
+                                  return relocation_replies ().lease_live (identity.writer);
+                              }).value ()) {
                    // The fenced writer may no longer submit this saved reply.
                    return raw_relocation_delivery_t::already_confirmed;
                }
@@ -142,7 +142,8 @@ bool public_host_runtime_t::register_relocation_completion (
                    throw;
                return raw_relocation_delivery_t::retry;
            }
-       }, std::move (binding_turn)});
+       },
+       std::move (binding_turn)});
 }
 
 task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
@@ -268,7 +269,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
                   [weak = weak_from_this (), operation = relay.operation,
                    relocation = relay.relocation, source] {
                       if (const auto host = weak.lock ())
-                          host->_relocation_wire->resume_terminal_relay (relocation, operation, source);
+                          host->_relocation_wire->resume_terminal_relay (relocation, operation,
+                                                                         source);
                   });
             return register_relocation_completion (identity, source, std::move (terminal),
                                                    failure ? std::nullopt : reply,

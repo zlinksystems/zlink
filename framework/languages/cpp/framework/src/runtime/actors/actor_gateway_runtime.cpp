@@ -577,10 +577,12 @@ task_t<void> complete_session_actor_disconnect_notification (
 namespace detail
 {
 
-std::function<bool ()> actor_gateway_runtime_t::reserve_relocation_reply (
-  const std::string &actor_id, std::uint64_t object_generation,
-  const zlink::routing_id_t &session_rid, std::uint64_t binding_generation,
-  std::function<void ()> on_admission) const
+std::function<bool ()>
+actor_gateway_runtime_t::reserve_relocation_reply (const std::string &actor_id,
+                                                   std::uint64_t object_generation,
+                                                   const zlink::routing_id_t &session_rid,
+                                                   std::uint64_t binding_generation,
+                                                   std::function<void ()> on_admission) const
 {
     using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
     const auto key = _state->sync ([&] () -> std::optional<key_t> {
@@ -635,7 +637,8 @@ std::function<bool ()> actor_gateway_runtime_t::reserve_relocation_reply (
                    owner->admit ();
            }
        },
-       true, {}},
+       true,
+       {}},
       key->binding_token);
     if (!accepted)
         return {};

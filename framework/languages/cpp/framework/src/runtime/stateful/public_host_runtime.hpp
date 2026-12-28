@@ -401,8 +401,10 @@ struct bound_session_operations_t
       commit_relocation_route;
     std::function<bool (const protocol::session_relocation_route_t &, std::uint64_t)>
       prepare_relocation_target_route;
-    std::function<std::function<bool ()> (const std::string &, std::uint64_t,
-                                          const std::string &, std::uint64_t,
+    std::function<std::function<bool ()> (const std::string &,
+                                          std::uint64_t,
+                                          const std::string &,
+                                          std::uint64_t,
                                           std::function<void ()>)>
       reserve_relocation_reply = {};
 };

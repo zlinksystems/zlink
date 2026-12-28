@@ -473,7 +473,8 @@ void verify_durable_reply_relay_single_winner ()
     std::promise<void> submitting;
     auto started = submitting.get_future ();
     assert (gateway.bind_session_sink (
-      actor, [preceding, &submitting, pushes] (std::string, stream_codec_t, const zlink::message_t &) {
+      actor,
+      [preceding, &submitting, pushes] (std::string, stream_codec_t, const zlink::message_t &) {
           if (++*pushes == 1) {
               submitting.set_value ();
               return preceding->task ();
@@ -481,8 +482,8 @@ void verify_durable_reply_relay_single_winner ()
           return task_t<void> (result_t<void>::success ());
       }));
     const auto client = zlink::routing_id_t::from ("client");
-    assert (gateway.record_bound_session_route (
-      actor, zlink::routing_id_t::from ("session-owner"), client, 11, 13, 17, 19, 0, 0));
+    assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                client, 11, 13, 17, 19, 0, 0));
     auto session = gateway.actor_context (actor).bound_session ();
     auto first_push = session.send (std::string ("before-reply")).async ();
     assert (started.wait_for (2s) == std::future_status::ready);
@@ -493,7 +494,8 @@ void verify_durable_reply_relay_single_winner ()
       "replay-player", 7, client, 19,
       [weak = std::weak_ptr (coordinator_owner), relay, request_source, &admitted] {
           if (auto coordinator = weak.lock ()) {
-              coordinator->resume_terminal_relay (relay.relocation, relay.operation, request_source);
+              coordinator->resume_terminal_relay (relay.relocation, relay.operation,
+                                                  request_source);
               admitted.set_value ();
           }
       });
@@ -1133,7 +1135,8 @@ static void verify_unsent_reply_releases_expired_writer ()
       std::make_shared<stateful::public_relocation_store_adapter_t> (relocations));
     const auto claim = [&] (std::string id) {
         return std::get<owner_lease_claimed_t> (
-                 locations->claim_owner_lease (std::move (id), 15s).result ().value ()).token;
+                 locations->claim_owner_lease (std::move (id), 15s).result ().value ())
+          .token;
     };
     const auto source_owner = claim ("reply-requester");
     const auto target_owner = claim ("reply-writer");
@@ -1159,8 +1162,7 @@ static void verify_unsent_reply_releases_expired_writer ()
     relocation_completion::row_t identity{
       "00000000-0000-02c0-0000-0000000002c1",
       runtime::actor_authority_key ("replay-player").value,
-      {source.owner_id, static_cast<std::uint64_t> (source.lease_generation),
-       offline.to_hex (), 1},
+      {source.owner_id, static_cast<std::uint64_t> (source.lease_generation), offline.to_hex (), 1},
       "00000000000002bd00000000000002be",
       703,
       target_owner};
@@ -1179,8 +1181,8 @@ static void verify_unsent_reply_releases_expired_writer ()
           return task_t<void> (result_t<void>::success ());
       }));
     const auto client = zlink::routing_id_t::from ("client");
-    assert (gateway.record_bound_session_route (
-      actor, zlink::routing_id_t::from ("session-owner"), client, 11, 13, 17, 19, 0, 0));
+    assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                client, 11, 13, 17, 19, 0, 0));
     auto session = gateway.actor_context (actor).bound_session ();
     auto turn = gateway.reserve_relocation_reply ("replay-player", 7, client, 19);
     assert (turn);

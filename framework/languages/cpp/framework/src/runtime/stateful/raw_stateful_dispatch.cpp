@@ -2152,16 +2152,19 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             if (item.binding_turn && !item.binding_turn ()) {
                 // Check admission on the same lane that parks the relay. An earlier
                 // notification then cannot be lost between the check and the park.
-                const auto admitted = _lane.run ([this, &item] {
-                    const auto found = _terminal_targets.find (item.key);
-                    if (found == _terminal_targets.end () || found->second.acknowledging)
+                const auto admitted =
+                  _lane
+                    .run ([this, &item] {
+                        const auto found = _terminal_targets.find (item.key);
+                        if (found == _terminal_targets.end () || found->second.acknowledging)
+                            return false;
+                        if (item.binding_turn ())
+                            return true;
+                        found->second.next_retry = clock_t::time_point::max ();
+                        publish_next_due_on_lane ();
                         return false;
-                    if (item.binding_turn ())
-                        return true;
-                    found->second.next_retry = clock_t::time_point::max ();
-                    publish_next_due_on_lane ();
-                    return false;
-                }).get ();
+                    })
+                    .get ();
                 if (!admitted)
                     continue;
             }
@@ -2173,11 +2176,13 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             if (co_await delivery) {
                 ++sent;
                 if (item.binding_turn) {
-                    _lane.run ([this, &item] {
-                        const auto found = _terminal_targets.find (item.key);
-                        if (found != _terminal_targets.end ())
-                            found->second.registration.binding_turn = {};
-                    }).get ();
+                    _lane
+                      .run ([this, &item] {
+                          const auto found = _terminal_targets.find (item.key);
+                          if (found != _terminal_targets.end ())
+                              found->second.registration.binding_turn = {};
+                      })
+                      .get ();
                     item.binding_turn = {};
                 }
             }
@@ -2371,7 +2376,8 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
 }
 
 void raw_relocation_replay_coordinator_t::resume_terminal_relay (
-  const protocol::relocation_id_t &relocation, const protocol::wire_operation_id_t &operation,
+  const protocol::relocation_id_t &relocation,
+  const protocol::wire_operation_id_t &operation,
   const protocol::request_source_fence_t &source)
 {
     const terminal_target_key_t key{terminal_key (relocation, operation), source};

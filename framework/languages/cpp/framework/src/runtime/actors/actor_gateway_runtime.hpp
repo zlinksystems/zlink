@@ -576,11 +576,12 @@ class actor_gateway_runtime_t
     record_bound_session_route_transition (const actor_ref_t &actor_ref,
                                            actor_bound_session_route_t route,
                                            std::function<void ()> publish = {});
-    std::function<bool ()> reserve_relocation_reply (const std::string &actor_id,
-                                                     std::uint64_t object_generation,
-                                                     const zlink::routing_id_t &session_rid,
-                                                     std::uint64_t binding_generation,
-                                                     std::function<void ()> on_admission = {}) const;
+    std::function<bool ()>
+    reserve_relocation_reply (const std::string &actor_id,
+                              std::uint64_t object_generation,
+                              const zlink::routing_id_t &session_rid,
+                              std::uint64_t binding_generation,
+                              std::function<void ()> on_admission = {}) const;
     result_t<void> record_session_relay_source (const actor_ref_t &actor_ref,
                                                 zlink::routing_id_t session_rid,
                                                 std::uint64_t binding_generation);

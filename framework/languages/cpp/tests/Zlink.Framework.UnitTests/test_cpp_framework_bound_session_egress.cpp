@@ -48,16 +48,16 @@ zlink::framework::request_task_t<std::optional<zlink::message_t>> relay_through_
 
 struct reply_order_transport_writer_t
 {
-    static zlink::framework::task_t<void> write (
-      std::shared_ptr<zlink::stream_socket_t> socket,
-      zlink::routing_id_t rid,
-      std::shared_ptr<zlink::framework::detail::stream_runtime_t> wire,
-      std::shared_ptr<std::promise<void>> started,
-      std::shared_ptr<std::atomic_bool> writer_started,
-      std::shared_ptr<zlink::framework::task_completion_source_t<void>> release,
-      std::shared_ptr<std::vector<std::uint8_t>> expected,
-      zlink::framework::detail::stream_header_t header,
-      zlink::message_t payload)
+    static zlink::framework::task_t<void>
+    write (std::shared_ptr<zlink::stream_socket_t> socket,
+           zlink::routing_id_t rid,
+           std::shared_ptr<zlink::framework::detail::stream_runtime_t> wire,
+           std::shared_ptr<std::promise<void>> started,
+           std::shared_ptr<std::atomic_bool> writer_started,
+           std::shared_ptr<zlink::framework::task_completion_source_t<void>> release,
+           std::shared_ptr<std::vector<std::uint8_t>> expected,
+           zlink::framework::detail::stream_header_t header,
+           zlink::message_t payload)
     {
         if (header.kind () == zlink::framework::detail::stream_message_kind_t::response) {
             if (!writer_started->exchange (true, std::memory_order_acq_rel))
@@ -373,8 +373,8 @@ int relocation_reply_precedes_later_push ()
               }))
             return 1;
         const auto client = zlink::routing_id_t::from ("client");
-        if (!gateway.record_bound_session_route (
-              actor, zlink::routing_id_t::from ("session-owner"), client, 11, 13, 17, 19, 0, 0))
+        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                 client, 11, 13, 17, 19, 0, 0))
             return 2;
         auto turn = gateway.reserve_relocation_reply ("replay-actor", 7, client, 19);
         if (!turn)
@@ -621,9 +621,8 @@ int client_observes_reply_before_eof ()
         auto release = std::make_shared<task_completion_source_t<void>> ();
         auto expected = std::make_shared<std::vector<std::uint8_t>> ();
         streams.attach_transport_writer (
-          stream,
-          [socket, rid, wire, started, writer_started, release, expected] (
-            const stream_header_t &header, const zlink::message_t &payload) {
+          stream, [socket, rid, wire, started, writer_started, release,
+                   expected] (const stream_header_t &header, const zlink::message_t &payload) {
               return reply_order_transport_writer_t::write (
                 socket, rid, wire, started, writer_started, release, expected, header, payload);
           });
@@ -832,9 +831,9 @@ int client_observes_bound_push_reply_push_before_eof ()
             std::cerr << "reply_order stage=bind-actor\n";
             return 4;
         }
-        if (!gateway.record_bound_session_route (
-              session_actor_ref, zlink::routing_id_t::from (owner_rid.to_string ()), rid,
-              11, 13, 19, binding.binding_generation, 0, 0))
+        if (!gateway.record_bound_session_route (session_actor_ref,
+                                                 zlink::routing_id_t::from (owner_rid.to_string ()),
+                                                 rid, 11, 13, 19, binding.binding_generation, 0, 0))
             return 4;
         if (!gateway.record_session_relay_source (session_actor_ref, rid,
                                                   binding.binding_generation)) {
@@ -845,15 +844,14 @@ int client_observes_bound_push_reply_push_before_eof ()
         auto close_callback_entered = std::make_shared<std::atomic_bool> (false);
         auto disconnect_rid_returned = std::make_shared<std::atomic_bool> (false);
         gateway.on_bound_session_close (
-          [socket, rid, close_callback_entered, disconnect_rid_returned] (
-            actor_ref_t, actor_bound_session_route_t,
-                         actor_gateway_state_t::bound_session_close_submit_t submit) {
+          [socket, rid, close_callback_entered,
+           disconnect_rid_returned] (actor_ref_t, actor_bound_session_route_t,
+                                     actor_gateway_state_t::bound_session_close_submit_t submit) {
               close_callback_entered->store (true, std::memory_order_release);
               auto completion = std::make_shared<task_completion_source_t<void>> ();
               if (!submit (
                     [socket, rid, disconnect_rid_returned] {
-                        return reply_order_disconnect_t::run (socket, rid,
-                                                              disconnect_rid_returned);
+                        return reply_order_disconnect_t::run (socket, rid, disconnect_rid_returned);
                     },
                     [completion] (result_t<void> terminal) {
                         completion->complete (std::move (terminal));
@@ -1086,22 +1084,24 @@ int client_observes_bound_push_reply_push_before_eof ()
                                       | (static_cast<std::size_t> (received[offset + 3]) << 16)
                                       | (static_cast<std::size_t> (received[offset + 4]) << 8)
                                       | static_cast<std::size_t> (received[offset + 5]);
-            const auto frame_size = stream_runtime_t::frame_prefix_size + header_size + payload_size;
+            const auto frame_size =
+              stream_runtime_t::frame_prefix_size + header_size + payload_size;
             if (frame_size > received.size () - offset)
                 break;
-            std::vector<std::uint8_t> frame (received.begin () + static_cast<std::ptrdiff_t> (offset),
-                                             received.begin ()
-                                               + static_cast<std::ptrdiff_t> (offset + frame_size));
-            auto [header, payload] = wire->decode_frame (
-              std::vector<zlink::message_t>{zlink::message_t::from (frame)});
+            std::vector<std::uint8_t> frame (
+              received.begin () + static_cast<std::ptrdiff_t> (offset),
+              received.begin () + static_cast<std::ptrdiff_t> (offset + frame_size));
+            auto [header, payload] =
+              wire->decode_frame (std::vector<zlink::message_t>{zlink::message_t::from (frame)});
             received_kinds.push_back (header.kind ());
             received_payloads.push_back (payload.to_string ());
             offset += frame_size;
         }
         const bool frame_order =
-          received_kinds == std::vector<stream_message_kind_t>{stream_message_kind_t::send,
-                                                               stream_message_kind_t::response,
-                                                               stream_message_kind_t::send}
+          received_kinds
+            == std::vector<stream_message_kind_t>{stream_message_kind_t::send,
+                                                  stream_message_kind_t::response,
+                                                  stream_message_kind_t::send}
           && received_payloads.size () == 3
           && received_payloads[0].find ("push-one") != std::string::npos
           && received_payloads[1].find ("reply") != std::string::npos
@@ -1119,15 +1119,12 @@ int client_observes_bound_push_reply_push_before_eof ()
                           << " dispatch=" << static_cast<bool> (dispatch_terminal)
                           << " close=" << close_terminal
                           << " reply_gate=" << (reply_gate == std::future_status::ready)
-                          << " push_overtook=" << push_overtook
-                          << " frame_order=" << frame_order
+                          << " push_overtook=" << push_overtook << " frame_order=" << frame_order
                           << " relay_calls=" << relay_calls.load (std::memory_order_acquire)
-                          << " push_two="
-                          << push_two_succeeded->load (std::memory_order_acquire)
+                          << " push_two=" << push_two_succeeded->load (std::memory_order_acquire)
                           << " push_two_error_kind="
                           << push_two_error_kind->load (std::memory_order_acquire)
-                          << " disconnect="
-                          << close_succeeded->load (std::memory_order_acquire)
+                          << " disconnect=" << close_succeeded->load (std::memory_order_acquire)
                           << " disconnect_error_kind="
                           << close_error_kind->load (std::memory_order_acquire)
                           << " closer_entered="
@@ -1135,8 +1132,7 @@ int client_observes_bound_push_reply_push_before_eof ()
                           << " disconnect_rid_returned="
                           << disconnect_rid_returned->load (std::memory_order_acquire)
                           << " push_two_error=" << *push_two_error_message
-                          << " disconnect_error=" << *close_error_message
-                          << '\n';
+                          << " disconnect_error=" << *close_error_message << '\n';
             if (failures == 0 && dispatch_terminal.error ())
                 std::cerr << "client reply dispatch error: " << dispatch_terminal.error ()->what ()
                           << '\n';
