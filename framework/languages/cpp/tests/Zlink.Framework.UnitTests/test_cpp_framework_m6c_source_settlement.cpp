@@ -80,7 +80,7 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                                                   bool cancel_pending_wait,
                                                   bool expired_teardown,
                                                   bool wait_owner_probe,
-                                                  bool turn_wait_probe = false)
+                                                  bool turn_wait_probe)
 {
     using namespace std::chrono_literals;
     namespace framework = zlink::framework;
