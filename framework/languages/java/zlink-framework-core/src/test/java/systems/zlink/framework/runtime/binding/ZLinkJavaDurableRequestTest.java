@@ -9,11 +9,13 @@ import org.junit.jupiter.params.provider.EnumSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -29,6 +31,56 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaDurableRequestTest {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aReplyDecodedAfterTheDeadlineReleasesItsApplicationMessages(boolean spot)
+            throws Exception {
+        try (var operations = new ZLinkServiceOperationRegistry();
+                var part = Message.from(new byte[] {1})) {
+            var caller = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
+            var submitted =
+                    new CompletableFuture<java.util.function.BiConsumer<Object, Throwable>>();
+            var pending = new CompletableFuture<Void>();
+            var result =
+                    ZLinkJavaDurableRequest.<Object, Object>request(
+                            Object::new,
+                            (prepared, remaining, admission, terminal) -> {
+                                submitted.complete(terminal);
+                                return pending;
+                            },
+                            () -> new PeerRouteObservation(1, true),
+                            (changed, ended) -> () -> {},
+                            action -> {
+                                action.run();
+                                return CompletableFuture.completedStage(null);
+                            },
+                            Duration.ofSeconds(1),
+                            operations,
+                            new CompletableFuture<>(),
+                            List::of,
+                            caller,
+                            null,
+                            () -> false);
+            var answer = submitted.get(5, TimeUnit.SECONDS);
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> result.toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(1, part.size());
+            answer.accept(
+                    spot
+                            ? new ZLinkInternalMeshNode.UserSpotCreateResponse(
+                                    ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED,
+                                    "late",
+                                    1,
+                                    List.of(part))
+                            : new ZLinkInternalMeshNode.CanonicalActorJoinReply(
+                                    true, 0, List.of(part), UUID.randomUUID()),
+                    null);
+            assertEquals(0, part.size());
+            pending.complete(null);
+        }
+    }
+
     @Test
     void aDeadlineCannotObserveAnInFlightSubmissionThatThenBacksOut() {
         var deadline = new java.util.concurrent.TimeoutException();

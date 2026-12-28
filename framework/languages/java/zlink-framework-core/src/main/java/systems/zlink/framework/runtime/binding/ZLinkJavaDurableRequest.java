@@ -1,12 +1,14 @@
 package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.ConnectionAttempt;
 import systems.zlink.contracts.sockets.ConnectionAttemptState;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAdmissionExpectation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -243,9 +245,16 @@ public final class ZLinkJavaDurableRequest<P, T> {
                             failFastWhenDraining);
                     return null;
                 },
-                ignored -> {},
+                ZLinkJavaDurableRequest::discardReply,
                 caller);
         return caller;
+    }
+
+    private static void discardReply(Object reply) {
+        if (reply instanceof ZLinkInternalMeshNode.UserSpotCreateResponse spot)
+            Message.closeAll(spot.applicationReply());
+        else if (reply instanceof ZLinkInternalMeshNode.CanonicalActorJoinReply join)
+            Message.closeAll(join.applicationReply());
     }
 
     static <P, T> CompletionStage<?> attempt(
