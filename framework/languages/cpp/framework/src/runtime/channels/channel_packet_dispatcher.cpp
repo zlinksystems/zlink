@@ -82,9 +82,10 @@ complete_channel_request (const channel_runtime_t &runtime,
     message_flow_tracer_t flow (runtime.dispatch_options_ref ());
     channel_reply_writer_t writer;
     if (!reply) {
-        framework_exception_t error (detail::failure_kind (reply), reply.error ()
-                                                                     ? reply.error ()->what ()
-                                                                     : "channel request failed");
+        const framework_exception_t error =
+          reply.error ()
+            ? *reply.error ()
+            : framework_exception_t (detail::failure_kind (reply), "channel request failed");
         dispatch_error_reporter_t (runtime.dispatch_options_ref ()).report_lazy ([&] {
             return message_dispatch_error_event_t{
               dispatch_error_surface_t::channel,
