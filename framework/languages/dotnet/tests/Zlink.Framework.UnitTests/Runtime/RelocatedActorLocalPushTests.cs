@@ -29,6 +29,61 @@ public sealed class RelocatedActorLocalPushTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
     [Fact]
+    public async Task Same_node_deferred_join_keeps_the_bound_reply_between_pushes()
+    {
+        var probe = new PushProbe();
+        var stores = new ZLinkInMemoryProviderLocationStore();
+        using var host = BuildHost(ActorNode, probe, stores, peer: null, includeRoom: true);
+        await host.StartAsync();
+        try
+        {
+            var room = (
+                await host
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate($"same-node-room:{Guid.NewGuid():N}", "room")
+                    .InMesh(Mesh)
+                    .Async()
+            ).Spot;
+            var actor = await CreateActorAsync(host);
+            Assert.Equal(actor.NodeRid, room.NodeRid);
+
+            await using var client = await LoginAsync(host, actor.ActorId);
+            var bound = Assert.IsAssignableFrom<IZlinkStreamActor>(client.Actor(actor.ActorId));
+            var events = new ConcurrentQueue<string>();
+            var afterJoin = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var subscription = bound.On<Notice>(
+                (message, _) =>
+                {
+                    events.Enqueue(message.Payload.Text);
+                    if (message.Payload.Text == "join completed")
+                        afterJoin.TrySetResult();
+                    return ValueTask.CompletedTask;
+                }
+            );
+
+            await bound
+                .Request(new OrderedMoveTo(room.SpotId))
+                .Async<Done>()
+                .AsTask()
+                .WaitAsync(Limit);
+            events.Enqueue("reply");
+            await afterJoin.Task.WaitAsync(Limit);
+
+            Assert.Equal(new[] { "before join", "reply", "join completed" }, events.ToArray());
+            Assert.Equal(
+                new JoinEnd(nameof(ZLinkActorJoinCompletion.Accepted), ActorNode, null),
+                await probe.JoinEndAsync(actor.ActorId).WaitAsync(Limit)
+            );
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Actor_pushes_to_its_client_after_moving_to_the_node_of_the_session()
     {
         var probe = new PushProbe();
@@ -112,7 +167,8 @@ public sealed class RelocatedActorLocalPushTests
         string name,
         PushProbe probe,
         ZLinkInMemoryProviderLocationStore stores,
-        IHost? peer
+        IHost? peer,
+        bool includeRoom = false
     )
     {
         var builder = Host.CreateApplicationBuilder();
@@ -129,6 +185,8 @@ public sealed class RelocatedActorLocalPushTests
                 "actor",
                 f => f.RecreateOnRelocation()
             );
+            if (includeRoom)
+                objects.AddSpotFactory<PushRoom>("room", f => f.DisableRelocation());
             if (peer is null)
                 return;
             mesh.PeerConnections.Connect(
@@ -207,6 +265,8 @@ public sealed class RelocatedActorLocalPushTests
 public sealed record Login(string ActorId);
 
 public sealed record MoveTo(string Room);
+
+public sealed record OrderedMoveTo(string Room);
 
 public sealed record PushNow(string Text);
 
@@ -302,7 +362,11 @@ public sealed class PushEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<
 {
     public IZLinkEntrySpotContext Context { get; } = context;
 
-    public void Configure() => Context.Handlers.AddActorPacket<MoveToHandler, PushActor>();
+    public void Configure()
+    {
+        Context.Handlers.AddActorPacket<MoveToHandler, PushActor>();
+        Context.Handlers.AddActorPacket<OrderedMoveToHandler, PushActor>();
+    }
 
     public ValueTask OnJoinedActorAsync(PushActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
@@ -327,6 +391,23 @@ public sealed class MoveToHandler
     {
         actor.Context.JoinSpot(request.Room).Defer();
         return ValueTask.FromResult(new Done());
+    }
+}
+
+public sealed class OrderedMoveToHandler
+    : IZLinkEntrySpotActorRequestHandler<PushEntry, PushActor, OrderedMoveTo, Done>
+{
+    public async ValueTask<Done> HandleAsync(
+        PushEntry spot,
+        PushActor actor,
+        IZLinkMessageContext context,
+        OrderedMoveTo request,
+        CancellationToken ct
+    )
+    {
+        await actor.Context.BoundSession.Send(new Notice("before join")).Async();
+        actor.Context.JoinSpot(request.Room).Defer();
+        return new Done();
     }
 }
 
