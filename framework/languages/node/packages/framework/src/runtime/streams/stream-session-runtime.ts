@@ -1811,7 +1811,7 @@ export class ZLinkStreamSessionNodeRuntime {
   ): Promise<void> {
     const admission = this.sessions.get(streamSessionIdFromRoutingId(routingId));
     const session = admission === true ? undefined : admission;
-    if (session === null || session?.isCreationRejected === true) return;
+    if (admission === null || admission === true || session?.isCreationRejected === true) return;
     session?.recordInbound();
     const stream =
       session?.stream ??
