@@ -9,6 +9,73 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class SpotRouteDispatcherTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalErrorReply_ReleasesApplicationPermitBeforeReply(bool malformedBody)
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
+        );
+        var admission = await queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        admission.MarkQueued();
+
+        using var services = new ServiceCollection()
+            .AddSingleton(new DispatchProbe())
+            .BuildServiceProvider();
+        await using var handlerInstances = new ZLinkScopedHandlerInstanceOwner(services);
+        var dispatcher = CreateDispatcher(handlerInstances, new ZLinkDispatchOptionsModel());
+        IReadOnlyList<Message> parts;
+        if (malformedBody)
+        {
+            parts = ZLinkEnvelopeCodec.EncodeParts(
+                new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Request,
+                    "route",
+                    nameof(TestRequest),
+                    ZLinkEnvelopeCodec.DefaultContentType,
+                    "request-correlation",
+                    null,
+                    null,
+                    null,
+                    null
+                ),
+                "not a request object",
+                typeof(string),
+                null
+            );
+        }
+        else
+        {
+            parts = Encode(new UnregisteredRequest(), kind: ZLinkMessageKind.Request);
+        }
+
+        ulong permitsAtReply = ulong.MaxValue;
+        await dispatcher.DispatchAsync(
+            new ZLinkBackendRouteReceived(
+                parts,
+                sourceNodeRid: RoutingId.From("route-source"),
+                spotId: "target-spot",
+                requestSeq: 1UL,
+                reply: _ =>
+                {
+                    permitsAtReply = queue.GetStatus().PermitsInUse;
+                    return SubmitResult.Ok;
+                },
+                payloadOwner: new ZLinkApplicationJobQueueRecordOwner(null, admission)
+            ),
+            CancellationToken.None
+        );
+
+        Assert.Equal(0UL, permitsAtReply);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().QueuedApplicationJobs);
+    }
+
     [Fact]
     public async Task MalformedSendPayload_IsDropped_WithoutBlockingTheNextMessage()
     {
@@ -201,6 +268,8 @@ public sealed class SpotRouteDispatcherTests
     private sealed record TestMessage(string Value);
 
     private sealed record TestRequest(string Value);
+
+    private sealed record UnregisteredRequest;
 
     private sealed class TestRequestHandler(DispatchProbe probe)
         : IZLinkSpotRequestHandler<TestSpot, TestRequest, TestMessage>

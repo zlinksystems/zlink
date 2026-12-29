@@ -648,6 +648,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         Type? bodyType
     )
     {
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         if (EncodeAndSubmit(received, header, body, bodyType) is { } failure)
             ExceptionDispatchInfo.Throw(failure);
     }
