@@ -850,7 +850,7 @@ test('RouteMesh uses one admission snapshot per scan', async () => {
   }
 });
 
-test('weighted target plans follow Location runtime §4.1 and §10', async () => {
+test('weighted target plans follow Location runtime §4.1 and §10', async (t) => {
   const sources = new ZLinkRequestSourceResolver({
     listMeshNodes: async () => [],
     readOwnerLease: async () => liveLease('owner', 1n)
@@ -861,12 +861,16 @@ test('weighted target plans follow Location runtime §4.1 and §10', async () =>
     sources.isTargetCandidateEligible('mesh', rid, generation, defer)
   );
   assert.ok(registry.selectChannel('work'));
-  let builds = 0;
-  const { selection } = registry.selections.get('channel:work');
-  const rebuild = selection.rebuild.bind(selection);
-  selection.rebuild = () => {
-    builds++;
-    rebuild();
+  const {
+    SmoothWeightedSelection
+  } = require('../../packages/framework/dist/runtime/foundation/service-weighted-selection');
+  const rebuild = t.mock.method(SmoothWeightedSelection.prototype, 'rebuild');
+  const expectBuilds = (count) => {
+    const plans = new Map();
+    for (const call of rebuild.mock.calls) plans.set(call.this, (plans.get(call.this) ?? 0) + 1);
+    if (count === 0) assert.equal(plans.size, 0);
+    else assert.ok(plans.size > 0);
+    for (const builds of plans.values()) assert.equal(builds, count);
   };
   sources.onPlacementChanged('mesh', () => registry.refreshTargetCandidates());
   async function scan(rows) {
@@ -875,21 +879,21 @@ test('weighted target plans follow Location runtime §4.1 and §10', async () =>
     registry.refreshTargetCandidates();
   }
   for (let i = 0; i < 10; i++) await scan([locationDescriptor()]);
-  assert.equal(builds, 0);
+  expectBuilds(0);
   await scan([]);
   assert.equal(registry.selectChannel('work'), undefined);
-  assert.equal(builds, 1);
+  expectBuilds(1);
   defer = true;
   await scan([]);
   assert.ok(registry.selectChannel('work'));
-  assert.equal(builds, 2);
+  expectBuilds(2);
   defer = false;
   await scan([]);
   assert.equal(registry.selectChannel('work'), undefined);
   await scan([]);
-  assert.equal(builds, 3);
+  expectBuilds(3);
   await scan([locationDescriptor()]);
   assert.ok(registry.selectChannel('work'));
-  assert.equal(builds, 4);
+  expectBuilds(4);
   sources.dispose();
 });

@@ -631,7 +631,7 @@ test('MeshNode request results follow route observation', { timeout: 15000 }, as
   assert.ok(first);
   await assert.rejects(first, { operation: 'submit', result: SubmitResult.NotConnected });
   await remover.route(keeper, (route) => !route.ready, 'peer route end');
-  const second = keeper.runtime.operations.register(5000);
+  const second = keeper.runtime.beginInfrastructureRequest(5000);
   let submitted = false;
   admitServiceRequest(
     keeper.runtime,
