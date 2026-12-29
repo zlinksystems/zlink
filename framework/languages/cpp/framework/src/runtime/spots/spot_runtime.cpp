@@ -152,8 +152,6 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         std::shared_ptr<runtime::offload_executor_t> deadline_executor;
         std::shared_ptr<runtime::offload_executor_t> worker_executor;
         std::stop_source cancellation;
-        std::vector<std::shared_ptr<spot_node_builder_state_t::local_object_settlement_t>>
-          local_object_settlements;
     };
     auto plan = node.lane.run_sync ([&] {
         drain_plan_t result;
@@ -178,15 +176,8 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
         result.cancellation = node.worker_cancellation;
         result.deadline_executor = node.deadline_executor;
         result.worker_executor = node.worker_executor;
-        for (auto &[_, creation] : node.local_object_settlements)
-            result.local_object_settlements.push_back (std::move (creation));
-        node.local_object_settlements.clear ();
         return result;
     });
-
-    for (const auto &creation : plan.local_object_settlements)
-        creation->terminal->complete (
-          result_t<void>::failure (framework_error_kind_t::shutting_down, "Spot host is stopping"));
 
     // Host relocation §14: accepted work retains its execution resources
     // until it settles, including cancellation after the host deadline.
@@ -572,6 +563,16 @@ spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t
                     if (native)
                         (void) native->close ();
                     try {
+                        auto closing =
+                          owner->lane
+                            .run ([self] { return std::exchange (self->lifecycle.on_closing, {}); })
+                            .get ();
+                        if (closing && self->spot_instance)
+                            co_await invoke_spot_closing (
+                              std::move (closing), self->spot_instance.get (),
+                              spot_closing_context_t{spot_close_reason_t::explicit_close,
+                                                     std::chrono::system_clock::time_point::max ()},
+                              {});
                         self->detach_application_instance (false);
                     }
                     catch (...) {

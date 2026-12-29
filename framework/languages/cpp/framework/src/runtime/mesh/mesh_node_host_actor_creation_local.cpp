@@ -190,7 +190,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     auto published = std::make_shared<task_completion_source_t<actor_create_result_t>> ();
     auto terminal = published->task ();
     detail::observe_task_completion (
-      creation, [node, attempt, actor = created.value (), published,
+      creation, [node, attempt, actor = created.value (), published, joining,
                  activation_admission = std::move (activation_admission),
                  owns_creation] (const result_t<actor_create_result_t> &result) mutable {
           // complete_creation has published the Ready/Created terminal.
@@ -200,10 +200,14 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
                              && !std::holds_alternative<actor_create_rejected_t> (result.value ())
                              && !attempt.discarded ();
           if (!ready) {
-              node->settle_application_actor_creation (actor, false);
-              if (owns_creation)
-                  node->complete_local_actor_creation (std::string (actor.actor_id ().value ()),
-                                                       actor.object_generation ());
+              auto terminal_join = joining->task ();
+              detail::observe_task_completion (terminal_join, [node, actor,
+                                                               owns_creation] (const auto &) {
+                  node->settle_application_actor_creation (actor, false);
+                  if (owns_creation)
+                      node->complete_local_actor_creation (std::string (actor.actor_id ().value ()),
+                                                           actor.object_generation ());
+              });
           }
           published->complete (result);
           if (ready) {

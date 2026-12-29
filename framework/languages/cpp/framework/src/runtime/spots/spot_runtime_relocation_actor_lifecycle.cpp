@@ -231,6 +231,25 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
     co_return result_t<void>::success ();
 }
 
+namespace
+{
+// Lane only. Null while this node has no usable Entry Spot.
+std::shared_ptr<spot_context_state_t>
+entry_spot_state_on_lane (const spot_node_builder_state_t &node)
+{
+    if (!node.snapshot.entry_spot_name)
+        return nullptr;
+    const auto entry_id = node.spot_ids_by_name.find (*node.snapshot.entry_spot_name);
+    if (entry_id == node.spot_ids_by_name.end ())
+        return nullptr;
+    const auto found = node.spot_contexts_by_id.find (std::string (entry_id->second));
+    if (found == node.spot_contexts_by_id.end ())
+        return nullptr;
+    auto state = spot_context_access_t::state (found->second);
+    return state && state->spot_instance ? state : nullptr;
+}
+}
+
 task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
   actor_ref_t actor,
   runtime::serial_execution_queue_t::execution_status_t status,
@@ -274,6 +293,26 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
         co_return selected;
     if (queue)
         co_await queue->cancel_pending_async (status);
+    auto leave =
+      state->lane
+        .run ([state, actor] () -> task_t<void> {
+            const auto key = actor_key (actor);
+            auto entry = entry_spot_state_on_lane (*state);
+            const auto instance = state->actor_instances.find (key);
+            const auto factory = state->actor_factories.find (
+              std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor)));
+            if (!entry || !state->actor_created_keys.contains (key)
+                || instance == state->actor_instances.end ()
+                || factory == state->actor_factories.end ())
+                return task_t<void> (result_t<void>::success ());
+            const auto admission = entry->actor_admissions.find (factory->second.actor_type);
+            if (admission == entry->actor_admissions.end () || !admission->second.on_leave_actor)
+                return task_t<void> (result_t<void>::success ());
+            return admission->second.on_leave_actor (entry->spot_instance.get (),
+                                                     instance->second.get ());
+        })
+        .get ();
+    const auto left = co_await runtime::await_result (std::move (leave));
     auto [released, native, services] = co_await state->lane.run_task ([state, actor, disposal] {
         auto released = spot_node_runtime_t (state).release_local_actor_on_lane (actor, disposal);
         return std::tuple{std::move (released), state->native_node.lock (), state->root_services};
@@ -284,6 +323,8 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
       co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
     if (!cleaned)
         co_return detail::propagate_failure<bool> (cleaned, "Local Actor cleanup failed");
+    if (!left)
+        co_return detail::propagate_failure<bool> (left, "Actor leave failed");
     co_return result_t<bool>::success (true);
 }
 
@@ -562,21 +603,7 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
 
 namespace
 {
-// Lane only. Null while this node has no usable Entry Spot.
-std::shared_ptr<spot_context_state_t>
-entry_spot_state_on_lane (const spot_node_builder_state_t &node)
-{
-    if (!node.snapshot.entry_spot_name)
-        return nullptr;
-    const auto entry_id = node.spot_ids_by_name.find (*node.snapshot.entry_spot_name);
-    if (entry_id == node.spot_ids_by_name.end ())
-        return nullptr;
-    const auto found = node.spot_contexts_by_id.find (std::string (entry_id->second));
-    if (found == node.spot_contexts_by_id.end ())
-        return nullptr;
-    auto state = spot_context_access_t::state (found->second);
-    return state && state->spot_instance ? state : nullptr;
-}
+
 } // namespace
 
 task_t<void> await_actor_relocation_publication (location_repository_t &repository,

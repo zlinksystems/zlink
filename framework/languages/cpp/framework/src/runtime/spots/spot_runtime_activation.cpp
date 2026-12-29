@@ -485,7 +485,15 @@ void spot_node_runtime_t::release_native_handles () noexcept
 
 void spot_node_runtime_t::request_stop () noexcept
 {
-    _state->stopping.store (true, std::memory_order_release);
+    if (_state->stopping.exchange (true, std::memory_order_acq_rel))
+        return;
+    const auto state = _state;
+    (void) state->lane.try_post ([state] {
+        auto settlements = std::move (state->local_object_settlements);
+        for (const auto &[_, creation] : settlements)
+            creation->terminal->complete (result_t<void>::failure (
+              framework_error_kind_t::shutting_down, "Spot host is stopping"));
+    });
 }
 
 void spot_node_runtime_t::bind_service_provider (service_provider_t &services)

@@ -108,13 +108,22 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     std::optional<actor_ref_t> actor;
     std::shared_ptr<void> admission;
     bool owns_creation = false;
+    std::shared_ptr<task_completion_source_t<detail::actor_join_reply_t>> joining;
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
         ready = ready && !attempt.discarded ();
         admission.reset ();
         if (actor && !ready) {
-            node->settle_application_actor_creation (*actor, false);
-            if (owns_creation)
-                node->complete_local_actor_creation (request.actor_id, fence.object_generation);
+            auto discard = [node, actor = *actor, owns_creation] (const auto &) {
+                node->settle_application_actor_creation (actor, false);
+                if (owns_creation)
+                    node->complete_local_actor_creation (std::string (actor.actor_id ().value ()),
+                                                         actor.object_generation ());
+            };
+            if (joining) {
+                auto terminal_join = joining->task ();
+                detail::observe_task_completion (terminal_join, std::move (discard));
+            } else
+                discard (false);
         } else if (!actor && owns_creation)
             node->complete_local_actor_creation (request.actor_id, fence.object_generation);
         completion (std::move (result));
@@ -268,7 +277,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
 
-    auto joining = std::make_shared<task_completion_source_t<detail::actor_join_reply_t>> ();
+    joining = std::make_shared<task_completion_source_t<detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
     const auto join_deadline = messaging::request_deadline_from_unix_ms (request.deadline_unix_ms);
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
@@ -279,6 +288,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
       },
       creation_intent->content_type));
     if (!submitted || !submitted.value ()) {
+        joining.reset ();
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
         if (const auto interrupted = creation_interruption (attempt, deadline, error))
             co_await abort (*interrupted);

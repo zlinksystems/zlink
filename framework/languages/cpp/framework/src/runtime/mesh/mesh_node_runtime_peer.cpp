@@ -276,6 +276,7 @@ void mesh_node_runtime_t::request_stop (const std::shared_ptr<mesh_node_runtime_
 {
     if (!node->_node)
         return;
+    spot_node_runtime_t (node->_state->spot_state).request_stop ();
     // Target terminals can still own parked application requests.
     const auto failures = node->_state->spot_state->runtime_failures ();
     node->_active_application_callbacks.fetch_add (1, std::memory_order_relaxed);

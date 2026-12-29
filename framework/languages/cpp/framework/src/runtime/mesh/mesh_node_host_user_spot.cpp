@@ -300,7 +300,8 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         const auto &reply = outcome.value ();
         if (terminal != foundation::operation_terminal_t::completed
             || reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
-            if (terminal == foundation::operation_terminal_t::completed)
+            if (terminal == foundation::operation_terminal_t::completed
+                || terminal == foundation::operation_terminal_t::timed_out)
                 (void) cleanup_source_created_reservation (store, key, fence, true);
             //  Spec 16 §9 / 26 — preserve the mapped kind and the exact
             //  operation/wire terminal in the message instead of
