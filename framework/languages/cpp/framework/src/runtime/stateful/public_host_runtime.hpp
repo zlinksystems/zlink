@@ -1394,8 +1394,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     bool
     adopt_committed_session_route_authorities (relocation_target_attempt_t &attempt) const noexcept;
     struct pending_relocation_assembly_t;
+    using participant_key_t = std::pair<stateful::object_kind_t, std::string>;
     struct relocation_target_attempt_t
     {
+        std::vector<participant_key_t> participants;
+        std::string prepared_version;
+        bool contended = false;
+        bool adoption_only = false;
         struct session_route_state_t
         {
             protocol::session_relocation_route_t route;
@@ -1481,8 +1486,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     };
     std::map<relocation_attempt_key_t, pending_relocation_assembly_t> _relocation_assemblies;
     static constexpr auto relocation_assembly_retention = std::chrono::seconds (10);
-    void complete_relocation_assembly (const relocation_attempt_key_t &key,
-                                       std::shared_ptr<pending_relocation_assembly_t> pending);
+    task_t<void>
+    complete_relocation_assembly (relocation_attempt_key_t key,
+                                  std::shared_ptr<pending_relocation_assembly_t> pending);
     task_t<void>
     reply_relocation_assembly_failure (relocation_attempt_key_t key,
                                        std::shared_ptr<const pending_relocation_assembly_t> pending,
@@ -1556,6 +1562,18 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<void> discard_relocation_target_attempts (
       std::vector<relocation_target_attempt_t> attempts,
       std::optional<framework_exception_t> failure = std::nullopt);
+    // Owned by the terminal lane, including the interval spent rolling back off-lane.
+    std::map<participant_key_t, relocation_attempt_key_t, stateful::relocation_object_key_less_t>
+      _relocation_participants;
+    void release_participants_on_lane (const relocation_attempt_key_t &key,
+                                       relocation_target_attempt_t &attempt);
+    task_t<bool> claim_relocation_participants (
+      const relocation_attempt_key_t &key,
+      const pending_relocation_assembly_t &pending,
+      const std::vector<stateful::relocation_participant_identity_t> &inventory);
+    task_t<void> settle_actor_discard (stateful::relocation_authority_fence_t fence,
+                                       std::string version);
+    std::stop_source _target_discard_stop;
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
     std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;

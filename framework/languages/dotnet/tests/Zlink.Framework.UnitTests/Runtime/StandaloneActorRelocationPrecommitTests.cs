@@ -7,12 +7,92 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StandaloneActorRelocationPrecommitTests
 {
     private static readonly TimeSpan ReadBarrierTimeout = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task Target_disposal_follows_location_runtime_section_ten()
+    {
+        var inner = new ZLinkInMemoryLocationStore();
+        var source = await PrepareCapturedSourceAsync(inner);
+        var store = new LostStoredResponseAuthorityStore(inner);
+        var coordinator = new ZLinkStandaloneActorRelocationPrecommitCoordinator(store);
+        var prepared = await coordinator.PrepareTargetAsync(
+            source.Captured,
+            source.Envelope,
+            source.Prepare,
+            CancellationToken.None
+        );
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        var submitted = store.CompareExchangeCount;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await coordinator.AbortTargetAsync(
+                prepared,
+                source.Envelope,
+                source.Prepare,
+                static () => true,
+                TimeSpan.Zero,
+                stop.Token
+            )
+        );
+        Assert.Equal(submitted, store.CompareExchangeCount);
+        store.ReturnAuxiliaryConflictNext();
+        store.LoseNextResponse();
+        await coordinator.AbortTargetAsync(
+            prepared,
+            source.Envelope,
+            source.Prepare,
+            static () => true,
+            TimeSpan.Zero,
+            CancellationToken.None
+        );
+        var current = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await inner.ReadAuthorityAsync(source.Key))
+            .Snapshot;
+        Assert.Equal(Pb.RelocationPhase.Aborted, current.Relocation!.Phase);
+        Assert.Equal(prepared.Relocation!.Target, current.Relocation.Target);
+        Assert.Equal(prepared.OwnerId, current.OwnerId);
+
+        var next = Assert
+            .IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await inner.CompareExchangeAuthorityAsync(
+                    source.Key,
+                    current.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        current.Payload,
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        null,
+                        null
+                    )
+                    {
+                        Relocation = prepared.Relocation with { RelocationId = Guid.NewGuid() },
+                    }
+                )
+            )
+            .Snapshot;
+        Assert.Null(
+            await coordinator.AbortTargetAsync(
+                prepared,
+                source.Envelope,
+                source.Prepare,
+                static () => true,
+                TimeSpan.Zero,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(
+            next.StoreVersion,
+            Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await inner.ReadAuthorityAsync(source.Key))
+                .Snapshot.StoreVersion
+        );
+    }
 
     [Fact]
     public async Task Precommit_commits_through_owner_lease_heartbeat()
@@ -234,6 +314,22 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
             replacedPrepare,
             CancellationToken.None
         );
+        Assert.Null(
+            await coordinator.AbortTargetAsync(
+                prepared,
+                envelope,
+                prepare,
+                static () => true,
+                TimeSpan.Zero,
+                CancellationToken.None
+            )
+        );
+        Assert.Equal(
+            replaced.StoreVersion,
+            Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot.StoreVersion
+        );
         Assert.Equal(3, Projection(replaced).Phase);
         Assert.Equal(2UL, Projection(replaced).TargetAttemptGeneration);
         var capturedDigest = captured.Relocation!.SourceInventorySha256;
@@ -266,6 +362,15 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                 .Value.GetProperty("relocation")
                 .TryGetProperty("completion", out _)
         );
+        var adopted = await coordinator.AbortTargetAsync(
+            replaced,
+            envelope,
+            replacedPrepare,
+            static () => true,
+            TimeSpan.Zero,
+            CancellationToken.None
+        );
+        Assert.Equal(committed.StoreVersion, adopted?.StoreVersion);
         var committedState = Projection(committed);
         Assert.Equal(4, committedState.Phase);
         Assert.Equal(

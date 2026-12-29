@@ -2338,7 +2338,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 created,
                 admission
             );
-            await precommit
+            stage.PreparedAuthority = await precommit
                 .PrepareTargetAsync(
                     current.Snapshot,
                     envelope,
@@ -3018,7 +3018,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ZLinkFrameworkErrorKind.AlreadyExists,
                         "The previous Actor target attempt has already submitted cutover."
                     );
-                return RegisterTargetAbortLocked(key, lease.Slot, stage, previousPhase).Terminal;
+                return RegisterTargetAbortLocked(
+                    key,
+                    lease.Slot,
+                    stage,
+                    previousPhase,
+                    replacing: true
+                ).Terminal;
             })
             .ConfigureAwait(false);
         if (terminal is not null)
@@ -3161,7 +3167,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         AttemptKey key,
         AttemptSlot slot,
         TargetStage stage,
-        TargetReadySubmissionPhase previousPhase
+        TargetReadySubmissionPhase previousPhase,
+        bool replacing = false
     )
     {
         var abort = new TargetAbort(stage);
@@ -3173,7 +3180,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         if (
             runtime.TryRunDetached(
                 "standalone-actor-target-abort",
-                _ => CompleteTargetAbortAsync(key, abort, forceStopToken)
+                _ => CompleteTargetAbortAsync(key, abort, replacing, forceStopToken)
             )
         )
             return abort;
@@ -3192,12 +3199,55 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     private async ValueTask CompleteTargetAbortAsync(
         AttemptKey key,
         TargetAbort abort,
+        bool replacing,
         CancellationToken cancellationToken
     )
     {
         var stage = abort.Stage;
+        async ValueTask<ZLinkAuthoritySnapshot?> SettleAsync()
+        {
+            if (replacing || stage.PreparedAuthority is not { } prepared)
+                return null;
+            var store =
+                registration.Locations.ResolveStore()
+                ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+            return await new ZLinkStandaloneActorRelocationPrecommitCoordinator(store)
+                .AbortTargetAsync(
+                    prepared,
+                    stage.Envelope,
+                    stage.Prepare,
+                    () => IsTargetOwnerLeaseValid(stage.TargetAuthority),
+                    registration.Locations.Options.PollingInterval,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
         try
         {
+            // The attempt lane excluded NewOwner for an unverified stage. Its
+            // local terminal can be released before this host task retires the row.
+            if (stage.CutoverVerified && await SettleAsync().ConfigureAwait(false) is { } committed)
+            {
+                if (!TryAcquireTargetAttempt(key, out var lease))
+                    throw DataLost("Committed Actor target lost its attempt.");
+                using var retained = lease;
+                await lease
+                    .Slot.RunAsync(async () =>
+                    {
+                        if (!lease.Slot.TryRemoveAbort(abort) || !lease.Slot.TrySetStage(stage))
+                            throw DataLost("Committed Actor target lost its stage.");
+                        MarkAuthorityPublished(stage, committed);
+                        await ReconcilePublishedTargetOnLaneAsync(
+                                key,
+                                lease.Slot,
+                                stage,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    })
+                    .ConfigureAwait(false);
+                return;
+            }
             try
             {
                 if (
@@ -3244,6 +3294,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.Terminal.TrySetException(error);
             throw;
         }
+        if (!stage.CutoverVerified)
+            await SettleAsync().ConfigureAwait(false);
     }
 
     private static void DetachTargetMembership(TargetStage stage)
@@ -3723,6 +3775,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkActivationConcurrencyAdmission.Lease Admission { get; } = admission;
         private readonly List<ZLinkActorHandoffFrame> _acceptedFrames = [.. acceptedFrames];
         private TargetReadySubmissionPhase _readySubmissionPhase;
+        internal ZLinkAuthoritySnapshot? PreparedAuthority { get; set; }
+        internal bool CutoverVerified { get; private set; }
         internal ZLinkServiceWireCodec.RelocationPrepareRecord Prepare { get; } = prepare;
         internal RoutingId SourceNodeRid { get; } = sourceNodeRid;
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
@@ -3793,6 +3847,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
             )
                 throw DataLost("Command 34 boundary values do not match the received relay batch.");
+            CutoverVerified = true;
             _relayRecords.Clear();
             return batch;
         }

@@ -376,6 +376,66 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         }
     }
 
+    // Location runtime §10. Keep the exact prepared version across retries.
+    // Only a confirmed publication is returned to the activation owner.
+    internal async ValueTask<ZLinkAuthoritySnapshot?> AbortTargetAsync(
+        ZLinkAuthoritySnapshot prepared,
+        ZLinkRelocationEnvelope root,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<bool> isTargetLeaseValid,
+        TimeSpan resubmitInterval,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            prepared.Relocation is not { Phase: Pb.RelocationPhase.Prepared }
+            || !HoldsTargetCommitFence(prepared, root, prepare)
+        )
+            return null;
+        var key = root.Participants.Single().AuthorityKey;
+        var target = new ZLinkLocationOwnerToken(
+            prepare.Target.OwnerId,
+            checked((long)prepare.Target.OwnerLeaseGeneration)
+        );
+        while (isTargetLeaseValid())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (
+                    await TryPreserveSourceCoreAsync(
+                            key,
+                            prepared,
+                            prepared.Payload,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                    is not null
+                )
+                    return null;
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
+            {
+                // The read below also reconciles a lost CAS reply.
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var current = await TryReadAfterUncertainAsync(key, cancellationToken)
+                .ConfigureAwait(false);
+            if (current is ZLinkAuthorityReadResult.Found found)
+            {
+                if (MatchesCommitted(found.Snapshot, root.AggregateId, prepared, target, prepare))
+                    return found.Snapshot;
+                if (found.Snapshot.StoreVersion != prepared.StoreVersion)
+                    return null;
+            }
+            else if (current is ZLinkAuthorityReadResult.Missing)
+                return null;
+            await Task.Delay(resubmitInterval, cancellationToken).ConfigureAwait(false);
+        }
+        return null;
+    }
+
     private async ValueTask<ZLinkAuthorityReadResult?> TryReadAfterUncertainAsync(
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken

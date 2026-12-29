@@ -92,6 +92,8 @@ public_host_runtime_t::submit_relocation_target_authority (
         if (adopt_store_fences ())
             return relocation_target_settlement_t::committed;
 
+        if (attempt.adoption_only)
+            return relocation_target_settlement_t::retry;
         if (attempt.sources.size () == 1) {
             const object_creation_target_t target_placement{
               attempt.targets.front ().mesh_name,
@@ -330,6 +332,7 @@ task_t<bool> public_host_runtime_t::retire_committed_relocation_target (
         const auto found = _relocation_target_attempts.find (key);
         if (found == _relocation_target_attempts.end ())
             return std::shared_ptr<task_completion_source_t<void>>{};
+        release_participants_on_lane (key, found->second);
         return found->second.terminal;
     });
     if (!finalized)
@@ -384,6 +387,7 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
         const auto found = _relocation_target_attempts.find (key);
         if (found == _relocation_target_attempts.end ())
             return std::shared_ptr<task_completion_source_t<void>>{};
+        release_participants_on_lane (key, found->second);
         return found->second.terminal;
     });
     if (!finalized)
@@ -489,19 +493,24 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
                                            "Relocation target preparation has no source authority");
           return stateful::relocation_primary (attempt.sources);
       });
+    std::string version;
     if (source) {
         const auto prepared =
-          co_await _relocation_authority->record_target_prepared (*source, prepare);
+          co_await _relocation_authority->record_target_prepared (*source, prepare, &version);
         if (!prepared)
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Relocation target preparation lost its authority fence");
     }
     co_return co_await _relocation_session_terminal_lane.run_task ([&] {
         auto &attempt = current_attempt ();
+        if (source)
+            attempt.prepared_version = std::move (version);
         const auto sent = submit && submit ();
         if (sent && !relocation_target_wire_ready (attempt))
-            set_relocation_finalize_at_on_lane (attempt, std::chrono::steady_clock::now ()
-                                                           + _relocation_cutover_wait);
+            set_relocation_finalize_at_on_lane (
+              attempt,
+              std::chrono::steady_clock::now ()
+                + (attempt.contended ? std::chrono::milliseconds (0) : _relocation_cutover_wait));
         return sent;
     });
 }

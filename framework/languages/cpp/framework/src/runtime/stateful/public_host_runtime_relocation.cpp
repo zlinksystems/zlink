@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/timers/async_delay.hpp"
 
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
@@ -701,6 +702,7 @@ public_host_runtime_t::take_relocation_target_discard (relocation_target_attempt
     auto discarded = std::move (attempt);
     // Keep the same request identity and completion while cleanup runs.
     attempt = relocation_target_attempt_t{};
+    attempt.participants = std::move (discarded.participants);
     attempt.prepare = discarded.prepare;
     attempt.pending = discarded.pending;
     attempt.restore_identity = discarded.restore_identity;
@@ -769,6 +771,7 @@ void public_host_runtime_t::cancel_actor_join_relocation (std::string handoff_id
 
 task_t<void> public_host_runtime_t::seal_relocation_targets ()
 {
+    _target_discard_stop.request_stop ();
     // A forced teardown can release the MeshNode while a target terminal settles.
     const auto lifetime = weak_from_this ().lock ();
     std::vector<std::shared_ptr<std::stop_source>> cancellations;
@@ -817,6 +820,33 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
         std::rethrow_exception (stage_failure);
     for (const auto &[spot_id, operation] : activations)
         co_await operation->terminal.task ();
+}
+
+task_t<void>
+public_host_runtime_t::settle_actor_discard (stateful::relocation_authority_fence_t fence,
+                                             std::string version)
+{
+    const auto stop = _target_discard_stop.get_token ();
+    while (!stop.stop_requested ()
+           && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)) {
+        try {
+            const auto result =
+              co_await _relocation_authority->abort_prepared_actor (fence, version, stop);
+            if (result != stateful::relocation_authority_t::unsettled)
+                co_return;
+            if (stop.stop_requested ())
+                co_return;
+            const auto live = _relocation_authority->owner_lease_live (fence.target_owner, stop);
+            if (live && !*live)
+                co_return;
+        }
+        catch (...) {
+            // An uncertain write is read back at the same prepared version.
+        }
+        if (stop.stop_requested () || !_delay_owner)
+            co_return;
+        co_await detail::delay (*_delay_owner, dispatch_limits::management_retry_interval, stop);
+    }
 }
 
 task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
@@ -882,13 +912,37 @@ task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
                                   messaging::request_failure_mapper_t{}.target_failure_code (
                                     cause.kind (), detail::failure_code (cause))));
         }
+        const auto hidden =
+          co_await _objects.has_hidden_restore (attempt.targets, attempt.restore_identity);
         co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);
-            if (found != _relocation_target_attempts.end ()
-                && found->second.terminal == attempt.terminal)
-                _relocation_target_attempts.erase (found);
+            if (found == _relocation_target_attempts.end ()
+                || found->second.terminal != attempt.terminal)
+                return;
+            if (hidden) {
+                // A failed handover leaves the original attempt responsible for the keys.
+                for (const auto &participant : found->second.participants)
+                    _relocation_participants.insert_or_assign (participant, key);
+                return;
+            }
+            release_participants_on_lane (key, found->second);
+            _relocation_target_attempts.erase (found);
         });
-        attempt.terminal->complete (result_t<void>::success ());
+        if (hidden)
+            attempt.terminal->complete (result_t<void>::failure (
+              framework_error_kind_t::unavailable, "Relocation rollback left hidden participants"));
+        else
+            attempt.terminal->complete (result_t<void>::success ());
+        if (!attempt.prepared_version.empty () && attempt.sources.size () == 1
+            && attempt.sources.front ().kind == stateful::object_kind_t::actor) {
+            auto settling = settle_actor_discard (relocation_target_fence (attempt),
+                                                  std::move (attempt.prepared_version));
+            detail::observe_task_terminal (
+              settling, [self = shared_from_this ()] (const auto &result) {
+                  if (!result && !self->_target_discard_stop.stop_requested ())
+                      self->_options.mesh.runtime_failures->report (result.exception ());
+              });
+        }
     }
 }
 
@@ -953,7 +1007,7 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             }
             /* RelocationCutoverWaitTimeout is a Warning threshold only
                * (28 §4.4): it never starts the CAS or dispatch. */
-            if (!attempt.cutover_warned) {
+            if (!attempt.cutover_warned && !attempt.contended) {
                 attempt.cutover_warned = true;
                 ++cutover_warnings;
                 if (_relocation_metrics && !attempt.sources.empty ())
@@ -970,10 +1024,31 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             _relocation_target_metrics.cutover_timeout ();
     }
     std::vector<relocation_attempt_key_t> observed;
-    // Missing alone cannot end staging before verification (§4.4).
-    for (const auto &[key, fence] : unverified)
-        if (observe_relocation_target (fence) == relocation_target_settlement_t::discard)
+    for (const auto &[key, fence] : unverified) {
+        const auto result = observe_relocation_target (fence);
+        if (result == relocation_target_settlement_t::discard)
             observed.push_back (key);
+        else if (result == relocation_target_settlement_t::authority_missing
+                 || result == relocation_target_settlement_t::committed) {
+            co_await _relocation_session_terminal_lane.run_task ([&] {
+                const auto found = _relocation_target_attempts.find (key);
+                if (found == _relocation_target_attempts.end () || !found->second.contended
+                    || found->second.phase != relocation_target_phase_t::waiting_cutover
+                    || !relocation_target_wire_ready (found->second))
+                    return;
+                if (result == relocation_target_settlement_t::authority_missing) {
+                    observed.push_back (key);
+                    return;
+                }
+                // This path may adopt an existing publication, never submit NewOwner.
+                found->second.adoption_only = true;
+                found->second.phase = relocation_target_phase_t::cutover_received;
+                set_relocation_finalize_at_on_lane (found->second,
+                                                    std::chrono::steady_clock::now ());
+                pending.push_back (key);
+            });
+        }
+    }
     co_await discard_unverified_relocation_targets (observed);
     for (const auto &key : pending)
         start_relocation_target_finalize (key);
@@ -1383,8 +1458,10 @@ task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (
         reply_relocation_assembly_failure (*pending, code);
     co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto found = _relocation_target_attempts.find (key);
-        if (found != _relocation_target_attempts.end () && found->second.pending == pending)
+        if (found != _relocation_target_attempts.end () && found->second.pending == pending) {
+            release_participants_on_lane (key, found->second);
             _relocation_target_attempts.erase (found);
+        }
     });
     if (terminal)
         terminal->complete (result_t<void>::success ());

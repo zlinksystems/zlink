@@ -8,6 +8,7 @@
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_task.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -32,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -271,6 +273,7 @@ class RelocationPublishReceive : public testing::Test
     host::host_options_t target_options ()
     {
         host::host_options_t options{node_options ("publish-target")};
+        options.mesh.runtime_failures = failures;
         options.object_stable_types.insert ("framework.spot");
         options.mesh.descriptor.channels = {{channel, 100}};
         logging.use_provider ("cutover", [events = errors] (const fw::log_record_t &event) {
@@ -403,11 +406,16 @@ class RelocationPublishReceive : public testing::Test
     }
 
     // Sends the payload and returns whether the target became ready to receive the relay.
-    bool restore (const wire::relocation_object_t &object,
-                  const std::vector<wire::stored_frozen_record_t> &saved)
+    auto request_restore (const wire::relocation_object_t &object,
+                          const std::vector<wire::stored_frozen_record_t> &saved,
+                          std::uint64_t generation = 1,
+                          bool aggregate = false,
+                          bool duplicate = false,
+                          std::uint64_t deadline = std::numeric_limits<std::int64_t>::max ())
     {
         relocated = object;
-        ++relocation.low;
+        if (generation == 1 && !duplicate)
+            ++relocation.low;
         {
             std::lock_guard lock (authority->mutex);
             const auto kind = object.kind == wire::relocation_object_kind_t::actor
@@ -422,9 +430,16 @@ class RelocationPublishReceive : public testing::Test
               zlink::routing_id_t::from (from.node_routing_id).to_string ()};
             authority->participant_identities = {
               sf::relocation_participant_identity_t{owner, object.stable_type, std::nullopt}};
+            if (aggregate)
+                authority->participant_identities.push_back (
+                  {{sf::object_kind_t::actor, member_id, 1, 1, mesh_name, owner.node_id},
+                   member_type,
+                   std::pair{std::string (room_id), std::uint64_t{1}}});
         }
         wire::relocation_envelope_t envelope{relocation, object, 1,  {{1, false, {}}},
                                              {},         {},     {}, {}};
+        if (aggregate)
+            envelope.application_states.push_back ({2, false, {}});
         for (const auto &record : saved)
             envelope.saved_work.push_back ({1, envelope.saved_work.size () + 1, record});
         std::uint32_t checksum = 0;
@@ -432,7 +447,7 @@ class RelocationPublishReceive : public testing::Test
         const auto manifest = sf::plan_relocation_payload (payload.size (), 1024, checksum);
         const wire::relocation_prepare_t prepare{
           relocation,
-          sf::first_target_attempt_generation,
+          generation,
           coordinator (),
           {to.node_routing_id, to.lifecycle_generation, "target-owner", target_lease},
           wire::pb::RELOCATION_ROLE_SOURCE,
@@ -443,17 +458,45 @@ class RelocationPublishReceive : public testing::Test
           manifest.chunk_count,
           manifest.checksum_crc32c,
           1,
-          static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
-        auto reply = source.request_relocation_prepare (to.node_routing_id, prepare, wait_budget);
+          deadline};
+        requests.push_back (prepare);
+        auto reply =
+          source.request_relocation_prepare (to.node_routing_id, requests.back (), wait_budget);
         for (std::uint32_t ordinal = 0; ordinal != manifest.chunk_count; ++ordinal)
-            send (sf::make_relocation_state_chunk (relocation, sf::first_target_attempt_generation,
-                                                   coordinator (), object, payload, ordinal, 1024));
+            send (sf::make_relocation_state_chunk (relocation, generation, coordinator (), object,
+                                                   payload, ordinal, 1024));
+        return reply;
+    }
+
+    int inventories ()
+    {
+        std::lock_guard lock (authority->mutex);
+        return authority->inventory_reads;
+    }
+
+    void observe (std::uint64_t move, sf::relocation_authority_t result)
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->observed_moves[move] = result;
+    }
+
+    bool restore (const wire::relocation_object_t &object,
+                  const std::vector<wire::stored_frozen_record_t> &saved,
+                  std::uint64_t generation = 1)
+    {
+        auto reply = request_restore (object, saved, generation);
         EXPECT_TRUE (pump_until ([&] { return reply.await_ready (); }));
         const auto &answered = reply.result ();
         EXPECT_TRUE (answered && (answered.value ().ready || answered.value ().failed))
           << "the target must answer the restore request";
+        if (answered && answered.value ().failed)
+            last_failure = answered.value ().failed->failure_code;
         return answered && answered.value ().ready;
     }
+
+    // The source checks identity against the original request after receiving the reply.
+    std::deque<wire::relocation_prepare_t> requests;
+    std::uint32_t last_failure = 0;
 
     // Relays the records and then the cutover that declares them.
     wire::relocation_cutover_t relay (const std::vector<wire::stored_frozen_record_t> &boundary)
@@ -552,9 +595,254 @@ class RelocationPublishReceive : public testing::Test
     fw::logging_builder_t logging;
     std::shared_ptr<fw::test::telemetry_observations_t<fw::log_record_t>> errors =
       std::make_shared<fw::test::telemetry_observations_t<fw::log_record_t>> ();
+    std::shared_ptr<rt::runtime_failure_collector_t> failures =
+      std::make_shared<rt::runtime_failure_collector_t> ();
     std::shared_ptr<host::public_host_runtime_t> target;
     std::shared_ptr<host::spot_t> native;
 };
+
+TEST_F (RelocationPublishReceive, TargetPreparationSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    EXPECT_FALSE (restore (room_object (), {}, 3));
+    EXPECT_EQ (last_failure, wire::pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS);
+    EXPECT_TRUE (restore (room_object (), {}, 2));
+}
+
+TEST_F (RelocationPublishReceive, TargetInventorySectionFour)
+{
+    ASSERT_TRUE (restore (member_object (), {}));
+    const auto first = relocation.low;
+    const auto baseline = inventories ();
+    auto waiting = request_restore (room_object (), {}, 1, true);
+    ASSERT_TRUE (pump_until ([&] { return inventories () > baseline; }));
+    auto duplicate = request_restore (room_object (), {}, 1, true, true);
+    ASSERT_TRUE (restore (room_object (), {}));
+    EXPECT_EQ (inventories (), baseline + 2);
+    EXPECT_FALSE (waiting.await_ready ());
+    EXPECT_FALSE (duplicate.await_ready ());
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->participant_identities.push_back (
+          {{sf::object_kind_t::actor, member_id, 1, 1, mesh_name,
+            zlink::routing_id_t::from (from.node_routing_id).to_string ()},
+           member_type,
+           std::pair{std::string (room_id), std::uint64_t{1}}});
+    }
+    observe (first, sf::relocation_authority_t::source_preserved);
+    ASSERT_TRUE (pump_until ([&] { return inventories () > baseline + 2; }));
+    EXPECT_FALSE (waiting.await_ready ());
+    EXPECT_FALSE (duplicate.await_ready ());
+    observe (relocation.low, sf::relocation_authority_t::source_lease_expired);
+    ASSERT_TRUE (pump_until ([&] { return waiting.await_ready () && duplicate.await_ready (); }));
+    EXPECT_TRUE (waiting.result ().value ().ready);
+    EXPECT_TRUE (duplicate.result ().value ().ready);
+    EXPECT_EQ (inventories (), baseline + 4);
+}
+
+TEST_F (RelocationPublishReceive, TargetRollbackSectionFour)
+{
+    auto restoring = std::make_shared<fw::task_completion_source_t<bool>> ();
+    auto rollback = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto calls = std::make_shared<std::atomic<int>> ();
+    auto aborting = std::make_shared<std::atomic<bool>> ();
+    target->objects ().configure_relocation_materialization (
+      [calls, restoring] (const auto &, const auto &, const auto &, auto) -> fw::task_t<bool> {
+          if (++*calls == 1)
+              co_return co_await restoring->task ();
+          co_return true;
+      },
+      [] (const auto &, const auto &, const auto &) { return false; },
+      [aborting, rollback] (const auto &) {
+          aborting->store (true);
+          return rollback->task ();
+      });
+    auto first = request_restore (member_object (), {});
+    EXPECT_TRUE (pump_until ([&] { return calls->load () == 1; }));
+    const auto before = inventories ();
+    auto next = request_restore (room_object (), {}, 1, true);
+    EXPECT_TRUE (pump_until ([&] { return inventories () > before; }));
+    restoring->complete (fw::result_t<bool>::success (false));
+    EXPECT_TRUE (pump_until ([&] { return aborting->load (); }));
+    EXPECT_EQ (calls->load (), 1);
+    EXPECT_FALSE (next.await_ready ());
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->participant_identities.pop_back ();
+    }
+    rollback->complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (pump_until ([&] { return first.await_ready () && next.await_ready (); }));
+    EXPECT_TRUE (first.result ().value ().failed);
+    EXPECT_TRUE (next.result ().value ().failed);
+    EXPECT_EQ (inventories (), before + 2);
+    EXPECT_EQ (calls->load (), 1);
+}
+
+TEST_F (RelocationPublishReceive, TargetObservationSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    const auto first = relocation.low;
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->throw_on_read = true;
+    }
+    auto next = request_restore (room_object (), {});
+    const auto observed = [&] {
+        std::lock_guard lock (authority->mutex);
+        return authority->observations;
+    };
+    ASSERT_TRUE (pump_until ([&] { return observed () >= 1; }));
+    EXPECT_FALSE (next.await_ready ());
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->throw_on_read = false;
+    }
+    const auto before = observed ();
+    ASSERT_TRUE (pump_until ([&] { return observed () > before; }));
+    EXPECT_TRUE (target_holds (room_object ()));
+    EXPECT_FALSE (next.await_ready ());
+    observe (first, sf::relocation_authority_t::source_lease_expired);
+    ASSERT_TRUE (pump_until ([&] { return next.await_ready (); }));
+    EXPECT_TRUE (next.result ().value ().ready);
+}
+
+TEST_F (RelocationPublishReceive, TargetCutoverSectionNine)
+{
+    set_store_available (false);
+    ASSERT_TRUE (restore (room_object (), {}));
+    cut_over ({});
+    ASSERT_TRUE (pump_until ([&] { return commit_attempts () > 0; }));
+    EXPECT_FALSE (restore (room_object (), {}, 2));
+    EXPECT_TRUE (target_holds (room_object ()));
+    set_store_available (true);
+    EXPECT_TRUE (pump_until ([&] {
+        return target->objects ()
+          .find (sf::object_kind_t::user_spot, room_id, sf::object_state_t::ready)
+          .has_value ();
+    }));
+}
+
+TEST_F (RelocationPublishReceive, TargetPublicationSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    const auto &prepare = requests.front ();
+    {
+        std::lock_guard lock (authority->mutex);
+        const auto owner = authority->participant_identities.front ().owner;
+        auto committed = owner;
+        ++committed.authority_owner_generation;
+        committed.node_id = zlink::routing_id_t::from (to.node_routing_id).to_string ();
+        authority->rows[m6c_test::authority_key (owner.kind, owner.key)] = {
+          .source = owner,
+          .target = committed,
+          .relocation_reference =
+            sf::authority_relocation_payload_codec_t::make_restore_identity_reference (
+              prepare.relocation.high, prepare.relocation.low, prepare.target_attempt_generation),
+          .checksum_crc32c = prepare.payload_checksum_crc32c,
+          .target_owner = {"target-owner", target_lease}};
+    }
+    auto next = request_restore (room_object (), {});
+    ASSERT_TRUE (pump_until ([&] { return next.await_ready (); }));
+    EXPECT_TRUE (
+      target->objects ().find (sf::object_kind_t::user_spot, room_id, sf::object_state_t::ready));
+    EXPECT_EQ (commit_attempts (), 0);
+}
+
+TEST_F (RelocationPublishReceive, TargetDeadlineSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    const auto original = relocation;
+    auto expired = request_restore (room_object (), {}, 1, false, false, 1);
+    ASSERT_TRUE (pump_until ([&] { return expired.await_ready (); }));
+    EXPECT_TRUE (expired.result ().value ().failed);
+    EXPECT_TRUE (target_holds (room_object ()));
+    relocation = original;
+    cut_over ({});
+    EXPECT_TRUE (pump_until ([&] { return commit_attempts () == 1; }));
+}
+
+TEST_F (RelocationPublishReceive, TargetTerminalSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    host::public_host_runtime_test_access_t::advance_target_generation (*target, relocation);
+    observe (relocation.low, sf::relocation_authority_t::source_preserved);
+    EXPECT_FALSE (restore (room_object (), {}));
+    try {
+        failures->rethrow_if_failed ();
+        FAIL () << "Target diagnostic was not recorded";
+    }
+    catch (const fw::framework_exception_t &error) {
+        const std::string diagnostic = error.what ();
+        EXPECT_NE (diagnostic.find (room_id), std::string::npos);
+        EXPECT_NE (diagnostic.find ("1/1/1"), std::string::npos);
+        EXPECT_NE (diagnostic.find ("1/2/1"), std::string::npos);
+    }
+}
+
+TEST_F (RelocationPublishReceive, TargetShutdownSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    auto started = std::make_shared<std::atomic<bool>> (false);
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    target->objects ().configure_relocation_materialization (
+      [] (const auto &, const auto &, const auto &, auto) -> fw::task_t<bool> { co_return true; },
+      [] (const auto &, const auto &, const auto &) { return false; },
+      [started, release] (const auto &) {
+          started->store (true);
+          return release->task ();
+      });
+    const auto baseline = inventories ();
+    auto waiting = request_restore (room_object (), {});
+    ASSERT_TRUE (pump_until ([&] { return inventories () > baseline; }));
+    auto closing = target->seal_relocation_targets ();
+    const auto during = pump_until ([&] { return started->load () && waiting.await_ready (); });
+    EXPECT_FALSE (closing.await_ready ());
+    EXPECT_EQ (inventories (), baseline + 1);
+    release->complete (fw::result_t<void>::success ());
+    EXPECT_TRUE (during);
+    ASSERT_TRUE (pump_until ([&] { return closing.await_ready (); }));
+    EXPECT_TRUE (closing.result ());
+    EXPECT_FALSE (target_holds (room_object ()));
+}
+
+TEST_F (RelocationPublishReceive, TargetHandoverSectionNine)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    const auto first = relocation;
+    const auto baseline = inventories ();
+    auto second = request_restore (room_object (), {});
+    auto third = request_restore (room_object (), {});
+    ASSERT_TRUE (pump_until ([&] { return inventories () >= baseline + 2; }));
+    auto started = std::make_shared<std::atomic<bool>> (false);
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    target->objects ().configure_relocation_materialization (
+      [] (const auto &, const auto &, const auto &, auto) -> fw::task_t<bool> { co_return true; },
+      [] (const auto &, const auto &, const auto &) { return false; },
+      [started, release] (const auto &) {
+          started->store (true);
+          return release->task ();
+      });
+    relocation = first;
+    auto next = request_restore (room_object (), {}, 2);
+    const bool entered = pump_until ([&] { return started->load (); });
+    EXPECT_FALSE (second.await_ready ());
+    EXPECT_FALSE (third.await_ready ());
+    EXPECT_FALSE (next.await_ready ());
+    release->complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (entered);
+    ASSERT_TRUE (pump_until ([&] { return next.await_ready (); }));
+    EXPECT_TRUE (next.result ().value ().ready);
+    EXPECT_FALSE (second.await_ready ());
+    EXPECT_FALSE (third.await_ready ());
+    observe (first.low, sf::relocation_authority_t::source_preserved);
+    ASSERT_TRUE (pump_until ([&] { return second.await_ready () || third.await_ready (); }));
+    EXPECT_NE (second.await_ready (), third.await_ready ());
+    observe (first.low + 1, sf::relocation_authority_t::source_preserved);
+    observe (first.low + 2, sf::relocation_authority_t::source_preserved);
+    ASSERT_TRUE (pump_until ([&] { return second.await_ready () && third.await_ready (); }));
+    EXPECT_TRUE (second.result ().value ().ready);
+    EXPECT_TRUE (third.result ().value ().ready);
+}
 
 TEST_F (RelocationPublishReceive, CutoverValidatesEachBoundaryField)
 {

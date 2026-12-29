@@ -525,6 +525,9 @@ async function standaloneActorFixture({
     );
     return {
       envelope: resolved.envelope,
+      discard: (signal) => receiver.abortTargetReservation(reservation, signal),
+      release: () => receiver.releaseUnpublishedReservation(reservation),
+      drain: () => receiver.drainTargetAttempts(),
       commit: () =>
         receiver.commitTargetReservation(
           {
@@ -587,3 +590,77 @@ async function standaloneActorFixture({
     captureAccesses
   };
 }
+
+test('standalone Actor target follows Location runtime §10', async () => {
+  const { repository, key, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const prepared = await readAuthority();
+  const exchange = repository.compareExchangeAuthority.bind(repository);
+  const versions = [];
+  repository.compareExchangeAuthority = async (...args) => {
+    versions.push(args[1].value);
+    if (versions.length === 1) return { kind: 'conflict', current: prepared };
+    return exchange(...args);
+  };
+  await attempt.discard(AbortSignal.abort());
+  assert.deepEqual(versions, []);
+  await attempt.discard();
+  const current = await readAuthority();
+  assert.equal(current.relocation.phase, 'aborted');
+  assert.deepEqual(versions, [prepared.storeVersion.value, prepared.storeVersion.value]);
+  assert.deepEqual(current.relocation.target, prepared.relocation.target);
+  assert.equal(current.ownerId, prepared.ownerId);
+
+  const next = await exchange(key, current.storeVersion, {
+    kind: 'put',
+    generationTransition: 'preserve',
+    payload: current.payload,
+    relocation: { ...prepared.relocation, relocationId: '76477152-65a1-421a-b551-c3a53cb599df' }
+  });
+  assert.equal(next.kind, 'stored');
+  const later = await readAuthority();
+  await attempt.discard();
+  assert.equal((await readAuthority()).storeVersion.value, later.storeVersion.value);
+});
+
+test('standalone Actor target respects Location runtime §9.1', async () => {
+  const fixture = await standaloneActorFixture();
+  const first = await fixture.prepareAttempt();
+  const second = await fixture.prepareAttempt({ ...fixture.prepare, targetAttemptGeneration: 2n });
+  const latest = await fixture.readAuthority();
+  await first.discard();
+  assert.equal((await fixture.readAuthority()).storeVersion.value, latest.storeVersion.value);
+  await assertCommitted(fixture, second);
+  const committed = await fixture.readAuthority();
+  assert.equal((await second.discard())?.storeVersion.value, committed.storeVersion.value);
+  assert.equal((await fixture.readAuthority()).storeVersion.value, committed.storeVersion.value);
+});
+
+
+test('standalone Actor host follows Location runtime §10', async () => {
+  const { repository, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const prepared = await readAuthority();
+  let submitted = 0;
+  let reads = 0;
+  let respond;
+  const blocked = new Promise((resolve) => { respond = resolve; });
+  repository.compareExchangeAuthority = async () => {
+    submitted += 1;
+    await blocked;
+    return { kind: 'conflict', current: prepared };
+  };
+  const read = repository.readAuthority.bind(repository);
+  repository.readAuthority = async (...args) => {
+    reads += 1;
+    return read(...args);
+  };
+  attempt.release();
+  assert.equal(submitted, 1);
+  const drained = attempt.drain();
+  respond();
+  await drained;
+  attempt.release();
+  assert.equal(submitted, 1);
+  assert.equal(reads, 0);
+});

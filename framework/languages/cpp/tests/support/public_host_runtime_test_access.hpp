@@ -23,6 +23,35 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static void advance_target_generation (public_host_runtime_t &host,
+                                           protocol::relocation_id_t id)
+    {
+        host._relocation_session_terminal_lane.run_sync ([&] {
+            auto &attempt = host._relocation_target_attempts.at ({id.high, id.low, 1});
+            ++attempt.targets.front ().object_generation;
+        });
+    }
+
+    static void discard_target (public_host_runtime_t &host,
+                                std::shared_ptr<stateful::authority_relocation_port_t> authority,
+                                const protocol::relocation_prepare_t &prepare,
+                                const stateful::object_ref_t &source,
+                                const stateful::object_ref_t &target)
+    {
+        host._relocation_authority = std::move (authority);
+        public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.prepare = prepare;
+        if (!host._relocation_authority
+               ->record_target_prepared (source, prepare, &attempt.prepared_version)
+               .result ()
+               .value ())
+            throw std::logic_error ("Target preparation was rejected");
+        attempt.sources = {source};
+        attempt.targets = {target};
+        attempt.terminal = std::make_shared<task_completion_source_t<void>> ();
+        host.discard_relocation_target_attempts ({attempt}).result ().value ();
+    }
+
     using target_outcome_t = public_host_runtime_t::relocation_target_settlement_t;
     static target_outcome_t
     observe_target (public_host_runtime_t &host,

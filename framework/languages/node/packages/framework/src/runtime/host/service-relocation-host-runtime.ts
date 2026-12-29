@@ -672,6 +672,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private readonly targetPreparationStop = new AbortController();
   private readonly targetPublicationStop = new AbortController();
+  private readonly targetAborts = new Set<Promise<void>>();
 
   constructor(readonly options: ZLinkHostRelocationOptions) {}
 
@@ -962,6 +963,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
       })
     );
+    await Promise.allSettled(this.targetAborts);
     const errors = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason as unknown] : []
     );
@@ -4806,7 +4808,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       releaseJoinAdmission?.();
       releaseActivation();
       if (reservation !== undefined) {
-        await this.abortTargetReservation(reservation, signal).catch(() => undefined);
+        if ('actor' in reservation.prepared) this.releaseUnpublishedReservation(reservation);
+        else await this.abortTargetReservation(reservation, signal).catch(() => undefined);
       }
       if (materialized !== undefined) {
         await materialized.owner.abort(materialized.staging).catch(() => undefined);
@@ -4989,14 +4992,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName: string,
     stagingId: string,
     stage: LocalStage,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    confirmed?: ZLinkAuthoritySnapshot
   ): Promise<void> {
     if (stage.phase !== 'ready') return;
     stage.phase = 'finalizing';
     let authorityCommitted = false;
     let authority: ZLinkAuthoritySnapshot | undefined;
     try {
-      authority = await this.commitTargetReservation(stage, stage.offer.reservation, signal);
+      authority =
+        confirmed ?? (await this.commitTargetReservation(stage, stage.offer.reservation, signal));
       if (authority === undefined) {
         // The seal owner may have ended staging while a Store read was pending.
         if ((stage as LocalStage).phase === 'failed') return;
@@ -6503,15 +6508,77 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     });
   }
 
+  // Before verification this host cannot have submitted NewOwner. Local
+  // rollback need not wait for the Store to retire the reservation.
+  private releaseUnpublishedReservation(reservation: TargetRelocationReservation): void {
+    const signal = this.targetPreparationStop.signal;
+    if (signal.aborted) return;
+    const pending = this.abortTargetReservation(reservation, signal)
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (!signal.aborted)
+            this.diagnostic('error', '[zlink.runtime.relocation.target_abort_failed]', { error });
+        }
+      )
+      .finally(() => this.targetAborts.delete(pending));
+    this.targetAborts.add(pending);
+  }
+
   private async abortTargetReservation(
     reservation: TargetRelocationReservation,
-    signal?: AbortSignal
-  ): Promise<void> {
-    if ('actor' in reservation.prepared) return;
-    await new ServiceRelocationAggregateCommitter(this.requireLocationStore()).abort(
-      reservation.prepared,
-      signal
-    );
+    signal = this.targetPublicationStop.signal
+  ): Promise<ZLinkAuthoritySnapshot | undefined> {
+    const { prepared } = reservation;
+    if (!('actor' in prepared)) {
+      await new ServiceRelocationAggregateCommitter(this.requireLocationStore()).abort(
+        prepared,
+        signal
+      );
+      return undefined;
+    }
+    const { actor, plan } = prepared;
+    const { expected, key } = actor;
+    if (expected.relocation?.phase !== 'prepared') return undefined;
+    const mutation = {
+      kind: 'put' as const,
+      generationTransition: 'preserve' as const,
+      payload: expected.payload,
+      relocation: { ...expected.relocation, phase: 'aborted' as const }
+    };
+    const publication = {
+      plan,
+      actor: {
+        ...actor,
+        targetAuthorityPayload: this.standaloneActorTargetPayload(prepared, {
+          nodeRid: plan.targetDescriptor.rid,
+          nodeGeneration: plan.targetDescriptorLifecycleGeneration,
+          ownerId: plan.targetOwner.ownerId,
+          ownerLeaseGeneration: plan.targetOwner.leaseGeneration
+        })
+      }
+    };
+    while (!signal.aborted && !this.disposed) {
+      const result = await this.requireLocationStore()
+        .compareExchangeAuthority(key, expected.storeVersion, mutation, signal)
+        .catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+          return undefined;
+        });
+      if (result?.kind === 'stored' || signal.aborted || this.disposed) return undefined;
+      const observed = await this.readAggregateForCommitRetry(publication, signal);
+      if (observed.kind === 'committed') return observed.authorities.get(key.value);
+      if (observed.kind === 'stale' || signal.aborted || this.disposed) return undefined;
+      if (
+        await this.exactSourceLeaseExpired(plan.targetOwner, signal).catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+          return false;
+        })
+      )
+        return undefined;
+      await waitForRelocationRetry(RELOCATION_AUTHORITY_RETRY_DELAY_MS, signal);
+    }
+    return undefined;
   }
 
   private async abortTargetStage(
@@ -6521,15 +6588,34 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     disposition: 'abort' | 'replace' = 'abort'
   ): Promise<void> {
     if (stage.fallback !== undefined) stage.fallback.cancel();
+    const failures: unknown[] = [];
+    const reservation = stage.offer.reservation;
+    const abort = disposition === 'abort';
+    const standalone = abort && 'actor' in reservation.prepared;
+    if (standalone && stage.cutoverReceived) {
+      const publication = this.targetPublicationStop.signal;
+      const committed = await this.abortTargetReservation(reservation, publication);
+      if (committed !== undefined) {
+        stage.phase = 'ready';
+        stage.committedRows = new Map([[stage.staging.primaryAuthorityKey.value, committed]]);
+        return this.finalizeTargetStage(
+          reservation.plan.targetDescriptor.meshName,
+          stagingId,
+          stage,
+          publication,
+          committed
+        );
+      }
+    }
     stage.outcome?.settle(false);
     stage.releaseActivation();
-    const failures: unknown[] = [];
-    try {
-      // The aggregate Store fence belongs to the relocation, across attempts.
-      if (disposition === 'abort')
-        await this.abortTargetReservation(stage.offer.reservation, signal);
-    } catch (error) {
-      failures.push(error);
+    // The Store fence belongs to the relocation across attempts.
+    if (abort && !standalone) {
+      try {
+        await this.abortTargetReservation(reservation, signal);
+      } catch (error) {
+        failures.push(error);
+      }
     }
     try {
       await stage.owner.abort(stage.staging);
@@ -6541,6 +6627,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     stage.phase = 'failed';
     stage.releaseJoinAdmission();
+    if (standalone && !stage.cutoverReceived) this.releaseUnpublishedReservation(reservation);
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(failures, 'Relocation target rollback was incomplete.');

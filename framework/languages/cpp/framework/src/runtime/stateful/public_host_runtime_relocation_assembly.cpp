@@ -41,8 +41,146 @@ using public_host_runtime_detail::stateful_failure_pair;
 using public_host_runtime_detail::trace_mesh_host_enabled;
 using ::zlink::framework::detail::mesh_trace_enabled;
 
-void public_host_runtime_t::complete_relocation_assembly (
-  const relocation_attempt_key_t &key, std::shared_ptr<pending_relocation_assembly_t> held_pending)
+void public_host_runtime_t::release_participants_on_lane (const relocation_attempt_key_t &key,
+                                                          relocation_target_attempt_t &attempt)
+{
+    for (const auto &participant : attempt.participants) {
+        const auto held = _relocation_participants.find (participant);
+        if (held != _relocation_participants.end () && held->second == key)
+            _relocation_participants.erase (held);
+    }
+    attempt.participants.clear ();
+}
+
+task_t<bool> public_host_runtime_t::claim_relocation_participants (
+  const relocation_attempt_key_t &key,
+  const pending_relocation_assembly_t &pending,
+  const std::vector<stateful::relocation_participant_identity_t> &inventory)
+{
+    const auto &prepare = pending.prepare;
+    // Chunk retention ends when assembly finishes. The new request alone
+    // bounds its wait for the previous participants.
+    const auto deadline = messaging::request_deadline_from_unix_ms (prepare.deadline_unix_ms);
+    std::vector<participant_key_t> participants;
+    for (const auto &row : inventory)
+        participants.emplace_back (row.owner.kind, row.owner.key);
+    std::sort (participants.begin (), participants.end ());
+    std::shared_ptr<task_completion_source_t<void>> wait;
+    std::vector<relocation_target_attempt_t> discarded;
+    bool verified = false;
+    for (;;) {
+        const bool verify = co_await _relocation_session_terminal_lane.run_task ([&] {
+            if (_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
+                || pending.cancellation->stop_requested ())
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Relocation preparation stopped");
+            if (std::chrono::steady_clock::now () >= deadline)
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "Relocation preparation expired");
+            auto &current = _relocation_target_attempts.at (key);
+            for (const auto &participant : participants) {
+                const auto held = _relocation_participants.find (participant);
+                if (held == _relocation_participants.end () || held->second == key)
+                    continue;
+                auto &prior = _relocation_target_attempts.at (held->second);
+                const auto &before = prior.prepare;
+                if (relocation_target_terminal (prior)) {
+                    const auto label = [] (const auto &id) {
+                        return std::to_string (id.relocation.high) + "/"
+                               + std::to_string (id.relocation.low) + "/"
+                               + std::to_string (id.target_attempt_generation);
+                    };
+                    throw framework_exception_t (
+                      framework_error_kind_t::internal_failure,
+                      "Hidden relocation participant " + participant.second + " held by "
+                        + label (before) + " requested by " + label (prepare));
+                }
+                if (before.relocation == prepare.relocation
+                    && before.coordinator == prepare.coordinator
+                    && before.target == prepare.target) {
+                    if (prepare.target_attempt_generation <= before.target_attempt_generation
+                        || prepare.target_attempt_generation - before.target_attempt_generation
+                             != 1)
+                        throw framework_exception_t (framework_error_kind_t::already_exists,
+                                                     "Relocation attempt is not consecutive");
+                    if (prior.phase != relocation_target_phase_t::waiting_cutover
+                        || (!prior.restore_identity.reference.empty () && prior.targets.empty ()))
+                        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                     "Previous relocation is settling");
+                    if (!prior.pending->ready->task ().await_ready ()) {
+                        wait = prior.pending->ready;
+                        return false;
+                    }
+                    if (!relocation_target_wire_ready (prior)) {
+                        wait = prior.terminal;
+                        return false;
+                    }
+                    if (prior.participants != participants)
+                        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                     "Relocation participants changed");
+                    if (!verified)
+                        return true;
+                    auto removed = take_relocation_target_discard (prior);
+                    if (!removed)
+                        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                     "Previous relocation has ended");
+                    // Transfer the whole reservation in this turn. No Store abort on handover.
+                    removed->prepared_version.clear ();
+                    removed->authority_fence.reset ();
+                    discarded.push_back (std::move (*removed));
+                    break;
+                }
+                if (!prior.contended) {
+                    prior.contended = true;
+                    if (prior.phase == relocation_target_phase_t::waiting_cutover
+                        && relocation_target_wire_ready (prior))
+                        set_relocation_finalize_at_on_lane (prior,
+                                                            std::chrono::steady_clock::now ());
+                }
+                release_participants_on_lane (key, current);
+                wait = prior.terminal;
+                return false;
+            }
+            release_participants_on_lane (key, current);
+            current.participants = participants;
+            for (const auto &participant : participants)
+                _relocation_participants.insert_or_assign (participant, key);
+            return false;
+        });
+        if (!verify)
+            break;
+        if (!_relocation_authority)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Relocation preparation requires authority");
+        const auto primary =
+          std::find_if (inventory.begin (), inventory.end (), [&] (const auto &row) {
+              return row.owner.key == prepare.object.object_id
+                     && (inventory.size () == 1
+                         || row.owner.kind == stateful::object_kind_t::user_spot);
+          });
+        if (primary == inventory.end ())
+            throw framework_exception_t (framework_error_kind_t::data_lost, "Missing primary");
+        co_await _relocation_authority->verify_target_restore_source (primary->owner, prepare);
+        verified = true;
+    }
+    if (!discarded.empty ()) {
+        auto terminal = discarded.front ().terminal;
+        co_await discard_relocation_target_attempts (std::move (discarded));
+        co_await terminal->task ();
+        co_return false;
+    }
+    if (!wait)
+        co_return true;
+    // A failed predecessor still relinquishes its keys after rollback. Only
+    // the observer's deadline and stop token belong to the new request.
+    (co_await observe_until (await_result (wait->task ()), deadline,
+                             pending.cancellation->get_token ()))
+      .value ();
+    co_return false;
+}
+
+task_t<void> public_host_runtime_t::complete_relocation_assembly (
+  relocation_attempt_key_t key, std::shared_ptr<pending_relocation_assembly_t> held_pending)
 {
     auto &pending = *held_pending;
     // Verified identity and payload-integrity failures retain relocationDataLost.
@@ -61,7 +199,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         if (!envelope) {
             trace_mesh_host ("relocation-assembly-failed", "stage=decode");
             reply_failure ();
-            return;
+            co_return;
         }
         if (envelope->relocation != pending.prepare.relocation
             || envelope->object != pending.prepare.object
@@ -69,7 +207,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             trace_mesh_host ("relocation-assembly-failed",
                              "stage=principal-identity-or-application-version");
             reply_failure ();
-            return;
+            co_return;
         }
 
         const auto local = status ();
@@ -86,7 +224,7 @@ void public_host_runtime_t::complete_relocation_assembly (
                 break;
             default:
                 reply_failure ();
-                return;
+                co_return;
         }
         stateful::relocation_participant_identity_t principal_identity;
         principal_identity.owner.kind = principal_kind;
@@ -106,98 +244,107 @@ void public_host_runtime_t::complete_relocation_assembly (
      * every Actor row whose authority payload projects membership of that
      * exact Spot. */
         std::vector<stateful::relocation_participant_identity_t> inventory;
-        std::optional<std::vector<stateful::relocation_participant_identity_t>> rows;
-        try {
-            rows = _relocation_authority ? _relocation_authority->list_participant_identities ()
-                                         : std::nullopt;
-        }
-        catch (...) {
-            rows = std::nullopt;
-        }
-        if (envelope->application_states.size () == 1) {
-            /* Even a single-participant unit takes its stable type (which the
-         * wire object deliberately omits for Actors and User Spots) from
-         * the principal's authority row when the store can serve it. */
-            if (rows) {
-                for (const auto &row : *rows) {
-                    if (row.owner.kind != principal_kind
-                        || row.owner.key != principal_identity.owner.key)
-                        continue;
-                    // The Instance wire identity has no authority owner generation.
-                    // Its Store row supplies that generation under the coordinator fence.
-                    if (principal_kind == stateful::object_kind_t::instance_spot) {
+        const auto original = principal_identity;
+        do {
+            inventory.clear ();
+            principal_identity = original;
+            std::optional<std::vector<stateful::relocation_participant_identity_t>> rows;
+            try {
+                rows = _relocation_authority ? _relocation_authority->list_participant_identities ()
+                                             : std::nullopt;
+            }
+            catch (...) {
+                rows = std::nullopt;
+            }
+            if (envelope->application_states.size () == 1) {
+                /* Even a single-participant unit takes its stable type (which the
+             * wire object deliberately omits for Actors and User Spots) from
+             * the principal's authority row when the store can serve it. */
+                if (rows) {
+                    for (const auto &row : *rows) {
+                        if (row.owner.kind != principal_kind
+                            || row.owner.key != principal_identity.owner.key)
+                            continue;
+                        // The Instance wire identity has no authority owner generation.
+                        // Its Store row supplies that generation under the coordinator fence.
+                        if (principal_kind == stateful::object_kind_t::instance_spot) {
+                            if (row.owner.object_generation
+                                  != principal_identity.owner.object_generation
+                                || row.stable_type != principal_identity.stable_type) {
+                                reply_failure ();
+                                co_return;
+                            }
+                            principal_identity.owner.authority_owner_generation =
+                              row.owner.authority_owner_generation;
+                        }
+                        if (!row.stable_type.empty ())
+                            principal_identity.stable_type = row.stable_type;
+                        if (!row.owner.mesh_name.empty ())
+                            principal_identity.owner.mesh_name = row.owner.mesh_name;
+                        if (!row.owner.node_id.empty ())
+                            principal_identity.owner.node_id = row.owner.node_id;
+                        break;
+                    }
+                }
+                if (principal_identity.owner.authority_owner_generation == 0) {
+                    reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
+                    co_return;
+                }
+                inventory.push_back (principal_identity);
+            } else {
+                if (principal_kind != stateful::object_kind_t::user_spot) {
+                    reply_failure ();
+                    co_return;
+                }
+                if (!rows) {
+                    // Inventory enumeration unavailable — a staging failure, not a
+                    // verified payload integrity failure.
+                    reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
+                    co_return;
+                }
+                for (auto &row : *rows) {
+                    if (row.owner.kind == principal_kind
+                        && row.owner.key == principal_identity.owner.key) {
                         if (row.owner.object_generation
                               != principal_identity.owner.object_generation
-                            || row.stable_type != principal_identity.stable_type) {
+                            || row.owner.authority_owner_generation
+                                 != principal_identity.owner.authority_owner_generation) {
+                            trace_mesh_host ("relocation-assembly-failed",
+                                             "stage=principal-row-fence");
                             reply_failure ();
-                            return;
+                            co_return;
                         }
-                        principal_identity.owner.authority_owner_generation =
-                          row.owner.authority_owner_generation;
+                        auto principal_row = principal_identity;
+                        if (!row.stable_type.empty ())
+                            principal_row.stable_type = row.stable_type;
+                        if (!row.owner.mesh_name.empty ())
+                            principal_row.owner.mesh_name = row.owner.mesh_name;
+                        if (!row.owner.node_id.empty ())
+                            principal_row.owner.node_id = row.owner.node_id;
+                        inventory.push_back (std::move (principal_row));
+                    } else if (row.owner.kind == stateful::object_kind_t::actor
+                               && row.spot_membership
+                               && row.spot_membership->first == principal_identity.owner.key
+                               && row.spot_membership->second
+                                    == principal_identity.owner.object_generation) {
+                        if (row.owner.mesh_name.empty ())
+                            row.owner.mesh_name = principal_identity.owner.mesh_name;
+                        if (row.owner.node_id.empty ())
+                            row.owner.node_id = principal_identity.owner.node_id;
+                        inventory.push_back (std::move (row));
                     }
-                    if (!row.stable_type.empty ())
-                        principal_identity.stable_type = row.stable_type;
-                    if (!row.owner.mesh_name.empty ())
-                        principal_identity.owner.mesh_name = row.owner.mesh_name;
-                    if (!row.owner.node_id.empty ())
-                        principal_identity.owner.node_id = row.owner.node_id;
-                    break;
+                }
+                if (inventory.size () != envelope->application_states.size ()) {
+                    trace_mesh_host (
+                      "relocation-assembly-failed",
+                      "stage=inventory-count derived=" + std::to_string (inventory.size ())
+                        + " declared=" + std::to_string (envelope->application_states.size ()));
+                    reply_failure ();
+                    co_return;
                 }
             }
-            if (principal_identity.owner.authority_owner_generation == 0) {
-                reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-                return;
-            }
-            inventory.push_back (principal_identity);
-        } else {
-            if (principal_kind != stateful::object_kind_t::user_spot) {
-                reply_failure ();
-                return;
-            }
-            if (!rows) {
-                // Inventory enumeration unavailable — a staging failure, not a
-                // verified payload integrity failure.
-                reply_failure (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-                return;
-            }
-            for (auto &row : *rows) {
-                if (row.owner.kind == principal_kind
-                    && row.owner.key == principal_identity.owner.key) {
-                    if (row.owner.object_generation != principal_identity.owner.object_generation
-                        || row.owner.authority_owner_generation
-                             != principal_identity.owner.authority_owner_generation) {
-                        trace_mesh_host ("relocation-assembly-failed", "stage=principal-row-fence");
-                        reply_failure ();
-                        return;
-                    }
-                    auto principal_row = principal_identity;
-                    if (!row.stable_type.empty ())
-                        principal_row.stable_type = row.stable_type;
-                    if (!row.owner.mesh_name.empty ())
-                        principal_row.owner.mesh_name = row.owner.mesh_name;
-                    if (!row.owner.node_id.empty ())
-                        principal_row.owner.node_id = row.owner.node_id;
-                    inventory.push_back (std::move (principal_row));
-                } else if (row.owner.kind == stateful::object_kind_t::actor && row.spot_membership
-                           && row.spot_membership->first == principal_identity.owner.key
-                           && row.spot_membership->second
-                                == principal_identity.owner.object_generation) {
-                    if (row.owner.mesh_name.empty ())
-                        row.owner.mesh_name = principal_identity.owner.mesh_name;
-                    if (row.owner.node_id.empty ())
-                        row.owner.node_id = principal_identity.owner.node_id;
-                    inventory.push_back (std::move (row));
-                }
-            }
-            if (inventory.size () != envelope->application_states.size ()) {
-                trace_mesh_host (
-                  "relocation-assembly-failed",
-                  "stage=inventory-count derived=" + std::to_string (inventory.size ())
-                    + " declared=" + std::to_string (envelope->application_states.size ()));
-                reply_failure ();
-                return;
-            }
-        }
+
+        } while (!(co_await claim_relocation_participants (key, pending, inventory)));
 
         auto session_bindings = std::move (envelope->session_bindings);
         auto materialized = stateful::maintenance_runtime_t::materialize_envelope (
@@ -205,7 +352,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         if (!materialized) {
             trace_mesh_host ("relocation-assembly-failed", "stage=materialize");
             reply_failure ();
-            return;
+            co_return;
         }
         relocation_assembly_staging_t staging;
         staging.frozen = std::move (*materialized);
@@ -229,12 +376,12 @@ void public_host_runtime_t::complete_relocation_assembly (
                     break;
                 default:
                     reply_failure ();
-                    return;
+                    co_return;
             }
             if (saved.owner.authority_owner_generation
                 == std::numeric_limits<std::uint64_t>::max ()) {
                 reply_failure ();
-                return;
+                co_return;
             }
             protocol::relocation_object_t wire_object{kind, saved.stable_type, saved.owner.key,
                                                       saved.owner.object_generation,
@@ -250,18 +397,18 @@ void public_host_runtime_t::complete_relocation_assembly (
         if (!principal_found) {
             trace_mesh_host ("relocation-assembly-failed", "stage=principal-not-found");
             reply_failure ();
-            return;
+            co_return;
         }
 
         for (const auto &binding : session_bindings) {
             if (binding.participant_id == 0 || binding.participant_id > frozen.size ()) {
                 reply_failure ();
-                return;
+                co_return;
             }
             const auto &saved = frozen[binding.participant_id - 1];
             if (saved.owner.kind != stateful::object_kind_t::actor) {
                 reply_failure ();
-                return;
+                co_return;
             }
             protocol::session_relocation_route_t route;
             route.relocation = pending.prepare.relocation;
@@ -290,15 +437,11 @@ void public_host_runtime_t::complete_relocation_assembly (
             pending.prepare.target_attempt_generation),
           pending.prepare.payload_checksum_crc32c};
         auto held_staging = std::make_shared<relocation_assembly_staging_t> (std::move (staging));
-        auto preparing = std::make_shared<task_t<void>> (
-          finish_relocation_assembly (key, held_pending, held_staging));
-        detail::observe_task_completion (
-          *preparing, [self = shared_from_this (), preparing] (const result_t<void> &result) {
-              self->_options.mesh.runtime_failures->capture ([&] { result.value (); });
-          });
+        co_await finish_relocation_assembly (key, held_pending, held_staging);
     }
     catch (const framework_exception_t &error) {
-        _options.mesh.runtime_failures->report (std::current_exception ());
+        if (error.kind () == framework_error_kind_t::internal_failure)
+            _options.mesh.runtime_failures->report (std::current_exception ());
         reply_failure (static_cast<protocol::pb::FrameworkErrorCode> (
           messaging::request_failure_mapper_t{}.target_failure_code (
             error.kind (), detail::failure_code (error))));
