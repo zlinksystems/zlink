@@ -653,14 +653,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                     .ToArray();
                 foreach (var previous in replaced)
-                    _peersByIntent.Remove(previous.Id);
+                    ReleaseEndpointIntent(previous);
                 foreach (var previous in replaced)
                     RetirePeerConnectionIntent(
                         previous.ExpectedRid ?? previous.ResolvedRid,
                         ref notify
                     );
-                if (replaced.Length != 0)
-                    DisconnectTransport(replaced[0]);
                 var id = checked(++_nextIntent);
                 var intent = new ZLinkMeshConnectionIntent(
                     id,
@@ -787,10 +785,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             RunState(() =>
             {
-                if (!_peersByIntent.Remove(connectionIntentId, out var intent))
+                if (!_peersByIntent.TryGetValue(connectionIntentId, out var intent))
                     return;
+                ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(intent.ExpectedRid ?? intent.ResolvedRid, ref notify);
-                DisconnectTransport(intent);
             });
         }
         finally
@@ -902,9 +900,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     : intent.ResolvedRid;
                 if (_peersByRid.TryGetValue(target, out var peer) && intent.IsAdmitted(peer))
                     return false;
-                _peersByIntent.Remove(connectionIntentId);
+                ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(target, ref notify);
-                DisconnectTransport(intent);
                 return true;
             });
         }
@@ -972,9 +969,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                     .ToArray();
                 foreach (var intent in intents)
-                    _peersByIntent.Remove(intent.Id);
-                foreach (var intent in intents)
-                    DisconnectTransport(intent);
+                    ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(peerRid, ref notify);
                 // Mesh Node §7.1: retiring one endpoint of a lifetime keeps a route the
                 // peer made. The route observer retires the peer when no route remains.
@@ -15448,17 +15443,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
     }
 
-    private void DisconnectTransport(ZLinkMeshConnectionIntent intent)
+    // MeshNode §7.1: the public ID owns the endpoint registration until
+    // the binding releases it, including when Core has already removed it.
+    private void ReleaseEndpointIntent(ZLinkMeshConnectionIntent intent)
     {
-        if (_socket is null)
-            return;
-        try
+        if (_socket is not null)
         {
-            lock (_socketGate)
-                _socket.Disconnect(intent.Endpoint);
+            try
+            {
+                lock (_socketGate)
+                    _socket.Disconnect(intent.Endpoint);
+            }
+            catch (ZlinkConnectException error)
+                when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
         }
-        catch (ZlinkConnectException error)
-            when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
+        _peersByIntent.Remove(intent.Id);
     }
 
     internal void Publish(

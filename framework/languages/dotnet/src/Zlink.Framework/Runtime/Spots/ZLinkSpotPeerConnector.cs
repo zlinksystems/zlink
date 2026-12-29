@@ -68,10 +68,20 @@ internal sealed class ZLinkSpotPeerConnector(
                 if (claim.Kind == ZLinkSpotAutoPeerClaimKind.AlreadyOwned)
                     return true;
 
+                if (claim.Kind == ZLinkSpotAutoPeerClaimKind.Replaced)
+                {
+                    try
+                    {
+                        node.DisconnectPeer(endpoint);
+                    }
+                    catch
+                    {
+                        connections.RestorePeerAuto(endpoint, claim.PreviousPeerRid);
+                        throw;
+                    }
+                }
                 try
                 {
-                    if (claim.Kind == ZLinkSpotAutoPeerClaimKind.Replaced)
-                        node.DisconnectPeer(endpoint);
                     var accepted = peerRid is { Size: > 0 } rid
                         ? node.TryConnectPeerAuto(
                             rid,
@@ -178,10 +188,11 @@ internal sealed class ZLinkSpotPeerConnector(
         {
             node.DisconnectPeer(endpoint);
         }
-        catch
+        catch (Exception error)
         {
             _ = connections.TryAddPeerManual(endpoint);
-            throw;
+            if (error is not ZlinkException)
+                throw;
         }
     }
 
@@ -198,27 +209,30 @@ internal sealed class ZLinkSpotPeerConnector(
         // only an endpoint-only release can return without a transport step.
         if (!released && peerRid is not { Size: > 0 })
             return true;
+        var disconnected = false;
         try
         {
             if (peerRid is { Size: > 0 } rid)
-            {
-                DisconnectPeerLifetime(rid, endpoint);
-            }
+                disconnected = DisconnectPeerLifetime(rid, endpoint);
             else
             {
                 node.DisconnectPeer(endpoint);
+                disconnected = true;
             }
-            return true;
+            return disconnected;
         }
-        catch
+        catch (ZlinkException)
         {
-            if (released)
+            return false;
+        }
+        finally
+        {
+            if (released && !disconnected)
                 restore();
-            throw;
         }
     }
 
-    private void DisconnectPeerLifetime(RoutingId peerRid, string endpoint)
+    private bool DisconnectPeerLifetime(RoutingId peerRid, string endpoint)
     {
         foreach (var peer in node.MeshPeers())
         {
@@ -231,13 +245,11 @@ internal sealed class ZLinkSpotPeerConnector(
             if (peer.State is MeshPeerState.Admitted or MeshPeerState.Draining)
             {
                 node.DisconnectPeerLifetime(peerRid, endpoint, peer.LifecycleGeneration);
+                return true;
             }
-            else
-            {
-                node.DisconnectPeerBeforeAdmission(peerRid, endpoint, peer.LifecycleGeneration);
-            }
-            return;
+            return node.DisconnectPeerBeforeAdmission(peerRid, endpoint, peer.LifecycleGeneration);
         }
+        return true;
     }
 
     private void ConnectPeer(string endpoint)
