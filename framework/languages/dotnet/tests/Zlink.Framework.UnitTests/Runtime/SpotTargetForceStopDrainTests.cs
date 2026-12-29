@@ -4,6 +4,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -23,6 +24,79 @@ namespace Zlink.Framework.UnitTests.Runtime
         [Fact]
         public Task Spot_force_stop_cancels_cutover_commit_under_publish_gate() =>
             RunForceStopAsync(SpotStopHold.Commit);
+
+        [Fact]
+        public async Task TryDrain_cancels_promptly_while_spot_handler_is_running()
+        {
+            var trace = new RelocationBehaviorTrace();
+            var handler = new ForceStopReplayProbe(SpotStopHold.UncooperativeReplay);
+            trace.ConfigureTarget = context =>
+                context.Handlers.AddPacket<ForceStopReplayHandler<BehaviorTargetSpot>>();
+            trace.ReleaseJoinHandler.TrySetResult();
+            trace.ReleaseTargetLifecycle.TrySetResult();
+            trace.ReleaseSourceLeave.TrySetResult();
+            var store = new ZLinkInMemoryProviderLocationStore();
+            var roots = new SynchronizedRelocationStore();
+            var spotId = $"drain-cancel-spot-{Guid.NewGuid():N}";
+            await using var host = await RelocationBehaviorHost.StartAsync(
+                "drain-target",
+                trace,
+                store,
+                roots,
+                registerTargetSpot: true,
+                configureServices: services => services.AddSingleton(handler)
+            );
+            try
+            {
+                _ = await host
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+                    .InMesh(RelocationBehaviorHost.MeshName)
+                    .Request(ZLinkMessage.Empty)
+                    .Timeout(TimeSpan.FromSeconds(10))
+                    .Async();
+                await host
+                    .Services.GetRequiredService<IZLinkSpotClient>()
+                    .SendToSpot(spotId, new ForceStopReplay())
+                    .Async();
+                await handler.Entered.Task.WaitAsync(ObservationLimit);
+
+                var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
+                var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
+                using var deadline = new CancellationTokenSource();
+                var drain = host
+                    .Runtime.TryDrainSpotsAsync(
+                        relocate: false,
+                        hostShutdown: false,
+                        DateTimeOffset.UtcNow.AddMinutes(1),
+                        deadline.Token
+                    )
+                    .AsTask();
+                // Cancel only after the close has entered the quiescent wait, so
+                // the deadline token is the only thing that can release it.
+                var barrierWait = Stopwatch.StartNew();
+                while (!activation.HasRelocationBarrier)
+                {
+                    Assert.True(
+                        barrierWait.Elapsed < ObservationLimit,
+                        "close barrier did not start"
+                    );
+                    await Task.Delay(5);
+                }
+                deadline.Cancel();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    drain.WaitAsync(ObservationLimit)
+                );
+                Assert.False(handler.Release.Task.IsCompleted);
+            }
+            finally
+            {
+                handler.Release.TrySetResult();
+                if (handler.Entered.Task.IsCompletedSuccessfully)
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+            }
+        }
 
         private static readonly TimeSpan ObservationLimit = TimeSpan.FromSeconds(5);
 

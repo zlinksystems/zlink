@@ -1994,7 +1994,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                     deadline,
                     releaseLocation,
                     requireNoActors,
-                    closingDeadline
+                    closingDeadline,
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
