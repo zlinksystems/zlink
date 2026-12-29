@@ -2633,13 +2633,16 @@ internal sealed class ZLinkActorHandoffState(
     {
         try
         {
+            var committedElapsed = timeProvider.GetElapsedTime(0, committedAt);
             //  S4 (spec 25 §5/30 §11): the Message Follow route becomes
             //  removable this long after S1. route_convergence (S1→S4) is
             //  recorded as its own event right here — it must not wait for
             //  the retransmission-window tail below, or a deployment that
             //  configures a longer window than follow duration would
             //  inflate the metric past S4.
-            await Task.Delay(duration, timeProvider, expiry.Token).ConfigureAwait(false);
+            await ZLinkDeadlineDelay
+                .WaitAsync(committedElapsed + duration, timeProvider, expiry.Token)
+                .ConfigureAwait(false);
             ZLinkRuntimeMetrics.RecordRelocationRouteConvergence(
                 timeProvider.GetElapsedTime(committedAt),
                 "actor"
@@ -2648,9 +2651,11 @@ internal sealed class ZLinkActorHandoffState(
             //  retransmission window to have ended (spec 30 §11). Both
             //  waits share the same S1 clock, so this only adds the
             //  remainder when the window outlives the follow duration.
-            var remainder = retransmissionWindow - duration;
-            if (remainder > TimeSpan.Zero)
-                await Task.Delay(remainder, timeProvider, expiry.Token).ConfigureAwait(false);
+            var retransmissionDeadline = committedElapsed + retransmissionWindow;
+            if (retransmissionDeadline > committedElapsed + duration)
+                await ZLinkDeadlineDelay
+                    .WaitAsync(retransmissionDeadline, timeProvider, expiry.Token)
+                    .ConfigureAwait(false);
             await _lane
                 .RunAsync(() =>
                 {

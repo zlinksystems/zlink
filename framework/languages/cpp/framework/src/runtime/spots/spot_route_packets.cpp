@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "service_wire_validator.generated.hpp"
 
 #include <zlink/json_profile.hpp>
@@ -309,9 +310,11 @@ encode_legacy_handoff_terminal (runtime::messaging::envelope_header_t header,
         metadata.insert_or_assign (
           "__zlink.actorHandoffTerminalErrorKind",
           std::to_string (static_cast<int> (detail::failure_kind (terminal))));
-        metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorMessage",
-                                   terminal.error () ? terminal.error ()->what ()
-                                                     : "Actor handoff request failed");
+        metadata.insert_or_assign (
+          "__zlink.actorHandoffTerminalErrorMessage",
+          terminal.error ()
+            ? std::string (runtime::messaging::remote_failure_message (*terminal.error ()))
+            : "Actor handoff request failed");
     }
     header.metadata = std::move (metadata);
     auto body = terminal ? terminal.value ().copy () : zlink::message_t{};

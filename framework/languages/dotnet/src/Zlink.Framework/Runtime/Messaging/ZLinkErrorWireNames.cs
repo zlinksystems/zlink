@@ -48,6 +48,10 @@ internal static class ZLinkErrorWireNames
                 : ZLinkFrameworkErrorKind.InternalFailure
         );
 
+    /// <summary>The message permitted in a remote error reply.</summary>
+    public static string MessageOf(Exception exception) =>
+        exception is ZLinkFrameworkException ? exception.Message : "The request failed.";
+
     public static bool TryParse(string? name, out ZLinkFrameworkErrorKind kind)
     {
         switch (name)

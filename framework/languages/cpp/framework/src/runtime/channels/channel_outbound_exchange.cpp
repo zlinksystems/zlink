@@ -810,7 +810,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     }
     catch (const framework_exception_t &error) {
         terminal_trace.failed_as (error);
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
+        co_return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
     if (!can_wait_for_client_endpoint (index, channel_name, client)) {
         const auto error = detail::make_boundary_exception (detail::boundary_error_t::disconnected,
@@ -862,7 +862,8 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             }
             catch (const framework_exception_t &error) {
                 terminal_trace.failed_as (error);
-                co_return detail::result_access_t::failure<zlink::message_t> (error);
+                co_return detail::result_access_t::failure<zlink::message_t> (
+                  std::current_exception ());
             }
             catch (const std::exception &error) {
                 if (const auto *submit_error = dynamic_cast<const zlink::submit_error_t *> (&error);
@@ -962,7 +963,8 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
         }
         catch (const framework_exception_t &error) {
             terminal_trace.failed_as (error);
-            co_return detail::result_access_t::failure<zlink::message_t> (error);
+            co_return detail::result_access_t::failure<zlink::message_t> (
+              std::current_exception ());
         }
         catch (const std::exception &error) {
             if (const auto *submit_error = dynamic_cast<const zlink::submit_error_t *> (&error);

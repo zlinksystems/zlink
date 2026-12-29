@@ -1,12 +1,19 @@
 package systems.zlink.framework.runtime.messaging;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
+
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Framework-generated error replies on the shared cross-language envelope wire: a kind-5 envelope
@@ -16,10 +23,40 @@ import java.util.Map;
  * metadata?]} is gone; encode and decode operate on the envelope only.
  */
 public final class ZLinkFrameworkErrorReply {
+    private static final String GENERIC_REMOTE_ERROR = "The request failed.";
     private static final String PACKET_NAME = "ZLinkFrameworkError";
     private static final byte[] NULL_JSON_BODY = "null".getBytes(StandardCharsets.UTF_8);
 
     private ZLinkFrameworkErrorReply() {}
+
+    /** Returns the message that may be included in a remote error response. */
+    public static String remoteErrorMessage(Throwable failure) {
+        Throwable error = unwrap(failure);
+        if (!(error instanceof ZLinkFrameworkException frameworkError)) {
+            if (error instanceof ZLinkJsonDiagnostic diagnostic) {
+                return diagnostic.getMessage();
+            }
+            return GENERIC_REMOTE_ERROR;
+        }
+        int causeCode = ZLinkRequestFailureMapping.causeCode(frameworkError);
+        if (frameworkError.getCause() != null
+                && !(frameworkError.getCause() instanceof ZLinkFrameworkException)
+                && (causeCode == FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE
+                        || causeCode == FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE)) {
+            return GENERIC_REMOTE_ERROR;
+        }
+        String message = frameworkError.getMessage();
+        return message == null ? "" : message;
+    }
+
+    private static Throwable unwrap(Throwable failure) {
+        Throwable current = failure;
+        while ((current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
 
     public static List<Message> create(String message) {
         return create(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, message);

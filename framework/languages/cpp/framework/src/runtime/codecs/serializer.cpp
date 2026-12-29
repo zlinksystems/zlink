@@ -273,8 +273,8 @@ encoded_payload_t serializer_registry_t::serialize (std::type_index type, const 
         throw;
     }
     catch (...) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "payload serialization failed");
+        throw detail::with_cause (framework_exception_t (framework_error_kind_t::protocol_error,
+                                                         "payload serialization failed"));
     }
 }
 
@@ -297,9 +297,9 @@ void serializer_registry_t::deserialize (std::type_index type,
         throw;
     }
     catch (...) {
-        throw detail::make_origin_exception (framework_error_kind_t::protocol_error,
-                                             detail::failure_origin_t::payload_decode,
-                                             "payload deserialization failed");
+        throw detail::with_cause (detail::make_origin_exception (
+          framework_error_kind_t::protocol_error, detail::failure_origin_t::payload_decode,
+          "payload deserialization failed"));
     }
 }
 

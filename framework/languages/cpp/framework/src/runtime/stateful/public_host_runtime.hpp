@@ -37,6 +37,7 @@
 
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -1054,6 +1055,20 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
+    std::shared_ptr<void> reserve_owned_infrastructure_task ();
+    void observe_owned_infrastructure_task (task_t<void> task);
+    void release_owned_infrastructure_task () noexcept;
+    void drain_owned_infrastructure_tasks (
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) noexcept;
+    task_t<void> complete_session_relocation_seal (
+      protocol::session_relocation_seal_t seal,
+      location_owner_token_t owner,
+      std::vector<std::uint8_t> response_routing_id,
+      std::function<void (const std::vector<std::uint8_t> &)> reconcile,
+      std::shared_ptr<void> reservation);
+    task_t<void> complete_bound_session_close (mesh::service_mailbox_record_t record,
+                                               task_t<void> close,
+                                               std::shared_ptr<void> reservation);
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
     mesh::service_node_descriptor_t
     expected_peer_descriptor (const std::string &endpoint,
@@ -1223,7 +1238,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void
     fail_application_claim (const std::shared_ptr<application_claim_batch_t> &batch,
                             std::exception_ptr error,
-                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {});
+                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {},
+                            std::optional<std::size_t> failed_index = {});
     task_t<void>
     admit_spot_application (const stateful::object_ref_t &object,
                             const std::shared_ptr<runtime::serial_execution_queue_t> &gate,
@@ -1258,6 +1274,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
+    task_t<void> complete_bound_session_send (std::shared_ptr<application_claim_batch_t> batch,
+                                              std::size_t index,
+                                              task_t<bool> delivery,
+                                              std::shared_ptr<void> reservation);
 
     host_options_t _options;
     // A local admission can report a drop after the host is gone; its callbacks share
@@ -1300,6 +1320,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
+    std::mutex _owned_infrastructure_mutex;
+    std::condition_variable _owned_infrastructure_changed;
+    std::size_t _owned_infrastructure_task_count = 0;
+    bool _owned_infrastructure_closing = false;
     using session_seal_local_completion_t = std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>;
     struct session_seal_terminal_record_t
@@ -1318,7 +1342,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::map<session_relocation_key_t,
              std::pair<protocol::session_relocation_seal_t, session_relocation_seal_result_t>>
       _session_journal_terminals;
-    std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+    task_t<std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>>
     admit_session_relocation_seal (
       const protocol::session_relocation_seal_t &seal,
       const location_owner_token_t &session_owner,

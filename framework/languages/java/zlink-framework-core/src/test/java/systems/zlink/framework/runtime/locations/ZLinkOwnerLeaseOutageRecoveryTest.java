@@ -431,6 +431,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
     void aReservationOfAnEndedLeaseRunsNoFactory(String id) throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var abortCompleted = f.observeAbort(id);
+            if (id.equals(RetainedHost.INSTANCE)) abortCompleted.complete(null);
             var reserved = f.holdReservation();
             var created = f.start(id);
             get(reserved.started());
@@ -438,6 +440,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             var initializing = f.holdNext(f.state.initializing);
             reserved.release().complete(null);
             assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
+            get(abortCompleted);
             assertFalse(initializing.started().isDone(), "the factory ran");
 
             initializing.release().complete(null);
@@ -1048,6 +1051,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         private final java.util.concurrent.atomic.AtomicReference<Throwable> outageFailure =
                 new java.util.concurrent.atomic.AtomicReference<>();
         private HeldAnswer heldAnswer;
+        private volatile String observedAbortKey;
+        private volatile CompletableFuture<Void> observedAbort;
         final ZLinkLocationRepository provider;
         final LeaseStore store;
         final RetainedState state = new RetainedState();
@@ -1089,15 +1094,30 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         if (!CompletionStage.class.isAssignableFrom(
                                                 method.getReturnType()))
                                             return invoke(provider, method, arguments);
-                                        return calls.invoke(
-                                                this,
-                                                method.getName(),
-                                                arguments,
-                                                () ->
-                                                        (CompletionStage<?>)
-                                                                invoke(
-                                                                        provider, method,
-                                                                        arguments));
+                                        CompletionStage<?> result =
+                                                calls.invoke(
+                                                        this,
+                                                        method.getName(),
+                                                        arguments,
+                                                        () ->
+                                                                (CompletionStage<?>)
+                                                                        invoke(
+                                                                                provider, method,
+                                                                                arguments));
+                                        if (method.getName().equals("abort")
+                                                && arguments[0]
+                                                        instanceof
+                                                        ZLinkObjectReservation reservation
+                                                && reservation
+                                                        .authorityKey()
+                                                        .equals(observedAbortKey)) {
+                                            var signal = observedAbort;
+                                            if (signal != null)
+                                                result.whenComplete(
+                                                        (ignored, failure) ->
+                                                                signal.complete(null));
+                                        }
+                                        return result;
                                     });
             var registered = ZLinkRegisteredLocationStores.fromUnified(repository);
             locations =
@@ -1165,6 +1185,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         ZLinkAuthoritySnapshot authorityOf(String id) throws Exception {
             return assertInstanceOf(
                     ZLinkAuthoritySnapshot.class, get(provider.read(key(id), () -> false)));
+        }
+
+        /** Completes when the selected reservation's abort call finishes. */
+        CompletableFuture<Void> observeAbort(String id) {
+            observedAbortKey = key(id);
+            observedAbort = new CompletableFuture<>();
+            return observedAbort;
         }
 
         /** Creates the object and sends it its first request. */
@@ -2731,7 +2758,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         Throwable failure = get(request.handle((reply, lost) -> lost));
         while ((failure instanceof CompletionException || failure instanceof ExecutionException)
                 && failure.getCause() != null) failure = failure.getCause();
-        assertEquals(kind, assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
+        if (!(failure instanceof ZLinkFrameworkException framework) || framework.kind() != kind) {
+            throw new AssertionError("Expected " + kind + " but received " + failure, failure);
+        }
     }
 
     private static void assertStale(Runnable check) {

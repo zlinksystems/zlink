@@ -2,6 +2,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime.Point;
 
 import java.time.Duration;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -45,6 +47,12 @@ public final class ZLinkExecutionRight {
         ALLOWED,
         PAUSED,
         DISCARDED
+    }
+
+    public enum WaitResult {
+        OPEN,
+        DISCARDED,
+        STOPPED
     }
 
     /**
@@ -102,6 +110,8 @@ public final class ZLinkExecutionRight {
     private final Runnable listener;
 
     private final Object lock = new Object();
+    private final Set<Waiter> waiters = new LinkedHashSet<>();
+    private boolean waitersStopped;
     private volatile Decision decision = new Decision(State.CLOSED, 0, null);
     private volatile Instant confirmedStoreTime;
     private volatile StoreNews directNews;
@@ -143,6 +153,18 @@ public final class ZLinkExecutionRight {
         this.listener = Objects.requireNonNull(listener, "listener");
     }
 
+    int pendingAdmissions() {
+        synchronized (lock) {
+            return waiters.size();
+        }
+    }
+
+    void underLock(Runnable work) {
+        synchronized (lock) {
+            work.run();
+        }
+    }
+
     /** Asked before each new turn of an object that was created in {@code createdIn}. */
     public Admission check(long createdIn) {
         Decision current = decision;
@@ -151,6 +173,99 @@ public final class ZLinkExecutionRight {
                 && clock.hasReached(current.validUntil)) current = decision();
         if (current.term != createdIn) return Admission.DISCARDED;
         return current.state == State.OPEN ? Admission.ALLOWED : Admission.PAUSED;
+    }
+
+    /** Waits for the same owner term to open, or for its creation deadline or host stop. */
+    public CompletableFuture<WaitResult> waitForOpen(long createdIn, long deadlineUnixMs) {
+        // Refresh outside the monitor: the listener can enter the host's state lane.
+        decision();
+        Waiter waiter;
+        synchronized (lock) {
+            if (waitersStopped) return CompletableFuture.completedFuture(WaitResult.STOPPED);
+            if (decision.term != createdIn)
+                return CompletableFuture.completedFuture(WaitResult.DISCARDED);
+            if (decision.state == State.OPEN)
+                return CompletableFuture.completedFuture(WaitResult.OPEN);
+            waiter = new Waiter(createdIn, new CompletableFuture<>());
+            waiters.add(waiter);
+        }
+        var result = waiter.result();
+        result.whenComplete((ignored, failure) -> removeWaiter(waiter));
+        if (check(createdIn) == Admission.PAUSED) {
+            armDeadline(waiter, deadlineUnixMs);
+        } else {
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> advanceWaiter(waiter, deadlineUnixMs));
+        }
+        return result;
+    }
+
+    public void startWaiters() {
+        synchronized (lock) {
+            waitersStopped = false;
+        }
+    }
+
+    public void stopWaiters() {
+        Waiter[] stopped;
+        synchronized (lock) {
+            waitersStopped = true;
+            stopped = waiters.toArray(Waiter[]::new);
+            waiters.clear();
+        }
+        for (var waiter : stopped) {
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> waiter.result().complete(WaitResult.STOPPED));
+        }
+    }
+
+    private void signalWaiters() {
+        Waiter[] signaled;
+        synchronized (lock) {
+            signaled = waiters.toArray(Waiter[]::new);
+        }
+        for (var waiter : signaled) {
+            ZLinkExecutionSubmission.infrastructureExecutor()
+                    .execute(() -> advanceWaiter(waiter, Long.MAX_VALUE));
+        }
+    }
+
+    /** A signal borrows the waiter. Only the side that removes it owns completion. */
+    private void advanceWaiter(Waiter waiter, long deadlineUnixMs) {
+        if (waiter.result().isDone()) return;
+        decision();
+        WaitResult result;
+        synchronized (lock) {
+            if (waitersStopped || !waiters.contains(waiter)) return;
+            if (decision.term != waiter.term()) result = WaitResult.DISCARDED;
+            else if (decision.state == State.OPEN) result = WaitResult.OPEN;
+            else result = null;
+            if (result != null) waiters.remove(waiter);
+        }
+        if (result == null) armDeadline(waiter, deadlineUnixMs);
+        else waiter.result().complete(result);
+    }
+
+    /** Only the initial check arms the deadline, including when a queued open pauses again. */
+    private void armDeadline(Waiter waiter, long deadlineUnixMs) {
+        if (deadlineUnixMs == Long.MAX_VALUE || waiter.result().isDone()) return;
+        Runnable expire =
+                () -> {
+                    if (removeWaiter(waiter)) {
+                        waiter.result()
+                                .completeExceptionally(ZLinkObjectCreationDeadline.exceeded(null));
+                    }
+                };
+        if (deadlineUnixMs <= System.currentTimeMillis()) expire.run();
+        else
+            ZLinkExecutionSubmission.scheduleAt(
+                    Instant.ofEpochMilli(deadlineUnixMs), waiter.result(), expire);
+    }
+
+    private boolean removeWaiter(Waiter waiter) {
+        synchronized (lock) {
+            return waiters.remove(waiter);
+        }
     }
 
     /** The decision now, judged again if its {@link Decision#validUntil} has passed. */
@@ -396,8 +511,13 @@ public final class ZLinkExecutionRight {
                             || (after.validUntil != null
                                     && after.validUntil.isBefore(before.validUntil));
         }
-        if (changed) listener.run();
+        if (changed) {
+            signalWaiters();
+            listener.run();
+        }
     }
+
+    private record Waiter(long term, CompletableFuture<WaitResult> result) {}
 
     /** Rule 1 acts on its events. The rules here depend on the Store time and the clock. */
     private void judge(Point now) {

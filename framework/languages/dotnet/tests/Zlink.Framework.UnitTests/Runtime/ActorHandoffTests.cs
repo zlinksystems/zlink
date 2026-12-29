@@ -2322,6 +2322,47 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SafeToShutdown_TokenWaitsAcrossMaximumTimerDelayChunks()
+    {
+        var time = new ControllableTimeProvider();
+        var state = new ZLinkActorRuntimeState("actor-1", time);
+        var source = ActorRef("node-a", 1);
+        var target = ActorRef("node-b", 2);
+        state.BindNativeActorRef(source);
+        state.Handoff.BeginCapture();
+
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.Handoff.PendingShutdownToken = new DisposeSpy(() => released.TrySetResult());
+
+        var maximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
+        var followTail = TimeSpan.FromDays(1);
+        var retransmissionTail = TimeSpan.FromDays(5);
+        var followDuration = maximumTimerDelay + followTail;
+        var retransmissionWindow = followDuration + retransmissionTail;
+        var firstFollowChunk = time.WaitForNextTimerAsync(maximumTimerDelay);
+        var finalFollowChunk = time.WaitForNextTimerAsync(followTail);
+        _ = Cutover(
+            state,
+            0,
+            source,
+            target,
+            duration: followDuration,
+            retransmissionWindow: retransmissionWindow
+        );
+
+        await firstFollowChunk.WaitAsync(TimeSpan.FromSeconds(1));
+        time.AdvanceMonotonic(maximumTimerDelay);
+        await finalFollowChunk.WaitAsync(TimeSpan.FromSeconds(1));
+        var finalRetransmissionChunk = time.WaitForNextTimerAsync(retransmissionTail);
+        time.AdvanceMonotonic(followTail);
+        await finalRetransmissionChunk.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.False(released.Task.IsCompleted);
+
+        time.AdvanceMonotonic(retransmissionTail);
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public async Task SafeToShutdown_TokenReleases_OnAbortBeforeMessageFollowCommits()
     {
         var state = new ZLinkActorRuntimeState("actor-1");

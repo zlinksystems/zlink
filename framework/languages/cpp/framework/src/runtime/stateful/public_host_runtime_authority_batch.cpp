@@ -149,6 +149,93 @@ std::string wire_operation_key (const std::vector<std::uint8_t> &source,
     return stream.str ();
 }
 
+std::shared_ptr<void> public_host_runtime_t::reserve_owned_infrastructure_task ()
+{
+    auto host = shared_from_this ();
+    {
+        const std::lock_guard lock (_owned_infrastructure_mutex);
+        if (_owned_infrastructure_closing)
+            return {};
+        ++_owned_infrastructure_task_count;
+    }
+    auto *const host_pointer = host.get ();
+    return std::shared_ptr<void> (host_pointer, [host = std::move (host)] (void *) {
+        host->release_owned_infrastructure_task ();
+    });
+}
+
+void public_host_runtime_t::observe_owned_infrastructure_task (task_t<void> task)
+{
+    auto running = std::make_shared<task_t<void>> (std::move (task));
+    detail::observe_task_terminal (
+      *running, [host = shared_from_this (), running] (const result_t<void> &result) {
+          if (!result)
+              host->_options.mesh.runtime_failures->report (result.exception ());
+      });
+}
+
+void public_host_runtime_t::release_owned_infrastructure_task () noexcept
+{
+    {
+        const std::lock_guard lock (_owned_infrastructure_mutex);
+        if (_owned_infrastructure_task_count > 0)
+            --_owned_infrastructure_task_count;
+    }
+    _owned_infrastructure_changed.notify_all ();
+}
+
+void public_host_runtime_t::drain_owned_infrastructure_tasks (
+  std::optional<std::chrono::steady_clock::time_point> deadline) noexcept
+{
+    {
+        const std::lock_guard lock (_owned_infrastructure_mutex);
+        _owned_infrastructure_closing = true;
+    }
+    _owned_infrastructure_changed.notify_all ();
+    _sessions.force_close_all ();
+    std::unique_lock lock (_owned_infrastructure_mutex);
+    const auto drained = [this] { return _owned_infrastructure_task_count == 0; };
+    if (deadline)
+        (void) _owned_infrastructure_changed.wait_until (lock, *deadline, drained);
+    else
+        _owned_infrastructure_changed.wait (lock, drained);
+}
+
+task_t<void> public_host_runtime_t::complete_session_relocation_seal (
+  protocol::session_relocation_seal_t seal,
+  location_owner_token_t owner,
+  std::vector<std::uint8_t> response_routing_id,
+  std::function<void (const std::vector<std::uint8_t> &)> reconcile,
+  std::shared_ptr<void> reservation)
+{
+    const auto [accepted, immediate] =
+      co_await admit_session_relocation_seal (seal, owner, response_routing_id, {}, reconcile);
+    if (!accepted)
+        detail::trace_session_binding_control_drop (_options.mesh.dispatch, response_routing_id,
+                                                    seal.actor.actor_id, "sessionRelocationSeal",
+                                                    message_flow_reason_t::stale_target);
+    else if (immediate)
+        (void) co_await _transport->send_session_relocation_sealed (response_routing_id,
+                                                                    *immediate);
+    reservation.reset ();
+}
+
+task_t<void> public_host_runtime_t::complete_bound_session_close (
+  mesh::service_mailbox_record_t record, task_t<void> close, std::shared_ptr<void> reservation)
+{
+    const auto result = co_await runtime::await_result (std::move (close));
+    const auto failure =
+      result ? std::optional<messaging::request_wire_failure_t>{}
+             : messaging::request_failure_mapper_t{}.target_failure_reply (*result.error ());
+    _transport->reply_bound_session_bind (
+      record,
+      failure ? failure->terminal_result
+              : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+      failure ? failure->failure_code
+              : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
+    reservation.reset ();
+}
+
 task_t<std::pair<std::size_t, receive_batch_budget_t>>
 public_host_runtime_t::dispatch_user_spot_batch (
   std::shared_ptr<location_repository_t> store,
@@ -385,14 +472,59 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   session_route_owner_resolver ? session_route_owner_resolver () : std::nullopt;
                 auto closed = result_t<void>::failure (framework_error_kind_t::unavailable,
                                                        "Session owner has no live descriptor");
-                if (owner && owner->lease_generation > 0)
-                    closed = co_await runtime::await_result (_sessions.close_current (
-                      request, {local.routing_id ().to_bytes (),
-                                local.lifecycle_generation (),
-                                owner->owner_id,
-                                static_cast<std::uint64_t> (owner->lease_generation),
-                                {},
-                                0}));
+                if (owner && owner->lease_generation > 0) {
+                    auto reservation = reserve_owned_infrastructure_task ();
+                    if (!reservation) {
+                        const auto failure =
+                          messaging::request_failure_mapper_t{}.target_failure_reply (
+                            framework_exception_t (framework_error_kind_t::unavailable,
+                                                   "Session host is shutting down"));
+                        _transport->reply_bound_session_bind (
+                          mailbox_record,
+                          failure ? failure->terminal_result
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                          failure ? failure->failure_code
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                        continue;
+                    }
+                    const auto same_host_request =
+                      mailbox_record.source_routing_id == local.routing_id ().to_bytes ();
+                    const foundation::call_id_t operation{local.lifecycle_generation (),
+                                                          request.correlation};
+                    const auto operations = _transport->operation_registry ();
+                    auto admitted_close =
+                      co_await runtime::await_result (_sessions.admit_close_current (
+                        request,
+                        {local.routing_id ().to_bytes (),
+                         local.lifecycle_generation (),
+                         owner->owner_id,
+                         static_cast<std::uint64_t> (owner->lease_generation),
+                         {},
+                         0},
+                        [operations, operation, same_host_request] {
+                            return !same_host_request || operations->contains (operation);
+                        }));
+                    if (!admitted_close) {
+                        const auto failure =
+                          messaging::request_failure_mapper_t{}.target_failure_reply (
+                            admitted_close.exception ());
+                        _transport->reply_bound_session_bind (
+                          mailbox_record,
+                          failure ? failure->terminal_result
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                          failure ? failure->failure_code
+                                  : static_cast<std::uint32_t> (
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                        continue;
+                    }
+                    auto close = std::move (admitted_close.value ());
+                    observe_owned_infrastructure_task (complete_bound_session_close (
+                      std::move (mailbox_record), std::move (*close), std::move (reservation)));
+                    continue;
+                }
                 const auto failure =
                   closed
                     ? std::optional<messaging::request_wire_failure_t>{}
@@ -772,17 +904,26 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 const auto reconcile = _transport->peer_reconcile ();
-                const auto [accepted, immediate] = admit_session_relocation_seal (
-                  seal, *owner, mailbox_record.source_routing_id, {}, reconcile);
-                if (!accepted) {
-                    detail::trace_session_binding_control_drop (
-                      _options.mesh.dispatch, mailbox_record.source_routing_id, seal.actor.actor_id,
-                      "sessionRelocationSeal", message_flow_reason_t::stale_target);
+                auto reservation = reserve_owned_infrastructure_task ();
+                if (!reservation) {
+                    const protocol::session_relocation_sealed_t rejected{
+                      seal.relocation,
+                      seal.coordinator,
+                      seal.actor,
+                      seal.session_owner_node_routing_id,
+                      seal.session_owner_node_generation,
+                      seal.session_owner_id,
+                      seal.session_owner_lease_generation,
+                      seal.session_routing_id,
+                      seal.binding_generation,
+                      protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT};
+                    (void) co_await _transport->send_session_relocation_sealed (
+                      mailbox_record.source_routing_id, rejected);
                     continue;
                 }
-                if (immediate)
-                    (void) co_await _transport->send_session_relocation_sealed (
-                      mailbox_record.source_routing_id, *immediate);
+                observe_owned_infrastructure_task (
+                  complete_session_relocation_seal (seal, *owner, mailbox_record.source_routing_id,
+                                                    reconcile, std::move (reservation)));
                 continue;
             }
 
@@ -889,6 +1030,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       route.route.target_node_generation, route.route.target_owner_lease_generation,
                       std::move (commit_projection));
                 } else {
+                    _sessions.abort_remote_route_seal (
+                      session_id, route.binding_generation, route.actor.actor_id,
+                      route.actor.object_generation, route.relocation);
                     admission = _sessions.acknowledge_remote_abort (
                       session_id, route.binding_generation, route.actor.actor_id,
                       route.actor.object_generation);

@@ -191,7 +191,10 @@ for (const transport of ['mesh', 'no-bind']) {
           })()
           : replies[0];
         if (scenario === 'callback-error')
-          assert.match(body.toString(), /disconnect callback failed/);
+          assert.deepEqual(JSON.parse(body.toString()), {
+            code: 'internal_failure',
+            message: 'The request failed.'
+          });
         else assert.equal(body.length, 0, body.toString());
         assert.equal(
           protocol.decodeStreamHeader(header).kind,

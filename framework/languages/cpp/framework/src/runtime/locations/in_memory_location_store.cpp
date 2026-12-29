@@ -977,10 +977,9 @@ in_memory_location_repository_t::reserve_core (object_reserve_request_t request,
               object_reserve_result_t{object_reserved_t{std::move (fence), std::move (creating)}});
         });
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         return task_t<object_reserve_result_t> (
-          detail::result_access_t::failure<object_reserve_result_t> (
-            std::make_exception_ptr (error)));
+          detail::result_access_t::failure<object_reserve_result_t> (std::current_exception ()));
     }
 }
 

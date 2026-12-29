@@ -475,6 +475,64 @@ final class ZLinkTargetOwnedCreationContractTest {
     }
 
     @Test
+    void canceledCallerStopsRetryAfterAnUnansweredTargetReserve() throws Exception {
+        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner = claim(delegate, "owner-stop-retry");
+        var desc = descriptor(TARGET_A, owner, 1, 1);
+        delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+
+        var reserveCalls = new AtomicInteger();
+        var wrapper =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkObjectReserveResult> reserve(
+                            ZLinkObjectReservationRequest request,
+                            ZLinkStoreCancellation cancellation,
+                            String reservationId) {
+                        reserveCalls.incrementAndGet();
+                        return CompletableFuture.failedFuture(
+                                new TimeoutException("simulated unanswered target Reserve"));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkAuthorityReadResult> read(
+                            String key, ZLinkStoreCancellation cancellation) {
+                        return delegate.read(key, cancellation);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
+                            ZLinkCreationOperationIdentity operation,
+                            ZLinkStoreCancellation cancellation) {
+                        return delegate.readCreationTerminal(operation, cancellation);
+                    }
+                };
+        var req =
+                actorRequest(
+                        "actor-stop-retry",
+                        owner,
+                        desc,
+                        new ZLinkCreationOperationIdentity(SRC_RID, 1, 32, 33));
+        var failure =
+                assertThrows(
+                        ExecutionException.class,
+                        () ->
+                                ZLinkTargetReservation.reserve(
+                                                wrapper,
+                                                ZLinkUnconfirmedReservationTracker.NOOP,
+                                                req,
+                                                () -> false,
+                                                () -> true,
+                                                () -> reserveCalls.get() > 0)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS));
+        assertInstanceOf(java.util.concurrent.CancellationException.class, failure.getCause());
+        assertEquals(1, reserveCalls.get());
+    }
+
+    @Test
     void lostReserveResponseAfterDeadlineStaysTrackedForRenewalCleanup() throws Exception {
         var expired = new AtomicBoolean(false);
         var finished = new AtomicBoolean(false);

@@ -182,20 +182,19 @@ final class ZLinkActorDestroyContractTest {
                         args -> {
                             commitReached.complete(null);
                             return releaseCommit.thenCompose(
-                                    ignored ->
-                                            args[3] instanceof Long deadline
-                                                    ? repository.commit(
-                                                            (ZLinkObjectReservation) args[0],
-                                                            (byte[]) args[1],
-                                                            (ZLinkCreationOperationTerminal)
-                                                                    args[2],
-                                                            deadline)
-                                                    : repository.commit(
-                                                            (ZLinkObjectReservation) args[0],
-                                                            (byte[]) args[1],
-                                                            (ZLinkCreationOperationTerminal)
-                                                                    args[2],
-                                                            (ZLinkStoreCancellation) args[3]));
+                                    ignored -> {
+                                        var reservation = (ZLinkObjectReservation) args[0];
+                                        var payload = (byte[]) args[1];
+                                        var terminal = (ZLinkCreationOperationTerminal) args[2];
+                                        return args[3] instanceof Long deadline
+                                                ? repository.commit(
+                                                        reservation, payload, terminal, deadline)
+                                                : repository.commit(
+                                                        reservation,
+                                                        payload,
+                                                        terminal,
+                                                        (ZLinkStoreCancellation) args[3]);
+                                    });
                         });
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
