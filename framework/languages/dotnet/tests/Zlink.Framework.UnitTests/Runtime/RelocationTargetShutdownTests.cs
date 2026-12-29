@@ -225,9 +225,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         bool verified
     ) => await ShutdownTargetAsync(false, 0, holdAbort: deadline, verified: verified);
 
-    [Fact]
-    public async Task Actor_target_follows_location_runtime_section_ten() =>
-        await ShutdownTargetAsync(false, 0, failRollback: true);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Actor_target_follows_location_runtime_section_ten(bool deadline) =>
+        await ShutdownTargetAsync(false, 0, holdAbort: deadline, failRollback: true);
 
     private async Task ShutdownTargetAsync(
         bool spot,
@@ -472,17 +474,27 @@ public sealed partial class RelocationBehaviorConformanceTests
                 if (failRollback)
                 {
                     actor.ActorState.ClearAfterDestroy();
+                    using var deadline = new CancellationTokenSource();
                     var closing = standalone
-                        .SealAndDrainTargetAttemptsAsync(CancellationToken.None)
+                        .SealAndDrainTargetAttemptsAsync(deadline.Token)
                         .AsTask();
-                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    var rollback = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                         actor.Terminal.Task.WaitAsync(TimeSpan.FromSeconds(5))
                     );
+                    if (holdAbort)
+                    {
+                        await settlement.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        Assert.False(closing.IsCompleted);
+                        deadline.Cancel();
+                    }
                     var drainFailure = await Record.ExceptionAsync(() =>
                         closing.WaitAsync(TimeSpan.FromSeconds(5))
                     );
-                    Assert.True(drainFailure is null or InvalidOperationException);
+                    Assert.Same(rollback, drainFailure);
                     Assert.Equal(1, settlement.AbortCount);
+                    Assert.Equal(0, admission.Active);
+                    if (holdAbort)
+                        return;
                     var stored = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
                         settlement.AbortResult
                     );
@@ -490,7 +502,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                         Zlink.Framework.Runtime.Protocol.ServiceWireV1.RelocationPhase.Aborted,
                         stored.Snapshot.Relocation!.Phase
                     );
-                    Assert.Equal(0, admission.Active);
                     return;
                 }
                 await slot.RunAsync(() =>
@@ -732,6 +743,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 trace.Record("sourceSealed");
             releaseInitialize.TrySetResult();
             trace.ReleaseShutdownSaved.TrySetResult();
+            if (failRollback && settlement is not null)
+                settlement.HoldAbort = false;
             settlement?.Release.TrySetResult();
             trace.ReleaseTargetLifecycle.TrySetResult();
             if (holdAbort || failRollback)

@@ -3514,26 +3514,25 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         var drainExecution = ZLinkRuntimeTaskRunner.CurrentExecution;
-        await Task.WhenAll(
+        var terminals = await Task.WhenAll(
                 attempts.Select(pair =>
                     pair.Value.RunAsync(() =>
                         {
                             // A queued turn runs in the lane drainer's context.
                             using var scope = ZLinkRuntimeTaskRunner.EnterExecution(drainExecution);
-                            return EndUnverifiedTarget(pair.Key, pair.Value, fenceSettled: false);
+                            EndUnverifiedTarget(pair.Key, pair.Value, fenceSettled: false);
+                            // A failed rollback can remove its barrier on the next turn.
+                            return pair.Value.Abort?.Terminal;
                         })
                         .AsTask()
                 )
             )
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
+        var rollbacks = Task.WhenAll(terminals.OfType<Task>());
         try
         {
-            await Task.WhenAll(
-                    attempts.Select(static pair => pair.Value.Abort?.Terminal).OfType<Task>()
-                )
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            await rollbacks.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -3546,9 +3545,16 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
                     TryRemoveClosedTargetAttempt(key, slot);
 
-            await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (rollbacks.IsFaulted)
+            {
+                // The discard deadline must not replace the rollback failure in diagnostics.
+            }
         }
     }
 
