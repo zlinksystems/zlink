@@ -282,52 +282,134 @@ export class ZLinkBoundActorRelaySender {
     }
   }
 
-  private readonly logicalDisconnects = new WeakMap<DefaultZLinkSessionActor, Promise<void>>();
+  private readonly disconnects = new WeakMap<DefaultZLinkSessionActor, Promise<void>>();
 
   notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
-    const pending = this.logicalDisconnects.get(actor);
+    return this.disconnectOnce(actor, undefined, signal);
+  }
+
+  private disconnectOnce(
+    actor: DefaultZLinkSessionActor,
+    physical?: DefaultZLinkSessionContext,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const pending = this.disconnects.get(actor);
     if (pending !== undefined) return pending;
-    const terminal = this.notifyLogicalDisconnect(actor, signal);
-    this.logicalDisconnects.set(actor, terminal);
+    const terminal = this.disconnect(actor, physical, signal);
+    this.disconnects.set(actor, terminal);
     return terminal;
   }
 
-  private async notifyLogicalDisconnect(
+  private async disconnect(
     actor: DefaultZLinkSessionActor,
+    physical?: DefaultZLinkSessionContext,
     signal?: AbortSignal
   ): Promise<void> {
-    const { route, binding } = await this.lifecycle.run(actor.actorId, async () => {
-      await this.routes.requireCurrentToken(actor.actorId, actor.bindingToken);
-      const route = await this.routes.requireRoute(actor.actorId);
-      const binding =
-        route.context.stream instanceof ZLinkManagedStream
-          ? route.context.stream.actorBinding(actor.actorId)
-          : undefined;
-      return { route, binding };
-    });
+    const { actorId, bindingToken } = actor;
     const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
     const deadline = new AbortController();
     const timer = scheduleDeadline(() => deadline.abort(), timeoutMs);
+    const stop =
+      signal === undefined ? deadline.signal : AbortSignal.any([deadline.signal, signal]);
+    const trace = isRelocationDebugEnabled() && physical !== undefined;
+    const detail = { sessionId: physical?.stream.sessionId, actorId, timeoutMs };
+    const capture = async () => {
+      if (physical === undefined) await this.routes.requireCurrentToken(actorId, bindingToken);
+      const route = await this.routes.route(actorId);
+      if (
+        route === undefined ||
+        (physical !== undefined && route.context !== physical) ||
+        route.actor !== actor ||
+        route.bindingToken !== bindingToken
+      )
+        return undefined;
+      const { stream } = route.context;
+      const binding =
+        stream instanceof ZLinkManagedStream ? stream.actorBinding(actorId) : undefined;
+      return { route, binding };
+    };
+    let failure: { error: unknown } | undefined;
     try {
-      const stop =
-        signal === undefined ? deadline.signal : AbortSignal.any([deadline.signal, signal]);
-      await awaitWithAbort(
-        this.options.notifyDisconnected?.(
-          actor,
-          stop,
-          binding,
-          route.authorityFence,
-          this.options.shutdownSignal?.()
-        ) ?? Promise.resolve(),
-        stop
-      );
+      // Wait for preceding submissions within the same deadline as the callback.
+      // Only the winner of this wait can submit the notification.
+      if (trace)
+        relocationDebug('relay.lifecycle.submit', detail, this.options.diagnosticLease?.());
+      let snapshot;
+      try {
+        snapshot = await awaitWithAbort(
+          this.lifecycle.run(actorId, async () => {
+            if (stop.aborted) return undefined;
+            if (trace)
+              relocationDebug('relay.lifecycle.enter', detail, this.options.diagnosticLease?.());
+            try {
+              return await capture();
+            } finally {
+              if (trace)
+                relocationDebugTerminal(
+                  'relay.lifecycle.exit',
+                  detail,
+                  failure,
+                  this.options.diagnosticLease?.()
+                );
+            }
+          }),
+          stop
+        );
+      } catch (error) {
+        if (!stop.aborted) {
+          failure = { error };
+          throw error;
+        }
+        snapshot = await capture();
+      } finally {
+        if (trace)
+          relocationDebugTerminal(
+            'relay.lifecycle.terminal',
+            detail,
+            failure,
+            this.options.diagnosticLease?.()
+          );
+      }
+      if (snapshot === undefined) return;
+      const { route, binding } = snapshot;
+      const { stream } = route.context;
+      try {
+        if (trace)
+          relocationDebug('relay.remoteDisconnect.start', detail, this.options.diagnosticLease?.());
+        await awaitWithAbort(
+          this.options.notifyDisconnected?.(
+            actor,
+            deadline.signal.aborted ? signal : stop,
+            binding,
+            route.authorityFence,
+            this.options.shutdownSignal?.()
+          ) ?? Promise.resolve(),
+          stop
+        );
+      } catch (error) {
+        failure = { error };
+        throw error;
+      } finally {
+        if (trace)
+          relocationDebugTerminal(
+            'relay.remoteDisconnect.terminal',
+            detail,
+            failure,
+            this.options.diagnosticLease?.()
+          );
+        if (binding !== undefined && stream instanceof ZLinkManagedStream)
+          stream.releaseDisconnectedActor(actorId, binding);
+        await this.routes.unbind(
+          actorId,
+          route.context,
+          bindingToken,
+          physical === undefined
+            ? ZLinkActorSessionBindingTermination.BindingEnd
+            : ZLinkActorSessionBindingTermination.PhysicalDisconnect
+        );
+      }
     } finally {
       timer.cancel();
-      const { stream } = route.context;
-      if (binding !== undefined && stream instanceof ZLinkManagedStream) {
-        stream.releaseDisconnectedActor(actor.actorId, binding);
-      }
-      await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
     }
   }
 
@@ -344,137 +426,7 @@ export class ZLinkBoundActorRelaySender {
     let failure: { error: unknown } | undefined;
     try {
       const snapshot = [...context.boundActors];
-      const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
-      await Promise.allSettled(
-        snapshot.map(async (actor) => {
-          const logical = this.logicalDisconnects.get(actor);
-          if (logical !== undefined) return logical;
-          relocationDebug(
-            'relay.lifecycle.submit',
-            {
-              sessionId: context.stream.sessionId,
-              actorId: actor.actorId
-            },
-            this.options.diagnosticLease?.()
-          );
-          let detached;
-          let failure: { error: unknown } | undefined;
-          try {
-            detached = await this.lifecycle.run(actor.actorId, async () => {
-              relocationDebug(
-                'relay.lifecycle.enter',
-                {
-                  sessionId: context.stream.sessionId,
-                  actorId: actor.actorId
-                },
-                this.options.diagnosticLease?.()
-              );
-              let failure: { error: unknown } | undefined;
-              try {
-                const route = await this.routes.route(actor.actorId);
-                if (
-                  route === undefined ||
-                  route.context !== context ||
-                  route.actor !== actor ||
-                  route.bindingToken !== actor.bindingToken
-                ) {
-                  return false as const;
-                }
-                // The transport is already closed, so remove its exact route before
-                // invoking application lifecycle code. A reconnect can then install
-                // a successor while this best-effort notification is in flight.
-                const binding =
-                  context.stream instanceof ZLinkManagedStream
-                    ? context.stream.actorBinding(actor.actorId)
-                    : undefined;
-                await this.routes.unbind(
-                  actor.actorId,
-                  context,
-                  actor.bindingToken,
-                  ZLinkActorSessionBindingTermination.PhysicalDisconnect
-                );
-                if (binding !== undefined && context.stream instanceof ZLinkManagedStream) {
-                  context.stream.releaseDisconnectedActor(actor.actorId, binding);
-                }
-                return { binding, authorityFence: route.authorityFence };
-              } catch (error) {
-                failure = { error };
-                throw error;
-              } finally {
-                if (isRelocationDebugEnabled())
-                  relocationDebugTerminal(
-                    'relay.lifecycle.exit',
-                    { sessionId: context.stream.sessionId, actorId: actor.actorId },
-                    failure,
-                    this.options.diagnosticLease?.()
-                  );
-              }
-            });
-          } catch (error) {
-            failure = { error };
-            throw error;
-          } finally {
-            if (isRelocationDebugEnabled())
-              relocationDebugTerminal(
-                'relay.lifecycle.terminal',
-                { sessionId: context.stream.sessionId, actorId: actor.actorId },
-                failure,
-                this.options.diagnosticLease?.()
-              );
-          }
-          if (detached === false) return;
-          const controller = new AbortController();
-          const timer = scheduleDeadline(() => controller.abort(), timeoutMs);
-          try {
-            relocationDebug(
-              'relay.remoteDisconnect.start',
-              {
-                sessionId: context.stream.sessionId,
-                actorId: actor.actorId,
-                timeoutMs
-              },
-              this.options.diagnosticLease?.()
-            );
-            let failure: { error: unknown } | undefined;
-            try {
-              await Promise.race([
-                this.options.notifyDisconnected?.(
-                  actor,
-                  controller.signal,
-                  detached.binding,
-                  detached.authorityFence,
-                  this.options.shutdownSignal?.()
-                ) ?? Promise.resolve(),
-                new Promise<never>((_, reject) => {
-                  controller.signal.addEventListener(
-                    'abort',
-                    () =>
-                      reject(
-                        new Error(
-                          `Actor '${actor.actorId}' disconnect notification exceeded ${timeoutMs} ms.`
-                        )
-                      ),
-                    { once: true }
-                  );
-                })
-              ]);
-            } catch (error) {
-              failure = { error };
-              throw error;
-            } finally {
-              if (isRelocationDebugEnabled())
-                relocationDebugTerminal(
-                  'relay.remoteDisconnect.terminal',
-                  { sessionId: context.stream.sessionId, actorId: actor.actorId, timeoutMs },
-                  failure,
-                  this.options.diagnosticLease?.()
-                );
-            }
-          } finally {
-            timer.cancel();
-          }
-        })
-      );
+      await Promise.allSettled(snapshot.map((actor) => this.disconnectOnce(actor, context)));
     } catch (error) {
       failure = { error };
       throw error;

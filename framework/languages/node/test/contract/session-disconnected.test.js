@@ -429,6 +429,7 @@ for (const physical of [false, true]) {
     const context = { stream, boundActors: [actor] };
     const route = { actor, context, bindingToken: 'token' };
     let captured;
+    let atSubmission;
     const sender = new ZLinkBoundActorRelaySender(
       {
         requireCurrentToken: async () => {},
@@ -442,6 +443,7 @@ for (const physical of [false, true]) {
       {
         notifyDisconnected: async (_actor, _signal, snapshot) => {
           captured = snapshot;
+          atSubmission = current;
         }
       }
     );
@@ -449,6 +451,7 @@ for (const physical of [false, true]) {
     else await sender.notifyDisconnected(actor);
     assert.equal(current, undefined);
     assert.equal(captured, binding);
+    assert.equal(atSubmission, binding);
   });
 }
 
@@ -495,6 +498,40 @@ test('logical Session disconnect owns one terminal and releases the Session slot
   assert.equal(notifications, 1);
   assert.equal(unbinds, 1);
   assert.equal(releases, 1);
+});
+
+test('Session disconnect observes the lifecycle deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const actor = { actorId: 'actor', bindingToken: 'token' };
+  const context = { stream: {}, boundActors: [actor] };
+  const route = { actor, context, bindingToken: 'token' };
+  const lane = Promise.withResolvers();
+  const events = [];
+  const sender = new ZLinkBoundActorRelaySender(
+    {
+      requireCurrentToken: async () => {},
+      requireRoute: async () => route,
+      route: async () => route,
+      unbind: async () => { events.push('cleanup'); }
+    },
+    undefined,
+    {
+      actorBindTimeoutMs: 10,
+      notifyDisconnected: async () => { events.push('notify'); }
+    },
+    { run: async (_key, work) => { await lane.promise; return work(); } }
+  );
+  const logical = sender.notifyDisconnected(actor).catch(() => {});
+  const physical = sender.notifyPhysicalDisconnect(context);
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.deepEqual(events, ['notify', 'cleanup']);
+  } finally {
+    lane.resolve();
+  }
+  await Promise.all([logical, physical]);
+  assert.deepEqual(events, ['notify', 'cleanup']);
 });
 
 test('local Session disconnect uses the same Actor-turn identity comparison', async () => {

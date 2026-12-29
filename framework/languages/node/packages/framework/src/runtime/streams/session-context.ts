@@ -177,6 +177,10 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     return this.stream.routingId;
   }
 
+  get transportClosed(): boolean {
+    return this.stream.shutdownTransportClosed === true;
+  }
+
   get localAddr(): string | undefined {
     return this.stream.localAddr;
   }

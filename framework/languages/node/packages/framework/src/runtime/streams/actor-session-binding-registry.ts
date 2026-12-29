@@ -46,6 +46,7 @@ export interface ZLinkActorSessionBindingActor {
 
 export interface ZLinkActorSessionBindingContext<TActor extends ZLinkActorSessionBindingActor> {
   readonly routingId?: RoutingId;
+  readonly transportClosed?: boolean;
   readonly actorSlotControls?: {
     enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
     enqueueUnbound(actorSlot: number): Promise<void>;
@@ -893,7 +894,10 @@ export class ZLinkActorSessionBindingRegistry<
     const actorId = value.actor.actor.actorId;
     const key = serviceSessionRelocationIdentityKey(value);
     const fingerprint = encodeSessionRelocationSeal(value).toString('base64');
-    const route = this.routes.get(actorId);
+    // A closed transport cannot participate in a new relocation while §7
+    // retains its binding for a pending disconnect callback.
+    const current = this.routes.get(actorId);
+    const route = current?.context.transportClosed ? undefined : current;
     const bindingResult = route?.sessionRelocationResult;
     const recorded =
       this.absentSessionRelocationResults.get(key)?.result ??

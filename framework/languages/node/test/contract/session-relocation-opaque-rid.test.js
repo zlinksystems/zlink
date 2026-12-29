@@ -1269,10 +1269,11 @@ for (const binding of ['absent', 'same', 'successor', 'sealed']) {
               };
       const absent = await h.relay.boundSessions.receiveServiceWireSessionRelocationSeal(h.sent[0]);
       assert.equal(absent.sealResult, 'bindingAbsent');
-      await h.host.streamBindingRuntime.cleanup(h.context);
+      const joinedCleanup = h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(callbacks, 0, 'notification is still held after absence was acknowledged');
       allowNotification.release();
       await delivered.joined;
+      await joinedCleanup;
       await cleanup;
       await h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(submissions, 1, 'Session owner submits at most once per retired binding');
