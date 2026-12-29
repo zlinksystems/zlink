@@ -321,7 +321,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _manualEndpoints.RemoveAt(index);
             return ReconcileEndpointsOnLane(
                 manualEndpointToPropagate: null,
-                disconnectRemovedEndpoints: true
+                removedManualEndpoint: normalized
             );
         });
         if (changed)
@@ -1354,7 +1354,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private bool ReconcileEndpointsOnLane(
         string? manualEndpointToPropagate,
-        bool disconnectRemovedEndpoints = false
+        string? removedManualEndpoint = null
     )
     {
         var desired = new HashSet<string>(StringComparer.Ordinal);
@@ -1401,7 +1401,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         foreach (var ep in toDisconnect)
         {
             if (
-                !disconnectRemovedEndpoints
+                !StringComparer.Ordinal.Equals(ep, removedManualEndpoint)
                 && _monitorByEndpoint.TryGetValue(ep, out var peer)
                 && peer.Weight == 0
             )

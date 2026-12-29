@@ -396,6 +396,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
 
         private async ValueTask ReconcileAsync(CancellationToken cancellationToken)
         {
+            var scanStartedAt = timeProvider.GetTimestamp();
             var rows = await ListAllAsync(cancellationToken).ConfigureAwait(false);
             var desired = new List<ZLinkClientServerServerDescriptor>(rows.Count);
             foreach (var row in rows)
@@ -429,15 +430,14 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 desired.Add(row);
             }
 
-            var now = timeProvider.GetTimestamp();
             if (_storeReadFailed)
             {
                 _storeReadFailed = false;
-                _storeRecoveredAt = now;
+                _storeRecoveredAt = timeProvider.GetTimestamp();
             }
             var retainMissingEndpoints =
                 _storeRecoveredAt is { } recoveredAt
-                && timeProvider.GetElapsedTime(recoveredAt, now) < options.OwnerLeaseTtl;
+                && timeProvider.GetElapsedTime(recoveredAt, scanStartedAt) < options.OwnerLeaseTtl;
             if (!retainMissingEndpoints)
                 _storeRecoveredAt = null;
 
