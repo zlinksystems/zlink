@@ -2017,6 +2017,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         private final Queue<ZLinkBackendStreamReceived> received = new ConcurrentLinkedQueue<>();
         private final Semaphore readable = new Semaphore(0);
         private ZLinkBackendStreamErrorHandler errorHandler;
+        private boolean ready;
 
         FakeStreamSocket(List<String> calls) {
             super(calls, "stream");
@@ -2185,7 +2186,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
             return true;
         }
 
-        void dispatchPacket(RoutingId routingId, Message header, Message payload) {
+        synchronized void dispatchPacket(RoutingId routingId, Message header, Message payload) {
+            // All dispatch helpers use the same synthetic connection.
+            if (!ready && errorHandler != null) {
+                ready = true;
+                errorHandler.handle(routingId, MonitorEventType.CONNECTION_READY, 0, "ready");
+            }
             Message packetHeader = Message.from(header);
             Message packetBody = Message.from(payload);
             received.add(
