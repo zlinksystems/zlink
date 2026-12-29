@@ -325,12 +325,19 @@ If `MeshName` differs or the trust profiles differ, it isn't admitted. When more
 exists for the same RID, Core selects one ([Core ROUTER §10.1](../../../../../../../core/doc/spec/core/socket/07-router.en.md#101-observing-the-selected-route)), and the framework
 admits only the handshake received on the selected route.
 
-**A node that has not yet received the peer's admission acceptance (ADMIT) on the selected route
+**A node that has not yet accepted an admission acceptance (ADMIT) from the peer on the selected route
 sends HELLO on that route again at each existing liveness management interval.** When the selection
 changes, Core discards the pending records of the standby pipe right before promoting it
 ([Core ROUTER §10.1](../../../../../../../core/doc/spec/core/socket/07-router.en.md#101-observing-the-selected-route)), so a HELLO sent first on the new route may never reach
 the peer. HELLO is idempotent for the same identity. No separate timer is added for this, and HELLO
-is not sent again once ADMIT has been received.
+is not sent again once the node accepts an ADMIT.
+
+**A node accepts an ADMIT received on the selected route only when it arrives after Core has accepted the
+node's own HELLO for that route.** While the selection changes, the ADMIT that answers a HELLO sent on the
+previous route may arrive first on the new route. The peer hasn't admitted this node's HELLO on the new
+route yet, so that ADMIT doesn't make the peer admitted, the node doesn't start a request, and it doesn't stop
+sending HELLO. The node sends HELLO on the new route by the rule above and completes admission with an
+ADMIT received after that.
 
 **Sending and accepting HELLO close only at the host's [admission seal](../00-foundation/02-glossary.en.md#admission-seal)
 (shutdown or drain).** A node that lost its owner lease and can't take new owner work still sends and
@@ -616,6 +623,9 @@ runtime snapshot and event).
 - While the receiving node has admitted the peer's HELLO but hasn't yet received the peer's ADMIT for
   its own HELLO, each Spot or Actor send and Logical Multicast the peer sends on that route reaches the
   receiving node's handler once.
+- After the selected route changes, a node that receives ADMIT before it sends its own HELLO on the new
+  route doesn't report the peer as admitted and doesn't start a request. The first request it starts after
+  it sends HELLO and receives ADMIT on the new route reaches the peer's handler once and gets its reply.
 - After the selected route changes, an application record that arrives before the new route's
   handshake doesn't reach a handler, and no response is sent.
 
