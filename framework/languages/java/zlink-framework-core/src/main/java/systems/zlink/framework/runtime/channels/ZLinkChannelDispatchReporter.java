@@ -472,6 +472,8 @@ final class ZLinkChannelDispatchReporter {
     private void replyPartsAndClose(
             ZLinkBackendRouterSocket router, ZLinkBackendReceived received, List<Message> parts) {
         try {
+            systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                    .beforeFirstApplicationInstruction();
             beginReply();
             try {
                 if (received.hasDirectReplyPath()) received.reply(parts);
@@ -512,6 +514,8 @@ final class ZLinkChannelDispatchReporter {
 
     private void replyRawAndClose(ZLinkBackendReceived received, List<Message> reply) {
         try {
+            systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                    .beforeFirstApplicationInstruction();
             beginReply();
             try {
                 received.reply(reply);
@@ -529,6 +533,8 @@ final class ZLinkChannelDispatchReporter {
             long requestSeq,
             List<Message> reply) {
         try {
+            systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                    .beforeFirstApplicationInstruction();
             beginReply();
             try {
                 router.reply(routingId, requestSeq, reply);

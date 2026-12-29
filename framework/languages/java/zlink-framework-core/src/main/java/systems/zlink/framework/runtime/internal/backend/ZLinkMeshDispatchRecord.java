@@ -83,6 +83,7 @@ public record ZLinkMeshDispatchRecord(
         if (frameworkReply == null) {
             throw new IllegalStateException("dispatch record has no reply route");
         }
+        terminalRelease.run();
         frameworkReply.accept(java.util.Objects.requireNonNull(replyParts, "replyParts"));
     }
 

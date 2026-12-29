@@ -10,8 +10,12 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.ReceivedTesting;
+import systems.zlink.framework.ZLinkHandlerFilter;
+import systems.zlink.framework.ZLinkHandlerFilterContext;
+import systems.zlink.framework.ZLinkHandlerFilterNext;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
+import systems.zlink.framework.channels.ZLinkSendHandler;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
@@ -352,6 +356,225 @@ public final class ZLinkClientServerFailurePropagationTest {
         }
     }
 
+    @Test
+    void clientServerFailureRepliesObserveReleasedPermitsAtSubmission() throws Exception {
+        for (String failure :
+                List.of("malformed", "missing", "sync-filter", "async-filter", "drain")) {
+            try (var queue = newQueue(4)) {
+                var workers = new ZLinkManualDispatchExecutor();
+                var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+                Map<String, ChannelRequestHandlerRegistration> handlers;
+                List<Class<? extends ZLinkHandlerFilter>> filters =
+                        switch (failure) {
+                            case "sync-filter" -> List.of(SynchronousFailureFilter.class);
+                            case "async-filter" -> List.of(AsynchronousFailureFilter.class);
+                            default -> List.of();
+                        };
+                if (failure.equals("missing")) {
+                    handlers = Map.of();
+                } else {
+                    handlers =
+                            Map.of(
+                                    "Echo",
+                                    new ChannelRequestHandlerRegistration(
+                                            EchoHandler.class,
+                                            SamplePayload.class,
+                                            SamplePayload.class,
+                                            "Echo"));
+                }
+                registry.registerClientServer("orders", Map.of(), handlers);
+                if (failure.equals("drain")) registry.sealClosingAdmission();
+                var errors =
+                        new ZLinkDispatchErrorReporter(
+                                new ZLinkDispatchOptionsRegistration(),
+                                ZLinkHandlerActivator.reflection(),
+                                Runnable::run);
+                var reporter =
+                        new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration());
+                var invoker =
+                        new ZLinkChannelHandlerInvoker(
+                                new ZLinkJsonMessageSerializer(),
+                                new ZLinkCodecRegistration(),
+                                ZLinkHandlerActivator.reflection(),
+                                workers,
+                                filters);
+                var dispatcher =
+                        new ZLinkChannelMessageDispatcher(
+                                registry, invoker, reporter, errors.flow());
+                var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+                var replySubmitted = new CountDownLatch(1);
+                Message requestPart =
+                        failure.equals("malformed")
+                                ? malformedEncodedRequest("corr-malformed")
+                                : encodedRequest("orders", "Echo", "input", "corr-" + failure);
+                Received request =
+                        singlePartRequest(
+                                requestPart,
+                                parts -> {
+                                    atReply.set(queue.snapshot());
+                                    replySubmitted.countDown();
+                                });
+                var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+
+                dispatcher.dispatchClientServerRaw("orders", request, permit);
+                workers.drain();
+
+                assertTrue(replySubmitted.await(2, TimeUnit.SECONDS), failure);
+                assertEquals(0, atReply.get().permitsInUse(), failure);
+                assertEquals(0, atReply.get().queuedApplicationJobs(), failure);
+                assertEquals(0, queue.snapshot().permitsInUse(), failure);
+                assertEquals(0, queue.snapshot().queuedApplicationJobs(), failure);
+                registry.sealClosingAdmission();
+                registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void clientServerNoReplySendStillReturnsItsPermit() throws Exception {
+        try (var queue = newQueue(2)) {
+            var workers = new ZLinkManualDispatchExecutor();
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+            registry.registerClientServer(
+                    "orders",
+                    Map.of(
+                            "Send",
+                            new ChannelSendHandlerRegistration(
+                                    EchoSendHandler.class, SamplePayload.class, "Send", List.of())),
+                    Map.of());
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            new ZLinkDispatchOptionsRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            Runnable::run);
+            var invoker =
+                    new ZLinkChannelHandlerInvoker(
+                            new ZLinkJsonMessageSerializer(),
+                            new ZLinkCodecRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            workers,
+                            List.of());
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            invoker,
+                            new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration()),
+                            errors.flow());
+            EchoSendHandler.sent = new AtomicInteger();
+            var request = new Received();
+            ContractAccess.receivedPopulateRoutedSinglePart(
+                    request,
+                    RoutingId.from("client").toBytes(),
+                    encodedCommand("orders", "Send", "send"),
+                    1L,
+                    false,
+                    null,
+                    null);
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", request, permit));
+            workers.drain();
+
+            assertEquals(1, EchoSendHandler.sent.get());
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
+            registry.sealClosingAdmission();
+            registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void receiveTimeClientServerRejectRepliesAfterPermitRelease() throws Exception {
+        try (var queue = newQueue(1)) {
+            var workers = new ZLinkManualDispatchExecutor();
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            registry.sealClosingAdmission();
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            new ZLinkDispatchOptionsRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            Runnable::run);
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            new ZLinkChannelHandlerInvoker(
+                                    new ZLinkJsonMessageSerializer(),
+                                    new ZLinkCodecRegistration(),
+                                    ZLinkHandlerActivator.reflection(),
+                                    workers,
+                                    List.of()),
+                            new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration()),
+                            errors.flow());
+            var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+            var submitted = new CountDownLatch(1);
+            Received request =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "input", "corr-receive-reject"),
+                            parts -> {
+                                atReply.set(queue.snapshot());
+                                Message.closeAll(parts);
+                                submitted.countDown();
+                            });
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            permit.queued();
+
+            assertEquals(false, dispatcher.dispatchClientServerRaw("orders", request, permit));
+            assertTrue(submitted.await(2, TimeUnit.SECONDS));
+            assertEquals(0, atReply.get().permitsInUse());
+            assertEquals(0, atReply.get().queuedApplicationJobs());
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
+        }
+    }
+
+    @Test
+    void stagedClientServerRejectRepliesAfterRecordPermitRelease() throws Exception {
+        try (var queue = newQueue(1)) {
+            var workers = new ZLinkManualDispatchExecutor();
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            new ZLinkDispatchOptionsRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            Runnable::run);
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            new ZLinkChannelHandlerInvoker(
+                                    new ZLinkJsonMessageSerializer(),
+                                    new ZLinkCodecRegistration(),
+                                    ZLinkHandlerActivator.reflection(),
+                                    workers,
+                                    List.of()),
+                            new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration()),
+                            errors.flow());
+            var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+            var submitted = new CountDownLatch(1);
+            Received request =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "input", "corr-batch-reject"),
+                            parts -> {
+                                atReply.set(queue.snapshot());
+                                Message.closeAll(parts);
+                                submitted.countDown();
+                            });
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            var staged = dispatcher.stageClientServerRaw("orders", request, permit);
+            permit.queued();
+
+            registry.sealClosingAdmission();
+            dispatcher.flushClientServerBatch("orders", new java.util.ArrayList<>(List.of(staged)));
+
+            assertTrue(submitted.await(2, TimeUnit.SECONDS));
+            assertEquals(0, atReply.get().permitsInUse());
+            assertEquals(0, atReply.get().queuedApplicationJobs());
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
+        }
+    }
+
     private static void awaitClosedAndZeroPermits(Received received, ZLinkApplicationJobQueue queue)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -379,6 +602,43 @@ public final class ZLinkClientServerFailurePropagationTest {
                         .setMessageName(packetName)
                         .setContentType(ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
                         .setCorrelationId(correlationId)
+                        .build()
+                        .toByteArray();
+        byte[] body = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);
+        return ZLinkRecordCodec.message(
+                ZLinkRecordCodec.CHANNEL,
+                head.length,
+                t -> t.put(head),
+                body.length,
+                t -> t.put(body));
+    }
+
+    private static Message malformedEncodedRequest(String correlationId) {
+        byte[] head =
+                ChannelHeaderV1.ChannelHeader.newBuilder()
+                        .setKindValue(ZLinkChannelEnvelope.KIND_REQUEST)
+                        .setChannelName("orders")
+                        .setMessageName("Echo")
+                        .setContentType(ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
+                        .setCorrelationId(correlationId)
+                        .build()
+                        .toByteArray();
+        byte[] body = "{".getBytes(StandardCharsets.UTF_8);
+        return ZLinkRecordCodec.message(
+                ZLinkRecordCodec.CHANNEL,
+                head.length,
+                t -> t.put(head),
+                body.length,
+                t -> t.put(body));
+    }
+
+    private static Message encodedCommand(String channel, String packetName, String text) {
+        byte[] head =
+                ChannelHeaderV1.ChannelHeader.newBuilder()
+                        .setKindValue(ZLinkChannelEnvelope.KIND_COMMAND)
+                        .setChannelName(channel)
+                        .setMessageName(packetName)
+                        .setContentType(ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
                         .build()
                         .toByteArray();
         byte[] body = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);
@@ -444,6 +704,33 @@ public final class ZLinkClientServerFailurePropagationTest {
         public CompletionStage<SamplePayload> handle(
                 SamplePayload request, ZLinkMessageContext context) {
             return CompletableFuture.completedFuture(request);
+        }
+    }
+
+    public static final class EchoSendHandler implements ZLinkSendHandler<SamplePayload> {
+        private static AtomicInteger sent = new AtomicInteger();
+
+        @Override
+        public CompletionStage<Void> handle(SamplePayload message, ZLinkMessageContext context) {
+            sent.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class SynchronousFailureFilter implements ZLinkHandlerFilter {
+        @Override
+        public <T> CompletionStage<T> invoke(
+                ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
+            throw new IllegalStateException("sync filter failure");
+        }
+    }
+
+    public static final class AsynchronousFailureFilter implements ZLinkHandlerFilter {
+        @Override
+        public <T> CompletionStage<T> invoke(
+                ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("async filter failure"));
         }
     }
 }

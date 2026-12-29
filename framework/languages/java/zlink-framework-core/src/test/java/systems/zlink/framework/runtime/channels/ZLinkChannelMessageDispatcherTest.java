@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -31,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -62,6 +64,24 @@ final class ZLinkChannelMessageDispatcherTest {
         admitted.complete(null);
         assertEquals(1, releases.get());
         assertEquals(1, replies.get());
+    }
+
+    @Test
+    void meshReplyReleasesTerminalOwnershipBeforePublishing() {
+        List<String> order = new CopyOnWriteArrayList<>();
+        var record =
+                new ZLinkMeshDispatchRecord(
+                        null,
+                        null,
+                        List.of(),
+                        ignored -> order.add("reply"),
+                        () -> order.add("release"));
+
+        record.reply(List.of());
+
+        assertEquals(List.of("release", "reply"), order);
+        record.close();
+        assertEquals(List.of("release", "reply"), order);
     }
 
     @Test
@@ -608,9 +628,16 @@ final class ZLinkChannelMessageDispatcherTest {
     @Test
     void closingChannelRejectsNewRequestsWithShutdownReply() throws Exception {
         for (boolean route : List.of(false, true)) {
-            GateProbe probe = new GateProbe();
-            gateProbe = probe;
-            try {
+            try (var queue =
+                    new systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue(
+                            systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+                                    .BALANCED,
+                            OptionalLong.of(1L),
+                            new systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.ProcessorCandidates(
+                                    1, null, null, 1))) {
+                GateProbe probe = new GateProbe();
+                gateProbe = probe;
                 ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
                 ZLinkDispatchErrorReporter errors =
                         new ZLinkDispatchErrorReporter(
@@ -658,6 +685,14 @@ final class ZLinkChannelMessageDispatcherTest {
                                 null,
                                 ignored -> null);
                 CompletableFuture<ZLinkFrameworkErrorKind> rejected = new CompletableFuture<>();
+                var atReply =
+                        new java.util.concurrent.atomic.AtomicReference<
+                                systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobQueue.Snapshot>();
+                var permit =
+                        queue.acquireBlocking(
+                                systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobQueue.Origin.REMOTE);
                 ZLinkBackendReceived received =
                         new ZLinkBackendReceived(
                                 ZLinkBackendRequestResult.OK,
@@ -670,28 +705,103 @@ final class ZLinkChannelMessageDispatcherTest {
                                         "orders",
                                         "Request",
                                         "first"),
-                                parts ->
-                                        rejected.complete(
-                                                route
-                                                        ? ZLinkFrameworkErrorReply.kind(parts)
-                                                        : ZLinkChannelEnvelope.errorKindFromCode(
-                                                                ZLinkChannelEnvelope.decodeRecord(
-                                                                                parts, false)
-                                                                        .header()
-                                                                        .errorCode())),
+                                parts -> {
+                                    atReply.set(queue.snapshot());
+                                    rejected.complete(
+                                            route
+                                                    ? ZLinkFrameworkErrorReply.kind(parts)
+                                                    : ZLinkChannelEnvelope.errorKindFromCode(
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            parts, false)
+                                                                    .header()
+                                                                    .errorCode()));
+                                },
                                 () -> {});
                 if (route) {
-                    mesh.dispatch("orders", null, received);
+                    try (var ignored =
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobContext.enter(permit)) {
+                        mesh.dispatch("orders", null, received);
+                    } finally {
+                        permit.abandonReservation();
+                    }
                 } else {
                     client.dispatchClientServerRaw(
-                            "orders", ZLinkTestReceived.fromBackend(received), null);
+                            "orders", ZLinkTestReceived.fromBackend(received), permit);
                 }
                 assertEquals(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, rejected.get(2, TimeUnit.SECONDS));
+                assertEquals(0, atReply.get().permitsInUse(), "permit is free at reply submission");
+                assertEquals(0, atReply.get().queuedApplicationJobs());
                 assertFalse(probe.firstEntered.isDone());
-            } finally {
                 gateProbe = null;
             }
+        }
+    }
+
+    @Test
+    void routeDispatcherReleasesReceivePermitBeforeFailureReply() throws Exception {
+        try (var queue =
+                new systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue(
+                        systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+                                .BALANCED,
+                        OptionalLong.of(1),
+                        new systems.zlink.framework.runtime.internal.dispatch
+                                .ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
+            var permit =
+                    queue.acquireBlocking(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.REMOTE);
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            new ZLinkDispatchOptionsRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            Runnable::run);
+            var registry = new ZLinkChannelDispatchRegistry(Runnable::run);
+            registry.registerRoute("orders", Map.of(), Map.of());
+            var dispatcher =
+                    new ZLinkChannelRouteDispatcher(
+                            null,
+                            registry,
+                            invoker(),
+                            new ZLinkChannelDispatchReporter(errors, null),
+                            errors.flow(),
+                            null,
+                            ignored -> null);
+            var atReply =
+                    new java.util.concurrent.atomic.AtomicReference<
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Snapshot>();
+            var reply = new CompletableFuture<ZLinkFrameworkErrorKind>();
+            var received =
+                    new ZLinkBackendReceived(
+                            ZLinkBackendRequestResult.OK,
+                            Optional.of(RoutingId.from("client")),
+                            Optional.empty(),
+                            Optional.of(7L),
+                            transportParts(
+                                    true,
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "orders",
+                                    "Missing",
+                                    "body"),
+                            parts -> {
+                                atReply.set(queue.snapshot());
+                                reply.complete(ZLinkFrameworkErrorReply.kind(parts));
+                            },
+                            () -> {});
+
+            try (var ignored =
+                    systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                            .enter(permit)) {
+                dispatcher.dispatch("orders", null, received);
+            } finally {
+                permit.abandonReservation();
+            }
+
+            assertTrue(reply.get(2, TimeUnit.SECONDS) != null);
+            assertEquals(0, atReply.get().permitsInUse());
+            assertEquals(0, atReply.get().queuedApplicationJobs());
         }
     }
 

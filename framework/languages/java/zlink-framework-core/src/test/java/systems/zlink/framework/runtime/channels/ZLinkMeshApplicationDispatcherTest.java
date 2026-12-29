@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.ReadyRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.ReceiveRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -45,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -435,6 +437,79 @@ final class ZLinkMeshApplicationDispatcherTest {
 
         assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, replyKind.get(2, TimeUnit.SECONDS));
         assertFalse(ProtocolRequestHandler.received.isDone());
+    }
+
+    @Test
+    void missingMeshRequestHandlerReleasesPermitBeforeFrameworkReply() throws Exception {
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+                                .BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
+            MeshNodeRegistration mesh = new MeshNodeRegistration("game");
+            mesh.listen("inproc://mesh-dispatch-missing-handler-permit");
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            permit.queued();
+            var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+            var reply = new CompletableFuture<ZLinkFrameworkErrorKind>();
+            var record =
+                    record(
+                            RecordKind.NODE_REQUEST,
+                            null,
+                            "missing",
+                            Map.of(),
+                            null,
+                            parts -> {
+                                atReply.set(queue.snapshot());
+                                reply.complete(ZLinkFrameworkErrorReply.kind(parts));
+                            },
+                            permit::close);
+
+            dispatcher(mesh).accept(record);
+
+            assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, reply.get(2, TimeUnit.SECONDS));
+            assertEquals(0, atReply.get().permitsInUse());
+            assertEquals(0, atReply.get().queuedApplicationJobs());
+        }
+    }
+
+    @Test
+    void missingMeshRequestHandlerReleasesPermitBeforeReplyTokenSubmission() throws Exception {
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+                                .BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
+            MeshNodeRegistration mesh = new MeshNodeRegistration("game");
+            mesh.listen("inproc://mesh-dispatch-missing-handler-token-permit");
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            permit.queued();
+            var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+            var reply = new CompletableFuture<ZLinkFrameworkErrorKind>();
+            var token =
+                    systems.zlink.framework.runtime.internal.binding.spot.ReplyTokenTesting.token();
+            var record =
+                    recordWithReplyToken(RecordKind.NODE_REQUEST, "missing", token, permit::close);
+            var dispatcher =
+                    new ZLinkMeshApplicationDispatcher(
+                            mesh,
+                            new ZLinkStringMessageSerializer(),
+                            new ZLinkFrameworkRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            (replyToken, parts) -> {
+                                assertEquals(token, replyToken);
+                                atReply.set(queue.snapshot());
+                                reply.complete(ZLinkFrameworkErrorReply.kind(parts));
+                            });
+
+            dispatcher.accept(record);
+
+            assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, reply.get(2, TimeUnit.SECONDS));
+            assertEquals(0, atReply.get().permitsInUse());
+            assertEquals(0, atReply.get().queuedApplicationJobs());
+        }
     }
 
     @Test
@@ -1371,6 +1446,17 @@ final class ZLinkMeshApplicationDispatcherTest {
             Map<String, String> metadata,
             String contentType,
             Consumer<List<Message>> reply) {
+        return record(kind, channelName, value, metadata, contentType, reply, () -> {});
+    }
+
+    private static ZLinkMeshDispatchRecord record(
+            RecordKind kind,
+            String channelName,
+            String value,
+            Map<String, String> metadata,
+            String contentType,
+            Consumer<List<Message>> reply,
+            Runnable terminalRelease) {
 
         RoutingId source = RoutingId.from("source-node");
         ReadyRecord owner = new ReadyRecord(OwnerKind.NODE, 1, null, null);
@@ -1418,8 +1504,59 @@ final class ZLinkMeshApplicationDispatcherTest {
                 ZLinkChannelEnvelope.encode(
                         header, Message.from(value.getBytes(StandardCharsets.UTF_8))),
                 reply,
-                () -> {},
+                terminalRelease,
                 ZLinkApplicationMetadata.copyOf(metadata).frame());
+    }
+
+    private static ZLinkMeshDispatchRecord recordWithReplyToken(
+            RecordKind kind,
+            String value,
+            systems.zlink.framework.runtime.internal.binding.spot.ReplyToken token,
+            Runnable terminalRelease) {
+        ReadyRecord owner = new ReadyRecord(OwnerKind.NODE, 1, null, null);
+        ReceiveRecord receive =
+                new ReceiveRecord(
+                        kind,
+                        1,
+                        RoutingId.from("source-node"),
+                        null,
+                        null,
+                        null,
+                        null,
+                        token,
+                        null,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        0,
+                        2);
+        var header =
+                new ZLinkChannelEnvelope.Header(
+                        kind == RecordKind.NODE_REQUEST
+                                ? ZLinkChannelEnvelope.KIND_REQUEST
+                                : ZLinkChannelEnvelope.KIND_COMMAND,
+                        null,
+                        "String",
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        null,
+                        null);
+        return new ZLinkMeshDispatchRecord(
+                owner,
+                receive,
+                ZLinkChannelEnvelope.encode(
+                        header, Message.from(value.getBytes(StandardCharsets.UTF_8))),
+                null,
+                terminalRelease,
+                ZLinkApplicationMetadata.copyOf(Map.of()).frame());
     }
 
     private static ZLinkMeshDispatchRecord recordWithWireContentType(
