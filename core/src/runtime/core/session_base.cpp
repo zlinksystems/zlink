@@ -581,11 +581,19 @@ void zlink::session_base_t::hiccuped (pipe_t *)
     zlink_assert (false);
 }
 
-void zlink::session_base_t::pipe_peer_draining (pipe_t *pipe_)
+void zlink::session_base_t::pipe_peer_draining (pipe_t *pipe_, bool wait_for_eof_)
 {
     if (pipe_ != _pipe || _pending || is_terminating () || !_engine
         || (_socket && _socket->close_requested ()))
         return;
+    if (!wait_for_eof_) {
+        if (_has_completion_eof_drain_timer) {
+            cancel_timer (completion_eof_drain_timer_id);
+            _has_completion_eof_drain_timer = false;
+        }
+        end_peer_drain ();
+        return;
+    }
     if (_has_completion_eof_drain_timer)
         return;
     if (_transport_lane != transport_lane_application
@@ -855,16 +863,15 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
 
     const bool close_pending =
       _pending || is_terminating () || (_socket && _socket->close_requested ());
+    const bool peer_end =
+      handshaked_ && options.transport_lane_count == 2u && !close_pending && _socket;
     const bool clean_completion_eof =
-      handshaked_ && reason_ == i_engine::peer_eof
-      && options.transport_lane_count == 2u
-      && _transport_lane == transport_lane_completion
-      && !close_pending && _socket;
-    if (clean_completion_eof) {
-        if (_pipe)
-            _pipe->mark_peer_eof_terminated ();
+      peer_end && reason_ == i_engine::peer_eof && _transport_lane == transport_lane_completion;
+    if (peer_end) {
+        const pipe_t::peer_end_t end =
+          reason_ == i_engine::peer_eof ? pipe_t::peer_end_t::eof : pipe_t::peer_end_t::failure;
         if (_socket_pipe)
-            _socket_pipe->mark_peer_eof_terminated ();
+            _socket_pipe->set_peer_end (end);
     }
 
     // Every failed attempt of a live intent is retried, a protocol error
@@ -999,6 +1006,24 @@ void zlink::session_base_t::process_term (int linger_)
         _pipe->check_read ();
 }
 
+void zlink::session_base_t::end_peer_drain ()
+{
+    _completion_eof_drain_expired = true;
+    if (_engine) {
+        _engine->terminate ();
+        _engine = NULL;
+    }
+    if (!is_terminating () && !_pending) {
+        if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ())
+            start_transport_pair_reconnect (false);
+        else
+            terminate ();
+    } else if (_pipe) {
+        _pipe->terminate (false);
+    }
+    _application_connection.reset ();
+}
+
 void zlink::session_base_t::timer_event (int id_)
 {
     if (id_ == completion_eof_drain_timer_id) {
@@ -1018,21 +1043,7 @@ void zlink::session_base_t::timer_event (int id_)
             _application_connection.reset ();
             return;
         }
-        _completion_eof_drain_expired = true;
-        if (_engine) {
-            _engine->terminate ();
-            _engine = NULL;
-        }
-        if (!is_terminating () && !_pending) {
-            if (is_active_transport_pair ()
-                && options.transport_pair_state->can_reconnect ())
-                start_transport_pair_reconnect (false);
-            else
-                terminate ();
-        } else if (_pipe) {
-            _pipe->terminate (false);
-        }
-        _application_connection.reset ();
+        end_peer_drain ();
         return;
     }
 

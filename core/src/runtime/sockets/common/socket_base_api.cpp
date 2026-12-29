@@ -2002,6 +2002,30 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
           accepted_identity.size () != 0 ? accepted_identity.size () : routing_id_size, pair_id,
           pair_generation);
     }
+    // A queued Application record can hold the pipe ACK until the next
+    // receive. Stop the other connection at logical retirement, before any
+    // child termination command can begin a linger wait.
+    if (pair_id && pipe_->peer_end () == pipe_t::peer_end_t::failure && !close_requested ()) {
+        pipe_t *sibling = NULL;
+        distinct_pipe_lifetime_refs_t refs (pipe_);
+        {
+            scoped_lock_t lock (_transport_pairs_sync);
+            const auto it = _transport_pairs.find (transport_pair_key_t (pair_id, pair_generation));
+            if (it != _transport_pairs.end () && it->second.ready
+                && it->second.expected_lane_count == 2u) {
+                transport_pair_pipes_t &pair = it->second;
+                if ((completion ? pair.completion : pair.application) == pipe_) {
+                    pair.ready = false;
+                    pair.application->set_transport_pair_application_ready (false);
+                    sibling = completion ? pair.application : pair.completion;
+                    if (!refs.retain (sibling))
+                        sibling = NULL;
+                }
+            }
+        }
+        if (sibling)
+            end_transport_pipe (sibling, pipe_);
+    }
     if (!drain_complete_ && !completion && pair_id != 0) {
         // The pipe now waits until its inbound records are read. An
         // Application lane that never entered the receive scheduler has no
@@ -2063,6 +2087,32 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
     if (reconnect_inproc && !is_terminating ())
         schedule_inproc_reconnect (inproc_reconnect_endpoint, endpoint_pair,
                                    endpoint_runtime ().inprocs.attempt_for_pipe (pipe_));
+}
+
+void zlink::socket_base_t::end_transport_pipe (pipe_t *pipe_, pipe_t *completion_)
+{
+    if (pipe_->is_peer_close_draining ())
+        return;
+    const bool clean_eof = completion_ && completion_->peer_end () == pipe_t::peer_end_t::eof
+                           && completion_->get_transport_lane () == transport_lane_completion;
+    const bool failure = completion_ && completion_->peer_end () == pipe_t::peer_end_t::failure;
+    const bool application_ended = pipe_->get_transport_lane () == transport_lane_application
+                                   && pipe_->peer_end () != pipe_t::peer_end_t::local;
+    const bool single_lane = options.type == ZLINK_CORE_SOCKET_ROUTER
+                             && pipe_->get_transport_lane_count () == 1u
+                             && pipe_->is_locally_initiated () && options.reconnect_ivl <= 0;
+    if (close_requested () || (!clean_eof && !failure && !application_ended && !single_lane)) {
+        pipe_->terminate (false);
+        return;
+    }
+    if (pipe_->get_transport_lane () == transport_lane_completion) {
+        pipe_->begin_peer_close_drain (false);
+        return;
+    }
+    if (pipe_->try_mark_route_retired ())
+        defer_socket_msg_pipe_termination (pipe_);
+    publish_send_recovery_ready (send_recovery_pair_ended);
+    pipe_->begin_peer_close_drain (clean_eof);
 }
 
 void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
@@ -2218,17 +2268,8 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
         get_ctx ()->schedule_auto_hwm_recalculate ();
 
     if (paired_pipe) {
-        const bool drain_application =
-          completion && application_attached && !is_terminating ()
-          && !close_requested () && pipe_->peer_eof_terminated ();
-        if (drain_application) {
-            if (paired_pipe->try_mark_route_retired ())
-                defer_socket_msg_pipe_termination (paired_pipe);
-            publish_send_recovery_ready (send_recovery_pair_ended);
-            paired_pipe->begin_peer_close_drain ();
-        } else if (!is_terminating ()) {
-            paired_pipe->terminate (false);
-        }
+        if (!is_terminating () && !pipe_->is_peer_close_draining ())
+            end_transport_pipe (paired_pipe, completion && application_attached ? pipe_ : NULL);
         //  Releases the pin taken above; this is the last reference when the
         //  sibling already completed its own termination, so the deallocation
         //  happens here instead of racing us.

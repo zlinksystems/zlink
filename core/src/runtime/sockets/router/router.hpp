@@ -85,6 +85,10 @@ class router_t : public routing_socket_base_t
     zlink::pipe_t *xopen_record_source () ZLINK_OVERRIDE;
     void xend_record () ZLINK_OVERRIDE;
     bool xhas_in () ZLINK_OVERRIDE;
+    bool has_prefetched_record (const pipe_t *pipe_) const ZLINK_FINAL
+    {
+        return _prefetched && _current_in == pipe_;
+    }
     bool has_route_change () const ZLINK_OVERRIDE;
     int routes_snapshot (zlink_router_route_t *routes_, size_t capacity_,
                          size_t *count_);

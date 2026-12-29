@@ -80,7 +80,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void read_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void write_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void hiccuped (zlink::pipe_t *pipe_) ZLINK_FINAL;
-    void pipe_peer_draining (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void pipe_peer_draining (zlink::pipe_t *pipe_, bool wait_for_eof_) ZLINK_FINAL;
     void pipe_peer_terminated (zlink::pipe_t *pipe_, bool drain_complete_) ZLINK_FINAL;
     void pipe_terminated (zlink::pipe_t *pipe_) ZLINK_FINAL;
 
@@ -101,6 +101,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     {
         return _pending || (!_pipe && _socket_pipe);
     }
+    void end_peer_drain ();
     void finish_termination (bool force_ = false, bool pipe_drained_ = false);
 
     //  How the connection that ends now is to be closed.
