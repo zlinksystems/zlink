@@ -13,6 +13,7 @@ const protocolCodecs = require('./helpers/stream-protocol-codecs');
 const msgpack = require('../../packages/framework-codec-msgpack/dist');
 const protobuf = require('../../packages/framework-codec-protobuf/dist');
 const msgpackFramework = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
 
 test('stream connector messagepack codec encodes and decodes payloads', () => {
   const payload = msgpack.toMsgPack({ ready: true });
@@ -258,6 +259,54 @@ test('stream connector protobuf codec dispatches typed payloads through connecto
   } finally {
     // A connected connector holds its heartbeat interval until close().
     await instance.close();
+  }
+});
+
+test('static Protobuf validation rejects unknown fields before connector writes', async (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options, verifiesValues] of [
+    ['connector-static.js', [], true],
+    ['connector-static-no-verify.js', ['--no-verify'], false]
+  ]) {
+    const generated = require(generate(filename, options)).zlink.codec.generated;
+    const frames = [];
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: 'ws://127.0.0.1:19000',
+      codec: protobuf.createZlinkStreamProtobufCodec(generated.Ping),
+      nameResolver: { resolve: () => 'ping' },
+      transportFactory: {
+        async connect() {
+          return {
+            async write(frame) { frames.push(frame); },
+            async read() {},
+            async close() {}
+          };
+        }
+      }
+    });
+    try {
+      await client.connect();
+      await client.send({}, generated.Ping).submit();
+      assert.throws(
+        () => client.send({ extra: undefined }, generated.Ping),
+        (failure) =>
+          failure instanceof connector.ZlinkStreamException &&
+          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+      );
+      assert.equal(frames.length, 1, `${filename} rejects an undeclared field before write`);
+
+      const defaults = protobuf.createZlinkStreamProtobufCodec(generated.Defaults);
+      const validOneof = protobuf.createZlinkStreamProtobufCodec(generated.Kept);
+      assert.doesNotThrow(() => defaults.encode({}), `${filename} accepts default-valued message`);
+      assert.doesNotThrow(() => validOneof.encode({ text: 'ok' }), `${filename} accepts valid oneof`);
+      if (verifiesValues) {
+        assert.throws(() => validOneof.encode({ text: 7 }), TypeError, `${filename} rejects invalid oneof`);
+      } else {
+        assert.doesNotThrow(() => validOneof.encode({ text: 7 }), `${filename} checks field names only`);
+      }
+    } finally {
+      await client.close();
+    }
   }
 });
 

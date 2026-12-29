@@ -207,6 +207,19 @@ test('the Protobuf codec accepts a matching plain object and rejects malformed p
   assert.deepEqual([...encoded.payload], [...Note.encode(plain).finish()]);
   assert.deepEqual(codec.decode(encoded, Note), new Note(plain));
 
+  const reflectionCodec = protobuf.createZlinkStreamProtobufCodec(Kept.$type);
+  assert.doesNotThrow(() => reflectionCodec.encode({}), 'reflection type accepts defaults');
+  assert.doesNotThrow(
+    () => reflectionCodec.encode({ text: 'choice' }),
+    'reflection type accepts valid oneof value'
+  );
+  assert.throws(() => reflectionCodec.encode({ text: 7 }), TypeError, 'reflection type verifies values');
+  assert.throws(
+    () => reflectionCodec.encode({ extra: undefined }),
+    TypeError,
+    'reflection type rejects undeclared fields'
+  );
+
   for (const value of [
     null,
     undefined,
@@ -238,8 +251,9 @@ test('static Protobuf classes accept matching plain objects and reject malformed
       filename
     );
 
-    assert.equal(Message.verify({}), null, `${filename} accepts an empty object`);
-    assert.equal(Message.verify({ extra: undefined }), null, `${filename} ignores undefined keys`);
+    if (typeof Message.verify === 'function') {
+      assert.equal(Message.verify({}), null, `${filename} accepts an empty object`);
+    }
     if (typeof Message.fromObject === 'function') {
       assert.deepEqual(Object.keys(Message.fromObject({ extra: undefined })), ['ids']);
     }
@@ -249,10 +263,44 @@ test('static Protobuf classes accept matching plain objects and reject malformed
       { ids: [1, 2], text: 3 },
       { ...plain, constructor: Message },
       { ...plain, extra: undefined },
-      {}
     ]) {
       assert.throws(() => codec.encode(value), TypeError, filename);
     }
+    assert.doesNotThrow(() => codec.encode({}), filename);
+  }
+});
+
+test('static Protobuf classes accept empty/default messages and enforce declared oneof fields', (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options, verifiesValues] of [
+    ['static-message.js', [], true],
+    ['static-message-no-verify.js', ['--no-verify'], false]
+  ]) {
+    const generated = require(generate(filename, options)).zlink.codec.generated;
+    const codec = protobuf.createZlinkStreamProtobufCodec(generated.Ping);
+    assert.doesNotThrow(() => codec.encode({}), `${filename} accepts empty Ping`);
+    assert.doesNotThrow(
+      () => protobuf.createZlinkStreamProtobufCodec(generated.Defaults).encode({}),
+      `${filename} accepts default-valued message`
+    );
+    assert.doesNotThrow(
+      () => protobuf.createZlinkStreamProtobufCodec(generated.Kept).encode({ text: 'choice' }),
+      `${filename} accepts a valid oneof value`
+    );
+    const oneof = protobuf.createZlinkStreamProtobufCodec(generated.Kept);
+    if (verifiesValues) {
+      assert.throws(() => oneof.encode({ text: 7 }), TypeError, `${filename} rejects invalid oneof value`);
+    } else {
+      assert.doesNotThrow(
+        () => oneof.encode({ text: 7 }),
+        `${filename} only checks declared fields without verify`
+      );
+    }
+    assert.throws(
+      () => oneof.encode({ text: 'choice', extra: undefined }),
+      TypeError,
+      `${filename} rejects undeclared fields`
+    );
   }
 });
 
