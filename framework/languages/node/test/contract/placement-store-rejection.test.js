@@ -181,7 +181,7 @@ test('a sender lookup that started before the host cleared discovery is not publ
 });
 
 /** Creates over a scripted Store, with the target the host builds from discovery. */
-function creation(kind, sources, reserve, authorities = []) {
+function creation(kind, sources, reserve, authorities = [], hooks = {}) {
   const reserved = [];
   const store = {
     async readAuthority() {
@@ -190,9 +190,12 @@ function creation(kind, sources, reserve, authorities = []) {
     async releaseEndedReservation() {
       return true;
     },
-    async reserve(request) {
+    async reserve(request, signal) {
       reserved.push(request.target);
-      return reserve(reserved.length);
+      return reserve(reserved.length, request, signal);
+    },
+    async abort(request, signal) {
+      return hooks.abort?.(request, signal);
     }
   };
   const target = async (signal, excluded) => {
@@ -228,8 +231,8 @@ function creation(kind, sources, reserve, authorities = []) {
       leaseTracker,
       target: (_mesh, _type, signal, excluded) => target(signal, excluded)
     });
-    const create = () =>
-      coordinator.create('object', 'room', false, 'play', Buffer.from('{}'), 5000);
+    const create = (signal) =>
+      coordinator.create('object', 'room', false, 'play', Buffer.from('{}'), 5000, signal);
     return { create, reserved };
   }
   const coordinator = new ZLinkUserSpotCreationCoordinator({
@@ -244,8 +247,57 @@ function creation(kind, sources, reserve, authorities = []) {
     requestPayload: Buffer.from('{}'),
     timeoutMs: 5000
   };
-  const create = () => coordinator.getOrCreate(request, () => assert.fail('nothing is created'));
+  const create = (signal) =>
+    coordinator.getOrCreate(
+      { ...request, signal },
+      () => assert.fail('nothing is created')
+    );
   return { create, reserved };
+}
+
+for (const kind of ['actor', 'user_spot']) {
+  test(`${kind} creation releases a reservation when the caller cancels after Store commit`, async () => {
+    const sources = discovery(async () => [descriptor()]);
+    await sources.observeLiveDescriptors('play', [descriptor()]);
+    const controllers = [new AbortController(), new AbortController()];
+    let aborts = 0;
+    let active = false;
+    const { create, reserved } = creation(
+      kind,
+      sources,
+      (count, _request, reserveSignal) => {
+        active = true;
+        controllers[count - 1].abort();
+        if (reserveSignal.aborted) throw reserveSignal.reason;
+        return {
+          kind: 'reserved',
+          creating: {
+            storeVersion: { value: `version-${count}` },
+            pendingCreation: { reservationId: `reservation-${count}` },
+            objectGeneration: 1n,
+            ownerId: 'owner',
+            ownerLeaseGeneration: 1n,
+            allocation: { objectKind: kind, stableType: 'room', state: 'reserved' },
+            payload: Buffer.from('{}')
+          }
+        };
+      },
+      [],
+      {
+        async abort() {
+          aborts++;
+          active = false;
+        }
+      }
+    );
+
+    await assert.rejects(create(controllers[0].signal), { name: 'AbortError' });
+    assert.equal(active, false);
+    await assert.rejects(create(controllers[1].signal), { name: 'AbortError' });
+    assert.equal(reserved.length, 2);
+    assert.equal(aborts, 2);
+    assert.equal(active, false);
+  });
 }
 
 const newRecords = {

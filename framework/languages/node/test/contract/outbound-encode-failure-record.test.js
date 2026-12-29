@@ -489,7 +489,7 @@ test('each send path of a host records a payload it cannot encode once', async (
     telemetry.reset();
     await assert.rejects(
       async () => host.spot.requestToSpot('room-1', new Forward()).submit(),
-      refusal
+      (error) => error.message === 'The request failed.'
     );
     const { failures } = await recorded('Forwarded');
     assert.deepEqual(

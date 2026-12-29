@@ -15,7 +15,9 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistra
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 
 import java.nio.ByteBuffer;
@@ -116,7 +118,8 @@ final class ZLinkChannelHandlerInvoker {
             message = deserializePayload(payload, registration.messageType(), wireContentType);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
-                    payloadDecodeFailure(channelName, registration.packetName(), ex));
+                    payloadDecodeFailure(
+                            channelName, registration.packetName(), wireContentType, ex));
         }
         try {
             ZLinkMessageContext context =
@@ -181,7 +184,8 @@ final class ZLinkChannelHandlerInvoker {
             request = deserializePayload(payload, registration.requestType(), wireContentType);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
-                    payloadDecodeFailure(channelName, registration.packetName(), ex));
+                    payloadDecodeFailure(
+                            channelName, registration.packetName(), wireContentType, ex));
         }
         try {
             ZLinkMessageContext context =
@@ -242,7 +246,8 @@ final class ZLinkChannelHandlerInvoker {
             message = deserializePayload(payload, registration.messageType(), wireContentType);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
-                    payloadDecodeFailure(channelName, registration.packetName(), ex));
+                    payloadDecodeFailure(
+                            channelName, registration.packetName(), wireContentType, ex));
         }
         try {
             ZLinkPublishMessageContext context =
@@ -318,7 +323,8 @@ final class ZLinkChannelHandlerInvoker {
             message = deserializePayload(payload, registration.messageType(), wireContentType);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
-                    payloadDecodeFailure(channelName, registration.packetName(), ex));
+                    payloadDecodeFailure(
+                            channelName, registration.packetName(), wireContentType, ex));
         }
         try {
             ZLinkRouteMessageContext context =
@@ -397,7 +403,8 @@ final class ZLinkChannelHandlerInvoker {
             request = deserializePayload(payload, registration.requestType(), wireContentType);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
-                    payloadDecodeFailure(channelName, registration.packetName(), ex));
+                    payloadDecodeFailure(
+                            channelName, registration.packetName(), wireContentType, ex));
         }
         try {
             ZLinkRouteMessageContext context =
@@ -424,15 +431,31 @@ final class ZLinkChannelHandlerInvoker {
         }
     }
 
-    private static PayloadDecodeDispatchException payloadDecodeFailure(
-            String channelName, String packetName, RuntimeException cause) {
-        return new PayloadDecodeDispatchException(
+    private RuntimeException payloadDecodeFailure(
+            String channelName, String packetName, String wireContentType, RuntimeException cause) {
+        String message =
                 "PayloadDecodeFailed: failed to decode payload for '"
                         + channelName
                         + ":"
                         + packetName
-                        + "'.",
-                cause);
+                        + "'.";
+        return isFrameworkDecodeDiagnostic(wireContentType, cause)
+                ? new FrameworkPayloadDecodeException(message, cause)
+                : new PayloadDecodeDispatchException(message, cause);
+    }
+
+    private boolean isFrameworkDecodeDiagnostic(String wireContentType, RuntimeException cause) {
+        // A framework rejection, such as an unregistered content type, has no
+        // serializer to look up again.
+        if (cause instanceof ZLinkFrameworkException || cause instanceof ZLinkJsonDiagnostic) {
+            return true;
+        }
+        ZLinkMessageSerializer selected =
+                wireContentType == null
+                        ? serializer
+                        : ZLinkCodecRegistration.serializerForReceivedContentType(
+                                serializer, wireContentType);
+        return selected instanceof ZLinkJsonMessageSerializer;
     }
 
     private String contentTypeFor(Class<?> payloadType) {

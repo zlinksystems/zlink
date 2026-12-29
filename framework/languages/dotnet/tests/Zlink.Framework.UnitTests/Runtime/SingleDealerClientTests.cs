@@ -988,7 +988,8 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task Monitoring_ManualUnknownRidOmitted_DefaultWeight100_AndRecoversOnLocalhostRestart()
     {
-        // Reserve an ephemeral port so we can restart the server on localhost:<port>.
+        // This test needs a known, closed endpoint before the client starts, then reuses that
+        // exact endpoint for both server starts to verify recovery after a localhost restart.
         var port = NextFreePort();
         var localhostEndpoint = $"tcp://localhost:{port}";
 
@@ -1152,6 +1153,10 @@ public sealed class SingleDealerClientTests
             var route = client.GetRequiredService<IZLinkRouteClient>();
 
             // Case 1: synchronous blocking inside an awaited continuation.
+            // The blocking waits below are a failsafe only: the releases are set in the
+            // finally after the bounded main flow (5s + 5s entry waits, then 8 replies with
+            // 3s timeouts = 34s worst case), so the bound must exceed that worst case or a
+            // slow machine fails the continuation instead of the product property.
             var cont1Entered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
@@ -1164,7 +1169,7 @@ public sealed class SingleDealerClientTests
                     .Async<EchoRep>();
                 Assert.Equal("srv:first", rep.Value);
                 cont1Entered.TrySetResult();
-                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(60)));
             });
 
             // Case 2: synchronous blocking inside ContinueWith(..., ExecuteSynchronously).
@@ -1182,7 +1187,7 @@ public sealed class SingleDealerClientTests
                     {
                         Assert.Equal("srv:second-sync", t.Result.Value);
                         cont2Entered.TrySetResult();
-                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(10)));
+                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(60)));
                     },
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
@@ -1222,6 +1227,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
     {
+        // The client must start against a known, initially closed endpoint before the server.
         var port = NextFreePort();
         var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var serverServices = new ServiceCollection();
@@ -2584,6 +2590,8 @@ public sealed class SingleDealerClientTests
         ZLinkFrameworkRuntime Runtime
     )> StartOnAvailablePortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
     {
+        // Server and manual client endpoints must share a known port in one host configuration;
+        // StartAsync also retries if another process claims this intentionally closed candidate.
         for (var attempt = 1; ; attempt++)
         {
             var port = NextFreePort(bindAddress);
@@ -2611,6 +2619,8 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    // This helper is for client-first/restart scenarios with a configured endpoint, or for
+    // same-host manual endpoints that must share a port before either listener starts.
     private static int NextFreePort(IPAddress? bindAddress = null)
     {
         using var listener = new TcpListener(bindAddress ?? IPAddress.Loopback, 0);

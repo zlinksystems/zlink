@@ -4,6 +4,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <zlink/framework.hpp>
+#include <zlink/framework/contracts/workers/worker.hpp>
 #include "../support/read_text_file.hpp"
 #include "test_completion_poller_driver.hpp"
 #include "runtime/channels/channel_packet_dispatcher.hpp"
@@ -153,6 +154,48 @@ class test_channel_receive_loop_t
 class throwing_handler_t
 {
   public:
+    reply_t encode_reply (const request_t &request)
+    {
+        zlink::framework::serializer_registry_t registry;
+        registry.add<reply_t> (
+          [] (const reply_t &) -> zlink::framework::encoded_payload_t {
+              throw std::runtime_error ("private codec detail");
+          },
+          [] (const zlink::framework::encoded_payload_t &) { return reply_t{}; },
+          "application/json");
+        try {
+            (void) registry.get<reply_t> ().serialize (reply_t{request.value});
+        }
+        catch (const zlink::framework::framework_exception_t &error) {
+            if (error.kind () != zlink::framework::framework_error_kind_t::protocol_error
+                || std::string_view (error.what ()) != "payload serialization failed")
+                throw std::logic_error ("custom codec changed the local error");
+            throw;
+        }
+        return {};
+    }
+
+    reply_t fail_request (const request_t &request)
+    {
+        if (request.value == 1)
+            throw std::runtime_error ("private request detail");
+        if (request.value == 2)
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::rejected, "Join denied");
+        auto work = [] () -> int { throw std::runtime_error ("private worker detail"); };
+        const auto result = zlink::framework::detail::run_worker_body<int> (work, {});
+        if (result.error_kind () != zlink::framework::framework_error_kind_t::internal_failure
+            || std::string_view (result.error ()->what ()) != "private worker detail")
+            throw std::logic_error ("worker did not preserve the local failure");
+        return {result.value ()};
+    }
+
+    zlink::framework::task_t<reply_t> fail_after_await (const request_t &)
+    {
+        co_await zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+        throw std::runtime_error ("private coroutine detail");
+    }
+
     reply_t handle_request (const request_t &)
     {
         throw zlink::framework::framework_exception_t (
@@ -391,6 +434,12 @@ int verify_channel_dispatch (
       "hosted", "request", &local_handler_t::handle_request, {.packet_name = "request"});
     handlers.on_request<local_handler_t, request_t, reply_t> (
       "hosted-manual", "request", &local_handler_t::handle_request, {.packet_name = "request"});
+    handlers.on_request<throwing_handler_t, request_t, reply_t> (
+      "local", "request", &throwing_handler_t::encode_reply, {.packet_name = "codec-failure"});
+    handlers.on_request<throwing_handler_t, request_t, reply_t> (
+      "local", "request", &throwing_handler_t::fail_request, {.packet_name = "failure"});
+    handlers.on_request<throwing_handler_t, request_t, reply_t> (
+      "local", "request", &throwing_handler_t::fail_after_await, {.packet_name = "async-failure"});
     handlers.on_request<throwing_handler_t, request_t, reply_t> (
       "local", "request", &throwing_handler_t::handle_request, {.packet_name = "throw"});
     handlers.on_request<local_handler_t, request_t, reply_t> (
@@ -660,18 +709,21 @@ int verify_channel_dispatch (
         || !observed_dispatch_errors[0].exception
         || observed_dispatch_errors[0].error_type.value_or ("").empty ()
         || observed_dispatch_errors[0].error_message.value_or ("").empty ()
+        || malformed_reply_header.value ().error_message.value_or ("") != "The request failed."
         || observed_dispatch_errors[0].error_message
-             != malformed_reply_header.value ().error_message) {
+             == malformed_reply_header.value ().error_message) {
         return 110;
     }
     try {
         std::rethrow_exception (observed_dispatch_errors[0].exception);
     }
-    catch (const zlink::framework::framework_exception_t &error) {
-        if (error.kind () != zlink::framework::framework_error_kind_t::protocol_error
-            || observed_dispatch_errors[0].error_type.value_or ("") != typeid (error).name ()
+    catch (const std::invalid_argument &error) {
+        if (observed_dispatch_errors[0].error_type.value_or ("") != typeid (error).name ()
             || observed_dispatch_errors[0].error_message.value_or ("") != error.what ())
             return 110;
+    }
+    catch (...) {
+        return 110;
     }
     clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
 
@@ -730,6 +782,52 @@ int verify_channel_dispatch (
             return 107;
     }
     clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
+    // The reply hides application details while handler_exception retains the cause.
+    struct failure_case_t
+    {
+        const char *packet;
+        const char *body;
+        const char *code;
+        const char *remote;
+        const char *original;
+    };
+    for (const auto &failure :
+         {failure_case_t{"codec-failure", "1", "protocol_error", "The request failed.",
+                         "private codec detail"},
+          failure_case_t{"failure", "1", "internal_failure", "The request failed.",
+                         "private request detail"},
+          failure_case_t{"async-failure", "1", "internal_failure", "The request failed.",
+                         "private coroutine detail"},
+          failure_case_t{"failure", "2", "rejected", "Join denied", "Join denied"},
+          failure_case_t{"failure", "3", "internal_failure", "The request failed.",
+                         "private worker detail"}}) {
+        throwing_header.message_name = failure.packet;
+        auto parts = envelope_codec.encode_raw_body_parts (
+          throwing_header, zlink::message_t::from (std::string (failure.body)));
+        const auto reply = packet_dispatcher.dispatch_server_message ("local", parts, provider,
+                                                                      serializers, handlers);
+        if (!reply)
+            return 201;
+        const auto header = envelope_codec.decode_header (logical_channel_record (reply.value ()));
+        if (!header || header.value ().error_code.value_or ("") != failure.code
+            || header.value ().error_message.value_or ("") != failure.remote)
+            return 202;
+        const auto events = wait_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
+        if (events.size () != 1 || !events.front ().exception
+            || (failure.code == std::string_view ("internal_failure")
+                && events.front ().reason
+                     != zlink::framework::dispatch_error_reason_t::handler_exception)
+            || events.front ().error_message.value_or ("") != failure.original)
+            return 203;
+        try {
+            std::rethrow_exception (events.front ().exception);
+        }
+        catch (const std::exception &error) {
+            if (std::string_view (error.what ()) != failure.original)
+                return 204;
+        }
+        clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
+    }
     const auto dispatch_log_text = read_text_file (dispatch_log_path);
     std::filesystem::remove (dispatch_log_path);
     if (count_occurrences (dispatch_log_text, "dispatch-error") < 5

@@ -305,10 +305,13 @@ final class ProtobufInJsonIntegrationTest {
         var failure = assertThrows(ExecutionException.class, () -> await(reply));
         var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, error.kind());
-        assertTrue(
-                error.getMessage()
-                        .contains(
-                                "does not accept Protobuf message 'com.google.protobuf.ListValue'"),
+        assertEquals(
+                "Message '"
+                        + Carrier.class.getName()
+                        + "': Property 'body': framework-json-v1 does not accept Protobuf message"
+                        + " 'com.google.protobuf.ListValue'. If it is inside another value, send"
+                        + " it as the message itself. If it is the whole value, send it with the"
+                        + " Protobuf codec.",
                 error.getMessage());
     }
 

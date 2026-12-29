@@ -48,9 +48,7 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
                     wrap_creation_payload (*creation_payload, serializers, {}));
               const auto created = call.async ().result ();
               if (!created)
-                  return result_t<actor_ref_t>::failure (
-                    detail::failure_kind (created),
-                    created.error () ? created.error ()->what () : "Actor creation failed");
+                  return detail::propagate_failure<actor_ref_t> (created, "Actor creation failed");
               if (const auto *existing = std::get_if<actor_create_existing_t> (&created.value ()))
                   return result_t<actor_ref_t>::success (existing->actor);
               if (const auto *new_actor = std::get_if<actor_create_created_t> (&created.value ()))

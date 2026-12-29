@@ -3701,6 +3701,25 @@ test('the target leave notice ends source as committed when its authority reads 
   }
 });
 
+test('ActorJoin source cleanup finishes when its deadline expires after target commit', async (t) => {
+  const harness = createActorJoinHostHarness({ holdSourceLeave: true });
+  harness.location.liveLeases.set('source-owner', 3n);
+  try {
+    const handoff = await harness.relocate(undefined, false);
+    await waitUntil(() => harness.events.includes('source:committed'));
+    harness.reachRestoreDeadline(t);
+    harness.releaseSourceLeave();
+    await handoff.sourceCleanup!();
+    await harness.sourceLeaveIdle();
+    assert.equal(harness.location.commits, 1);
+    assert.equal(harness.events.includes('source:onLeave:completed'), true);
+    assert.equal(harness.events.includes('source:removed'), true);
+  } finally {
+    harness.releaseSourceLeave();
+    await harness.dispose();
+  }
+});
+
 test('an expired source owner lease at the Restore deadline ends the unit as an authority error', async (t) => {
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('target-owner', 14n);

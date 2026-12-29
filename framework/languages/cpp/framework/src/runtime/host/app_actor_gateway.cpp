@@ -145,8 +145,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
           std::move (stage_trace), channel);
         co_return one_way_native_submit_result (submitted, "Framework Actor bound Session send");
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<void> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<void> (std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ());

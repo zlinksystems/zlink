@@ -7,6 +7,42 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class CreationReservationDeadlineTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetOrCreate_aborts_a_reservation_when_caller_cancels_after_store_commit(
+        bool actor
+    )
+    {
+        const string objectId = "cancel-after-reserve";
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
+        await using var host = await SpotCloseHost.StartAsync(store);
+        using var caller = new CancellationTokenSource();
+        store.CancelCallerAfterAuthorityPutFor = objectId;
+        store.CancelCallerAfterAuthorityPut = caller;
+
+        Task first = actor
+            ? host
+                .Runtime.Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(objectId, SpotCloseHost.ActorType)
+                .Async(caller.Token)
+                .AsTask()
+            : host
+                .Manager.GetOrCreate(objectId, SpotCloseHost.SpotType)
+                .Async(caller.Token)
+                .AsTask();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        Task recreated = actor
+            ? host
+                .Runtime.Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(objectId, SpotCloseHost.ActorType)
+                .Async()
+                .AsTask()
+            : host.Manager.GetOrCreate(objectId, SpotCloseHost.SpotType).Async().AsTask();
+        await recreated.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -47,6 +83,7 @@ public sealed class CreationReservationDeadlineTests
             else
             {
                 caller.Cancel();
+                store.ReleasePut.TrySetResult();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     operation.WaitAsync(TimeSpan.FromSeconds(5))
                 );

@@ -461,8 +461,9 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
         co_return decode_actor_reply (
           runtime::messaging::message_parts_t (std::move (completed.value ())));
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<std::optional<zlink::message_t>> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<std::optional<zlink::message_t>> (
+          std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<std::optional<zlink::message_t>>::failure (

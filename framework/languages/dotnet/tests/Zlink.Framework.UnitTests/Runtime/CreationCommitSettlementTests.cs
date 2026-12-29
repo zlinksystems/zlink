@@ -141,6 +141,79 @@ public sealed class CreationCommitSettlementTests
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    public async Task An_accepted_creation_keeps_its_ready_authority(string kind)
+    {
+        await using var host = await SettlementHost.StartAsync(kind);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var committed = await apply();
+            entered.TrySetResult();
+            await release.Task;
+            return committed;
+        };
+
+        try
+        {
+            var caller = host.GetOrCreateAsync();
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            var failure = await Record.ExceptionAsync(() =>
+                caller.WaitAsync(TimeSpan.FromSeconds(15))
+            );
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await host.WaitUntilServesAsync();
+        Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
+        await host.WaitForReleasedAdmissionAsync();
+        host.AssertFirstMessageHandledOnce();
+    }
+
+    [Fact]
+    public async Task A_cancelled_actor_request_does_not_replay_a_committed_creation()
+    {
+        await using var host = await SettlementHost.StartAsync(Actor);
+        using var request = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var committed = await apply();
+            entered.TrySetResult();
+            await release.Task;
+            return committed;
+        };
+
+        try
+        {
+            var caller = host.GetOrCreateAsync(request.Token);
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            request.Cancel();
+            var failure = await Record.ExceptionAsync(() => caller);
+            Assert.IsAssignableFrom<OperationCanceledException>(failure);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await host.WaitUntilServesAsync();
+        Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
+        await host.WaitForReleasedAdmissionAsync();
+        host.AssertFirstMessageHandledOnce();
+    }
+
+    [Theory]
+    [InlineData(Actor)]
+    [InlineData(Spot)]
     [InlineData(Instance)]
     public async Task Stopping_the_host_ends_the_search_for_an_unknown_outcome(string kind)
     {

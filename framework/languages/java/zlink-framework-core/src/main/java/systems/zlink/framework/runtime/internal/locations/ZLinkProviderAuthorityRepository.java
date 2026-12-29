@@ -1219,30 +1219,46 @@ final class ZLinkProviderAuthorityRepository {
                                                 null,
                                                 null)
                                         .thenCompose(
-                                                reclaim ->
-                                                        switch (reclaim) {
-                                                            case RECLAIMED ->
-                                                                    reserve(
-                                                                            request,
-                                                                            cancellation,
-                                                                            reservationVersion);
-                                                            case CONFLICT ->
-                                                                    reserve(
-                                                                            request,
-                                                                            cancellation,
-                                                                            reservationVersion,
-                                                                            current.storeVersion());
-                                                            case RECOVERY_REQUIRED ->
-                                                                    completed(
-                                                                            new ZLinkObjectConflict(
-                                                                                    current));
-                                                            case OWNER_LIVE, NOT_RECLAIMABLE ->
-                                                                    reserveExisting(
-                                                                            key,
-                                                                            exact,
-                                                                            current,
-                                                                            opaqueCancellation);
-                                                        });
+                                                reclaim -> {
+                                                    if ((reclaim == StaleAuthorityReclaim.RECLAIMED
+                                                                    || reclaim
+                                                                            == StaleAuthorityReclaim
+                                                                                    .CONFLICT)
+                                                            && (stopRetry.getAsBoolean()
+                                                                    || cancellation
+                                                                            .isCancellationRequested()))
+                                                        return CompletableFuture.failedFuture(
+                                                                new java.util.concurrent
+                                                                        .CancellationException(
+                                                                        "Reservation retry"
+                                                                                + " stopped"));
+                                                    return switch (reclaim) {
+                                                        case RECLAIMED ->
+                                                                reserve(
+                                                                        request,
+                                                                        cancellation,
+                                                                        reservationVersion,
+                                                                        null,
+                                                                        stopRetry);
+                                                        case CONFLICT ->
+                                                                reserve(
+                                                                        request,
+                                                                        cancellation,
+                                                                        reservationVersion,
+                                                                        current.storeVersion(),
+                                                                        stopRetry);
+                                                        case RECOVERY_REQUIRED ->
+                                                                completed(
+                                                                        new ZLinkObjectConflict(
+                                                                                current));
+                                                        case OWNER_LIVE, NOT_RECLAIMABLE ->
+                                                                reserveExisting(
+                                                                        key,
+                                                                        exact,
+                                                                        current,
+                                                                        opaqueCancellation);
+                                                    };
+                                                });
                             }
                             if (reclaimVersion != null)
                                 return completed(new ZLinkObjectConflict(missingAuthority(read)));
@@ -1371,6 +1387,13 @@ final class ZLinkProviderAuthorityRepository {
                                                                     requestKey,
                                                                     request.creationRequest(),
                                                                     null));
+                                                }
+                                                if (stopRetry.getAsBoolean()
+                                                        || cancellation.isCancellationRequested()) {
+                                                    return CompletableFuture.failedFuture(
+                                                            new java.util.concurrent
+                                                                    .CancellationException(
+                                                                    "Reservation retry stopped"));
                                                 }
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
