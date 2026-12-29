@@ -157,6 +157,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         CancellationToken cancellationToken = default
     )
     {
+        var scanStartedAt = _time.GetTimestamp();
         var descReadIdentity = _leaseTracker.PeerOwners.BeginRead();
         var scannedStoreEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
         var scannedStoreId = _runtime?.ExecutionRight.CurrentStoreId;
@@ -172,7 +173,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             meshName,
             descReadIdentity,
             rows,
-            trackNew: true
+            trackNew: true,
+            deferMissingUntilRecoveryGrace: _health?.ShouldDeferMissingDescriptors(
+                scanStartedAt,
+                _options.OwnerLeaseTtl
+            ) == true
         );
         // Location runtime §5.1 rule 3: judge other object hosts from the unfiltered descriptor list.
         if (_runtime is not null)
@@ -249,6 +254,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                                 candidate.OwnerId,
                                 candidate.LeaseGeneration
                             )
+                        )
+                        && !_leaseTracker.PeerOwners.IsTargetOwnerKnownInvalid(
+                            meshName,
+                            candidate.Rid,
+                            candidate.LifecycleGeneration
                         )
                     )
                     .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)

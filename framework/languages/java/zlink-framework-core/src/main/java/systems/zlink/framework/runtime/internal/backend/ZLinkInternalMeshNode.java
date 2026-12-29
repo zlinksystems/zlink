@@ -954,6 +954,10 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         CompletionStage<Optional<PeerAuthorityFence>> resolve(
                 String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration);
 
+        default boolean excludesChannelTarget(String meshName, RoutingId rid, long generation) {
+            return false;
+        }
+
         /** Starts validation for an admitted peer without blocking admission (Location §4.1). */
         default void prefetch(
                 String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {}

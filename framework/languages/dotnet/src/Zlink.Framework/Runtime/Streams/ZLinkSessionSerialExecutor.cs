@@ -126,6 +126,14 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
         return _queue.TryPostNextWithAdmission(work, out _);
     }
 
+    public ZLinkSerialPostAdmission ExecuteControl(
+        Func<CancellationToken, ValueTask> work,
+        bool transferred
+    )
+    {
+        return _queue.TryPostNextWithAdmission(work, transferred, out _);
+    }
+
     public bool ExecuteFinal(Func<ValueTask> work)
     {
         return _queue.TryPostFinal(_ => work(), out _);

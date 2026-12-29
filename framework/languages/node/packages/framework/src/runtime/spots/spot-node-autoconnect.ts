@@ -136,7 +136,8 @@ export function createSpotNodeLocationAutoConnectContext(
 export function spotNodeAutoConnectCapability(
   spotNodeName: string,
   spotNode: ZLinkSpotNodeOptions,
-  node: ZLinkBackendMeshNode
+  node: ZLinkBackendMeshNode,
+  onTargetDisconnected?: (target: ZLinkAutoConnectTarget) => void
 ): ZLinkSpotNodeAutoConnectCapability | undefined {
   if (spotNode.router === undefined) {
     return undefined;
@@ -159,7 +160,7 @@ export function spotNodeAutoConnectCapability(
   };
   return {
     local,
-    executor: new ZLinkSpotNodeAutoConnectExecutor(node)
+    executor: new ZLinkSpotNodeAutoConnectExecutor(node, onTargetDisconnected)
   };
 }
 
@@ -215,6 +216,7 @@ function meshDescriptorPeerResolver(
 }
 
 interface ZLinkSpotNodeConnectionIntent {
+  readonly endpoint: string;
   connectionIntentId?: bigint;
 }
 
@@ -222,10 +224,15 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
   private readonly lane = new ZLinkStateLane();
   private readonly connectionIntents = new Map<string, ZLinkSpotNodeConnectionIntent>();
 
-  constructor(private readonly node: ZLinkBackendMeshNode) {}
+  constructor(
+    private readonly node: ZLinkBackendMeshNode,
+    private readonly onTargetDisconnected?: (target: ZLinkAutoConnectTarget) => void
+  ) {}
 
   onDisconnected(handler: (endpoint: string) => void): void {
-    this.node.onPeerDisconnected?.(handler);
+    this.node.onPeerDisconnected?.((_nodeRoutingId, endpoint) => {
+      if (endpoint !== undefined) handler(endpoint);
+    });
   }
 
   async connect(target: ZLinkAutoConnectTarget): Promise<boolean> {
@@ -235,7 +242,7 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
       this.node.hasPeerRouteOrConnectionIntent?.(target.nodeRid, target.endpoint) === true
     )
       return false;
-    const intent = await this.lane.run(() => this.prepareConnectCore(key));
+    const intent = await this.lane.run(() => this.prepareConnectCore(key, target.endpoint));
     if (intent === undefined) return true;
     return await startOutsideStateLane(() => this.connectPeer(target, key, intent));
   }
@@ -243,11 +250,25 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
   disconnect(target: ZLinkAutoConnectTarget): void {
     const key = connectionKey(target);
     const intent = this.connectionIntents.get(key);
-    if (intent === undefined) return;
-    this.connectionIntents.delete(key);
-    if (intent.connectionIntentId !== undefined) {
-      this.node.removePeerConnection(intent.connectionIntentId);
+    if (intent !== undefined) {
+      this.connectionIntents.delete(key);
+      if (intent.connectionIntentId !== undefined) {
+        this.node.removePeerConnection(intent.connectionIntentId);
+      }
     }
+    this.onTargetDisconnected?.(target);
+  }
+
+  isAdmitted(target: ZLinkAutoConnectTarget): boolean {
+    return this.node
+      .peers()
+      .some(
+        (peer) =>
+          peer.routingId !== null &&
+          isAdmittedPeerState(peer.state) &&
+          peer.lifecycleGeneration === target.lifecycleGeneration &&
+          (target.nodeRid === undefined || routingIdsEqual(peer.routingId, target.nodeRid))
+      );
   }
 
   isDisconnected(target: ZLinkAutoConnectTarget): boolean {
@@ -263,7 +284,7 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
           peer.endpoint === target.endpoint &&
           (target.nodeRid === undefined || routingIdsEqual(peer.routingId, target.nodeRid)) &&
           peer.lifecycleGeneration === target.lifecycleGeneration &&
-          peer.state === MeshPeerRuntimeState.Serving
+          isAdmittedPeerState(peer.state)
       );
   }
 
@@ -307,11 +328,14 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     }
   }
 
-  private prepareConnectCore(key: string): ZLinkSpotNodeConnectionIntent | undefined {
+  private prepareConnectCore(
+    key: string,
+    endpoint: string
+  ): ZLinkSpotNodeConnectionIntent | undefined {
     const current = this.connectionIntents.get(key);
     if (current !== undefined)
       return current.connectionIntentId === undefined ? current : undefined;
-    const intent: ZLinkSpotNodeConnectionIntent = {};
+    const intent: ZLinkSpotNodeConnectionIntent = { endpoint };
     this.connectionIntents.set(key, intent);
     return intent;
   }
@@ -335,6 +359,11 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     if (!accepted) this.node.removePeerConnection(connectionIntentId);
     return accepted;
   }
+}
+
+function isAdmittedPeerState(state: MeshPeerRuntimeState): boolean {
+  // MeshPeerRuntimeState maps a Retiring service descriptor to Serving.
+  return state === MeshPeerRuntimeState.Serving || state === MeshPeerRuntimeState.Draining;
 }
 
 function connectionKey(target: ZLinkAutoConnectTarget): string {

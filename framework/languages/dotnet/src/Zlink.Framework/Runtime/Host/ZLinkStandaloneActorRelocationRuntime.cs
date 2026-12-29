@@ -1368,7 +1368,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim = null
     )
     {
         await SweepCompletedTargetAbortsAsync().ConfigureAwait(false);
@@ -1400,7 +1401,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             prepare,
                             envelope,
                             authenticatedSourceNodeRid,
-                            stagingCancellation.Token
+                            stagingCancellation.Token,
+                            claim
                         )
                         .ConfigureAwait(false)
                 )
@@ -1902,7 +1904,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim = null
     )
     {
         ValidatePrepare(prepare, authenticatedSourceNodeRid);
@@ -2356,6 +2359,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
                 );
+            claim?.Attach(
+                stage.Terminal.Task,
+                () =>
+                    WatchUnverifiedTargetOnceAsync(key, authorityStore, runtime.ForceStopToken)
+                        .AsTask(),
+                () => ReferenceEquals(slot.Stage, stage) && !stage.AuthorityPublished
+            );
             stage.BeginReadySubmission();
         }
         catch
@@ -3163,12 +3173,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         if (
             runtime.TryRunDetached(
                 "standalone-actor-target-abort",
-                async _ =>
-                {
-                    var cleanup = CompleteTargetAbortAsync(key, abort, forceStopToken).AsTask();
-                    abort.ObserveTerminal(cleanup);
-                    await cleanup.ConfigureAwait(false);
-                }
+                _ => CompleteTargetAbortAsync(key, abort, forceStopToken)
             )
         )
             return abort;
@@ -3226,8 +3231,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 stage.Admission.Release();
             }
             abort.Complete();
+            stage.Terminal.TrySetResult();
         }
-        catch
+        catch (Exception error)
         {
             if (TryAcquireTargetAttempt(key, out var lease))
                 using (lease)
@@ -3235,6 +3241,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     lease.Slot.TryRemoveAbort(abort);
                     CloseTargetAttemptIfEmpty(key, lease.Slot);
                 }
+            stage.Terminal.TrySetException(error);
             throw;
         }
     }
@@ -3686,18 +3693,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     internal sealed class TargetAbort(TargetStage stage)
     {
         private int _completed;
-        private readonly TaskCompletionSource<Task> _terminal = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-
         internal TargetStage Stage { get; } = stage;
         internal TimeSpan CreatedAt { get; } = Stopwatch.GetElapsedTime(0);
         internal bool IsCompleted => Volatile.Read(ref _completed) != 0;
-        internal Task Terminal => _terminal.Task.Unwrap();
+        internal Task Terminal => Stage.Terminal.Task;
 
         internal void Complete() => Volatile.Write(ref _completed, 1);
-
-        internal void ObserveTerminal(Task cleanup) => _terminal.TrySetResult(cleanup);
     }
 
     internal sealed class TargetStage(

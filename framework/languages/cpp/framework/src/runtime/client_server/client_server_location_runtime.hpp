@@ -115,7 +115,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     reconcile_channel_task (client_channel_t &channel,
                             const raw_client_server_client_t::transport_turn_t &transport_turn);
     std::set<std::string> compute_desired_endpoints_locked (const client_channel_t &channel) const;
-    bool apply_pending_manual_updates_locked ();
+    std::set<std::string> apply_pending_manual_updates_locked (client_channel_t &channel);
     bool
     request_publication (location_write_intent_t intent = location_write_intent_t::renew) noexcept;
     task_t<bool> request_publication_task (location_write_intent_t intent);

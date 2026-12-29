@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/client_server/client_server_location_runtime.hpp"
+#include "runtime/client_server/client_server_location_runtime_worker.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include <functional>
 #include <memory>
@@ -20,6 +20,29 @@ struct client_server_location_runtime_test_access_t
     server_owner (client_server_location_runtime_t &runtime, const std::string &channel);
     static inline std::shared_ptr<raw_client_server_client_t>
     client_owner (client_server_location_runtime_t &runtime, const std::string &channel);
+
+    static bool replies_finished (raw_client_server_server_t &server)
+    {
+        std::lock_guard lock (server._replies._mutex);
+        return server._replies._finished;
+    }
+
+    static bool expire_recovery (client_server_location_runtime_t &runtime,
+                                 const std::string &channel)
+    {
+        return runtime._lane
+          .run_checked ([&] {
+              auto &recovered = runtime._clients.at (channel)->recovered_at;
+              if (!recovered)
+                  return false;
+              *recovered -=
+                location_runtime_worker::location_options_of (runtime._locations).owner_lease_ttl;
+              return true;
+          })
+          .get ();
+    }
+
+    static void reconcile (client_server_location_runtime_t &runtime) { runtime.reconcile (); }
 
     static bool stop_requested (const client_server_location_runtime_t &runtime)
     {
