@@ -67,7 +67,7 @@ class startup_store_t final : public location_store_t
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
-        ADD_FAILURE () << "Store startup must not scan records";
+        ++scan_calls;
         return store.scan (std::move (request));
     }
 
@@ -159,9 +159,22 @@ class startup_store_t final : public location_store_t
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
+    std::atomic<unsigned> scan_calls{0};
     std::atomic<unsigned> write_calls{0};
     std::atomic<unsigned> writes_before_marker{0};
 };
+
+TEST (LocationStoreFormat, InitializesOnlyTheFormatAndStoreId)
+{
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    ASSERT_EQ (repository.ensure_store_format ({}).result ().value (),
+               store_format_result_t::ready);
+    EXPECT_EQ (store.scan_calls.load (), 0u);
+    EXPECT_EQ (store.rows ().size (), 2u);
+    EXPECT_EQ (store.value (format_key), store_format ("value"));
+    EXPECT_TRUE (store.value (store_id_key));
+}
 
 TEST (LocationStoreFormat, ConcurrentStartupInitializesOnlyTheMarker)
 {
