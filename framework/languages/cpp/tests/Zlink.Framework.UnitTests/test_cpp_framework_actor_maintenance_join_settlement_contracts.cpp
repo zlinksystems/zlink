@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_maintenance_join_actors.hpp"
+#include "../support/scope_exit.hpp"
+#include "runtime/spots/join_settlement_test_probe.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
@@ -2647,21 +2649,70 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         ~release_guard_t () { p.release_target_commit (); }
     };
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    // Make the deadline decision first. The completion can only run once
+    // shutdown has reached the wait for this Actor's outstanding Join.
+    auto release_delivery = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto delivery_started = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto waiting = std::make_shared<fw::task_completion_source_t<fw::spot_id_t>> ();
+    {
+        fw::detail::before_preserved_join_delivery = [release_delivery, delivery_started] {
+            delivery_started->complete (fw::result_t<void>::success ());
+            return release_delivery->task ();
+        };
+        fw::detail::host_close_waiting_for_callbacks = [waiting] (const fw::spot_id_t &id) {
+            waiting->complete (fw::result_t<fw::spot_id_t>::success (id));
+        };
+    }
+    fw::test::scope_exit_t reset_probe ([] {
+        fw::detail::before_preserved_join_delivery = {};
+        fw::detail::host_close_waiting_for_callbacks = {};
+    });
+#endif
     host_t source, target;
     release_callbacks_t release{*evidence};
     release_guard_t release_target{pair};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    fw::test::scope_exit_t unblock (
+      [release_delivery] { release_delivery->complete (fw::result_t<void>::success ()); });
+#endif
     start_cross_node_join_pair (source, target, evidence, pair.source_store, pair.target_store);
     ASSERT_TRUE (contract_wait_task (pair.target_commit_held (), 10s));
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    const auto spot_state =
+      fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto actor_key = std::string (actor_type) + ":" + actor_id;
+#endif
     auto shutdown_task = source.app.shutdown (1s);
     ASSERT_TRUE (contract_wait_task (pair.source_preserved (), 10s));
     pair.release_target_commit ();
     ASSERT_TRUE (contract_wait_task (pair.target_write_done (), 10s));
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    {
+        ASSERT_TRUE (delivery_started->task ().result_for (wait_budget));
+        const auto pending = waiting->task ().result_for (wait_budget);
+        ASSERT_TRUE (pending && *pending);
+        EXPECT_TRUE (spot_state->lane
+                       .run ([&] {
+                           const auto found = spot_state->actor_spot_ids.find (actor_key);
+                           return found != spot_state->actor_spot_ids.end ()
+                                  && found->second == pending->value ()
+                                  && spot_state->actor_instances.contains (actor_key);
+                       })
+                       .get ());
+        release_delivery->complete (fw::result_t<void>::success ());
+    }
+#endif
     {
         std::unique_lock lock (evidence->mutex);
         ASSERT_TRUE (
           evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        ASSERT_EQ (evidence->completions.size (), 1u);
+        EXPECT_EQ (evidence->completion_owners.front (), first_rid);
         const auto *fail = std::get_if<fw::actor_join_failed_t> (&evidence->completions[0]);
         ASSERT_NE (fail, nullptr);
         EXPECT_EQ (fail->error_kind, fw::framework_error_kind_t::deadline_exceeded);
