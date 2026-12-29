@@ -556,6 +556,27 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MeshAdmissionLifecycle()
+    {
+        var fixture = await FixtureAsync();
+        await fixture.PublishPeerAsync("r1", "tcp://r:1");
+        await fixture.Reconciler.TickAsync();
+        await fixture.RemovePeerAsync("r1");
+
+        fixture.Executor.DisconnectBeforeAdmissionSucceeds = false;
+        await fixture.Reconciler.TickAsync();
+
+        Assert.Single(fixture.Reconciler.ActiveTargets);
+        Assert.Empty(fixture.Executor.Disconnected);
+
+        fixture.Executor.DisconnectBeforeAdmissionSucceeds = true;
+        await fixture.Reconciler.TickAsync();
+
+        Assert.Empty(fixture.Reconciler.ActiveTargets);
+        Assert.Single(fixture.Executor.Disconnected);
+    }
+
+    [Fact]
     public async Task Connect_Result_Can_Observe_Reconciler_Owner_While_Tick_Waits()
     {
         var fixture = await FixtureAsync();

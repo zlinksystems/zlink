@@ -1315,12 +1315,18 @@ bool raw_client_server_client_t::disconnect_endpoint (std::string endpoint)
     return disconnect_endpoint_task (std::move (endpoint)).result ().value ();
 }
 
-task_t<bool> raw_client_server_client_t::disconnect_endpoint_task (std::string endpoint)
+task_t<bool> raw_client_server_client_t::disconnect_endpoint_task (std::string endpoint,
+                                                                   bool automatic_removal)
 {
     const auto normalized = transport::normalize_endpoint (endpoint);
     if (normalized.empty ())
         co_return false;
-    co_return co_await _lane.run_task ([this, normalized] {
+    co_return co_await _lane.run_task ([this, normalized, automatic_removal] {
+        if (automatic_removal) {
+            const auto observed = _peer_observations.find (normalized);
+            if (observed != _peer_observations.end () && observed->second.weight == 0)
+                return false;
+        }
         if (_connected_endpoints.erase (normalized) == 0)
             return false;
         _peer_observations.erase (normalized);

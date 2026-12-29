@@ -276,7 +276,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                 return false;
                             }
                             manualEndpoints.remove(normalized);
-                            return reconcileEndpointsCore();
+                            return reconcileEndpointsCore(Set.of(normalized));
                         });
         if (changed) {
             notifyTopologyChangedSafely();
@@ -803,6 +803,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     }
 
     private boolean reconcileEndpointsCore() {
+        return reconcileEndpointsCore(Set.of());
+    }
+
+    private boolean reconcileEndpointsCore(Set<String> explicitlyRemoved) {
         Set<String> desired = new LinkedHashSet<>();
         boolean localCoveredByManual = false;
         for (String manual : manualEndpoints) {
@@ -831,7 +835,18 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         List<String> toDisconnect = new ArrayList<>();
         for (String existing : connectedEndpoints) {
             if (!desired.contains(existing)) {
-                toDisconnect.add(existing);
+                PeerMonitorState monitor = monitorByEndpoint.get(existing);
+                boolean descriptorRemovedAtZero =
+                        !explicitlyRemoved.contains(existing)
+                                && !manualEndpoints.contains(existing)
+                                && (localServer == null
+                                        || !matchesLocalServerCore(localServer, existing))
+                                && monitor != null
+                                && monitor.hasWeight
+                                && monitor.weight == 0;
+                if (!descriptorRemovedAtZero) {
+                    toDisconnect.add(existing);
+                }
             }
         }
         for (String endpoint : toDisconnect) {

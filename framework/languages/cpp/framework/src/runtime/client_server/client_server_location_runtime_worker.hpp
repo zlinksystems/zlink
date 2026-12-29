@@ -106,11 +106,16 @@ struct client_server_location_runtime_t::manual_endpoint_queue_t
         return needed;
     }
 
-    std::vector<op_t> take_pending ()
+    std::vector<op_t> take_pending (const std::string &channel)
     {
         std::vector<op_t> out;
         std::lock_guard lock (mutex);
-        out.swap (pending);
+        std::erase_if (pending, [&] (const op_t &op) {
+            if (op.channel_name != channel)
+                return false;
+            out.push_back (op);
+            return true;
+        });
         return out;
     }
 
@@ -159,6 +164,8 @@ struct client_server_location_runtime_t::client_channel_t
     // Preserve registration order so multiple manual endpoints matching the same-process
     // local Server pick the first-registered address (spec 03-client-server-channel.ko.md §3.1).
     std::vector<std::string> manual_endpoints;
+    bool store_failed = false;
+    std::optional<std::chrono::steady_clock::time_point> recovered_at;
     std::map<std::string, client_server_server_descriptor_t> descriptors_by_endpoint;
 };
 

@@ -22,6 +22,112 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkAutoConnectReconcilerTest {
+    private static ZLinkAutoConnectPeer meshPeer(String rid, long generation) {
+        return new ZLinkAutoConnectPeer(
+                ZLinkAutoConnectType.ROUTE_MESH,
+                "mesh",
+                RoutingId.from(rid),
+                ZLinkLocationRole.ROUTER,
+                "inproc://server",
+                100,
+                ZLinkFrameworkRuntimeState.SERVING,
+                generation,
+                Map.of(),
+                List.of(),
+                "owner",
+                4,
+                Instant.EPOCH);
+    }
+
+    private static ZLinkAutoConnectReconciler meshReconciler(
+            String local, MutableResolver resolver, RecordingExecutor executor, AtomicLong clock) {
+        return new ZLinkAutoConnectReconciler(
+                new ZLinkAutoConnectPlanner.Local(
+                        ZLinkAutoConnectType.ROUTE_MESH,
+                        "mesh",
+                        ZLinkLocationRole.ROUTER,
+                        RoutingId.from(local),
+                        "inproc://local"),
+                resolver,
+                executor,
+                new ZLinkLocationOptions(),
+                clock::get,
+                failure -> {
+                    throw failure;
+                });
+    }
+
+    @Test
+    void meshMembershipLifecycle() {
+        for (var local : List.of("a", "z")) {
+            var resolver = new MutableResolver();
+            var executor = new RecordingExecutor();
+            var reconciler = meshReconciler(local, resolver, executor, new AtomicLong());
+            resolver.rows = List.of(meshPeer("m", 9));
+            reconciler.tick().toCompletableFuture().join();
+            assertEquals(local.equals("a") ? 1 : 0, executor.connects);
+            executor.admittedGeneration = 9;
+            resolver.rows = List.of();
+            reconciler.tick().toCompletableFuture().join();
+            assertEquals(0, executor.forgottenAdmissionExpectations);
+            assertEquals(0, executor.disconnects);
+            executor.admittedGeneration = 0;
+            reconciler.tick().toCompletableFuture().join();
+            assertEquals(1, executor.forgottenAdmissionExpectations);
+            assertEquals(executor.connects, executor.disconnects);
+        }
+    }
+
+    @Test
+    void meshMembershipRevision() {
+        var resolver = new MutableResolver();
+        var executor = new RecordingExecutor();
+        var reconciler = meshReconciler("a", resolver, executor, new AtomicLong());
+        resolver.rows = List.of(meshPeer("m", 9));
+        reconciler.tick().toCompletableFuture().join();
+        executor.admittedGeneration = 9;
+        resolver.rows = List.of(meshPeer("m", 10));
+        reconciler.tick().toCompletableFuture().join();
+        executor.admittedGeneration = 10;
+        executor.endAdmission(9);
+        resolver.rows = List.of();
+        reconciler.tick().toCompletableFuture().join();
+        assertEquals(2, executor.connects);
+        assertEquals(1, executor.disconnects);
+        assertEquals(0, executor.forgottenAdmissionExpectations);
+        assertEquals(List.of("observe", "observe"), executor.peerCalls);
+        resolver.rows = List.of(meshPeer("n", 11));
+        reconciler.tick().toCompletableFuture().join();
+        assertEquals(2, executor.disconnects);
+        assertEquals(1, executor.forgottenAdmissionExpectations);
+    }
+
+    @Test
+    void meshRecoveryScan() {
+        var resolver = new MutableResolver();
+        var executor = new RecordingExecutor();
+        var clock = new AtomicLong();
+        var reconciler = meshReconciler("z", resolver, executor, clock);
+        resolver.rows = List.of(meshPeer("m", 9));
+        reconciler.tick().toCompletableFuture().join();
+        resolver.failure = new IllegalStateException();
+        reconciler.tick().toCompletableFuture().join();
+        resolver.failure = null;
+        resolver.rows = List.of();
+        reconciler.tick().toCompletableFuture().join();
+        assertEquals(0, executor.forgottenAdmissionExpectations);
+        assertEquals(1, resolver.confirmations);
+        long ttl = new ZLinkLocationOptions().ownerLeaseTtl().toNanos();
+        clock.set(ttl - 1);
+        resolver.onList = () -> clock.set(ttl);
+        reconciler.tick().toCompletableFuture().join();
+        assertEquals(1, resolver.confirmations);
+        assertEquals(0, executor.forgottenAdmissionExpectations);
+        reconciler.tick().toCompletableFuture().join();
+        assertEquals(2, resolver.confirmations);
+        assertEquals(1, executor.forgottenAdmissionExpectations);
+    }
+
     @org.junit.jupiter.api.RepeatedTest(100)
     void sessionFenceVerificationDoesNotHoldTopologyAndItsFailureRemainsVisible() {
         var resolver = new MutableResolver();
@@ -565,6 +671,19 @@ final class ZLinkAutoConnectReconcilerTest {
     private static final class MutableResolver implements ZLinkAutoConnectPeerResolver {
         private List<ZLinkAutoConnectPeer> rows = List.of();
         private RuntimeException failure;
+        private int confirmations;
+        private Runnable onList = () -> {};
+
+        @Override
+        public CompletionStage<DiscoveryScan> scanPeers(
+                ZLinkAutoConnectType type,
+                String meshName,
+                ZLinkLocationRole role,
+                ZLinkStoreCancellation.Admission cancellation) {
+            onList.run();
+            return listPeers(type, meshName, role)
+                    .thenApply(rows -> new DiscoveryScan(rows, () -> confirmations++));
+        }
 
         @Override
         public CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
@@ -588,6 +707,15 @@ final class ZLinkAutoConnectReconcilerTest {
         private boolean connectSucceeds = true;
         private RuntimeException connectFailure;
         private boolean manual;
+        private long admittedGeneration;
+
+        void endAdmission(long generation) {
+            if (admittedGeneration == generation) admittedGeneration = 0;
+        }
+
+        public boolean admitted(ZLinkAutoConnectPlanner.Target target) {
+            return target.lifecycleGeneration() == admittedGeneration;
+        }
 
         @Override
         public boolean isManual(ZLinkAutoConnectPlanner.Target target) {
