@@ -1,5 +1,5 @@
-using Microsoft.Extensions.DependencyInjection;
 using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
@@ -84,7 +84,9 @@ public sealed partial class HostRelocationSealStageTests
                 trace,
                 async context =>
                 {
-                    trace.Record($"listener-start:pid={Environment.ProcessId}:ts={Stopwatch.GetTimestamp()}");
+                    trace.Record(
+                        $"listener-start:pid={Environment.ProcessId}:ts={Stopwatch.GetTimestamp()}"
+                    );
                     var first = await ChangeStateAsync(
                         context,
                         context.Connector,
