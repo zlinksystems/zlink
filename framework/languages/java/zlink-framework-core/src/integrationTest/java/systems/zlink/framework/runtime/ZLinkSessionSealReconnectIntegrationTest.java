@@ -80,6 +80,8 @@ final class ZLinkSessionSealReconnectIntegrationTest {
     @DisplayName("ST-E1C a Session closed by the seal timeout reconnects to the same Actor")
     void stE1cSealTimeoutClosesTheSessionAndReconnectBindsTheSameActor() throws Exception {
         Player.creations.set(0);
+        Entry.disconnects.set(0);
+        Entry.disconnected = new CompletableFuture<>();
         GatewaySession.connected.clear();
         var locations = new ZLinkInMemoryLocationStore();
         var routeUpdateSettled = new CompletableFuture<Void>();
@@ -115,6 +117,18 @@ final class ZLinkSessionSealReconnectIntegrationTest {
                                             sessionNode.routingId(), seal, TIMEOUT));
                     assertTrue(sealed.sealed(), "the Session owner must accept the seal");
                     await(firstClient.closed());
+                    await(Entry.disconnected);
+                    long cleanupDeadline = System.nanoTime() + TIMEOUT.toNanos();
+                    while (first.bindings().boundBindingGeneration(ACTOR_ID).isPresent()) {
+                        if (System.nanoTime() > cleanupDeadline) {
+                            throw new AssertionError("the closed Session binding was not removed");
+                        }
+                        Thread.onSpinWait();
+                    }
+                    assertEquals(
+                            1,
+                            Entry.disconnects.get(),
+                            "the Actor owner must receive one disconnect callback");
                     assertEquals(
                             OptionalLong.empty(),
                             first.bindings().boundBindingGeneration(ACTOR_ID),
@@ -140,6 +154,10 @@ final class ZLinkSessionSealReconnectIntegrationTest {
                                         sessionNode.routingId(),
                                         lateRouteUpdate(seal, targetNode, authority)));
                         await(routeUpdateSettled);
+                        assertEquals(
+                                1,
+                                Entry.disconnects.get(),
+                                "the late route update must not repeat the disconnect callback");
                         assertEquals(
                                 OptionalLong.empty(),
                                 first.bindings().boundBindingGeneration(ACTOR_ID),
@@ -468,6 +486,8 @@ final class ZLinkSessionSealReconnectIntegrationTest {
     }
 
     public static final class Entry implements ZLinkEntrySpot<Player> {
+        static final AtomicInteger disconnects = new AtomicInteger();
+        static volatile CompletableFuture<Void> disconnected = new CompletableFuture<>();
         private final ZLinkEntrySpotContext context;
 
         public Entry(ZLinkEntrySpotContext context) {
@@ -492,6 +512,13 @@ final class ZLinkSessionSealReconnectIntegrationTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onDisconnectActor(Player actor) {
+            disconnects.incrementAndGet();
+            disconnected.complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }
