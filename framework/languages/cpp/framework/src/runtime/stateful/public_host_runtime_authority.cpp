@@ -810,9 +810,8 @@ public_host_runtime_t::create_reserved_actor_async (std::string actor_type,
             const auto found = _actors.find (reserved.key);
             if (found == _actors.end () || found->second.first != previous->first
                 || (found->second.second != previous->second && found->second.second != reserved))
-                throw framework_exception_t (
-                  framework_error_kind_t::unavailable,
-                  "reserved Actor generation is no longer current on the local host");
+                throw std::runtime_error (
+                  "reserved Actor generation does not match the local Actor");
             found->second.second = reserved;
         });
         co_return actor_handle_t (host, framework_actor_ref (reserved, previous->first), reserved);
