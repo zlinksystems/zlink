@@ -155,10 +155,10 @@ final class ActorLeaveCallbackTurnTest {
                     probe.proceedToLeave.complete(null);
                 }
 
-                // Java yields the Spot gate during leaveActor, so onLeaveActor (lifecycle lane)
-                // may acquire the Spot gate and block on leaveRelease before the calling handler's
-                // continuation resumes. Wait for onLeaveActor first to avoid waiting on the gate
-                // while holding leaveRelease.
+                probe.entryStarted.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+                probe.leaveReturned.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+                assertFalse(probe.entryRelease.isDone());
+                probe.entryRelease.complete(null);
                 probe.leaveEntered.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
                 assertTrue(
                         probe.callerTurnWasSpotGateCurrent.get(),
@@ -265,6 +265,7 @@ final class ActorLeaveCallbackTurnTest {
                 assertTrue(timerIndex > leaveFinishedIndex, probe.events.toString());
                 assertTrue(timerIndex > handlerIndex, probe.events.toString());
             } finally {
+                probe.entryRelease.complete(null);
                 probe.proceedToLeave.complete(null);
                 probe.leaveRelease.complete(null);
             }
@@ -293,6 +294,8 @@ final class ActorLeaveCallbackTurnTest {
     public record AfterLeave() {}
 
     public static final class Probe {
+        final CompletableFuture<Void> entryStarted = new CompletableFuture<>();
+        final CompletableFuture<Void> entryRelease = new CompletableFuture<>();
         final CompletableFuture<Void> joined = new CompletableFuture<>();
         final CompletableFuture<Void> turnEntered = new CompletableFuture<>();
         final CompletableFuture<Void> proceedToLeave = new CompletableFuture<>();
@@ -383,7 +386,9 @@ final class ActorLeaveCallbackTurnTest {
 
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
-            return CompletableFuture.completedFuture(null);
+            if (actor.probe.member != actor) return CompletableFuture.completedFuture(null);
+            actor.probe.entryStarted.complete(null);
+            return actor.probe.entryRelease;
         }
 
         @Override
