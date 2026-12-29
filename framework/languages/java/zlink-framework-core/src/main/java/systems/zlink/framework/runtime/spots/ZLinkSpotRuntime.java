@@ -5004,6 +5004,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 frameBytes = frame.toByteArray();
                             }
                             return sendActorReplyFrame(
+                                    actor.context().meshName(),
                                     actorId,
                                     headerPart.actor(),
                                     headerPart.sourceNodeRid(),
@@ -5038,6 +5039,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private CompletionStage<Void> deliverRelocatedActorReply(
+            String meshName,
             String actorId,
             ZLinkBackendActorRef actorRef,
             RoutingId sourceNodeRid,
@@ -5052,6 +5054,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             "relocated Actor reply requires one payload part"));
         }
         return sendActorReplyFrame(
+                meshName,
                 actorId,
                 actorRef,
                 sourceNodeRid,
@@ -5064,6 +5067,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     /** Delivers an Actor request's error terminal on its original reply route. */
     private CompletionStage<Void> failActorReply(
+            String meshName,
             String actorId,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorRef actorRef,
@@ -5078,6 +5082,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             frameBytes = frame.toByteArray();
         }
         return sendActorReplyFrame(
+                meshName,
                 actorId,
                 actorRef,
                 sourceNodeRid,
@@ -5089,6 +5094,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private CompletionStage<Void> sendActorReplyFrame(
+            String meshName,
             String actorId,
             ZLinkBackendActorRef actorRef,
             RoutingId sourceNodeRid,
@@ -5097,15 +5103,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             int flags,
             boolean noBindRequest,
             byte[] frameBytes) {
-        ZLinkInternalSpotNode actorNode =
-                nodeByRid(
-                        actorSessions
-                                .runtime()
-                                .localActor(actorRef.actorId())
-                                .orElseThrow()
-                                .context()
-                                .meshName(),
-                        actorRef.nodeRid());
+        ZLinkInternalSpotNode actorNode = nodeByRid(meshName, actorRef.nodeRid());
         if (noBindRequest) {
             try (Message frame = Message.from(frameBytes)) {
                 actorNode.replyActorNoBind(
@@ -6192,6 +6190,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         ZLinkHandlerStages.fromStageSupplier(
                                         () ->
                                                 sendActorReplyFrame(
+                                                        meshNameForSpot(dispatchLine.spotId()),
                                                         actorId,
                                                         headerPart.actor(),
                                                         headerPart.sourceNodeRid(),
@@ -7761,11 +7760,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     : ActorPacketFrames.encodeError(
                                                             packetHeader, error)) {
                                 return sendActorReplyFrame(
-                                        actor.context().actorId(), headerPart.actor(),
-                                        headerPart.sourceNodeRid(), headerPart.sourceSessionRid(),
-                                        headerPart.requestId(), headerPart.flags(),
+                                        actor.context().meshName(),
+                                        actor.context().actorId(),
+                                        headerPart.actor(),
+                                        headerPart.sourceNodeRid(),
+                                        headerPart.sourceSessionRid(),
+                                        headerPart.requestId(),
+                                        headerPart.flags(),
                                         isNoBindActorRequest(packetHeader, headerPart),
-                                                frame.toByteArray());
+                                        frame.toByteArray());
                             }
                         })
                 .thenCompose(stage -> stage)
@@ -7866,6 +7869,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Message payloadCopy,
             CompletableFuture<Void> requestAdmission,
             Runnable release) {
+        String actorMeshName = actor.context().meshName();
         ZLinkSpotRelocationReplyRoutes.LazyRegistration relocationReply = null;
         try {
             boolean noBindRequest = isNoBindActorRequest(packetHeader, headerCopy);
@@ -7878,6 +7882,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     headerCopy.actor().generation(),
                                     parts ->
                                             deliverRelocatedActorReply(
+                                                    actorMeshName,
                                                     actor.context().actorId(),
                                                     headerCopy.actor(),
                                                     headerCopy.sourceNodeRid(),
@@ -7888,6 +7893,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     parts),
                                     error ->
                                             failActorReply(
+                                                    actorMeshName,
                                                     actor.context().actorId(),
                                                     packetHeader,
                                                     headerCopy.actor(),
@@ -8027,6 +8033,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             return CompletableFuture.completedFuture(null);
                                         }
                                         return failActorReply(
+                                                actorMeshName,
                                                 actorId,
                                                 packetHeader,
                                                 headerCopy.actor(),
