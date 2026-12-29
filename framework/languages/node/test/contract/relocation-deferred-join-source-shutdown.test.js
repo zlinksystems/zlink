@@ -206,6 +206,13 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
         .getOrCreate(secondRoom, 'Room')
         .inMesh(mesh)
         .submit();
+      const receiver = target.host.serviceRelocation;
+      const discarded = deferred();
+      const discard = receiver.discardTargetStage.bind(receiver);
+      t.mock.method(receiver, 'discardTargetStage', async (...args) => {
+        await discard(...args);
+        discarded.resolve();
+      });
       const submit = runtime.submitControlFrame.bind(runtime);
       t.mock.method(runtime, 'submitControlFrame', async (...args) => {
         if (args[3] === 'cutover' && destination === roomId) throw new Error('cutover unavailable');
@@ -231,6 +238,8 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
       const failed = await sourceJoined.promise;
       assert.equal(failed.status, 'failed');
       assert.deepEqual(await restored.promise, [failed.operationId], 'release before abortSource');
+      // Both rooms share the target Actor registry until the first staging is discarded.
+      await discarded.promise;
       destination = secondRoom;
       assert.deepEqual(await move(), { queued: true });
       assert.equal((await targetJoined.promise).completion.status, 'accepted');
