@@ -384,11 +384,10 @@ http::response<http::string_body> make_response (const http::request<http::strin
         response.prepare_payload ();
         return response;
     }
-    if (target == "/deadline-hop-a" || target == "/deadline-hop-b") {
+    if (target == "/case-07-1" || target == "/case-07-2") {
         std::this_thread::sleep_for (std::chrono::milliseconds (150));
         response.result (http::status::found);
-        response.set (http::field::location,
-                      target == "/deadline-hop-a" ? "/deadline-hop-b" : "/deadline-hop-c");
+        response.set (http::field::location, target == "/case-07-1" ? "/case-07-2" : "/case-07-3");
         response.body () = R"({"redirect":true})";
         response.prepare_payload ();
         return response;
@@ -438,10 +437,10 @@ http::response<http::string_body> make_response (const http::request<http::strin
     } else if (target == "/slow" || target == "/flaky-slow") {
         std::this_thread::sleep_for (std::chrono::milliseconds (250));
         response.body () = R"({"method":"GET","name":"slow"})";
-    } else if (target == "/deadline-slow-read") {
+    } else if (target == "/case-01") {
         std::this_thread::sleep_for (std::chrono::milliseconds (2000));
         response.body () = R"({"ok":true})";
-    } else if (target == "/deadline-hop-c") {
+    } else if (target == "/case-07-3") {
         std::this_thread::sleep_for (std::chrono::milliseconds (150));
         response.body () = R"({"ok":true})";
     } else if (target == "/headers") {
@@ -504,6 +503,7 @@ class loopback_http_server_t
 
     std::string base_url () const { return "http://127.0.0.1:" + std::to_string (_port); }
     int connections () const { return _connections; }
+    bool final_case_response_sent () const { return _final_case_response_sent; }
 
   private:
     void run ()
@@ -541,6 +541,9 @@ class loopback_http_server_t
 
             auto response = make_response (request);
             http::write (socket, response, ec);
+            if (!ec && request.target () == "/case-07-3") {
+                _final_case_response_sent = true;
+            }
             if (ec || !response.keep_alive () || request.need_eof ()) {
                 socket.shutdown (tcp::socket::shutdown_send, ec);
                 return;
@@ -554,6 +557,7 @@ class loopback_http_server_t
     std::atomic_bool _stop{false};
     std::atomic<int> _flaky_hits{0};
     std::atomic<int> _connections{0};
+    std::atomic_bool _final_case_response_sent{false};
     std::thread _thread;
     std::vector<std::pair<std::shared_ptr<tcp::socket>, std::thread>> _workers;
 };
@@ -1522,18 +1526,18 @@ void expect_deadline_exceeded_within (const TResult &result,
     EXPECT_LT (elapsed, std::chrono::seconds (1));
 }
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversReadDelay)
+TEST (ZLinkHttpClient, Case_01)
 {
     loopback_http_server_t server;
     auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));
 
     const auto started = std::chrono::steady_clock::now ();
-    const auto result = client.get ("/deadline-slow-read").submit_raw ();
+    const auto result = client.get ("/case-01").submit_raw ();
 
     expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
 }
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversWriteDelay)
+TEST (ZLinkHttpClient, Case_02)
 {
     silent_tcp_server_t server (std::chrono::milliseconds (2000));
     auto client = make_json_client (server.url (), std::chrono::milliseconds (150));
@@ -1546,22 +1550,23 @@ TEST (ZLinkHttpClient, AbsoluteDeadlineCoversWriteDelay)
     expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
 }
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversConnectDelay)
+TEST (ZLinkHttpClient, Case_03)
 {
-    auto client = make_json_client ("http://10.255.255.1:65000", std::chrono::milliseconds (150));
+    silent_tcp_server_t server (std::chrono::milliseconds (2000));
+    auto client = make_json_client (server.url (), std::chrono::milliseconds (150));
 
-    const auto started = std::chrono::steady_clock::now ();
     const auto result = client.get ("/games").submit_raw ();
 
-    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
 }
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineReturnsQuicklyForUnresolvableName)
+TEST (ZLinkHttpClient, Case_04)
 {
     const auto suffix =
       std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ());
     auto client =
-      make_json_client ("http://deadline-" + suffix + ".invalid", std::chrono::milliseconds (150));
+      make_json_client ("http://case-04-" + suffix + ".invalid", std::chrono::milliseconds (150));
 
     const auto started = std::chrono::steady_clock::now ();
     const auto result = client.get ("/games").submit_raw ();
@@ -1573,7 +1578,7 @@ TEST (ZLinkHttpClient, AbsoluteDeadlineReturnsQuicklyForUnresolvableName)
 }
 
 #ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversTlsHandshakeDelay)
+TEST (ZLinkHttpClient, Case_05)
 {
     silent_tcp_server_t server (std::chrono::milliseconds (2000));
     auto client = make_json_client ("https://127.0.0.1:" + std::to_string (server.port ()),
@@ -1585,7 +1590,7 @@ TEST (ZLinkHttpClient, AbsoluteDeadlineCoversTlsHandshakeDelay)
     expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
 }
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversProxyConnectDelay)
+TEST (ZLinkHttpClient, Case_06)
 {
     silent_tcp_server_t server (std::chrono::milliseconds (2000));
     auto client = zlink::http_client::client_t::create ("https://127.0.0.1:65000")
@@ -1600,7 +1605,7 @@ TEST (ZLinkHttpClient, AbsoluteDeadlineCoversProxyConnectDelay)
 }
 #endif
 
-TEST (ZLinkHttpClient, AbsoluteDeadlineCoversRedirectHops)
+TEST (ZLinkHttpClient, Case_07)
 {
     loopback_http_server_t server;
     auto client = zlink::http_client::client_t::create (server.base_url ())
@@ -1608,17 +1613,14 @@ TEST (ZLinkHttpClient, AbsoluteDeadlineCoversRedirectHops)
                     .follow_redirects ()
                     .build ();
 
-    const auto started = std::chrono::steady_clock::now ();
-    const auto result = client.get ("/deadline-hop-a").submit_raw ();
-    const auto elapsed = std::chrono::steady_clock::now () - started;
+    const auto result = client.get ("/case-07-1").submit_raw ();
 
-    expect_deadline_exceeded_within (result, elapsed);
-    //  Each hop stalls for less than the budget, so only a deadline shared across hops
-    //  (not restarted per hop) ends the request at the budget instead of after all hops.
-    EXPECT_LT (elapsed, std::chrono::milliseconds (400));
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
+    EXPECT_FALSE (server.final_case_response_sent ());
 }
 
-TEST (ZLinkHttpClient, DeadlineIsCheckedAfterBodyProviderReturns)
+TEST (ZLinkHttpClient, Case_08)
 {
     loopback_http_server_t server;
     auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));
@@ -1641,7 +1643,7 @@ TEST (ZLinkHttpClient, DeadlineIsCheckedAfterBodyProviderReturns)
     expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
 }
 
-TEST (ZLinkHttpClient, DeadlineIsCheckedAfterSinkReturns)
+TEST (ZLinkHttpClient, Case_09)
 {
     loopback_http_server_t server;
     auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));

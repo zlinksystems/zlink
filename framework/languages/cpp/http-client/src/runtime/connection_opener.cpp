@@ -95,17 +95,22 @@ std::vector<tcp::endpoint> resolve_with_deadline (const std::string &host,
 
     auto outcome = std::make_shared<resolve_outcome_t> ();
     std::thread worker ([outcome, host, port] {
-        asio::io_context io;
-        tcp::resolver resolver (io);
-        boost::system::error_code error;
-        const auto results = resolver.resolve (host, port, error);
-        std::vector<tcp::endpoint> endpoints;
-        if (!error) {
-            for (const auto &entry : results) {
-                endpoints.push_back (entry.endpoint ());
+        try {
+            asio::io_context io;
+            tcp::resolver resolver (io);
+            boost::system::error_code error;
+            const auto results = resolver.resolve (host, port, error);
+            std::vector<tcp::endpoint> endpoints;
+            if (!error) {
+                for (const auto &entry : results) {
+                    endpoints.push_back (entry.endpoint ());
+                }
             }
+            outcome->finish (error, std::move (endpoints));
         }
-        outcome->finish (error, std::move (endpoints));
+        catch (...) {
+            outcome->finish (asio::error::operation_aborted, {});
+        }
     });
     worker.detach ();
 
