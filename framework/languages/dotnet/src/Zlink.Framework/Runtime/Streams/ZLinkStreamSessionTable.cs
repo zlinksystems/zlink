@@ -23,6 +23,7 @@ internal sealed class ZLinkStreamSessionTable(
 )
 {
     private const int RejectedCreationLimit = 4096;
+    private const int DisconnectedRoutingIdLimit = 4096;
     private readonly ZLinkStateLane _lane = new();
     private readonly Dictionary<RoutingId, ZLinkStreamSessionRuntime> _sessions = [];
     private HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
@@ -35,6 +36,8 @@ internal sealed class ZLinkStreamSessionTable(
     private readonly Dictionary<RoutingId, int> _queuedPackets = [];
     private readonly HashSet<RoutingId> _rejectedCreations = [];
     private readonly Queue<RoutingId> _rejectedCreationOrder = [];
+    private readonly Dictionary<RoutingId, LinkedListNode<RoutingId>> _disconnected = [];
+    private readonly LinkedList<RoutingId> _disconnectedOrder = [];
     private CancellationToken? _rejectionCancellationToken;
     private bool _stopping;
 
@@ -277,10 +280,26 @@ internal sealed class ZLinkStreamSessionTable(
         _lane.RunAsync(() =>
         {
             var queued = _queuedPackets.GetValueOrDefault(routingId);
-            if (queued == 0 && _sessions.TryGetValue(routingId, out var session))
+            if (
+                queued == 0
+                && !_disconnected.ContainsKey(routingId)
+                && _sessions.TryGetValue(routingId, out var session)
+            )
                 return session;
             _queuedPackets[routingId] = queued + 1;
             return null;
+        });
+
+    public ValueTask ObserveConnectionReadyAsync(RoutingId routingId) =>
+        _lane.RunAsync(() => ClearDisconnected(routingId));
+
+    public ValueTask<ZLinkStreamSessionRuntime?> RetireDisconnectedAsync(RoutingId? routingId) =>
+        _lane.RunAsync(() =>
+        {
+            if (routingId is not RoutingId disconnectedRoutingId)
+                return null;
+            RememberDisconnected(disconnectedRoutingId);
+            return _sessions.GetValueOrDefault(disconnectedRoutingId);
         });
 
     public ValueTask CompleteQueuedPacketAsync(RoutingId routingId) =>
@@ -370,15 +389,6 @@ internal sealed class ZLinkStreamSessionTable(
             .ConfigureAwait(false);
     }
 
-    public ValueTask<ZLinkStreamSessionRuntime?> TryResolveMonitorSessionAsync(
-        RoutingId? routingId
-    ) =>
-        _lane.RunAsync(() =>
-            routingId is RoutingId streamRoutingId
-                ? _sessions.GetValueOrDefault(streamRoutingId)
-                : null
-        );
-
     private void Remove(string sessionId)
     {
         var routingId = RoutingId.FromHex(sessionId);
@@ -398,6 +408,8 @@ internal sealed class ZLinkStreamSessionTable(
         readerLiveness?.Stop();
         var sessions = _sessions.Values.ToArray();
         _sessions.Clear();
+        _disconnected.Clear();
+        _disconnectedOrder.Clear();
         return sessions;
     }
 
@@ -406,7 +418,11 @@ internal sealed class ZLinkStreamSessionTable(
         CancellationToken cancellationToken
     )
     {
-        if (_stopping || _rejectedCreations.Contains(routingId))
+        if (
+            _stopping
+            || _rejectedCreations.Contains(routingId)
+            || _disconnected.ContainsKey(routingId)
+        )
             return new(null, null, false, false, true, cancellationToken);
 
         if (_sessions.TryGetValue(routingId, out var existing))
@@ -443,6 +459,8 @@ internal sealed class ZLinkStreamSessionTable(
         _sessionCreations.Remove(routingId);
         if (_stopping)
             return new(null, true, false, CancellationToken.None);
+        if (_disconnected.ContainsKey(routingId))
+            return new(null, true, false, CancellationToken.None);
         if (_sessions.TryGetValue(routingId, out var existing))
             return new(existing, true, false, CancellationToken.None);
         if (_rejectionCancellationToken.HasValue || drainAdmission.IsSealedOrShuttingDown)
@@ -451,6 +469,26 @@ internal sealed class ZLinkStreamSessionTable(
         _sessions.Add(routingId, created);
         readerLiveness?.ConnectionsChanged(_sessions.Count);
         return new(created, false, false, CancellationToken.None);
+    }
+
+    private void RememberDisconnected(RoutingId routingId)
+    {
+        if (_disconnected.ContainsKey(routingId))
+            return;
+        var node = _disconnectedOrder.AddLast(routingId);
+        _disconnected.Add(routingId, node);
+        if (_disconnected.Count <= DisconnectedRoutingIdLimit)
+            return;
+        var oldest = _disconnectedOrder.First!;
+        _disconnectedOrder.RemoveFirst();
+        _disconnected.Remove(oldest.Value);
+    }
+
+    private void ClearDisconnected(RoutingId routingId)
+    {
+        if (!_disconnected.Remove(routingId, out var node))
+            return;
+        _disconnectedOrder.Remove(node);
     }
 
     private readonly record struct SessionCreationAdmission(

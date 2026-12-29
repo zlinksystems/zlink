@@ -945,6 +945,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     var connectedAdmission = _controlIngress.ExecuteControl(
                         async cancellationToken =>
                         {
+                            await _sessions
+                                .ObserveConnectionReadyAsync(readyRoutingId)
+                                .ConfigureAwait(false);
                             var session = await _sessions
                                 .GetOrCreateAsync(readyRoutingId, cancellationToken)
                                 .ConfigureAwait(false);
@@ -978,7 +981,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 {
                     if (
                         await _sessions
-                            .TryResolveMonitorSessionAsync(monitorEvent.RoutingId)
+                            .RetireDisconnectedAsync(monitorEvent.RoutingId)
                             .ConfigureAwait(false) is
                         { } disconnectedSession
                     )
