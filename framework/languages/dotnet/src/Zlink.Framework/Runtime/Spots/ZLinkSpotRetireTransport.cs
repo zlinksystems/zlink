@@ -1383,7 +1383,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         if (Volatile.Read(ref stage.AdmissionOpened) == 0)
             await FinalizeStageCoreAsync(stage, cancellationToken).ConfigureAwait(false);
         stage.PendingNormalization ??= PendingParticipants(stage);
-        await runtime.SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
+        await runtime
+            .SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
             .ConfigureAwait(false);
         if (stage.Envelope.IsCanonicalStream)
         {
@@ -2718,7 +2719,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 }
                 if (stage.Terminal.Task.IsCompletedSuccessfully)
                 {
-                    await runtime.SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
+                    await runtime
+                        .SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
                         .ConfigureAwait(false);
                     CompleteStage(stage, TargetStageTerminalOutcome.Completed);
                 }
