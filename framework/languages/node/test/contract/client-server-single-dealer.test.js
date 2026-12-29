@@ -163,11 +163,27 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
   const factory = new ZLinkNodeBackendAdapterFactory();
   const channelAdapter = factory.createChannelAdapter();
   const backendContext = channelAdapter.createContext();
+  const nativeMonitoringAdapter = factory.createMonitoringAdapter();
+  let emitMonitor;
+  const monitoringAdapter = {
+    openSocketMonitor(socket) {
+      const nativeMonitor = nativeMonitoringAdapter.openSocketMonitor(socket);
+      let handler;
+      nativeMonitor.onEvent((event) => handler?.(event));
+      emitMonitor = (event) => handler?.(event);
+      return {
+        nativeInstance: nativeMonitor.nativeInstance,
+        onEvent(next) { handler = next; },
+        drain() { return nativeMonitor.drain(); },
+        async dispose() { await nativeMonitor.dispose(); }
+      };
+    }
+  };
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
     channelAdapter,
     backendContext,
-    factory.createMonitoringAdapter()
+    monitoringAdapter
   );
   const descriptor = {
     channelName: 'orders', serverRid: 'restart-server-1', lifecycleGeneration: 1n,
@@ -188,7 +204,7 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
     await waitUntil(connected, 2_000, () => JSON.stringify(sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()));
     const clientChannel = sockets.clientServerClientChannel('orders');
     await waitUntil(() => clientChannel.peersByEndpoint.has(endpoint), 2_000);
-    sockets.handleClientDealerMonitorEvent(clientChannel, {
+    emitMonitor({
       nativeEvent: framework.ZLinkSocketNativeEventType.PeerAdmissionChanged,
       readyEdge: false,
       routingId: 'restart-server-1',
