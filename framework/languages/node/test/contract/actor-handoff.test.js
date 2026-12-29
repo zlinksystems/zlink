@@ -2882,13 +2882,13 @@ for (const [kind, terminalResult, failureCode] of [
   });
 }
 
-test('Actor handler errors retain their message in an Error frame', () =>
+test('Actor handler errors hide their message in an Error frame', () =>
   checkActorError(() => {
     throw new Error('handler failed');
-  }, 'internal_failure', 'handler failed')
+  }, 'internal_failure', 'The request failed.')
 );
 
-test('Actor response encoding errors retain their message in an Error frame', () =>
+test('Actor response encoding errors hide their message in an Error frame', () =>
   checkActorError(
     () => ({
       toJSON() {
@@ -2896,7 +2896,7 @@ test('Actor response encoding errors retain their message in an Error frame', ()
       }
     }),
     'internal_failure',
-    'encode failed'
+    'The request failed.'
   )
 );
 

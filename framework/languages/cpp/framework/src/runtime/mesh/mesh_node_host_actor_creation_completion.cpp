@@ -341,8 +341,9 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             co_return remote_result_t::success (actor_create_created_t{created, std::move (reply)});
         }
     }
-    catch (const framework_exception_t &error) {
-        incomplete_result = detail::result_access_t::failure<actor_create_result_t> (error);
+    catch (const framework_exception_t &) {
+        incomplete_result =
+          detail::result_access_t::failure<actor_create_result_t> (std::current_exception ());
     }
     catch (const std::exception &error) {
         incomplete_result = result_t<actor_create_result_t>::failure (

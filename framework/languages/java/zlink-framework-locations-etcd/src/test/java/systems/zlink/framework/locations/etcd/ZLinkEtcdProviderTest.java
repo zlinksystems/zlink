@@ -96,6 +96,21 @@ class ZLinkEtcdProviderTest {
             int port = backend.server.getPort();
             var store = new ZLinkEtcdLocationStore(backend.options());
             var worker = new CompletableFuture<Thread>();
+            var releaseFirstRead = new CountDownLatch(1);
+            var firstRead = new AtomicBoolean(true);
+            backend.rangeFault =
+                    (request, out) -> {
+                        if (firstRead.compareAndSet(true, false)) {
+                            try {
+                                releaseFirstRead.await();
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                out.onError(Status.CANCELLED.asRuntimeException());
+                                return;
+                            }
+                        }
+                        backend.respondRange(request, out);
+                    };
             try (store) {
                 ZLinkStoreCancellation cancellation =
                         () -> {
@@ -105,7 +120,11 @@ class ZLinkEtcdProviderTest {
                             return false;
                         };
                 var pending = store.read(KEY, cancellation);
-                worker.get(2, TimeUnit.SECONDS);
+                try {
+                    worker.get(2, TimeUnit.SECONDS);
+                } finally {
+                    releaseFirstRead.countDown();
+                }
                 await(pending);
                 assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, null)));
                 assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));

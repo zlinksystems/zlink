@@ -87,6 +87,16 @@ public final class ZLinkTargetReservation {
             ZLinkObjectReservationRequest request,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive) {
+        return reserve(locations, tracker, request, expired, ownsTargetLive, () -> false);
+    }
+
+    public static CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkLocationRepository locations,
+            ZLinkUnconfirmedReservationTracker tracker,
+            ZLinkObjectReservationRequest request,
+            BooleanSupplier expired,
+            BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry) {
         String reservationId = UUID.randomUUID().toString();
         ZLinkUnconfirmedReservationTracker safeTracker =
                 tracker == null ? ZLinkUnconfirmedReservationTracker.NOOP : tracker;
@@ -99,6 +109,7 @@ public final class ZLinkTargetReservation {
                 reservationId,
                 expired,
                 ownsTargetLive,
+                stopRetry,
                 RETRY_DELAY_MILLIS);
     }
 
@@ -109,7 +120,13 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             long delayMillis) {
+        if (stopRetry.getAsBoolean()) {
+            tracked.finishProcessing();
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Reservation retry stopped"));
+        }
         if (expired.getAsBoolean()) {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -130,7 +147,9 @@ public final class ZLinkTargetReservation {
         }
         CompletionStage<ZLinkObjectReserveResult> attempt;
         try {
-            attempt = locations.reserve(request, () -> expired.getAsBoolean(), reservationId);
+            attempt =
+                    locations.reserve(
+                            request, () -> expired.getAsBoolean(), reservationId, stopRetry);
         } catch (RuntimeException failure) {
             return handleReserveFailure(
                     locations,
@@ -140,6 +159,7 @@ public final class ZLinkTargetReservation {
                     reservationId,
                     expired,
                     ownsTargetLive,
+                    stopRetry,
                     delayMillis,
                     failure);
         }
@@ -154,6 +174,7 @@ public final class ZLinkTargetReservation {
                                                 reservationId,
                                                 expired,
                                                 ownsTargetLive,
+                                                stopRetry,
                                                 result)
                                         : handleReserveFailure(
                                                 locations,
@@ -163,6 +184,7 @@ public final class ZLinkTargetReservation {
                                                 reservationId,
                                                 expired,
                                                 ownsTargetLive,
+                                                stopRetry,
                                                 delayMillis,
                                                 unwrap(failure)))
                 .thenCompose(stage -> stage);
@@ -176,6 +198,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             ZLinkObjectReserveResult result) {
         write.answered();
         if (result instanceof ZLinkObjectReserved reserved) {
@@ -208,7 +231,14 @@ public final class ZLinkTargetReservation {
         }
         if (result instanceof ZLinkObjectConflict conflict) {
             return recoverAfterConflict(
-                    locations, tracked, request, reservationId, expired, ownsTargetLive, conflict);
+                    locations,
+                    tracked,
+                    request,
+                    reservationId,
+                    expired,
+                    ownsTargetLive,
+                    stopRetry,
+                    conflict);
         }
         tracked.finishProcessing();
         return CompletableFuture.completedFuture(result);
@@ -221,6 +251,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             ZLinkObjectConflict originalConflict) {
         if (expired.getAsBoolean()) {
             tracked.finishProcessing();
@@ -245,6 +276,7 @@ public final class ZLinkTargetReservation {
                                         reservationId,
                                         expired,
                                         ownsTargetLive,
+                                        stopRetry,
                                         snapshot,
                                         null);
                             }
@@ -271,6 +303,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             long delayMillis,
             Throwable failure) {
         if (!isUnanswered(failure)) {
@@ -284,6 +317,11 @@ public final class ZLinkTargetReservation {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(failure));
         }
+        if (stopRetry.getAsBoolean()) {
+            tracked.finishProcessing();
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Reservation retry stopped"));
+        }
         return recoverAfterUnanswered(
                 locations,
                 tracked,
@@ -291,6 +329,7 @@ public final class ZLinkTargetReservation {
                 reservationId,
                 expired,
                 ownsTargetLive,
+                stopRetry,
                 delayMillis,
                 failure);
     }
@@ -302,6 +341,7 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             long delayMillis,
             Throwable originalFailure) {
         if (expired.getAsBoolean()) {
@@ -327,6 +367,7 @@ public final class ZLinkTargetReservation {
                                     reservationId,
                                     expired,
                                     ownsTargetLive,
+                                    stopRetry,
                                     delayMillis,
                                     observed.authority(),
                                     originalFailure);
@@ -350,9 +391,15 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             long delayMillis,
             ZLinkAuthorityReadResult read,
             Throwable originalFailure) {
+        if (stopRetry.getAsBoolean()) {
+            tracked.finishProcessing();
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Reservation retry stopped"));
+        }
         if (read instanceof ZLinkAuthorityMissing) {
             if (expired.getAsBoolean()) {
                 tracked.finishProcessing();
@@ -373,6 +420,7 @@ public final class ZLinkTargetReservation {
                                             reservationId,
                                             expired,
                                             ownsTargetLive,
+                                            stopRetry,
                                             nextDelay));
         }
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
@@ -386,6 +434,7 @@ public final class ZLinkTargetReservation {
                 reservationId,
                 expired,
                 ownsTargetLive,
+                stopRetry,
                 snapshot,
                 originalFailure);
     }
@@ -397,8 +446,14 @@ public final class ZLinkTargetReservation {
             String reservationId,
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
+            BooleanSupplier stopRetry,
             ZLinkAuthoritySnapshot snapshot,
             Throwable originalFailure) {
+        if (stopRetry.getAsBoolean()) {
+            tracked.finishProcessing();
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Reservation retry stopped"));
+        }
         String storedReservationId =
                 snapshot.pendingCreation()
                         .map(ZLinkPendingObjectCreation::reservationId)

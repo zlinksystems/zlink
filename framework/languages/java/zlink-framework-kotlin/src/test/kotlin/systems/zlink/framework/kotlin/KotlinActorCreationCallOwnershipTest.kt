@@ -124,7 +124,7 @@ class KotlinActorCreationCallOwnershipTest {
                     ZLinkJsonMessageSerializer(),
                 )
             runtime.setMeshName("mesh-a")
-            runtime.setCreationSubmitter { id, type, message, get, deadline ->
+            runtime.setCreationSubmitter { id, type, message, get, deadline, _ ->
                 assertEquals("actor-a", id)
                 assertEquals("player", type)
                 submissions++

@@ -244,6 +244,23 @@ for (const vector of actorErrorFixture.cases) {
   });
 }
 
+test('remote bound-session Actor errors hide application exception messages', () => {
+  const { boundSessionErrorPayload } = require('../../packages/framework/dist/runtime/streams/bound-session-response-target');
+  assert.deepEqual(boundSessionErrorPayload(new Error('private application detail')), {
+    code: 'internal_failure',
+    message: 'The request failed.'
+  });
+  assert.deepEqual(
+    boundSessionErrorPayload(
+      new framework.ZLinkFrameworkException(
+        framework.ZLinkFrameworkErrorKind.Rejected,
+        'application refusal'
+      )
+    ),
+    { code: 'rejected', message: 'application refusal' }
+  );
+});
+
 test('cached actor requests share each reserved management visit and idle stops after one empty visit', async (t) => {
   // Submit and completion §10.1 (PR #2889): an existing reservation survives an empty index.
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });

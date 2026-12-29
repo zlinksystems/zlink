@@ -107,7 +107,8 @@ final class ZLinkSpotRelocationReplyRoutes {
                                     List<Message> messages =
                                             ZLinkFrameworkErrorReply.create(
                                                     error.kind(),
-                                                    error.getMessage(),
+                                                    ZLinkFrameworkErrorReply.remoteErrorMessage(
+                                                            error),
                                                     ZLinkFrameworkErrorOrigin.frameworkMetadata());
                                     try {
                                         reply.accept(messages);

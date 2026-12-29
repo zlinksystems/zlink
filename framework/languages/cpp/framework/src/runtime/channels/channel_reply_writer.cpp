@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
@@ -35,7 +36,7 @@ channel_reply_writer_t::create_error_header (std::string_view channel_name,
     auto header = create_reply_header (runtime::messaging::message_kind_t::error,
                                        std::move (channel_name), request);
     header.error_code = stream_error_code (error.kind ());
-    header.error_message = error.what ();
+    header.error_message = std::string (runtime::messaging::remote_failure_message (error));
     runtime::messaging::write_failure_origin (header, error);
     /* zlink.origin=framework marker for framework-generated errors only
      * (stale-route contract); application handler errors stay unmarked. */

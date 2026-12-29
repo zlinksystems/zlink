@@ -533,7 +533,12 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                                 for (int index = 1; index < ownedMessages.size(); index++) {
                                     submit.message(ownedMessages.get(index));
                                 }
-                                return submit.timeout(timeout).submit();
+                                try {
+                                    return submit.timeout(timeout).submit();
+                                } catch (ZlinkSubmitException refused) {
+                                    if (caller != null) caller.markSubmissionRejected();
+                                    throw refused;
+                                }
                             });
             progress.bindingSubmitted();
             var decoder = progress.replyDecoder(decodeReply);
@@ -568,7 +573,25 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             RequestSubmission submission,
             ZLinkServiceOperationRegistry.Operation<?> caller,
             CompletableFuture<Void> requestAdmission) {
-        if (caller == null || submission.result() == SubmitResult.OK) return requestAdmission;
+        if (caller == null) return requestAdmission;
+        if (submission.result() == SubmitResult.OK) {
+            caller.markSubmissionAccepted();
+            return requestAdmission;
+        }
+        // Only the binding's local admission can prove that these frames never left.
+        if (submission.result() == SubmitResult.BACKPRESSURED) {
+            submission
+                    .admitted()
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure == null) caller.markSubmissionAccepted();
+                                else if (ZLinkJavaRawMeshNode.unwrap(failure)
+                                        instanceof ZlinkSubmitException)
+                                    caller.markSubmissionRejected();
+                            });
+        } else {
+            caller.markSubmissionRejected();
+        }
         caller.retractSent(sentRequests);
         var admitted = new CompletableFuture<Void>();
         admitted.thenRun(

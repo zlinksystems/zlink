@@ -128,6 +128,50 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
     }
 
     [Fact]
+    public async Task TimerWaitBeyondMaximumTimerDelayIsChunkedUntilItsDeadline()
+    {
+        var time = new ControllableTimeProvider();
+        await using var scheduler = new ZLinkTimerScheduler(time);
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var maximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
+        var finalDelay = TimeSpan.FromDays(1);
+        var firstChunkArmed = time.WaitForNextTimerAsync(maximumTimerDelay);
+        await using var timer = new ZLinkTimer(
+            new ZLinkTimerLogicalSnapshot(
+                "long-wait",
+                maximumTimerDelay + finalDelay,
+                new ZLinkTimerOptions(),
+                time.GetUtcNow(),
+                0,
+                0,
+                null,
+                null
+            ),
+            CancellationToken.None,
+            (_, _, _) =>
+            {
+                fired.TrySetResult();
+                return ValueTask.FromResult(false);
+            },
+            static (_, _, _, _) => ValueTask.CompletedTask,
+            startFrozen: true,
+            scheduler: scheduler
+        );
+
+        timer.Resume();
+        await firstChunkArmed.WaitAsync(TimeSpan.FromSeconds(5));
+        var finalChunkArmed = time.WaitForNextTimerAsync(finalDelay);
+        time.AdvanceMonotonic(maximumTimerDelay);
+        await finalChunkArmed.WaitAsync(TimeSpan.FromSeconds(5));
+        time.AdvanceMonotonic(finalDelay);
+        await fired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await timer.CancelAsync();
+        await scheduler.DisposeAsync();
+
+        Assert.Equal(0, time.ActiveTimerCount);
+    }
+
+    [Fact]
     public async Task NormalTicksDoNotThrowCancellationAndShutdownDrainsWaits()
     {
         var cancellations = 0;

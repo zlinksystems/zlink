@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -1109,6 +1110,13 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     }
 
     public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
+        private enum SubmissionState {
+            NOT_STARTED,
+            IN_FLIGHT,
+            ACCEPTED,
+            REJECTED
+        }
+
         private static final Object UNREGISTERED = new Object();
         private static final Object REGISTERING = new Object();
         private static final Object ENDED = new Object();
@@ -1137,6 +1145,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         private volatile boolean ended;
 
         private final UUID id;
+        private final AtomicReference<SubmissionState> submissionState =
+                new AtomicReference<>(SubmissionState.NOT_STARTED);
 
         private ZLinkFlowContext.State flow;
         private Function<Object, T> receiver;
@@ -1158,7 +1168,12 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         @Override
         protected void beforeCompletion(Throwable failure) {
+            if (failure != null) {
+                submissionState.compareAndSet(
+                        SubmissionState.NOT_STARTED, SubmissionState.REJECTED);
+            }
             observeTerminal(failure);
+            if (failure == null) markSubmissionAccepted();
             if (SENT.getAndSet(this, ENDED) instanceof ZLinkSentRequests requests) requests.end();
         }
 
@@ -1199,6 +1214,24 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         public UUID id() {
             return id;
+        }
+
+        public boolean tryMarkSubmissionStarted() {
+            return submissionState.compareAndSet(
+                    SubmissionState.NOT_STARTED, SubmissionState.IN_FLIGHT);
+        }
+
+        public void markSubmissionAccepted() {
+            submissionState.set(SubmissionState.ACCEPTED);
+        }
+
+        public void markSubmissionRejected() {
+            submissionState.compareAndSet(SubmissionState.IN_FLIGHT, SubmissionState.REJECTED);
+        }
+
+        public boolean wasDefinitelyNotSubmitted() {
+            SubmissionState current = submissionState.get();
+            return current == SubmissionState.NOT_STARTED || current == SubmissionState.REJECTED;
         }
 
         public CompletableFuture<T> completion() {

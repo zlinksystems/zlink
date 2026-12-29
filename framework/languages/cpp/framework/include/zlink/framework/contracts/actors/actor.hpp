@@ -927,8 +927,8 @@ class session_actor_manager_t
         try {
             return create (std::move (actor_type), std::move (actor_id), message_t::from (request));
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<session_actor_t> (error);
+        catch (const framework_exception_t &) {
+            return detail::result_access_t::failure<session_actor_t> (std::current_exception ());
         }
     }
     std::vector<session_actor_t> bound () const;
@@ -948,8 +948,8 @@ class session_actor_manager_t
             return get_or_create (std::move (actor_type), std::move (actor_id),
                                   message_t::from (request));
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<session_actor_t> (error);
+        catch (const framework_exception_t &) {
+            return detail::result_access_t::failure<session_actor_t> (std::current_exception ());
         }
     }
     request_call_t<session_actor_t> bind (actor_ref_t actor_ref);

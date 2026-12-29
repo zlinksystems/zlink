@@ -35,14 +35,31 @@ foreach(target IN LISTS game_targets)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
-  if(WIN32)
-    add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${target}> $<TARGET_FILE_DIR:${target}>
-      COMMAND_EXPAND_LISTS)
-  endif()
 endforeach()
 
 if(WIN32)
   target_compile_definitions(MyGame.Shared INTERFACE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
   target_link_libraries(MyGame.Shared INTERFACE ws2_32 mswsock)
+endif()
+if(WIN32)
+  add_custom_target(MyGame_runtime_dlls
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+      "$<TARGET_FILE_DIR:my-game-session>"
+    COMMAND "${CMAKE_COMMAND}" -E
+      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:my-game-session>$<TARGET_RUNTIME_DLLS:my-game-match>$<TARGET_RUNTIME_DLLS:my-game-lobby>$<TARGET_RUNTIME_DLLS:my-game-e2e>$<$<BOOL:${BUILD_TESTING}>:$<TARGET_RUNTIME_DLLS:my-game-rules>>$<$<BOOL:${BUILD_TESTING}>:$<TARGET_RUNTIME_DLLS:my-game-wire>>>,copy_if_different,true>"
+      $<TARGET_RUNTIME_DLLS:my-game-session>
+      $<TARGET_RUNTIME_DLLS:my-game-match>
+      $<TARGET_RUNTIME_DLLS:my-game-lobby>
+      $<TARGET_RUNTIME_DLLS:my-game-e2e>
+      $<$<BOOL:${BUILD_TESTING}>:$<TARGET_RUNTIME_DLLS:my-game-rules>>
+      $<$<BOOL:${BUILD_TESTING}>:$<TARGET_RUNTIME_DLLS:my-game-wire>> "$<TARGET_FILE_DIR:my-game-session>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  add_dependencies(my-game-session MyGame_runtime_dlls)
+  add_dependencies(my-game-match MyGame_runtime_dlls)
+  add_dependencies(my-game-lobby MyGame_runtime_dlls)
+  add_dependencies(my-game-e2e MyGame_runtime_dlls)
+  if(BUILD_TESTING)
+    add_dependencies(my-game-rules MyGame_runtime_dlls)
+    add_dependencies(my-game-wire MyGame_runtime_dlls)
+  endif()
 endif()

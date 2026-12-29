@@ -9,6 +9,8 @@ import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.descr
 import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.peer;
 import static systems.zlink.framework.runtime.actors.ActorPlacementFixture.status;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationPage;
@@ -28,6 +33,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
@@ -46,6 +52,117 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
     @AfterEach
     void closeOperations() {
         operations.close();
+    }
+
+    @Test
+    void anUnknownSecondSubmissionDoesNotReplayTheFirstExclusion() {
+        assertPlacementAfterExclusion(false, false);
+    }
+
+    @Test
+    void aStoredExclusionAfterReplyLossAllowsCreationAtTheNextTarget() {
+        assertPlacementAfterExclusion(true, false);
+    }
+
+    @Test
+    void aStoredCreationAfterSecondReplyLossIsReturned() {
+        assertPlacementAfterExclusion(false, true);
+    }
+
+    private void assertPlacementAfterExclusion(boolean lostFirstReply, boolean lostSecondReply) {
+        var attempts = new java.util.ArrayList<RoutingId>();
+        var targets =
+                List.of(RoutingId.from("one"), RoutingId.from("two"), RoutingId.from("three"));
+        var disconnected =
+                new ZLinkServiceM6BWireCodec()
+                        .encodeCreationOperationTerminal(
+                                new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
+                                        RequestResult.INTERNAL_ERROR.value(),
+                                        FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                                        null,
+                                        null));
+        var unknown = new IllegalStateException("The second submission has no reply");
+        var fixture =
+                ActorPlacementFixture.create(
+                        request ->
+                                CompletableFuture.completedFuture(
+                                        new ZLinkLocationPage<>(
+                                                targets.stream()
+                                                        .map(rid -> descriptor(rid, 1))
+                                                        .toList(),
+                                                null)),
+                        Lease.LIVE,
+                        new AtomicInteger(),
+                        () ->
+                                targets.stream()
+                                        .map(rid -> peer(rid, MeshPeerState.ADMITTED, 1))
+                                        .toList(),
+                        operations,
+                        (target, save) -> {
+                            attempts.add(target);
+                            if (attempts.size() == 1) {
+                                save.accept(disconnected);
+                                if (lostFirstReply)
+                                    return CompletableFuture.failedFuture(
+                                            new IllegalStateException("The first reply was lost"));
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkInternalMeshNode.ActorCreateResponse(
+                                                disconnected));
+                            }
+                            if (!lostFirstReply && !lostSecondReply)
+                                return CompletableFuture.failedFuture(unknown);
+                            var created =
+                                    new ZLinkServiceM6BWireCodec()
+                                            .encodeCreationOperationTerminal(
+                                                    new ZLinkServiceM6BWireCodec
+                                                            .ActorCreationTerminal(
+                                                            RequestResult.OK.value(),
+                                                            0,
+                                                            new ZLinkServiceM6BWireCodec
+                                                                    .ActorCreateTerminal(
+                                                                    ZLinkServiceM6BWireCodec
+                                                                            .ActorCreateResult
+                                                                            .CREATED,
+                                                                    new ActorRef(
+                                                                            "new-actor",
+                                                                            1,
+                                                                            "mesh",
+                                                                            target)),
+                                                            null));
+                            save.accept(created);
+                            if (lostSecondReply) return CompletableFuture.failedFuture(unknown);
+                            return CompletableFuture.completedFuture(
+                                    new ZLinkInternalMeshNode.ActorCreateResponse(created));
+                        });
+        fixture.discovery()
+                .listPeers(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType
+                                .ROUTE_MESH,
+                        "mesh",
+                        null)
+                .toCompletableFuture()
+                .join();
+        var result =
+                fixture.coordinator()
+                        .submit(
+                                "new-actor",
+                                "player",
+                                systems.zlink.framework.messaging.ZLinkMessage.of("create"),
+                                false,
+                                Duration.ofSeconds(5),
+                                null)
+                        .toCompletableFuture();
+        if (lostFirstReply || lostSecondReply) {
+            var created =
+                    org.junit.jupiter.api.Assertions.assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, result.join());
+            assertEquals(attempts.getLast(), created.actor().nodeRid());
+        } else {
+            var failure = assertThrows(CompletionException.class, result::join);
+            org.junit.jupiter.api.Assertions.assertSame(unknown, failure.getCause());
+        }
+        assertEquals(2, attempts.size());
+        org.junit.jupiter.api.Assertions.assertNotEquals(attempts.getFirst(), attempts.getLast());
     }
 
     @RepeatedTest(40)
@@ -277,7 +394,8 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                     "player",
                                     systems.zlink.framework.messaging.ZLinkMessage.of("create"),
                                     false,
-                                    Duration.ofSeconds(1))
+                                    Duration.ofSeconds(1),
+                                    null)
                             .toCompletableFuture();
             var createFailure = assertThrows(CompletionException.class, create::join);
             if (lease == Lease.FAILED)
