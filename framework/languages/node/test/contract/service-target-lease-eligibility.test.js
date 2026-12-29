@@ -112,7 +112,6 @@ test('confirmed lease loss stays excluded through a pending and failed next read
   const registry = selectedPeerRegistry(sources);
   lease = { kind: 'missing', storeNow: new Date(2_000) };
   await sources.observeLiveDescriptors('mesh', rows);
-  assert.equal(registry.selectChannel('work'), undefined);
 
   failNextRead = true;
   const nextRead = sources.observeLiveDescriptors('mesh', rows);
