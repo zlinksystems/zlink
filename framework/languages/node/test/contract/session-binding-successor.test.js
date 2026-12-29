@@ -142,8 +142,8 @@ test('an overlapping command 42 is rejected by the exact Session route fence', a
     }
   });
   await registry.prepareSessionRelocationSeal(request(2));
-  await assert.rejects(
-    registry.prepareSessionRelocationSeal(request(3)),
-    /command 42 was fenced by its exact Session route/
-  );
+  const { sealId } = await registry.route('actor');
+  assert.ok(sealId);
+  await assert.rejects(registry.prepareSessionRelocationSeal(request(3)));
+  assert.equal((await registry.route('actor')).sealId, sealId);
 });

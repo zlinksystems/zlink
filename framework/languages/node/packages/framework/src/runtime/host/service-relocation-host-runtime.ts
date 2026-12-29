@@ -682,7 +682,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   async hasUnfinishedRelocation(signal?: AbortSignal): Promise<boolean> {
-    if (this.pendingCleanup.size > 0) return true;
+    if (this.pendingCleanup.size > 0 || this.targetStages.size > 0) return true;
     const store = this.options.locationStore();
     const owner = this.options.currentOwner();
     if (store === undefined || owner === undefined) return false;
@@ -2478,7 +2478,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return 'skipped';
     }
     const key = encodeAuthorityKey('actor', state.actorId);
-    const read = await this.requireLocationStore().readAuthority(key, signal);
+    const reading = this.requireLocationStore().readAuthority(key, signal);
+    const read = await (signal === undefined ? reading : raceAbort(reading, signal));
+    signal?.throwIfAborted();
     if (read.kind !== 'snapshot') {
       if (!retainSourceForActorJoin && (await this.shouldSkipClosingActor(state, false, signal))) {
         return 'skipped';
@@ -2493,7 +2495,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     const current = read;
     const authority = retainSourceForActorJoin
-      ? await this.waitForPreviousTarget(key, current, aggregateIdOverride, signal, deadlineAtMs)
+      ? await this.waitForPreviousTarget(key, current, aggregateIdOverride, signal)
       : current;
     const actorPolicy = this.actorRegistration(
       state.meshName ?? meshName,
@@ -3052,16 +3054,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.sourceRelocationIds.add(id);
   }
 
-  async awaitPreviousActorRelocation(
-    actorId: string,
-    signal?: AbortSignal,
-    deadlineAtMs?: number
-  ): Promise<void> {
+  async awaitPreviousActorRelocation(actorId: string, signal?: AbortSignal): Promise<void> {
     const store = this.options.locationStore();
     if (store === undefined) return;
     const key = encodeAuthorityKey('actor', actorId);
-    const current = await requireAuthority(store, key, signal);
-    await this.waitForPreviousTarget(key, current, undefined, signal, deadlineAtMs);
+    const read = requireAuthority(store, key, signal);
+    const current = await (signal === undefined ? read : raceAbort(read, signal));
+    signal?.throwIfAborted();
+    await this.waitForPreviousTarget(key, current, undefined, signal);
   }
 
   private findTargetStage(relocationId: string): LocalStage | undefined {
@@ -3077,8 +3077,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     key: ZLinkAuthorityKey,
     authority: ZLinkAuthoritySnapshot,
     relocationId: string | undefined,
-    signal?: AbortSignal,
-    deadlineAtMs?: number
+    signal?: AbortSignal
   ): Promise<ZLinkAuthoritySnapshot> {
     const previous = authority.relocation;
     if (
@@ -3097,20 +3096,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         : this.findTargetStage(previous.relocationId);
     const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
-    if (deadlineAtMs !== undefined && deadlineAtMs <= performance.now()) {
-      throw new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.DeadlineExceeded,
-        'Actor Join exceeded its deadline waiting for the previous relocation.'
-      );
-    }
     if (terminal !== undefined)
       await (signal === undefined ? terminal : raceAbort(terminal, signal));
-    if (deadlineAtMs !== undefined && deadlineAtMs <= performance.now()) {
-      throw new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.DeadlineExceeded,
-        'Actor Join exceeded its deadline waiting for the previous relocation.'
-      );
-    }
 
     if (this.relocationStopping() || this.cleanupStop.signal.aborted) {
       throw new ZLinkFrameworkException(
@@ -3126,7 +3113,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     // The target may have finished between the first Store read and the local lookup.
     signal?.throwIfAborted();
-    const current = await requireAuthority(this.requireLocationStore(), key, signal);
+    const read = requireAuthority(this.requireLocationStore(), key, signal);
+    const current = await (signal === undefined ? read : raceAbort(read, signal));
     signal?.throwIfAborted();
     requireUnchangedSourceAuthority(current, authority, authority);
     if (previous !== undefined && current.relocation?.relocationId === previous.relocationId) {

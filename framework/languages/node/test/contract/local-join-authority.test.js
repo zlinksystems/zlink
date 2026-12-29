@@ -717,7 +717,10 @@ for (const orphaned of [false, true]) {
       }
     };
     if (orphaned) {
-      f.snapshot.relocation = { relocationId: '11111111111111111111111111111111', phase: 'committed' };
+      f.snapshot.relocation = {
+        relocationId: '11111111111111111111111111111111',
+        phase: 'committed'
+      };
     }
     const runtime = new ZLinkHostServiceRelocationRuntime({ locationStore: () => store });
     if (orphaned) {
@@ -726,10 +729,10 @@ for (const orphaned of [false, true]) {
       });
       assert.equal(reads, 2);
       assert.equal(writes, 0);
-      return;
+    } else {
+      await runtime.awaitPreviousActorRelocation(f.actor.actorId);
+      assert.equal(reads, 1);
     }
-    await runtime.awaitPreviousActorRelocation(f.actor.actorId);
-    assert.equal(reads, 1);
     const claims = new ZLinkActorLocationClaims({ currentOwnerToken: f.owner }, {}, 'play', store);
     const commit = claims.commitMembership(
       'Player',
@@ -740,6 +743,12 @@ for (const orphaned of [false, true]) {
       framework.ZLinkSpotKind.User,
       7n
     );
+    if (orphaned) {
+      await assert.rejects(commit, { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
+      assert.equal(reads, 3);
+      assert.equal(writes, 0);
+      return;
+    }
     await commit;
     assert.equal(reads, 2);
     assert.equal(writes, 1);

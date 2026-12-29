@@ -913,6 +913,134 @@ test('bindingAbsent expires at the configured boundary and late 44 cannot touch 
   }
 });
 
+test('successor Actor capture carries the same Session to the next target after command 44', async () => {
+  const { fixture } = require('./helpers/relocation-session-target');
+  const h = await relocationHarness(
+    {
+      source: 'source',
+      owner: 'session-owner',
+      session: 'session',
+      target: 'target'
+    },
+    false,
+    { actorId: 'a' }
+  );
+  try {
+    const sealed = await h.seal();
+    const next = {
+      ...h.sent[0],
+      relocation: { high: 8n, low: 9n },
+      targetNodeRid: 'source',
+      targetNodeGeneration: 2n,
+      coordinator: {
+        ...h.sent[0].coordinator,
+        nodeRid: 'target',
+        nodeGeneration: 3n,
+        leaseGeneration: 14n
+      },
+      actor: {
+        ...h.sent[0].actor,
+        actor: { ...h.sent[0].actor.actor, nodeRid: 'target' },
+        targetNodeGeneration: 3n,
+        authorityOwnerGeneration: 12n,
+        ownerLeaseGeneration: 14n
+      }
+    };
+    const owner = h.relay.boundSessions;
+    await assert.rejects(
+      owner.receiveServiceWireSessionRelocationSeal(next),
+      framework.ZLinkRemoteBoundSessionFenceError
+    );
+    await h.commit(sealed);
+    const authority = {
+      payload: require('./helpers/location-aggregate-fixture').actorAuthorityPayload(
+        'a',
+        {
+          owner: { ownerId: 'actor-owner', leaseGeneration: 14n },
+          meshName: 'mesh',
+          nodeRid: 'target',
+          nodeLifecycleGeneration: 3n
+        },
+        'ready',
+        'Player'
+      ),
+      kind: 'snapshot',
+      objectGeneration: 5n,
+      authorityOwnerGeneration: 12n,
+      ownerId: 'actor-owner',
+      ownerLeaseGeneration: 14n,
+      storeVersion: { value: 'v1' },
+      allocation: {
+        stableType: 'Player',
+        state: 'active',
+        objectKind: 'actor',
+        descriptor: { rid: 'target' },
+        descriptorLifecycleGeneration: 3n
+      }
+    };
+    const transfer = new ZLinkActorTransferRuntime({
+      currentOwner: () => ({ ownerId: 'actor-owner', leaseGeneration: 14n }),
+      primaryMeshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
+      authorityStore: () => ({ readAuthority: async () => authority }),
+      actorHandoff: { isActive: () => true, sealConnectionBoundIngress() {}, snapshot: () => [] },
+      sessionRelocationWire: () => ({
+        requestSessionRelocationSeal: async (_mesh, _rid, request) => {
+          assert.deepEqual(request, next);
+          return owner.receiveServiceWireSessionRelocationSeal(request);
+        }
+      })
+    });
+    const runtime = new ZLinkHostServiceRelocationRuntime({
+      registration: {
+        spotNodes: new Map([
+          ['mesh', { actorFactoryRegistrations: { Player: { relocation: { kind: 'recreate' } } } }]
+        ])
+      },
+      meshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
+      locationStore: relocationAuthorityStore(async () => authority),
+      spotManager: () => undefined,
+      actorTransfer: transfer
+    });
+    const state = {
+      ...h.state,
+      actor: h.actor,
+      actorId: 'a',
+      actorType: 'Player',
+      beginMove() {},
+      nativeActorRef: next.actor.actor,
+      locationGeneration: 12n,
+      boundSession: { ...h.state.boundSession, sessionNodeRid: 'session-owner' }
+    };
+    let work;
+    runtime.runCoordinator = async (_mesh, _target, _authority, captured) => {
+      [work] = captured.envelope.participants;
+    };
+    await runtime.relocateStandaloneActor(
+      'mesh',
+      state,
+      { rid: 'source', lifecycleGeneration: 2n, applicationVersion: 1n },
+      1n,
+      h.abort.signal,
+      undefined,
+      '00000000-0000-0008-0000-000000000009',
+      { sourceActorRef: next.actor.actor, targetNodeRid: 'source', targetNodeGeneration: 2n }
+    );
+    assert.ok(work.sessionBinding);
+    const target = fixture(work);
+    target.connect();
+    assert.equal((await target.prepareTarget()).kind, 'ready');
+    const carried = JSON.parse(target.envelope.participants[0].boundSessionState.toString());
+    assert.equal(carried.sessionRid, 'session');
+    assert.equal(carried.bindingGeneration, '6');
+    assert.equal(carried.sessionOwnerId, 'session-owner-id');
+    target.runtime.targetStages.clear();
+    await target.runtime.dispose();
+    await runtime.dispose();
+  } finally {
+    await h.close();
+  }
+});
+
 test('command 42 with a stale owner lease is rejected after the previous closed record is replaced', async () => {
   const h = await relocationHarness({
     source: 'source',

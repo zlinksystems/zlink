@@ -304,72 +304,83 @@ test('a Join receives the prior target publication failure', async () => {
   assert.equal(joinResult.reason.cause, publicationFailure);
 });
 
-test('a Join deadline bounds waiting for the prior target terminal phase', async () => {
-  const actorId = 'deadline-wait';
-  const relocationId = '22222222-2222-2222-2222-222222222222';
-  const key = encodeAuthorityKey('actor', actorId);
-  const current = {
-    kind: 'snapshot',
-    ownerId: 'owner',
-    ownerLeaseGeneration: 1n,
-    storeVersion: { value: 'v1' },
-    relocation: {
-      relocationId,
-      phase: 'committed',
-      source: {
-        nodeRid: 'source',
-        nodeGeneration: 1n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n
+for (const delay of ['terminal', 'initial read', 'second read']) {
+  test(`a Join deadline bounds the previous target ${delay}`, async () => {
+    const actorId = 'deadline-wait';
+    const relocationId = '22222222-2222-2222-2222-222222222222';
+    const key = encodeAuthorityKey('actor', actorId);
+    const current = {
+      kind: 'snapshot',
+      ownerId: 'owner',
+      ownerLeaseGeneration: 1n,
+      storeVersion: { value: 'v1' },
+      relocation: {
+        relocationId,
+        phase: 'committed',
+        source: {
+          nodeRid: 'source',
+          nodeGeneration: 1n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n
+        },
+        target: {
+          nodeRid: 'target',
+          nodeGeneration: 2n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n,
+          attemptGeneration: 1n
+        },
+        coordinator: {
+          nodeRid: 'source',
+          nodeGeneration: 1n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n,
+          expectedStoreVersion: 'v0'
+        },
+        sourceInventorySha256: '0'.repeat(64),
+        applicationVersion: 1n
       },
-      target: {
-        nodeRid: 'target',
-        nodeGeneration: 2n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n,
-        attemptGeneration: 1n
-      },
-      coordinator: {
-        nodeRid: 'source',
-        nodeGeneration: 1n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n,
-        expectedStoreVersion: 'v0'
-      },
-      sourceInventorySha256: '0'.repeat(64),
-      applicationVersion: 1n
-    },
-    allocation: { objectKind: 'actor' }
-  };
-  const runtime = new ZLinkHostServiceRelocationRuntime({
-    locationStore: () => ({
-      async readAuthority() {
-        return current;
-      }
-    })
-  });
-  let finish;
-  const terminal = new Promise((resolve) => {
-    finish = resolve;
-  });
-  const wireHalf = BigInt('0x2222222222222222');
-  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
-  const deadlineAtMs = performance.now() + 10;
-  const deadline = new AbortController();
-  const timer = setTimeout(
-    () => deadline.abort({ kind: ZLinkFrameworkErrorKind.DeadlineExceeded }),
-    10
-  );
-  try {
-    await assert.rejects(
-      runtime.awaitPreviousActorRelocation(actorId, deadline.signal, deadlineAtMs),
-      { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
+      allocation: { objectKind: 'actor' }
+    };
+    const runtime = new ZLinkHostServiceRelocationRuntime({
+      locationStore: () => ({
+        async readAuthority() {
+          return current;
+        }
+      })
+    });
+    let finish;
+    const terminal = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const wireHalf = BigInt('0x2222222222222222');
+    runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
+    if (delay !== 'terminal') {
+      let reads = 0;
+      const stalled = new Promise(() => {});
+      runtime.options.locationStore = () => ({
+        async readAuthority() {
+          reads++;
+          return reads === (delay === 'initial read' ? 1 : 2) ? stalled : current;
+        }
+      });
+      finish();
+    }
+    const deadline = new AbortController();
+    const timer = setTimeout(
+      () => deadline.abort({ kind: ZLinkFrameworkErrorKind.DeadlineExceeded }),
+      10
     );
-  } finally {
-    clearTimeout(timer);
-  }
-  finish();
-});
+    try {
+      await assert.rejects(runtime.awaitPreviousActorRelocation(actorId, deadline.signal), {
+        kind: ZLinkFrameworkErrorKind.DeadlineExceeded
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    finish();
+  });
+}
 
 test('Actor destruction joins only the same incarnation target terminal', async () => {
   const runtime = new ZLinkHostServiceRelocationRuntime({});

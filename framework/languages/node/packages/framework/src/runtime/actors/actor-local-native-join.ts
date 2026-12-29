@@ -120,8 +120,7 @@ export class ZLinkLocalNativeActorJoin {
       target,
       target.spotId,
       request,
-      signal,
-      deadlineAtMs
+      signal
     );
   }
 
@@ -177,8 +176,7 @@ export class ZLinkLocalNativeActorJoin {
       target,
       spotRouteTarget?.spotId ?? target.spotId,
       request,
-      signal,
-      deadlineAtMs
+      signal
     );
   }
 
@@ -190,16 +188,14 @@ export class ZLinkLocalNativeActorJoin {
     target: ZLinkSpotRouteTarget,
     storeSpotId: RoutingId,
     request: Message,
-    signal: AbortSignal | undefined,
-    deadlineAtMs?: number
+    signal: AbortSignal | undefined
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
-      signal,
-      deadlineAtMs
+      signal
     );
     const locationAfterPrevious = node.actorLookup(actor.context.actorId);
     if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
@@ -495,6 +491,8 @@ export class ZLinkLocalNativeActorJoin {
       ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
+      if (deadlineAtMs !== undefined && signal === undefined)
+        throw new TypeError('A timed Actor Join requires its deadline signal.');
       relocated = await relocation.relocateActorJoin({
         meshName,
         actor,
@@ -503,7 +501,9 @@ export class ZLinkLocalNativeActorJoin {
         relocationId,
         operationId,
         completionRequested,
-        deadlineAtMs,
+        ...(signal === undefined
+          ? { signal: undefined, deadlineAtMs: undefined }
+          : { signal, deadlineAtMs }),
         ...(control.canonicalHandoffId === undefined || canonicalAdmission === undefined
           ? {}
           : {
@@ -521,8 +521,7 @@ export class ZLinkLocalNativeActorJoin {
                 targetSpotAuthorityOwnerGeneration: target.authorityOwnerGeneration ?? 1n
               }
             }),
-        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes,
-        signal
+        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes
       });
     } catch (error) {
       admission.parts[0]?.close();
