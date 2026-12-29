@@ -96,8 +96,10 @@ std::chrono::steady_clock::time_point raw_fanout_publisher_t::next_activity () c
     // A no-drop publication may be waiting for Core. The loop must still
     // observe stop so its subscriber sockets can close before context shutdown.
     std::unique_lock lock (_mutex, std::try_to_lock);
-    return lock && _socket ? _next_beacon
-                           : std::chrono::steady_clock::now () + fanout_beacon_interval;
+    // Contention can hide a beacon that is already due.
+    if (!lock)
+        return std::chrono::steady_clock::now () + std::chrono::milliseconds (10);
+    return _socket ? _next_beacon : std::chrono::steady_clock::now () + fanout_beacon_interval;
 }
 
 task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
@@ -128,8 +130,8 @@ task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
         }
         auto operation = std::move (_socket->publish (topic)).message (items[0]).message (items[1]);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        if (detail::native_publish_started)
-            ++*detail::native_publish_started;
+        if (detail::before_native_publish)
+            detail::before_native_publish ();
 #endif
         (void) std::move (operation).submit ();
     }

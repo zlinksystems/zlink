@@ -114,16 +114,22 @@ class reply_wait_server_t
   public:
     explicit reply_wait_server_t (bool use_store,
                                   std::size_t reply_bytes = 16,
-                                  std::uint64_t memory_limit = 0) :
+                                  std::uint64_t memory_limit = 0,
+                                  bool no_drop = false) :
         state (std::make_shared<reply_wait_state_t> (reply_bytes)), _app (fw::app_t::create ())
     {
         _logs.attach (_app.logging (), fw::log_level_t::error);
         _app.add_zlink_framework (
-          [this, use_store, memory_limit] (fw::zlink_framework_options_t &options) {
+          [this, use_store, memory_limit, no_drop] (fw::zlink_framework_options_t &options) {
               _errors.attach (options.configure_dispatch ());
               if (memory_limit != 0)
                   options.configure_core_hwm ().set_core_hwm_memory_limit_bytes (memory_limit);
               add_reply_wait_server (options, use_store, state);
+              if (no_drop)
+                  options.add_fanout_channel ("events")
+                    .set_routing_id (zlink::routing_id_t::from ("events-publisher"))
+                    .enable_publisher ("tcp://127.0.0.1:0")
+                    .set_no_drop ();
           });
         _services.emplace (_app.advanced ().services ().build_provider ());
         _running.emplace (_app);
@@ -166,6 +172,18 @@ class reply_wait_server_t
             },
             timeout)
           .size ();
+    }
+
+    bool wait_for_deadline () const
+    {
+        return !_logs
+                  .wait_for_matching (
+                    1,
+                    [] (const fw::log_record_t &log) {
+                        return log.message.starts_with ("shutdown_pending");
+                    },
+                    5s)
+                  .empty ();
     }
 
     // Job memory in use, which includes the replies that wait.
@@ -510,6 +528,28 @@ TEST_P (ClientServerReplyWait, LargeRepliesInOneProcessAllArrive)
     for (const auto &[kind, count] : failures)
         std::fprintf (stderr, "OUT: large replies: %d failed with error kind %d\n", count, kind);
     EXPECT_EQ (request_count, answered);
+}
+
+TEST_P (ClientServerReplyWait, LateReplyPrecedesNoDropPublisherContextShutdown)
+{
+    reply_wait_server_t server (GetParam (), 16, 0, true);
+    ASSERT_TRUE (server.wait_ready ());
+    live_client_t live (server.endpoint ());
+    ASSERT_TRUE (live.wait_ready ());
+    server.state->hold (true);
+    auto pending = live.request (42, 10s);
+    const bool entered = server.state->wait_entered (1, 5s);
+    if (!entered)
+        server.state->hold (false);
+    ASSERT_TRUE (entered);
+    auto stopping = std::async (std::launch::async, [&] { return server.shutdown (100ms); });
+    const bool expired = server.wait_for_deadline ();
+    server.state->hold (false);
+    ASSERT_TRUE (expired);
+    const auto result = pending.result_for (5s);
+    ASSERT_TRUE (result && *result);
+    EXPECT_EQ (42, result->value ().seq);
+    EXPECT_EQ (fw::termination_reason_t::deadline_exceeded, stopping.get ().reason);
 }
 
 // §9: while one Client takes no replies, the handlers keep running and other Clients are answered.

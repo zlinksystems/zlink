@@ -2656,15 +2656,13 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto release_delivery = std::make_shared<fw::task_completion_source_t<void>> ();
     auto delivery_started = std::make_shared<fw::task_completion_source_t<void>> ();
     auto waiting = std::make_shared<fw::task_completion_source_t<fw::spot_id_t>> ();
-    {
-        fw::detail::before_preserved_join_delivery = [release_delivery, delivery_started] {
-            delivery_started->complete (fw::result_t<void>::success ());
-            return release_delivery->task ();
-        };
-        fw::detail::host_close_waiting_for_callbacks = [waiting] (const fw::spot_id_t &id) {
-            waiting->complete (fw::result_t<fw::spot_id_t>::success (id));
-        };
-    }
+    fw::detail::before_preserved_join_delivery = [release_delivery, delivery_started] {
+        delivery_started->complete (fw::result_t<void>::success ());
+        return release_delivery->task ();
+    };
+    fw::detail::host_close_waiting_for_callbacks = [waiting] (const fw::spot_id_t &id) {
+        waiting->complete (fw::result_t<fw::spot_id_t>::success (id));
+    };
     fw::test::scope_exit_t reset_probe ([] {
         fw::detail::before_preserved_join_delivery = {};
         fw::detail::host_close_waiting_for_callbacks = {};
@@ -2693,20 +2691,18 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     ASSERT_TRUE (contract_wait_task (pair.target_write_done (), 10s));
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    {
-        ASSERT_TRUE (delivery_started->task ().result_for (wait_budget));
-        const auto pending = waiting->task ().result_for (wait_budget);
-        ASSERT_TRUE (pending && *pending);
-        EXPECT_TRUE (spot_state->lane
-                       .run ([&] {
-                           const auto found = spot_state->actor_spot_ids.find (actor_key);
-                           return found != spot_state->actor_spot_ids.end ()
-                                  && found->second == pending->value ()
-                                  && spot_state->actor_instances.contains (actor_key);
-                       })
-                       .get ());
-        release_delivery->complete (fw::result_t<void>::success ());
-    }
+    ASSERT_TRUE (delivery_started->task ().result_for (wait_budget));
+    const auto pending = waiting->task ().result_for (wait_budget);
+    ASSERT_TRUE (pending && *pending);
+    EXPECT_TRUE (spot_state->lane
+                   .run ([&] {
+                       const auto found = spot_state->actor_spot_ids.find (actor_key);
+                       return found != spot_state->actor_spot_ids.end ()
+                              && found->second == pending->value ()
+                              && spot_state->actor_instances.contains (actor_key);
+                   })
+                   .get ());
+    release_delivery->complete (fw::result_t<void>::success ());
 #endif
     {
         std::unique_lock lock (evidence->mutex);

@@ -384,6 +384,36 @@ void read_all (fanout::raw_fanout_publisher_t &publisher,
 
 } // namespace
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (CppFrameworkFanoutSubscription, BusyPublisherRetriesMissedBeaconPromptly)
+{
+    namespace fw = zlink::framework;
+    fanout::raw_fanout_publisher_t publisher (
+      "tcp://127.0.0.1:0", {}, false, std::nullopt,
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());
+    publisher.start ();
+    const auto due = publisher.next_activity ();
+    std::promise<void> entered, release;
+    auto sending = std::async (std::launch::async, [&] {
+        fw::detail::before_native_publish = [&] {
+            entered.set_value ();
+            release.get_future ().wait ();
+        };
+        fw::test::scope_exit_t reset ([] { fw::detail::before_native_publish = {}; });
+        publish (publisher, "order");
+    });
+    {
+        fw::test::scope_exit_t unblock ([&] { release.set_value (); });
+        ASSERT_EQ (entered.get_future ().wait_for (2s), std::future_status::ready);
+        EXPECT_FALSE (publisher.tick (due));
+        EXPECT_LE (publisher.next_activity (), std::chrono::steady_clock::now () + 100ms);
+    }
+    sending.get ();
+    EXPECT_TRUE (publisher.tick (due + 100ms));
+    EXPECT_GT (publisher.next_activity (), due + 100ms);
+}
+#endif
+
 TEST (CppFrameworkFanoutSubscription, NoApplicationSubscriptionReceivesDifferentTopics)
 {
     fanout::raw_fanout_publisher_t publisher (
@@ -1541,8 +1571,8 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
     std::atomic_bool stop{false};
     auto sending = std::async (std::launch::async, [&] {
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        fw::detail::native_publish_started = &started;
-        fw::test::scope_exit_t reset ([] { fw::detail::native_publish_started = nullptr; });
+        fw::detail::before_native_publish = [&] { ++started; };
+        fw::test::scope_exit_t reset ([] { fw::detail::before_native_publish = {}; });
 #endif
         const sized_event_t event{1, sized_body (64 * 1024)};
         for (;;) {
