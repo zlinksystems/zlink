@@ -1244,6 +1244,10 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
                          ? terminal_now - state->sealed_at
                          : std::chrono::steady_clock::duration::zero ();
     cutover_result.value ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (runtime::after_cutover_submission)
+        co_await runtime::after_cutover_submission ();
+#endif
     state->cutover_record = cutover;
     // The relocation execution permit ends at the cutover submit terminal.
     state->permit.reset ();

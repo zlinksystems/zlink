@@ -1374,6 +1374,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         committed,
         retry,
         discard,
+        authority_missing,
         reply_batch_rejected
     };
     relocation_target_settlement_t

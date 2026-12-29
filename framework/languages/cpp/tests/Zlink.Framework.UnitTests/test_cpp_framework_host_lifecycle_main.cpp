@@ -19,6 +19,10 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "relocation-closed-admission")
         return verify_relocation_closed_admission_is_store_unavailable () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (argc == 2 && std::string_view (argv[1]) == "host-relocation-section-fourteen")
+        return verify_application_signaled_relocation (true, true) ? EXIT_SUCCESS : EXIT_FAILURE;
+#endif
     if (argc == 2 && std::string_view (argv[1]) == "accepted-source-shutdown")
         return verify_application_signaled_relocation (true) ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && std::string_view (argv[1]) == "application-signaled-relocation")
@@ -103,6 +107,10 @@ int main (int argc, char **argv)
     if (!verify_application_signaled_relocation (true))
         return EXIT_FAILURE;
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (!verify_application_signaled_relocation (true, true))
+        return EXIT_FAILURE;
+#endif
     if (verify_relocation_topology () != EXIT_SUCCESS)
         return EXIT_FAILURE;
 

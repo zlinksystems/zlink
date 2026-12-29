@@ -1058,6 +1058,9 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         // Location runtime §10: Missing has no source fence and ends the expired owner.
         if (snapshot == nullptr)
             return relocation_authority_t::source_lease_expired;
+        const auto conflict = snapshot->store_version == fence.expected_store_version
+                                ? relocation_authority_t::unsettled
+                                : relocation_authority_t::source_preserved;
         if (same_owner (snapshot->owner, fence.target_owner)) {
             if (!snapshot->aggregate || !snapshot->aggregate->relocation)
                 return relocation_authority_t::target_committed;
@@ -1069,7 +1072,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 || (record.phase != "committed" && record.phase != "activating"
                     && record.phase != "activated" && record.phase != "cleaning"
                     && record.phase != "completed"))
-                return relocation_authority_t::source_preserved;
+                return conflict;
             const auto &target = snapshot->aggregate->encoded.at ("relocation").at ("target");
             const auto &placement = snapshot->allocation.target;
             const auto rid = placement.node_rid.value ();
@@ -1083,14 +1086,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                            || authority_aggregate_codec::number (target, "attemptGeneration")
                                 == fence.target_attempt_generation)
                      ? relocation_authority_t::target_committed
-                     : relocation_authority_t::source_preserved;
+                     : conflict;
         }
         return holds_source_fence (*snapshot, fence.key, fence.relocation, fence.source_owner,
                                    fence.expected_store_version, fence.source_node_routing_id,
                                    fence.source_node_generation)
                    && prepared_target_matches (*snapshot, fence)
                  ? relocation_authority_t::unsettled
-                 : relocation_authority_t::source_preserved;
+                 : conflict;
     }
 
     static source_relocation_settlement_t

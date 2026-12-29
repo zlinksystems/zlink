@@ -2,6 +2,7 @@
 
 #include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 
 #include <zlink/json.hpp>
 
@@ -508,8 +509,28 @@ bool verify_relocation_reject_reports_requested_target ()
     return passed;
 }
 
-bool verify_application_signaled_relocation (bool shutdown_during_move)
+bool verify_application_signaled_relocation (bool shutdown_during_move, bool order_cutover)
 {
+    task_completion_source_t<void> verified;
+    task_completion_source_t<void> released;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    struct reset_probes_t
+    {
+        ~reset_probes_t ()
+        {
+            runtime::after_cutover_submission = {};
+            runtime::before_target_authority_commit = {};
+        }
+    } reset;
+    if (order_cutover) {
+        runtime::after_cutover_submission = [&] { return verified.task (); };
+        runtime::before_target_authority_commit = [&] {
+            if (!verified.task ().await_ready ())
+                verified.complete (result_t<void>::success ());
+            return released.task ();
+        };
+    }
+#endif
     constexpr auto ready_timeout = std::chrono::seconds (7);
     constexpr auto shutdown_timeout = std::chrono::seconds (5);
     relocation_ready_spot_t::readiness_entered =
@@ -628,8 +649,13 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
         const bool held = !stopping.await_ready ();
         relocation_ready_adapter_t::capture_release->complete (
           zlink::framework::result_t<void>::success ());
+        const bool cutover =
+          !order_cutover || verified.task ().result_for (ready_timeout).has_value ();
+        if (!cutover)
+            verified.complete (result_t<void>::success ());
         const auto moved = relocation.result ().value ();
         const auto stopped = stopping.result ().value ();
+        released.complete (result_t<void>::success ());
         const auto target_stopped = target.shutdown (shutdown_timeout).result ().value ();
         source_thread.join ();
         target_thread.join ();
@@ -638,7 +664,7 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
         relocation_ready_adapter_t::capture_entered.reset ();
         relocation_ready_adapter_t::capture_release.reset ();
         const bool passed =
-          readiness_accepted && relocating && accepted && held
+          readiness_accepted && relocating && accepted && held && cutover
           && moved.outcome == zlink::framework::relocation_outcome_t::blocked
           && moved.reason == zlink::framework::relocation_reason_t::shutdown_requested
           && stopped.outcome == zlink::framework::termination_outcome_t::stopped
@@ -653,6 +679,12 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
                   << " reason=" << static_cast<int> (moved.reason)
                   << " stopped=" << static_cast<int> (stopped.outcome)
                   << " termination-reason=" << static_cast<int> (stopped.reason)
+                  << " ordered=" << order_cutover << " cutover=" << cutover
+                  << " source-state=" << static_cast<int> (source.runtime_state ())
+                  << " target-stopped=" << static_cast<int> (target_stopped.outcome)
+                  << " target-reason=" << static_cast<int> (target_stopped.reason)
+                  << " target-state=" << static_cast<int> (target.runtime_state ())
+                  << " source-exit=" << source_exit_code << " target-exit=" << target_exit_code
                   << " ready-sent=" << source_service_view->ready_sent.load ()
                   << " source-relocated=" << relocation_ready_spot_t::source_relocated_count.load ()
                   << " service-error=" << source_service_view->error << " passed=" << passed
