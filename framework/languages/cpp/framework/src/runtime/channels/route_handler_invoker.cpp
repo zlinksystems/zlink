@@ -55,12 +55,11 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
           runtime::messaging::handler_failure (std::current_exception ()));
     }
     catch (...) {
-        result =
-          dispatch_kind == handler_dispatch_kind_t::node_direct_request
-              || dispatch_kind == handler_dispatch_kind_t::channel_request
-            ? result_access_t::failure<zlink::message_t> (
-                runtime::messaging::application_failure_from_current_exception ())
-            : current_exception_result<zlink::message_t> ();
+        result = dispatch_kind == handler_dispatch_kind_t::node_direct_request
+                     || dispatch_kind == handler_dispatch_kind_t::channel_request
+                   ? result_access_t::failure<zlink::message_t> (
+                       runtime::messaging::application_failure_from_current_exception ())
+                   : current_exception_result<zlink::message_t> ();
     }
     // Reply encoding/submission and scope cleanup belong to this completing turn.
     // Frame-local terminal ownership follows scope, payload and callback cleanup.

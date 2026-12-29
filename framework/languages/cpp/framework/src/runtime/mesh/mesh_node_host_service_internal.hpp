@@ -46,7 +46,8 @@ inline std::optional<framework_error_kind_t>
 creation_admission_failure (framework_runtime_state_t state) noexcept
 {
     if (state == framework_runtime_state_t::relocating
-        || state == framework_runtime_state_t::relocated)
+        || state == framework_runtime_state_t::relocated
+        || state == framework_runtime_state_t::error || state == framework_runtime_state_t::stopped)
         return framework_error_kind_t::unavailable;
     if (state == framework_runtime_state_t::draining)
         return framework_error_kind_t::shutting_down;

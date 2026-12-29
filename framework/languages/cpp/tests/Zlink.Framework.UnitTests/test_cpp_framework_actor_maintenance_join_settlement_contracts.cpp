@@ -13,6 +13,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -49,6 +50,12 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostCreationAdmissionMapsRelocati
                fw::framework_error_kind_t::unavailable);
     EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::relocated),
                fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::error),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::stopped),
+               fw::framework_error_kind_t::unavailable);
+    fw::detail::app_state_access_t access;
+    EXPECT_EQ (access.runtime_state (), fw::framework_runtime_state_t::stopped);
     EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::draining),
                fw::framework_error_kind_t::shutting_down);
     EXPECT_FALSE (creation_admission_failure (fw::framework_runtime_state_t::serving));

@@ -5,6 +5,7 @@
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -41,7 +42,7 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         creation_operation_identity_t operation)
 {
     if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
-          _services->get_required<::zlink::framework::framework_runtime_t> ().status ().state))
+          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
         co_return result_t<actor_create_result_t>::failure (
           *admission, "Actor creation is unavailable in the current host state");
     if (!_location_store || actor_id.value ().empty () || stable_type.empty ())

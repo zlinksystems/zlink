@@ -63,6 +63,8 @@ struct app_state_access_t
 {
     mutable std::shared_mutex mutex;
     app_state_t *state = nullptr;
+
+    framework_runtime_state_t runtime_state () const noexcept;
 };
 
 class app_state_t
