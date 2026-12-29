@@ -307,8 +307,11 @@ public final class ZLinkActorCreationCoordinator
                         new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration()),
                         creating,
                         ZLinkPlacementCapacityBundle.actor(1));
+        if (terminal.isDone())
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Creation has ended"));
         return locations
-                .reserve(request, () -> System.currentTimeMillis() >= deadline || terminal.isDone())
+                .reserve(request, () -> System.currentTimeMillis() >= deadline, terminal::isDone)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectAlreadyExists exists) {

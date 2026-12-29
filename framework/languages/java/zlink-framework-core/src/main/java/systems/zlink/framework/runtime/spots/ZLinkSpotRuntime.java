@@ -1930,8 +1930,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         target.lifecycleGeneration(),
                         owner,
                         creating);
+        if (terminal.isDone())
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Creation has ended"));
         return locations
-                .reserve(reserve, () -> System.currentTimeMillis() >= deadline || terminal.isDone())
+                .reserve(reserve, () -> System.currentTimeMillis() >= deadline, terminal::isDone)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectConflict conflict

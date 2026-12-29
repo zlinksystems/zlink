@@ -795,6 +795,45 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedCreationCanBeRegisteredAgain(boolean actor) throws Exception {
+        try (var fixture = startRuntime("canceled-store-reply")) {
+            String id = "canceled-store-reply";
+            String key =
+                    ZLinkAuthorityKeyCodec.storeKey(
+                                    actor
+                                            ? ZLinkAuthorityKeyCodec.actor(id)
+                                            : ZLinkAuthorityKeyCodec.spot(id))
+                            .value();
+            var gate = fixture.store().hold(key);
+            gate.checkCancellationOnReturn = true;
+            var runtime = fixture.runtime();
+            var request =
+                    (actor
+                                    ? runtime.actorManager().create(id, "member").submit()
+                                    : runtime.spotManager().getOrCreate(id, "user-spot").submit())
+                            .toCompletableFuture();
+
+            gate.entered().get(5, TimeUnit.SECONDS);
+            assertTrue(request.cancel(false));
+            gate.release().complete(null);
+            gate.aborted.get(5, TimeUnit.SECONDS);
+
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    await(
+                            fixture.locations()
+                                    .read(
+                                            actor
+                                                    ? ZLinkAuthorityKeyCodec.actor(id)
+                                                    : ZLinkAuthorityKeyCodec.spot(id),
+                                            () -> false)));
+            if (actor) await(runtime.actorManager().create(id, "member").submit());
+            else await(runtime.spotManager().getOrCreate(id, "user-spot").submit());
+        }
+    }
+
     private static RuntimeFixture startRuntime(String owner) throws Exception {
         var time = new ZLinkManualElapsedTime(0);
         var store = new CreationStore();
@@ -1057,7 +1096,17 @@ final class ZLinkAcceptedCreationWaitTest {
                                 if (!matches || !current.claim())
                                     return CompletableFuture.completedFuture(result);
                                 current.entered().complete(null);
-                                return current.release().thenApply(ignored -> result);
+                                return current.release()
+                                        .thenApply(
+                                                ignored -> {
+                                                    if (current.checkCancellationOnReturn
+                                                            && cancellation
+                                                                    .isCancellationRequested())
+                                                        throw new java.util.concurrent
+                                                                .CancellationException(
+                                                                "Store operation canceled");
+                                                    return result;
+                                                });
                             });
         }
 
@@ -1078,6 +1127,7 @@ final class ZLinkAcceptedCreationWaitTest {
         private volatile CompletableFuture<Void> abortReply;
         private final CompletableFuture<Void> abortEntered = new CompletableFuture<>();
         private volatile boolean failFirstAbort;
+        private volatile boolean checkCancellationOnReturn;
         private final AtomicInteger abortAttempts = new AtomicInteger();
         private final CompletableFuture<Void> failedAbort = new CompletableFuture<>();
         private final CompletableFuture<Void> release = new CompletableFuture<>();
