@@ -117,7 +117,8 @@ function isMessageItself(value: unknown, type: unknown): boolean {
     ) {
       return false;
     }
-    return typeof type.verify === 'function' && type.verify(value) === null;
+    const verify = (type as typeof type & { verify?: unknown }).verify;
+    return typeof verify === 'function' && verify.call(type, value) === null;
   }
 
   const staticType = expected as Function & {
@@ -134,11 +135,11 @@ function isMessageItself(value: unknown, type: unknown): boolean {
     typeof staticType.verify !== 'function' ||
     Object.keys(value).length === 0 ||
     Object.keys(value).some((field) => !fields.has(field)) ||
-    staticType.verify(value) !== null
+    staticType.verify(value as Record<string, unknown>) !== null
   ) {
     return false;
   }
-  staticType.fromObject?.(value);
+  staticType.fromObject?.(value as Record<string, unknown>);
   return true;
 }
 
