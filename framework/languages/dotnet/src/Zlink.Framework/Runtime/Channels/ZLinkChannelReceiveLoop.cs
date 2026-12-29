@@ -567,7 +567,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }
 
-    private sealed class ClientServerChannelDispatchContext(
+    internal sealed class ClientServerChannelDispatchContext(
         ZLinkClientServerDispatcher dispatcher,
         string channelName,
         IRouterSocket router,
@@ -587,6 +587,9 @@ internal sealed class ZLinkChannelReceiveLoop(
             {
                 if (isQueueClosed())
                 {
+                    // A rejected work item never entered the invocation scope that normally
+                    // returns admission at reply submission. Return its captured lease first.
+                    work.Admission.Dispose();
                     try
                     {
                         dispatcher.RejectQueueClosed(
@@ -898,7 +901,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             )
         ) != 0;
 
-    private readonly record struct ClientServerDispatchWork(
+    internal readonly record struct ClientServerDispatchWork(
         Received Received,
         ZLinkApplicationJobQueueLease Admission,
         (
