@@ -38,13 +38,16 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -58,6 +61,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +72,120 @@ import java.util.function.Supplier;
 
 final class ZLinkUserSpotRetireTargetEndpointTest {
     private static final ZLinkStoreCancellation OPEN = () -> false;
+
+    @Test
+    void failedActorReplyEncodingReleasesTheBindingSubmissionPlace() {
+        var owner = RoutingId.from("reply-owner");
+        var session = RoutingId.from("reply-session");
+        var source = RoutingId.from("reply-source");
+        var actorId = "actor-a";
+        var binding = new ZLinkBindingSubmissions.Binding(owner, session, 3);
+        var submissions = new ZLinkBindingSubmissions();
+        var peer =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, args) ->
+                                        method.getName().equals("reserveSessionReply")
+                                                ? submissions.reserveRelay(binding)
+                                                : null);
+        var request =
+                new ZLinkSpotRetireControl.StageRequest(
+                        new ZLinkSpotRetireControl.Fence(UUID.randomUUID(), 1),
+                        source,
+                        1,
+                        "source-owner",
+                        1,
+                        owner,
+                        1,
+                        "target-owner",
+                        1,
+                        "mesh",
+                        "room",
+                        "room",
+                        false,
+                        true,
+                        ZLinkRelocationStreamFixture.placeholder(),
+                        List.of(
+                                new ZLinkSpotRetireControl.ParticipantFence(
+                                        "actor:actor-a", 1, actorId, "actor", false, 1, 1)),
+                        List.of(
+                                new ZLinkSpotRetireControl.SessionRouteFence(
+                                        actorId,
+                                        1,
+                                        1,
+                                        "store-version",
+                                        owner,
+                                        1,
+                                        "owner",
+                                        1,
+                                        session,
+                                        3)));
+        var endpoint =
+                new ZLinkUserSpotRetireTargetEndpoint(
+                        owner,
+                        1,
+                        new ZLinkAggregateRelocationCoordinator(
+                                new AuthorityState().proxy(), ignored -> true),
+                        new ZLinkUserSpotAggregateStagingOwner(new FakeStagingBackend()),
+                        ignored -> TestSpot.class,
+                        null,
+                        null,
+                        Duration.ofSeconds(1),
+                        (ignored, cancellation) -> CompletableFuture.completedFuture(null),
+                        null,
+                        ZLinkSpotRetireControl.client(peer),
+                        null,
+                        null);
+        var relay =
+                endpoint.productionReplyRelay(
+                        request,
+                        ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(
+                                request, Runnable::run));
+        var record =
+                new ZLinkActorAcceptedJournal.Record(
+                        actorId,
+                        new ZLinkStreamHeader(
+                                ZLinkStreamMessageKind.SEND,
+                                ZLinkStreamCodec.RAW,
+                                null,
+                                Optional.empty(),
+                                "reply",
+                                Map.of(),
+                                Optional.empty()),
+                        new byte[0],
+                        source,
+                        1,
+                        "source-owner",
+                        1,
+                        session,
+                        3,
+                        1,
+                        1,
+                        1,
+                        Optional.of(7L),
+                        1,
+                        0);
+
+        var reservation = relay.reserveActorReply(record);
+        try {
+            relay.completeActor(record, 1, Optional.of(new byte[0]), null, reservation);
+        } catch (RuntimeException expectedEncodingFailure) {
+            // The next submission verifies that a failed frame did not retain this place.
+        }
+
+        var next = submissions.submit(binding, () -> CompletableFuture.completedFuture(null));
+        assertTrue(next.toCompletableFuture().isDone());
+        next.toCompletableFuture().join();
+
+        var emptyReservation = relay.reserveActorReply(record);
+        var emptyReply = relay.completeActor(record, 2, Optional.empty(), null, emptyReservation);
+        assertThrows(CompletionException.class, () -> emptyReply.toCompletableFuture().join());
+        var afterEmpty = submissions.submit(binding, () -> CompletableFuture.completedFuture(null));
+        assertTrue(afterEmpty.toCompletableFuture().isDone());
+        afterEmpty.toCompletableFuture().join();
+    }
 
     @Test
     void replayDiagnosticsOffDoesNotAllocatePacketNamesOrFailureReports() throws Exception {

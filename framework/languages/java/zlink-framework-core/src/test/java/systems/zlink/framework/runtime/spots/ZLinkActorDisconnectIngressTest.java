@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +29,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 
 import java.lang.reflect.Proxy;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +45,68 @@ final class ZLinkActorDisconnectIngressTest {
     private static final String ACTOR_ID = "player-1";
     private static final String ACTOR_TYPE = "player";
     private static final int TIMEOUT_SECONDS = 3;
+
+    @Test
+    void rejectedRemoteBoundRequestClosesCopiedHeaderMessage() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        var objects =
+                options.addRouteMesh("mesh")
+                        .listen("inproc://rejected-remote-bound-request-" + UUID.randomUUID())
+                        .objects()
+                        .server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                ACTOR_TYPE, Player.class, Factory.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            runtime.actorManager()
+                    .create(ACTOR_ID, ACTOR_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var actor = spots.actorSessions().localActor(ACTOR_ID).orElseThrow();
+            var copiedHeader = Message.from("remote-request-header");
+            var received =
+                    new ZLinkBackendActorReceived(
+                            spots.actorSessions().runtime().currentRef(actor),
+                            RoutingId.from("remote-request-node"),
+                            RoutingId.from("remote-request-session"),
+                            Optional.of(1L),
+                            1,
+                            0,
+                            copiedHeader,
+                            false,
+                            null,
+                            null);
+            try (received) {
+                var header =
+                        new ActorPacketFrames.Header(
+                                "request",
+                                Optional.of(1L),
+                                0,
+                                EnumSet.noneOf(
+                                        systems.zlink.framework.runtime.streams
+                                                .ZLinkStreamHeaderFlag.class),
+                                Map.of(),
+                                Optional.empty(),
+                                Optional.empty(),
+                                Optional.empty());
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                spots.replyActorDispatchError(
+                                                null,
+                                                header,
+                                                received,
+                                                ACTOR_ID,
+                                                new IllegalStateException("rejected"))
+                                        .toCompletableFuture()
+                                        .join());
+                assertEquals(0, copiedHeader.refCount());
+            }
+        }
+    }
 
     @Test
     void malformedHeaderDropsOnlyItsMessageAndDispatchesTheNextMessage() throws Exception {

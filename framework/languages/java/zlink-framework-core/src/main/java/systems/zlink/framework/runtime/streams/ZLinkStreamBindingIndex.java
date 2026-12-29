@@ -83,6 +83,50 @@ public final class ZLinkStreamBindingIndex {
         return current == null || current.actorSlot() == 0 ? null : current.session().owner;
     }
 
+    CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> deferSeal(
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+            Supplier<CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>> decide) {
+        var actor = command.actor().actor();
+        var session = command.session();
+        var route = resolve(actor.actorId(), actor.generation(), session.bindingGeneration(), null);
+        if (!(route instanceof Attempt attempt)
+                || !attempt.session.sessionRid.equals(session.sessionRid())
+                || !attempt.identity.nodeRid().equals(actor.nodeRid())) {
+            return decide.get();
+        }
+        var installed = new CompletableFuture<ZLinkServiceM6BWireCodec.SessionRelocationSealed>();
+        attempt.records.addLast(new Deferred<>(binding -> decide.get(), installed, command));
+        return installed;
+    }
+
+    boolean withdrawSeal(ZLinkServiceM6BWireCodec.SessionRelocationRoute abort) {
+        if (abort.action() != ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.ABORT) {
+            return false;
+        }
+        var route =
+                resolve(
+                        abort.actor().actorId(),
+                        abort.actor().generation(),
+                        abort.session().bindingGeneration(),
+                        null);
+        if (!(route instanceof Attempt attempt)) return false;
+        boolean removed = false;
+        for (var item : List.copyOf(attempt.records)) {
+            var command = item.seal();
+            if (command != null
+                    && command.relocation().equals(abort.relocation())
+                    && command.coordinator().equals(abort.coordinator())
+                    && command.session().equals(abort.session())
+                    && command.actor().authorityOwnerGeneration()
+                            == abort.currentAuthorityOwnerGeneration()) {
+                attempt.records.remove(item);
+                item.result().complete(null);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     private sealed interface Destination permits Binding, Attempt {}
 
     private record Identity(
@@ -207,7 +251,7 @@ public final class ZLinkStreamBindingIndex {
 
         private <T> CompletionStage<T> enqueue(Function<Binding, CompletionStage<T>> operation) {
             var result = new CompletableFuture<T>();
-            records.addLast(new Deferred<>(operation, result));
+            records.addLast(new Deferred<>(operation, result, null));
             return result;
         }
 
@@ -403,7 +447,9 @@ public final class ZLinkStreamBindingIndex {
     }
 
     private record Deferred<T>(
-            Function<Binding, CompletionStage<T>> operation, CompletableFuture<T> result) {
+            Function<Binding, CompletionStage<T>> operation,
+            CompletableFuture<T> result,
+            ZLinkServiceM6BWireCodec.SessionRelocationSeal seal) {
         void deliver(Binding binding) {
             if (result.isDone()) return;
             try {

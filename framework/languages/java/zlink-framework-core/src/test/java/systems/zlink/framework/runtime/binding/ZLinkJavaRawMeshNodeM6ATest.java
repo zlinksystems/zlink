@@ -31,11 +31,13 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -47,6 +49,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
@@ -56,8 +60,12 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -68,6 +76,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -466,7 +475,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     prepareCalls.incrementAndGet();
                                     return CompletableFuture.failedFuture(
                                             new AssertionError(
-                                                    "malformed PREPARE reached the transition owner"));
+                                                    "malformed PREPARE reached the transition"
+                                                            + " owner"));
                                 }));
                 unanswered.add(
                         peerPort.request(
@@ -1772,6 +1782,121 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     @Test
+    void blockedBoundSessionSendDoesNotBlockAnotherBindingSeal() throws Exception {
+        String endpoint = "inproc://jvm-blocked-bound-send-" + System.nanoTime();
+        RoutingId ownerRid = RoutingId.from("jvm-blocked-bound-owner");
+        RoutingId sourceRid = RoutingId.from("jvm-blocked-bound-source");
+        var seal =
+                new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(21, 22),
+                        new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                "source", 2, sourceRid, 1, "store-v5"),
+                        ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                new ZLinkBackendActorRef(sourceRid, "seal-actor", 1), 1, 2, 3),
+                        new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                ownerRid, 1, "session-owner", 1, RoutingId.from("seal-session"), 9),
+                        RoutingId.from("relocation-target"),
+                        7);
+        var sendEntered = new CompletableFuture<Void>();
+        var blockedSend = new CompletableFuture<Boolean>();
+        try (var context = Zlink.createContext();
+                var port = new ZLinkJavaRawServicePort(context);
+                var peerPort = new ZLinkJavaRawServicePort(context)) {
+            var router = port.openRouter(ownerRid, true);
+            var topology = new ZLinkServiceTopologyRegistry(descriptor(ownerRid), port.stateLane());
+            try (var node =
+                    ZLinkJavaRawMeshNodeTesting.create(
+                            "mesh",
+                            port,
+                            router,
+                            descriptor(ownerRid),
+                            topology,
+                            java.util.Map.of(),
+                            Runnable::run)) {
+                var peer = peerPort.openRouter(sourceRid);
+                peerPort.ensureReceivePollerRegistered(peer);
+                peer.options().probe(true);
+                router.bind(endpoint);
+                peer.connect(endpoint);
+                admitPeer(node, port, router, peerPort, peer, descriptor(sourceRid));
+                node.setBoundSessionSendHandler(
+                        (sender, generation, command, payload, remote) -> {
+                            sendEntered.complete(null);
+                            return blockedSend;
+                        });
+                node.setSessionRelocationSealHandler(
+                        (sender, command) ->
+                                CompletableFuture.completedFuture(
+                                        ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
+                                                command,
+                                                ServiceWireV1.SessionSealResult
+                                                        .SESSION_SEAL_RESULT_SEALED)));
+
+                try {
+                    var push =
+                            ZLinkRouteMeshApplicationWire.boundSession(
+                                    new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                            new ZLinkBackendActorRef(sourceRid, "blocked-actor", 1),
+                                            1,
+                                            2,
+                                            3),
+                                    5,
+                                    -1);
+                    try (var frame =
+                            Message.from(
+                                    ZLinkStreamFrameCodec.encode(
+                                            new ZLinkStreamHeader(
+                                                    "blocked",
+                                                    java.util.Map.of(),
+                                                    java.util.Optional.empty()),
+                                            new byte[] {1}))) {
+                        peerPort.send(
+                                        peer,
+                                        ownerRid,
+                                        ZLinkRouteMeshApplicationWire.bytes(push, List.of(frame)))
+                                .toCompletableFuture()
+                                .get(2, TimeUnit.SECONDS);
+                    }
+                    node.dispatch(
+                            receiveCommand(
+                                    port, router, ServiceRecord.BOUND_SESSION_SEND_FIELD_NUMBER));
+                    sendEntered.get(2, TimeUnit.SECONDS);
+                    peerPort.send(
+                                    peer,
+                                    ownerRid,
+                                    List.of(
+                                            new ZLinkServiceM6BWireCodec()
+                                                    .encodeSessionRelocationSeal(seal)))
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS);
+                    node.dispatch(
+                            receiveCommand(
+                                    port,
+                                    router,
+                                    ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER));
+                    try (var inbound =
+                            receiveCommand(
+                                    peerPort,
+                                    peer,
+                                    ServiceRecord.SESSION_RELOCATION_SEALED_FIELD_NUMBER)) {
+                        var sealed =
+                                new ZLinkServiceM6BWireCodec()
+                                        .projectSessionRelocationSealed(
+                                                ZLinkJavaRawMeshNodeTesting.record(
+                                                                inbound.frames().getFirst())
+                                                        .getSessionRelocationSealed());
+                        assertTrue(sealed.echoes(seal));
+                    }
+                    assertFalse(blockedSend.isDone());
+                } finally {
+                    blockedSend.complete(true);
+                }
+            }
+        }
+    }
+
+    @Test
     void generatedOneWaySessionSealPairsWithFirstSealedResult() throws Exception {
         String fixture = "session-relocation-barrier-v2.json";
         byte[] seal = canonicalCommand(fixture, ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER);
@@ -1872,10 +1997,359 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             codec.encodeSessionRelocationSealed(observed.get(2, TimeUnit.SECONDS)));
                     assertEquals(1, completions.get());
                     assertEquals(0, node.operationRegistry().pendingCount());
+                    var command =
+                            ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, seal);
+                    var session = command.session();
+                    var blocker =
+                            node.reserveSessionReply(
+                                    sessionOwner,
+                                    session.sessionRid(),
+                                    session.bindingGeneration());
+                    var second =
+                            node.sealSessionRelocation(sessionOwner, command, Duration.ofSeconds(2))
+                                    .toCompletableFuture();
+                    sendOneWaySealResult(peerPort, peer, localRid, node, port, router, sealed);
+                    assertFalse(second.isDone());
+                    blocker.discard();
+                    try (var barrier =
+                            receiveCommand(
+                                    peerPort,
+                                    peer,
+                                    ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER)) {
+                        assertArrayEquals(seal, barrier.frames().getFirst());
+                        assertFalse(second.isDone());
+                        sendOneWaySealResult(
+                                peerPort,
+                                peer,
+                                localRid,
+                                node,
+                                port,
+                                router,
+                                ZLinkWireFiles.serviceRecord(changedResult.build().toByteArray()));
+                        assertEquals(
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
+                                second.get(2, TimeUnit.SECONDS).result());
+                    }
                     assertNull(outgoing.requestSequence());
                 }
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"receipt", "disconnect", "deadline"})
+    void boundRequestSurvivesSourceExitOnlyAfterCoreReceipt(String outcome) throws Exception {
+        boolean receipt = outcome.equals("receipt");
+        boolean expired = outcome.equals("deadline");
+        var owner = RoutingId.from("session-owner");
+        var source = RoutingId.from("source-actor");
+        var local = descriptor(owner);
+        var target = RoutingId.from("target-actor");
+        var actor = new ZLinkBackendActorRef(source, "transferred", 1);
+        var timeout = expired ? Duration.ofMillis(500) : Duration.ofSeconds(2);
+        try (var context = Zlink.createContext();
+                var port = new ZLinkJavaRawServicePort(context);
+                var targetPort = new ZLinkJavaRawServicePort(context)) {
+            var router = port.openRouter(owner, true);
+            var topology = new ZLinkServiceTopologyRegistry(local, port.stateLane());
+            try (var node =
+                            ZLinkJavaRawMeshNodeTesting.create(
+                                    "mesh",
+                                    port,
+                                    router,
+                                    local,
+                                    topology,
+                                    java.util.Map.of(),
+                                    Runnable::run);
+                    var header =
+                            Message.from(
+                                    ZLinkStreamHeaderCodec.encode(
+                                            new ZLinkStreamHeader(
+                                                    "request",
+                                                    java.util.Map.of(),
+                                                    java.util.Optional.of(42L))));
+                    var payload = Message.from("payload")) {
+                node.setRoutingId(owner);
+                var client = new java.util.concurrent.CopyOnWriteArrayList<String>();
+                CompletableFuture<Void> terminal;
+                ZLinkServiceRelocationWireCodec.Operation id;
+                String endpoint = "inproc://receipt-" + System.nanoTime();
+                router.bind(endpoint);
+                try (var sourcePort = new ZLinkJavaRawServicePort(context)) {
+                    var peer = sourcePort.openRouter(source);
+                    sourcePort.ensureReceivePollerRegistered(peer);
+                    peer.options().probe(true);
+                    peer.connect(endpoint);
+                    admitPeer(node, port, router, sourcePort, peer, descriptor(source));
+                    node.spotNode().rememberActorAuthority(actor, 1, 1, 1);
+                    var request =
+                            node.requestBoundActorAsync(
+                                            actor,
+                                            RoutingId.from("stream"),
+                                            5,
+                                            3,
+                                            42,
+                                            List.of(header, payload),
+                                            timeout)
+                                    .toCompletableFuture();
+                    terminal =
+                            request.handle(
+                                    (parts, failure) -> {
+                                        if (failure != null) {
+                                            assertBoundRequestFailure(failure, expired);
+                                            client.add(outcome);
+                                        } else {
+                                            try {
+                                                client.add(parts.getFirst().toUtf8String());
+                                            } finally {
+                                                parts.forEach(Message::close);
+                                            }
+                                        }
+                                        return (Void) null;
+                                    });
+                    try (var inbound =
+                            receiveCommand(
+                                    sourcePort, peer, ServiceRecord.ACTOR_REQUEST_FIELD_NUMBER)) {
+                        var body =
+                                ZLinkJavaRawMeshNodeTesting.record(inbound.frames().getFirst())
+                                        .getActorRequest();
+                        id =
+                                new ZLinkServiceRelocationWireCodec.Operation(
+                                        body.getOperation().getHigh(),
+                                        body.getOperation().getLow());
+                        if (receipt) {
+                            try (var reply =
+                                    Message.from(
+                                            ZLinkServiceM6AWireCodec.encodeBoundSessionReplied(
+                                                    body.getCorrelation()))) {
+                                sourcePort.replyMessages(
+                                        peer, owner, inbound.requestSequence(), List.of(reply));
+                            }
+                            // The following record forces the owner to consume the preceding Core
+                            // reply.
+                            sourcePort
+                                    .send(
+                                            peer,
+                                            owner,
+                                            List.of(
+                                                    new ZLinkServiceM6AWireCodec()
+                                                            .encodeAdmission(
+                                                                    ServiceRecord
+                                                                            .HELLO_FIELD_NUMBER,
+                                                                    descriptor(source))))
+                                    .toCompletableFuture()
+                                    .get(2, TimeUnit.SECONDS);
+                            try (var marker = receiveDecodeRecord(port, router)) {
+                                assertEquals(
+                                        ServiceRecord.HELLO_FIELD_NUMBER,
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                                marker.frames().getFirst()));
+                            }
+                            assertFalse(request.isDone());
+                        }
+                    }
+                    // Let the deadline win while the source route is still connected.
+                    if (expired) awaitDecodeCompletion(port, router, terminal);
+                }
+                if (!receipt) {
+                    if (!expired) awaitDecodeCompletion(port, router, terminal);
+                    terminal.get(2, TimeUnit.SECONDS);
+                    assertEquals(List.of(outcome), client);
+                }
+                var destination = targetPort.openRouter(target);
+                targetPort.ensureReceivePollerRegistered(destination);
+                destination.options().probe(true);
+                destination.connect(endpoint);
+                admitPeer(node, port, router, targetPort, destination, descriptor(target));
+                node.confirmLocalOwnerFence(
+                        new ZLinkInternalMeshNode.PeerAuthorityFence(owner, 1, "session", 1));
+                node.observePeerAdmissionExpectation(
+                                target,
+                                descriptor(target).advertisedEndpoint(),
+                                1,
+                                "test-security",
+                                ZLinkMeshNodeObjectRole.NONE)
+                        .toCompletableFuture()
+                        .join();
+                var row =
+                        new ZLinkAutoConnectPeer(
+                                ZLinkAutoConnectType.ROUTE_MESH,
+                                "mesh",
+                                target,
+                                ZLinkLocationRole.ROUTER,
+                                descriptor(target).advertisedEndpoint(),
+                                1,
+                                ZLinkFrameworkRuntimeState.SERVING,
+                                1,
+                                java.util.Map.of(),
+                                List.of(),
+                                "target",
+                                2,
+                                java.time.Instant.EPOCH);
+                node.refreshSessionFences(List.of(row), null).toCompletableFuture().join();
+                node.setBoundSessionSendHandler(
+                        (sender, generation, command, data, remote) -> {
+                            var parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(data);
+                            try {
+                                client.add(
+                                        new String(
+                                                ZLinkStreamFrameCodec.tryDecode(
+                                                                parts.getFirst().toByteArray())
+                                                        .orElseThrow()
+                                                        .body(),
+                                                java.nio.charset.StandardCharsets.UTF_8));
+                            } finally {
+                                parts.forEach(Message::close);
+                            }
+                            return CompletableFuture.completedFuture(true);
+                        });
+                var seal =
+                        new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                                new ZLinkServiceM6BWireCodec.RelocationIdentity(11, 12),
+                                new ZLinkServiceM6BWireCodec.RelocationCoordinatorFence(
+                                        "target", 2, target, 1, "v7"),
+                                ZLinkServiceM6BWireCodec.RelocationRole.SOURCE,
+                                new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 1, 2, 2),
+                                new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                        owner, 1, "session", 1, RoutingId.from("stream"), 5),
+                                target,
+                                2);
+                node.setSessionRelocationSealHandler(
+                        (sender, command) -> {
+                            assertEquals(target, sender);
+                            assertEquals(seal, command);
+                            assertEquals(List.of(receipt ? "target result" : outcome), client);
+                            return CompletableFuture.completedFuture(
+                                    ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
+                                            command,
+                                            ServiceWireV1.SessionSealResult
+                                                    .SESSION_SEAL_RESULT_SEALED));
+                        });
+                var relay =
+                        new ZLinkServiceRelocationWireCodec.ReplyRelay(
+                                id,
+                                42,
+                                new ZLinkServiceRelocationWireCodec.RelocationId(11, 12),
+                                13,
+                                new ZLinkServiceRelocationWireCodec.CoordinatorFence(
+                                        "target", 2, target, 1, "v7"),
+                                1,
+                                2,
+                                RequestResult.OK.value(),
+                                0);
+                var wire = new ZLinkServiceRelocationWireCodec();
+                ZLinkServiceRelocationWireCodec.StoredReply result;
+                try (var part = Message.from("target result")) {
+                    var multipart =
+                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+                    result =
+                            new ZLinkServiceRelocationWireCodec.StoredReply(
+                                    relay, multipart.descriptor(), multipart.payload());
+                }
+                var frames = wire.encodeReplyRelayFrames(result);
+                var push =
+                        ZLinkRouteMeshApplicationWire.boundSession(
+                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                        new ZLinkBackendActorRef(target, actor.actorId(), 1),
+                                        1,
+                                        2,
+                                        2),
+                                5,
+                                -1);
+                try (var frame =
+                        Message.from(
+                                ZLinkStreamFrameCodec.encode(
+                                        new ZLinkStreamHeader(
+                                                "push",
+                                                java.util.Map.of(),
+                                                java.util.Optional.empty()),
+                                        "push"
+                                                .getBytes(
+                                                        java.nio.charset.StandardCharsets
+                                                                .UTF_8)))) {
+                    targetPort.send(destination, owner, frames).toCompletableFuture().join();
+                    targetPort
+                            .send(
+                                    destination,
+                                    owner,
+                                    List.of(
+                                            new ZLinkServiceM6BWireCodec()
+                                                    .encodeSessionRelocationSeal(seal)))
+                            .toCompletableFuture()
+                            .join();
+                    targetPort
+                            .send(
+                                    destination,
+                                    owner,
+                                    ZLinkRouteMeshApplicationWire.bytes(push, List.of(frame)))
+                            .toCompletableFuture()
+                            .join();
+                    targetPort.send(destination, owner, frames).toCompletableFuture().join();
+                }
+                for (int command :
+                        new int[] {
+                            ServiceRecord.REPLY_RELAY_FIELD_NUMBER,
+                            ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER,
+                            ServiceRecord.BOUND_SESSION_SEND_FIELD_NUMBER,
+                            ServiceRecord.REPLY_RELAY_FIELD_NUMBER
+                        }) {
+                    node.dispatch(receiveCommand(port, router, command));
+                }
+                var relayStatuses = new ArrayList<Integer>();
+                var sealAckReceived = false;
+                while (relayStatuses.size() < 2 || !sealAckReceived) {
+                    try (var inbound = receiveDecodeRecord(targetPort, destination)) {
+                        int command =
+                                ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                        inbound.frames().getFirst());
+                        // The peer also receives admission and liveness records.
+                        if (command != ServiceRecord.SESSION_RELOCATION_SEALED_FIELD_NUMBER
+                                && command != ServiceRecord.REPLY_RELAY_ACK_FIELD_NUMBER) continue;
+                        if (command == ServiceRecord.SESSION_RELOCATION_SEALED_FIELD_NUMBER) {
+                            var sealed =
+                                    new ZLinkServiceM6BWireCodec()
+                                            .projectSessionRelocationSealed(
+                                                    ZLinkJavaRawMeshNodeTesting.record(
+                                                                    inbound.frames().getFirst())
+                                                            .getSessionRelocationSealed());
+                            assertTrue(sealed.echoes(seal));
+                            sealAckReceived = true;
+                            continue;
+                        }
+                        int index = relayStatuses.size();
+                        var ack =
+                                wire.projectReplyRelayAck(
+                                        ZLinkJavaRawMeshNodeTesting.record(
+                                                        inbound.frames().getFirst())
+                                                .getReplyRelayAck());
+                        assertEquals(
+                                receipt && index == 0
+                                        ? ZLinkServiceRelocationWireCodec.ReplyRelayAck
+                                                .TERMINAL_RECEIVED
+                                        : ZLinkServiceRelocationWireCodec.ReplyRelayAck
+                                                .ALREADY_TERMINAL,
+                                ack.status());
+                        relayStatuses.add(ack.status());
+                    }
+                }
+                terminal.get(2, TimeUnit.SECONDS);
+                assertEquals(List.of(receipt ? "target result" : outcome, "push"), client);
+                assertEquals(0, node.operationRegistry().pendingCount());
+            }
+        }
+    }
+
+    private static void assertBoundRequestFailure(Throwable failure, boolean expired) {
+        var cause = ZLinkJavaRawMeshNode.unwrap(failure);
+        var error = assertInstanceOf(ZLinkFrameworkException.class, cause);
+        assertEquals(
+                expired
+                        ? ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                        : ZLinkFrameworkErrorKind.UNAVAILABLE,
+                error.kind());
+        assertEquals(
+                expired ? RequestResult.TIMED_OUT : RequestResult.NOT_CONNECTED,
+                ZLinkJavaRawMeshNode.requestResult(error.getCause()));
     }
 
     @ParameterizedTest

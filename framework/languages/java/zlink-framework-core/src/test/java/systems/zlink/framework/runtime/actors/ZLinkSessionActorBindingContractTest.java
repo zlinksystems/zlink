@@ -2011,6 +2011,49 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void lostSecondAckThenAbortResumesTheSameSourceAfterItsEarlierRecords() {
+        FakeStream stream = new FakeStream();
+        var runtime =
+                runtime(stream, authoritySpotNode(Map.of(NODE_A, new ActorAuthority(3, 9, 4))));
+        ZLinkSessionActor actor =
+                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        var move = relocation();
+        var command = seal(move, 7, NODE_A, 9);
+        runtime.applyRelocationSealCommand(command).toCompletableFuture().join();
+        assertTrue(push(runtime, boundSend(NODE_A, 3, 9, 4), "before"));
+        runtime.applyRelocationSealCommand(command).toCompletableFuture().join();
+        var expiry = currentSealTerminal(runtime);
+        var held = relay(runtime, actor, "resume");
+        assertFalse(held.toCompletableFuture().isDone());
+        runtime.applyRelocationRouteCommand(abort(move)).toCompletableFuture().join();
+        expireRelocationSeal(runtime, expiry);
+        held.toCompletableFuture().join();
+        assertTrue(push(runtime, boundSend(NODE_A, 3, 9, 4), "resumed"));
+        awaitBoundPushes(stream, 2);
+        assertEquals(List.of("before", "resumed"), stream.boundPushes);
+        assertEquals(0, stream.disconnectedPeers);
+    }
+
+    @Test
+    void lostSecondAckThenSealExpiryCannotForwardToAReplacementSession() throws Exception {
+        FakeStream stream = new FakeStream();
+        var runtime = runtime(stream, Duration.ofHours(1));
+        var actor =
+                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        var move = relocation();
+        var command = seal(move, 7, NODE_A, 9);
+        runtime.applyRelocationSealCommand(command).toCompletableFuture().join();
+        runtime.applyRelocationSealCommand(command).toCompletableFuture().join();
+        var held = relay(runtime, actor, "discarded");
+        expireRelocationSeal(runtime);
+        runtime.applyRelocationRouteCommand(abort(move)).toCompletableFuture().join();
+        assertEquals(1, stream.disconnectedPeers);
+        assertTrue(runtime.bound().isEmpty());
+        assertThrows(CompletionException.class, () -> held.toCompletableFuture().join());
+        assertTrue(stream.relays.isEmpty());
+    }
+
+    @Test
     void exactSourceAbortReleasesHeldIngressWithoutReply() {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);

@@ -32,6 +32,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequenc
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
+import systems.zlink.framework.runtime.internal.backend.ZLinkPreTurnRequestException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
@@ -950,6 +951,63 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         return accepted;
     }
 
+    ActorSessionBinding remoteReplyBinding(ZLinkServiceM6BWireCodec.ActorMessage request) {
+        var tail = request.boundSession();
+        if (tail == null || !request.request()) return null;
+        var actor = request.target().actor();
+        BindingEntry current = actorBindings.get(actor.actorId());
+        if (current == null || !current.binding().remote()) return null;
+        var binding = current.binding();
+        return binding.identifies(actor, tail.sourceSessionRid(), tail.sourceBindingGeneration())
+                ? binding
+                : null;
+    }
+
+    @Override
+    public CompletionStage<Void> submitTransferredBoundSessionReply(
+            ZLinkBackendActorRef actor,
+            long operationHigh,
+            long operationLow,
+            ZLinkServiceM6BWireCodec.BoundSessionTail tail,
+            List<Message> parts) {
+        BindingEntry current = actorBindings.get(actor.actorId());
+        if (current == null
+                || !current.binding().remote()
+                || !current.binding()
+                        .identifies(
+                                actor, tail.sourceSessionRid(), tail.sourceBindingGeneration())) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "transferred bound Session reply route is unavailable"));
+        }
+        var binding = current.binding();
+        var request =
+                new ZLinkServiceM6BWireCodec.ActorMessage(
+                        true,
+                        null,
+                        operationHigh,
+                        operationLow,
+                        0,
+                        new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                actor.actorId(), actor.generation()),
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                actor,
+                                binding.targetNodeGeneration(),
+                                binding.authorityOwnerGeneration(),
+                                binding.actorOwnerLeaseGeneration()),
+                        tail);
+        var submitted = new CompletableFuture<Void>();
+        owner.submitBoundTerminal(
+                binding,
+                request,
+                parts,
+                null,
+                () -> submitted.complete(null),
+                submitted::completeExceptionally);
+        return submitted;
+    }
+
     @Override
     public boolean hasRemoteActorBoundSessionRoute(ZLinkBackendActorRef actor) {
         BindingEntry current = actorBindings.get(actor.actorId());
@@ -1003,6 +1061,12 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
         return owner.sendBoundSession(current.binding(), parts, channel);
+    }
+
+    @Override
+    public void releaseTransferredBoundRequest(long requestId) {
+        Consumer<List<Message>> terminal = actorRemoteReplies.remove(requestId);
+        if (terminal != null) terminal.accept(List.of());
     }
 
     @Override
@@ -1326,6 +1390,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                 Duration.ofSeconds(30))
                         .whenComplete(
                                 (reply, failure) -> {
+                                    // The accepted request owns its physical Session across rebind.
                                     if (failure == null) {
                                         replyBoundStreamSession(
                                                 stream,
@@ -2812,15 +2877,52 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                 ? localRequestId
                                 : nextActorRequestSequence.getAndIncrement()
                         : 0;
+        var binding = localRequestId == 0 ? remoteReplyBinding(header) : null;
+        Consumer<List<Message>> remoteReply = reply;
         if (header.request() && localRequestId == 0) {
-            actorRemoteReplies.put(requestId, reply);
+            remoteReply =
+                    binding == null
+                            ? reply
+                            : result -> {
+                                if (result.isEmpty()) {
+                                    reply.accept(result);
+                                    return;
+                                }
+                                owner.submitBoundTerminal(
+                                        binding,
+                                        header,
+                                        result,
+                                        null,
+                                        () -> reply.accept(List.of()),
+                                        failure);
+                            };
+            actorRemoteReplies.put(requestId, remoteReply);
+        }
+        Supplier<WireRecord> journal = acceptedJournalRecord;
+        if (binding != null && header.messageFollowHopCount() != 0) {
+            journal =
+                    () -> {
+                        var accepted = acceptedJournalRecord.get();
+                        var frozen = accepted.header().toBuilder();
+                        frozen.getSourceBuilder()
+                                .getCase4Builder()
+                                .setSourceNodeRid(
+                                        com.google.protobuf.ByteString.copyFrom(
+                                                binding.sessionOwnerNodeRid().toBytes()))
+                                .setSourceNodeGeneration(binding.sessionOwnerNodeGeneration())
+                                .setSourceOwnerId(binding.sessionOwnerId())
+                                .setSourceOwnerLeaseGeneration(
+                                        binding.sessionOwnerLeaseGeneration());
+                        return new WireRecord(frozen.build(), accepted.payload());
+                    };
         }
         List<ZLinkBackendActorReceived> messages = new ArrayList<>(parts.size());
         if (parts.isEmpty()) {
             if (terminalRelease != null) terminalRelease.run();
             CompletionStage<Void> dispatched = target.enqueueActor(messages, requestAdmission);
             if (terminalRelease != null)
-                reportActorIngressFailure(dispatched, header, requestId, reply, failure);
+                reportActorIngressFailure(
+                        dispatched, header, requestId, remoteReply, failure, binding, reply);
             return dispatched;
         }
         //  A relocation cut can finish between the forward lookup above and the
@@ -2866,7 +2968,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     header.request() ? 1 : 0,
                                     parts.get(index),
                                     index + 1 < parts.size(),
-                                    acceptedJournalRecord,
+                                    journal,
                                     contentType,
                                     partTerminal,
                                     relocationRedirect)
@@ -2887,7 +2989,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
         CompletionStage<Void> dispatched = target.enqueueActor(messages, requestAdmission);
         if (terminalRelease != null)
-            reportActorIngressFailure(dispatched, header, requestId, reply, failure);
+            reportActorIngressFailure(
+                    dispatched, header, requestId, remoteReply, failure, binding, reply);
         return dispatched;
     }
 
@@ -2984,20 +3087,31 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkServiceM6BWireCodec.ActorMessage header,
             long requestId,
             Consumer<List<Message>> reply,
-            Consumer<Throwable> failure) {
+            Consumer<Throwable> failure,
+            ActorSessionBinding binding,
+            Consumer<List<Message>> coreReply) {
         if (dispatched == null) {
             return;
         }
         dispatched.whenComplete(
                 (ignored, error) -> {
-                    if (header.request()) {
-                        actorRemoteReplies.remove(requestId, reply);
-                    }
-                    if (error == null) {
+                    boolean pending =
+                            header.request() && actorRemoteReplies.remove(requestId, reply);
+                    if (error == null) return;
+                    Throwable cause = unwrapActorDispatchFailure(error);
+                    if (pending && cause instanceof ZLinkPreTurnRequestException rejection) {
+                        failure.accept(rejection.getCause());
                         return;
                     }
-                    Throwable cause = unwrapActorDispatchFailure(error);
-                    if (failure != null) {
+                    if (binding != null && pending && !ZLinkRelocatedOwnerFailure.matches(cause)) {
+                        owner.submitBoundTerminal(
+                                binding,
+                                header,
+                                null,
+                                cause,
+                                () -> coreReply.accept(List.of()),
+                                failure);
+                    } else if (failure != null) {
                         failure.accept(cause);
                     }
                 });
@@ -3322,21 +3436,20 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
      * binding's Session owner, this node included (02-session-actor-binding.ko.md:333-358).
      */
     private void installActorBinding(ActorSessionBinding candidate) {
-        installActorBinding(candidate, new ZLinkBoundSessionSequence());
+        var replaced = installActorBinding(candidate, new ZLinkBoundSessionSequence());
+        if (replaced != null) notifyBoundSessionReplaced(replaced);
     }
 
-    private void installActorBinding(
+    private ActorSessionBinding installActorBinding(
             ActorSessionBinding candidate, ZLinkBoundSessionSequence sequence) {
         String actorId = candidate.actor().actorId();
         BindingEntry current = actorBindings.get(actorId);
         if (current != null && current.binding().equals(candidate)) {
-            return;
+            return null;
         }
         owner.retireOrderedActorRelays(actorId);
         actorBindings.put(actorId, new BindingEntry(candidate, sequence));
-        if (current != null) {
-            notifyBoundSessionReplaced(current.binding());
-        }
+        return current == null ? null : current.binding();
     }
 
     @Override
@@ -3557,10 +3670,15 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Consumer<ZLinkServiceM6BWireCodec.BoundSessionBindReply> reply,
             RemoteSessionBindingTransition applied) {
         ActorSessionBinding accepted;
+        ActorSessionBinding replaced;
         try {
             BindingEntry entry = actorBindings.get(route.actor().actorId());
             ActorSessionBinding current = entry == null ? null : entry.binding();
             accepted = admitRemoteStreamBinding(route, candidate, current, true, applied);
+            replaced =
+                    accepted == candidate
+                            ? installActorBinding(accepted, new ZLinkBoundSessionSequence())
+                            : null;
         } catch (RuntimeException error) {
             int[] internalFailure =
                     ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.INTERNAL_FAILURE);
@@ -3589,7 +3707,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         accepted,
                         ""));
-        if (accepted == candidate) installActorBinding(accepted);
+        if (replaced != null) notifyBoundSessionReplaced(replaced);
         return CompletableFuture.completedFuture(accepted);
     }
 

@@ -10,6 +10,8 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.time.Duration;
@@ -599,7 +601,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                                 ReplyRelayAck.TERMINAL_RECEIVED);
                 var received = entry.completion.handle((value, failure) -> ack);
                 entry.completeWithRelocationReply(reply);
-                completions.post(entry);
+                deliverResult(entry);
                 return received;
             }
         }
@@ -629,7 +631,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     private <T> boolean complete(Entry<T> entry, T value) {
         if (entry == null || take(entry) == null) return false;
         entry.completeWithValue(value);
-        completions.post(entry);
+        deliverResult(entry);
         return true;
     }
 
@@ -638,10 +640,28 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         return completeExceptionally(pending.get(Objects.requireNonNull(id, "id")), failure);
     }
 
+    public boolean failMatching(
+            UUID id, Throwable failure, Predicate<CompletableFuture<?>> matches) {
+        var entry = pending.get(Objects.requireNonNull(id, "id"));
+        return entry != null
+                && matches.test(entry.completion)
+                && completeExceptionally(entry, failure);
+    }
+
+    public int failMatching(Throwable failure, Predicate<CompletableFuture<?>> matches) {
+        Objects.requireNonNull(failure, "failure");
+        Objects.requireNonNull(matches, "matches");
+        int failed = 0;
+        for (var entry : pending.values()) {
+            if (matches.test(entry.completion) && completeExceptionally(entry, failure)) failed++;
+        }
+        return failed;
+    }
+
     private boolean completeExceptionally(Entry<?> entry, Throwable failure) {
         if (entry == null || take(entry) == null) return false;
         entry.completeWithFailure(failure);
-        completions.post(entry);
+        deliverResult(entry);
         return true;
     }
 
@@ -1059,6 +1079,33 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         } catch (ArithmeticException overflow) {
             return Long.MAX_VALUE;
         }
+    }
+
+    /** Internal STREAM handoff must enqueue the frame before the next inbound record. */
+    public static final class OrderedSessionRequest<T> extends Operation<T> {
+        private final long generation;
+        private final long sequence;
+
+        public OrderedSessionRequest(UUID id, long generation, long sequence) {
+            super(true, id);
+            this.generation = generation;
+            this.sequence = sequence;
+        }
+
+        public boolean matches(ServiceWireV1.BoundSessionReply result) {
+            return generation == result.getSourceBindingGeneration()
+                    && sequence == result.getSourceSessionSequence();
+        }
+
+        public void acceptCore(T result, Throwable failure, BiConsumer<T, Throwable> terminal) {
+            // A receipt releases only the Core exchange, retaining the existing deadline.
+            if (result != null || failure != null) terminal.accept(result, failure);
+        }
+    }
+
+    private void deliverResult(Entry<?> entry) {
+        if (entry.completion instanceof OrderedSessionRequest<?>) entry.run();
+        else completions.post(entry);
     }
 
     public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
