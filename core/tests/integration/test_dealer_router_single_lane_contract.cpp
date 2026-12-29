@@ -1008,6 +1008,57 @@ void configure_transport_security (void *bound_, void *connected_,
 #endif
 }
 
+const char *monitor_event_name (uint64_t event_)
+{
+    switch (event_) {
+        case ZLINK_EVENT_CONNECTED:
+            return "CONNECTED";
+        case ZLINK_EVENT_CONNECT_DELAYED:
+            return "CONNECT_DELAYED";
+        case ZLINK_EVENT_CONNECT_RETRIED:
+            return "CONNECT_RETRIED";
+        case ZLINK_EVENT_ACCEPTED:
+            return "ACCEPTED";
+        case ZLINK_EVENT_ACCEPT_FAILED:
+            return "ACCEPT_FAILED";
+        case ZLINK_EVENT_CLOSED:
+            return "CLOSED";
+        case ZLINK_EVENT_DISCONNECTED:
+            return "DISCONNECTED";
+        case ZLINK_EVENT_CONNECTION_READY:
+            return "CONNECTION_READY";
+        case ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL:
+            return "HANDSHAKE_FAILED_NO_DETAIL";
+        case ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL:
+            return "HANDSHAKE_FAILED_PROTOCOL";
+        case ZLINK_EVENT_HANDSHAKE_FAILED_AUTH:
+            return "HANDSHAKE_FAILED_AUTH";
+        default:
+            return "OTHER";
+    }
+}
+
+std::string format_probe_events (const char *label_, test_monitor_probe_t *probe_)
+{
+    std::string out = std::string (label_) + ":";
+    const int count = test_monitor_probe_count (probe_);
+    for (int i = 0; i < count; ++i) {
+        const zlink_monitor_event_t event =
+          test_monitor_probe_record_at (probe_, i);
+        char line[768];
+        snprintf (line, sizeof (line),
+                  " [%d]%s(id=%llu,lane=%u,val=%llu,local=%s,remote=%s)", i,
+                  monitor_event_name (event.event),
+                  static_cast<unsigned long long> (event.connection_id),
+                  static_cast<unsigned int> (event.transport_lane),
+                  static_cast<unsigned long long> (event.value),
+                  event.local_addr, event.remote_addr);
+        out += line;
+    }
+    out += "\n";
+    return out;
+}
+
 void run_public_transport_pair (const char *scheme_, bool router_router_)
 {
     const int socket_type =
@@ -1034,7 +1085,11 @@ void run_public_transport_pair (const char *scheme_, bool router_router_)
     test_monitor_probe_t connected_probe;
     const zlink_socket_monitor_event_mask_t mask =
       ZLINK_EVENT_CONNECTED | ZLINK_EVENT_ACCEPTED
-      | ZLINK_EVENT_CONNECTION_READY;
+      | ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED
+      | ZLINK_EVENT_CONNECT_RETRIED | ZLINK_EVENT_ACCEPT_FAILED
+      | ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL
+      | ZLINK_EVENT_HANDSHAKE_FAILED_PROTOCOL
+      | ZLINK_EVENT_HANDSHAKE_FAILED_AUTH;
     void *bound_monitor = open_test_monitor_probe (bound, mask, &bound_probe);
     void *connected_monitor =
       open_test_monitor_probe (connected, mask, &connected_probe);
@@ -1122,11 +1177,21 @@ void run_public_transport_pair (const char *scheme_, bool router_router_)
           &connected_probe, test_monitor_probe_count (&connected_probe), 100));
         TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (
           &bound_probe, test_monitor_probe_count (&bound_probe), 100));
-        TEST_ASSERT_EQUAL_INT (
-          expected,
-          count_probe_events (&connected_probe, ZLINK_EVENT_CONNECTED));
-        TEST_ASSERT_EQUAL_INT (
-          expected, count_probe_events (&bound_probe, ZLINK_EVENT_ACCEPTED));
+        const int connected_events =
+          count_probe_events (&connected_probe, ZLINK_EVENT_CONNECTED);
+        const int accepted_events =
+          count_probe_events (&bound_probe, ZLINK_EVENT_ACCEPTED);
+        if (connected_events != expected || accepted_events != expected) {
+            const std::string detail =
+              std::string ("scheme=") + scheme_
+              + (router_router_ ? " rr" : " dr") + " endpoint=" + resolved
+              + "\n" + format_probe_events ("bound", &bound_probe)
+              + format_probe_events ("connected", &connected_probe);
+            TEST_ASSERT_EQUAL_INT_MESSAGE (expected, connected_events,
+                                           detail.c_str ());
+            TEST_ASSERT_EQUAL_INT_MESSAGE (expected, accepted_events,
+                                           detail.c_str ());
+        }
 
         std::set<uint32_t> connected_lanes;
         std::set<uint32_t> accepted_lanes;
@@ -2290,7 +2355,17 @@ void receive_pending_records (
     fd_t listener = retired_fd;
     void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_routing_id (router, "R");
-    const int interval = action_ == record_action::reconnect ? 1000 : 0;
+    const bool reconnect = action_ == record_action::reconnect;
+    test_monitor_probe_t probe;
+    void *monitor = NULL;
+    if (reconnect) {
+        monitor = open_test_monitor_probe (
+          router,
+          ZLINK_EVENT_CONNECTED | ZLINK_EVENT_CONNECT_RETRIED
+            | ZLINK_EVENT_DISCONNECTED | ZLINK_EVENT_CONNECTION_READY,
+          &probe);
+    }
+    const int interval = reconnect ? 200 : 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_RECONNECT_IVL,
                                                               &interval, sizeof interval));
     if (bind_)
@@ -2336,7 +2411,12 @@ void receive_pending_records (
         return count;
     };
     TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] { return routes () == 1; }));
-    const bool reconnect = action_ == record_action::reconnect;
+    if (reconnect) {
+        TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
+            return count_probe_events (&probe, ZLINK_EVENT_CONNECTED)
+                   >= lane_count_;
+        }));
+    }
     const int failures = reconnect && lane_count_ == 2 ? 3 : 1;
     for (int generation = 0; generation != failures; ++generation) {
         const uint64_t old_route = row.route_generation;
@@ -2348,6 +2428,7 @@ void receive_pending_records (
         TEST_ASSERT_TRUE (send_wire_frame (lanes[0], test_zmp_wire::zmp_flag_more,
                                            test_zmp_wire::zmp_kind_data, 0, "partial", 7));
         break_lane (lanes[failed_lane_], reset_);
+        const auto failed_at = std::chrono::steady_clock::now ();
         zlink_pollitem_t route_event = {router, 0, ZLINK_POLLROUTE, 0};
         zlink_config_result_t route_error = ZLINK_CONFIG_INTERNAL_ERROR;
         TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
@@ -2355,7 +2436,19 @@ void receive_pending_records (
             return routes () == 0;
         }));
         if (lane_count_ == 2) {
-            TEST_ASSERT_TRUE (wait_for_raw_close (lanes[1 - failed_lane_]));
+            const auto elapsed_ms =
+              std::chrono::duration_cast<std::chrono::milliseconds> (
+                std::chrono::steady_clock::now () - failed_at)
+                .count ();
+            const int remaining_ms =
+              elapsed_ms < 500 ? static_cast<int> (500 - elapsed_ms) : 1;
+            TEST_ASSERT_TRUE (
+              wait_for_raw_close (lanes[1 - failed_lane_], remaining_ms));
+            const auto close_ms =
+              std::chrono::duration_cast<std::chrono::milliseconds> (
+                std::chrono::steady_clock::now () - failed_at)
+                .count ();
+            TEST_ASSERT_LESS_THAN_INT64 (500, close_ms);
             close (lanes[1 - failed_lane_]);
         }
         if (!reconnect)
@@ -2369,6 +2462,21 @@ void receive_pending_records (
         const received_router_part_t fresh = receive_router_part (router);
         TEST_ASSERT_EQUAL_STRING ("fresh", fresh.payload.c_str ());
         assert_no_router_part (router);
+        const int expected_connected = lane_count_ * (generation + 2);
+        const int expected_retried = lane_count_ * (generation + 1);
+        TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
+            return count_probe_events (&probe, ZLINK_EVENT_CONNECTED)
+                     >= expected_connected
+                   && count_probe_events (&probe, ZLINK_EVENT_CONNECT_RETRIED)
+                        >= expected_retried;
+        }));
+        TEST_ASSERT_FALSE (fd_readable (listener, interval * 2 + 100));
+        TEST_ASSERT_EQUAL_INT (
+          expected_connected,
+          count_probe_events (&probe, ZLINK_EVENT_CONNECTED));
+        TEST_ASSERT_EQUAL_INT (
+          expected_retried,
+          count_probe_events (&probe, ZLINK_EVENT_CONNECT_RETRIED));
     }
     if (reconnect) {
         close (listener);
@@ -2398,6 +2506,8 @@ void receive_pending_records (
         TEST_ASSERT_EQUAL_STRING ("fresh", fresh.payload.c_str ());
         close (next);
     }
+    if (monitor)
+        close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close (router);
 }
 
