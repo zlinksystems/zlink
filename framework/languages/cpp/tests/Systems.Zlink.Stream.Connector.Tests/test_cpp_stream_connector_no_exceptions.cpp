@@ -45,7 +45,7 @@ int main ()
     if (protobuf || protobuf.error_code () != error_code_t::frame_decode_failed)
         return 3;
     if (detail::decode_typed_message<failed_protobuf_t> (codec_t::protobuf,
-                                                       {'v', 'a', 'l', 'i', 'd'}))
+                                                         {'v', 'a', 'l', 'i', 'd'}))
         return 7;
     const auto valid_protobuf =
       detail::decode_typed_message<google::protobuf::Empty> (codec_t::protobuf, {});

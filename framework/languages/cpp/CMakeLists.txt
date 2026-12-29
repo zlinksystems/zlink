@@ -1476,7 +1476,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   add_executable(test_cpp_framework_typed_json_message_pack
     tests/Zlink.Framework.UnitTests/test_cpp_framework_typed_json_message_pack.cpp)
   zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_typed_json_message_pack)
-  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE zlink::stream_connector)
+  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE
+    zlink::stream_connector zlink::framework_codec_messagepack zlink::framework_codec_protobuf)
+  target_compile_definitions(test_cpp_framework_typed_json_message_pack PRIVATE
+    ZLINK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../test/fixtures")
   target_include_directories(test_cpp_framework_typed_json_message_pack PRIVATE framework/include)
   if(MSVC)
     target_compile_options(test_cpp_framework_typed_json_message_pack PRIVATE /UNDEBUG)
@@ -2548,6 +2551,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_actor_protobuf_content_type PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   set_tests_properties(test_cpp_framework_actor_protobuf_content_type PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_messagepack_host
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_messagepack_host.cpp
+    "framework-unit;framework-contract;serializer" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_messagepack_host)
+  target_link_libraries(test_cpp_framework_messagepack_host PRIVATE
+    zlink::framework_codec_messagepack)
+  target_include_directories(test_cpp_framework_messagepack_host PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_messagepack_host PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   add_zlink_framework_test(test_cpp_framework_empty_protobuf_payload
     tests/Zlink.Framework.UnitTests/test_cpp_framework_empty_protobuf_payload.cpp

@@ -63,10 +63,7 @@ encode_typed_packet (const std::shared_ptr<void> &state, packet_t packet, const 
 #if ZLINK_HAS_EXCEPTIONS
     try {
 #endif
-        if (packet.codec == codec_t::protobuf && !protobuf_message<TMessage>)
-            return result_t<packet_t>::failure (error_code_t::validation_failed,
-                                                "Protobuf requires a message payload");
-        auto encoded = to_packet_payload (message, 0);
+        auto encoded = encode_packet_payload (packet.codec, message);
         if (!encoded) {
             return result_t<packet_t>::failure (encoded.error ()->code, encoded.error ()->message);
         }

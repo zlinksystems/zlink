@@ -24,10 +24,7 @@ template <typename T> struct codec_traits
                                          T &value,
                                          std::string *error = nullptr)
     {
-        const auto json = nlohmann::json::from_msgpack (payload, true, false);
-        if (json.is_discarded ())
-            return zlink::detail::json_profile::fail (error, "Invalid MessagePack payload");
-        return zlink::detail::json_profile::from_value (json, value, error);
+        return zlink::detail::messagepack_profile::try_decode (payload, value, error);
     }
 
 #if ZLINK_HAS_EXCEPTIONS
@@ -67,11 +64,12 @@ void decode_payload (codec_t codec, const std::vector<std::uint8_t> &payload, T 
             value = codec_traits<T>::decode (payload);
             return;
         case codec_t::protobuf:
-            if constexpr (!detail::protobuf_message<T>) {
+            if constexpr (!zlink::detail::protobuf_message<T>) {
 #if ZLINK_HAS_EXCEPTIONS
                 throw std::invalid_argument ("Protobuf requires a message payload");
 #else
-                return;
+                static_assert (zlink::detail::protobuf_message<T>,
+                               "Use from_stream_payload for checked no-exception decoding");
 #endif
             } else {
                 value = codec_traits<T>::decode (payload);

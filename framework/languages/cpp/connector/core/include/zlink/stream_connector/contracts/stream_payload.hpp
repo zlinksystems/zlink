@@ -4,6 +4,8 @@
 #include <zlink/stream_connector/contracts/result.hpp>
 #include <zlink/stream_connector/contracts/zlink_stream_enums.hpp>
 #include <zlink/json_profile.hpp>
+#include <zlink/detail/messagepack_profile.hpp>
+#include <zlink/detail/protobuf_message.hpp>
 
 #include <concepts>
 #include <cstdint>
@@ -14,16 +16,8 @@
 #include <utility>
 #include <vector>
 
-namespace google::protobuf
-{
-class MessageLite;
-}
-
 namespace zlink::stream_connector::detail
 {
-template <typename T>
-inline constexpr bool protobuf_message = std::is_base_of_v<google::protobuf::MessageLite, T>;
-
 
 /* A payload type names its packet with a static member (cpp
  * stream-connector §3). std::string_view is the widest form the member can
@@ -172,6 +166,25 @@ result_t<std::vector<std::uint8_t>> to_packet_payload (const TMessage &message, 
 }
 
 template <typename TMessage>
+result_t<std::vector<std::uint8_t>> encode_packet_payload (codec_t codec, const TMessage &message)
+{
+    using result = result_t<std::vector<std::uint8_t>>;
+    if (codec == codec_t::protobuf && !zlink::detail::protobuf_message<TMessage>)
+        return result::failure (error_code_t::validation_failed,
+                                "Protobuf requires a message payload");
+    if (codec != codec_t::message_pack)
+        return to_packet_payload (message, 0);
+
+    if constexpr (zlink::detail::messagepack_profile::supported<TMessage> ()) {
+        std::vector<std::uint8_t> bytes;
+        if (zlink::detail::messagepack_profile::try_encode (message, bytes))
+            return result::success (std::move (bytes));
+    }
+    return result::failure (error_code_t::validation_failed,
+                            "Invalid MessagePack payload for " + message_packet_name<TMessage> ());
+}
+
+template <typename TMessage>
 auto apply_packet_payload (TMessage &message,
                            const std::vector<std::uint8_t> &payload,
                            int) -> decltype (from_stream_payload (payload, message), bool ());
@@ -209,10 +222,15 @@ auto apply_packet_payload (TMessage &message,
 
 template <typename TMessage>
 bool apply_packet_payload (TMessage &message,
-                           zlink::stream_connector::codec_t,
+                           zlink::stream_connector::codec_t codec,
                            const std::vector<std::uint8_t> &payload,
                            ...)
 {
+    if (codec == codec_t::message_pack) {
+        if constexpr (zlink::detail::messagepack_profile::supported<TMessage> ())
+            return zlink::detail::messagepack_profile::try_decode (payload, message);
+        return false;
+    }
     return apply_packet_payload (message, payload, 0);
 }
 
@@ -247,7 +265,7 @@ result_t<TMessage> decode_typed_message (codec_t codec, const std::vector<std::u
     try {
 #endif
         TMessage message{};
-        if ((codec == codec_t::protobuf && !protobuf_message<TMessage>)
+        if ((codec == codec_t::protobuf && !zlink::detail::protobuf_message<TMessage>)
             || !apply_packet_payload (message, codec, payload, 0)) {
             return result_t<TMessage>::failure (error_code_t::frame_decode_failed,
                                                 "stream connector payload decode failed");

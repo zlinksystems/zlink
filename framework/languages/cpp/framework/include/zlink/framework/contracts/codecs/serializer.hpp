@@ -6,6 +6,7 @@
 #endif
 
 #include <zlink/detail/protobuf_payload.hpp>
+#include <zlink/detail/messagepack_profile.hpp>
 #include <zlink/json_profile.hpp>
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -70,6 +71,10 @@ inline bool &borrow_payload_active () noexcept
 wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
+
+struct messagepack_registration_key_t
+{
+};
 
 struct protobuf_registration_key_t
 {
@@ -320,6 +325,30 @@ struct detail::extension_serializer_traits_t<
     }
 };
 
+namespace detail
+{
+template <typename T> serializer_t<T> messagepack_serializer ()
+{
+    namespace mp = zlink::detail::messagepack_profile;
+    return serializer_t<T> (
+      [] (const T &value) {
+          mp::bytes bytes;
+          if (!mp::try_encode (value, bytes))
+              throw std::invalid_argument ("Invalid MessagePack value for " + message_name<T> ());
+          return encoded_payload_t::from_bytes (bytes);
+      },
+      [] (const encoded_payload_t &payload) {
+          const auto bytes = payload.bytes ();
+          T value{};
+          if (!mp::try_decode (
+                {reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()}, value))
+              throw std::invalid_argument ("Invalid MessagePack payload for " + message_name<T> ());
+          return value;
+      },
+      mp::content_type);
+}
+} // namespace detail
+
 class serializer_registry_t
 {
   public:
@@ -423,6 +452,18 @@ class serializer_registry_t
         const auto type = std::type_index (typeid (T));
         return [&] {
             auto registered = erased_serializer (type);
+            if constexpr (!requires { detail::service_packet_codec_t<T>::make_serializer (); }
+                          && !detail::extension_serializer_traits_t<T>::available) {
+                const auto registration = messagepack_registration ();
+                if (registration && (!registered || *registration > registered->registration)) {
+                    if constexpr (zlink::detail::messagepack_profile::supported<T> ())
+                        return detail::messagepack_serializer<T> ();
+                    else
+                        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                                     "Unsupported MessagePack type: "
+                                                       + detail::message_name<T> ());
+                }
+            }
             if (!registered) {
                 if constexpr (requires { detail::service_packet_codec_t<T>::make_serializer (); }) {
                     return detail::service_packet_codec_t<T>::make_serializer ();
@@ -500,8 +541,10 @@ class serializer_registry_t
         serialize_any_fn_t serialize;
         deserialize_any_fn_t deserialize;
         std::string content_type;
+        std::size_t registration;
     };
 
+    std::optional<std::size_t> messagepack_registration () const;
     std::optional<erased_serializer_t> erased_serializer (std::type_index type) const;
     std::shared_ptr<const void> cached_serializer (std::type_index type) const noexcept;
     std::shared_ptr<const void> cache_serializer (std::type_index type,
