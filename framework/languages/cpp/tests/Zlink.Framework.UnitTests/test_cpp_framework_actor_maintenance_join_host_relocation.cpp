@@ -218,15 +218,12 @@ class shutdown_order_t final : public fw::hosted_service_t,
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override
     {
-        if (cancelled.load ()) {
-            observed.store (closed.load ());
-            return true;
-        }
         if (expire)
             std::this_thread::sleep_until (deadline);
         return false;
     }
     void cancel_execution_waits () noexcept override { cancelled.store (true); }
+    void wait_for_application_return () noexcept override { observed.store (closed.load ()); }
     const bool expire;
     std::atomic_bool cancelled{false};
     std::atomic_bool closed{false};

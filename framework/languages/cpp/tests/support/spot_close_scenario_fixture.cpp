@@ -863,6 +863,9 @@ class scenario_client_t final : public zf::hosted_service_t
         if (act == "shutdownOnClosing") {
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
             const bool blocks = current ().on_closing_blocks;
+            std::future<std::coroutine_handle<>> suspended;
+            if (blocks)
+                suspended = current ().closing_gate.emplace ().suspended.get_future ();
             auto shutdown = _app->shutdown (500ms);
             stopping = true;
             // A blocked callback must hold shutdown open after the deadline cancels it.
@@ -883,7 +886,11 @@ class scenario_client_t final : public zf::hosted_service_t
                 actual["callbackSawCancellation"] = current ().cleanup_seen_in_callback.load ();
                 actual["contextAliveAtCancellation"] = current ().cleanup_context_preserved.load ();
             }
-            current ().closing_released.complete (zf::result_t<void>::success ());
+            if (blocks) {
+                if (suspended.wait_for (5s) != std::future_status::ready)
+                    throw std::runtime_error ("OnClosing did not suspend");
+                suspended.get ().resume ();
+            }
             terminal = shutdown.result ();
             actual["terminalObserved"] = terminal.has_value ();
             actual["deadlineExceeded"] =
