@@ -829,7 +829,8 @@ test('ClientServer discovery defers removals after Store recovery for one owner 
   nowMs = 31_000;
   store.listClientServers = async () => ({ items: [], continuationToken: undefined });
   await discovery.tick();
-  nowMs = 60_999;
+  // This scan is after the first recovery deadline (30s) but before the second (61s).
+  nowMs = 40_000;
   await discovery.tick();
   assert.equal(discovery.activeTargets('orders').length, 2, 'recovery after a second outage starts a fresh TTL');
   nowMs = 61_000;

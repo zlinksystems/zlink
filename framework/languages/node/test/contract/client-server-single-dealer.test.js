@@ -221,9 +221,8 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
   }
 });
 
-test('owner lease expiry removes only that automatic Server and subsequent requests use the other Ready Server', async () => {
-  let storeNowMs = Date.UTC(2026, 6, 23, 0, 0, 0);
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore(() => new Date(storeNowMs));
+test('owner lease release removes only that automatic Server and subsequent requests use the other Ready Server', async () => {
+  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
   const makeServer = (routingId, serverName, ownerLeaseTtlMs) => {
     const registration = framework.createFrameworkRegistration({
       channels: {
@@ -270,19 +269,13 @@ test('owner lease expiry removes only that automatic Server and subsequent reque
     assert.ok(rowA);
 
     const ownerLeaseStore = clientHost.locationOwner.currentStores.ownerLeaseStore;
-    const readOwnerLease = ownerLeaseStore.readOwnerLease.bind(ownerLeaseStore);
-    storeNowMs += 30_001;
-    ownerLeaseStore.readOwnerLease = async (ownerId, signal) => {
-      const result = await readOwnerLease(ownerId, signal);
-      if (ownerId !== rowA.ownerId || result.kind !== 'found') return result;
-      return {
-        ...result,
-        leaseExpiresAt: new Date(storeNowMs - 1),
-        storeNow: new Date(storeNowMs)
-      };
-    };
+    const ownerLease = await ownerLeaseStore.readOwnerLease(rowA.ownerId);
+    assert.equal(ownerLease.kind, 'found');
+    assert.equal(await ownerLeaseStore.releaseOwnerLease(ownerLease.token), 'released');
+    assert.equal((await ownerLeaseStore.renewOwnerLease(ownerLease.token, 30_000)).kind, 'stale');
+    assert.equal((await ownerLeaseStore.readOwnerLease(rowA.ownerId)).kind, 'missing');
     const stillStored = (await clientStore.listClientServers('orders')).items;
-    assert.ok(stillStored.some(row => row.serverRid === 'srv-lease-a'), 'lease expiry leaves its descriptor row in Store');
+    assert.ok(stillStored.some(row => row.serverRid === 'srv-lease-a'), 'lease release leaves its descriptor row in Store');
     await waitUntil(() => {
       const snapshot = clientHost.clientServerRuntime.snapshot('orders');
       return snapshot.readyTargetCount === 1 && snapshot.targets.some(target => target.nodeRid === 'srv-lease-b');
