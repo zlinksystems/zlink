@@ -90,20 +90,6 @@ foreach(required_text IN ITEMS
     message(FATAL_ERROR "framework package config lacks ${required_text}")
   endif()
 endforeach()
-if(ZLINK_FRAMEWORK_CPP_EXPECT_REDIS_PLUS_PLUS)
-  string(FIND "${framework_config_text}"
-    "find_dependency(redis++ CONFIG)" dependency_pos)
-  if(dependency_pos EQUAL -1)
-    message(FATAL_ERROR "framework package config lacks redis++ dependency")
-  endif()
-endif()
-if(ZLINK_FRAMEWORK_CPP_EXPECT_LIBUV)
-  string(FIND "${framework_config_text}"
-    "find_dependency(libuv CONFIG)" dependency_pos)
-  if(dependency_pos EQUAL -1)
-    message(FATAL_ERROR "framework package config lacks libuv dependency")
-  endif()
-endif()
 if(ZLINK_FRAMEWORK_CPP_EXPECT_UDP_ISSUER)
   string(FIND "${framework_config_text}"
     "find_dependency(zlink_udp_issuer CONFIG)" dependency_pos)
@@ -211,7 +197,6 @@ endif()
 target_link_libraries(consumer PRIVATE
   zlink::framework_provider_abstractions
   zlink::framework
-  zlink::framework_locations_redis
   zlink::http_client
   zlink::stream_connector
   zlink::stream_connector_codecs
@@ -239,7 +224,6 @@ endif()
 file(WRITE "${consumer_source_dir}/main.cpp" [=[
 #include <zlink/framework.hpp>
 #include <google/protobuf/wrappers.pb.h>
-#include <zlink/locations/redis.hpp>
 #ifdef ZLINK_CONSUMER_WITH_ETCD
 #include <zlink/locations/etcd.hpp>
 #endif
@@ -325,13 +309,6 @@ main ()
     return 3;
   auto app = zlink::framework::app_t::create ();
   (void) app;
-  auto redis_options =
-    zlink::framework::redis::redis_location_options_t{
-      .connection_string = "tcp://127.0.0.1:6379",
-      .key_prefix = "zlink:package-test:location"};
-  auto location_store =
-    zlink::framework::redis::redis_location_store_t(redis_options);
-  (void) location_store;
 #ifdef ZLINK_CONSUMER_WITH_ETCD
   auto etcd_store = zlink::framework::etcd::etcd_location_store_t (
     {.endpoints = {"http://127.0.0.1:2379"}, .key_namespace = "package-test"});

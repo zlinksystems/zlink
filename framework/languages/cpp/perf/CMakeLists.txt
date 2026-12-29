@@ -35,7 +35,7 @@ target_compile_features(perf_shared INTERFACE cxx_std_20)
 target_compile_definitions(perf_shared INTERFACE
   PERF_HISTOGRAM_BOUNDS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../perf/schema/histogram-bounds.json"
   )
-target_link_libraries(perf_shared INTERFACE zlink::framework zlink::framework_locations_redis
+target_link_libraries(perf_shared INTERFACE zlink::framework zlink::framework_locations_etcd
   zlink::stream_connector zlink::http_client)
 
 # One executable per role directory (§17.5); the launcher maps a role name to perf_<directory>.

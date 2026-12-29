@@ -6,7 +6,7 @@
 // run/cell-only return ChannelName, this file) x1, Actor (Object Server, actor_server/) x1.
 // One operation: the correlation is registered and `actor_client_t.send(actorId,dto).async()` starts; it ends when the return
 // Channel handler validates the echo (§13). Separately, actor.sourceAdmission.* is the same call start to the send terminal.
-// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: run Docker Redis. Null: physical
+// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: run Location server. Null: physical
 // connections, Spot, worker, fanout; the remote mailbox acceptance time is not publicly observable.
 
 #include "actor_caller_setup.hpp"

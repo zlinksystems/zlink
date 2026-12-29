@@ -136,10 +136,6 @@ int main ()
     }
 
     const auto cmake = read_text_file (root / "CMakeLists.txt");
-    const auto redis_hpp = read_text_file (
-      root / "extensions/framework-locations-redis/include/zlink/locations/redis.hpp");
-    const auto redis_cpp =
-      read_text_file (root / "extensions/framework-locations-redis/src/redis.cpp");
     const auto spot_runtime_dir = root / "framework/src/runtime/spots";
     std::string spot_runtime;
     for (const auto &entry : std::filesystem::directory_iterator (spot_runtime_dir)) {
@@ -1065,8 +1061,6 @@ int main ()
                   "E2E-CP-38", "store_failure_grace is not consumed by auto-connect");
 
     /* E2E-CP-39 — stores return raw rows; one runtime view owns the lease join. */
-    gate.require (redis_hpp.find ("owner_is_live") == std::string::npos, "E2E-CP-39",
-                  "Redis store still filters rows by owner lease");
     gate.require (live_location_reader.find ("list_owner_leases") == std::string::npos
                     && live_location_reader.find ("read_owner_lease") != std::string::npos
                     && live_location_reader.find ("lease_expires_at") != std::string::npos
@@ -1102,27 +1096,6 @@ int main ()
                          "value.last_refresh_at = std::chrono::system_clock::now ()")
                          == std::string::npos,
                   "E2E-CP-44", "get_status still manufactures health with an inline store probe");
-
-    /*
-     * IMP-CP-38 — the public Redis provider implements the opaque atomic Store
-     * SPI. Owner leases and other domain repositories remain Framework-private.
-     */
-    gate.require (redis_cpp.find ("store_version_condition_t") != std::string::npos
-                    && redis_cpp.find ("write_script") != std::string::npos
-                    && redis_hpp.find ("redis_location_repository_t") == std::string::npos,
-                  "IMP-CP-38",
-                  "Redis location provider does not preserve the opaque atomic Store boundary");
-
-    /*
-     * IMP-CP-36 — Store scan keeps the first-page snapshot and reports an
-     * expired opaque cursor instead of exposing a provider-specific cursor.
-     */
-    gate.require (redis_cpp.find ("_scan_snapshots") != std::string::npos
-                    && redis_cpp.find ("store_scan_expired_t") != std::string::npos,
-                  "IMP-CP-36", "Redis opaque Store scan does not preserve snapshot cursor state");
-    gate.require (redis_hpp.find ("parse_scan_state") == std::string::npos
-                    && redis_hpp.find ("parse_offset") == std::string::npos,
-                  "IMP-CP-36", "Redis public Store still exposes a provider-specific paging codec");
 
     /* IMP-CP-01 is covered by SpotSubscribe.WirePacketNameIsPartOfTheSubscriptionKey.
      * The runtime test checks rejection and delivery, independent of where the

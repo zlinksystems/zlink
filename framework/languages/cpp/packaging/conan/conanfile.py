@@ -31,12 +31,6 @@ ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS = (
     "lz4/1.9.4",
     ZLINK_FRAMEWORK_CPP_PROTOBUF_REQUIREMENT,
     "abseil/20260107.1",
-    # 1.3.15 builds its async client with Conan's libuv, but its requirement does
-    # not propagate libuv headers to consumers of async_redis.h. Require the same
-    # compatible range directly so CMakeDeps exposes those headers to Framework.
-    "redis-plus-plus/1.3.15",
-    "hiredis/1.3.0",
-    "libuv/[>=1 <2]",
     "grpc/1.84.0",
 )
 
@@ -69,15 +63,11 @@ class ZlinkFrameworkConan(ConanFile):
     options = {
         "fPIC": [True, False],
         "with_etcd": [True, False],
-        "with_postgresql": [True, False],
     }
     default_options = {
         "fPIC": True,
         "with_etcd": True,
-        "with_postgresql": False,
         "boost/*:header_only": True,
-        # Mirrors vcpkg.json's redis-plus-plus async-std feature.
-        "redis-plus-plus/*:build_async": True,
         "grpc/*:secure": True,
         "grpc/*:csharp_plugin": False,
         "grpc/*:node_plugin": False,
@@ -94,17 +84,11 @@ class ZlinkFrameworkConan(ConanFile):
     def layout(self):
         cmake_layout(self)
 
-    def configure(self):
-        if self.options.with_postgresql:
-            self.options["libpq/*"].with_openssl = True
-
     def requirements(self):
         self.requires("zlink-cpp/1.34.5", transitive_headers=True,
                       transitive_libs=True)
         for dependency in ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS:
             self.requires(dependency, transitive_headers=True, transitive_libs=True)
-        if self.options.with_postgresql:
-            self.requires("libpq/17.11", transitive_headers=False, transitive_libs=True)
 
     def build_requirements(self):
         if cross_building(self):
@@ -135,7 +119,6 @@ class ZlinkFrameworkConan(ConanFile):
         tc.variables["ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST"] = True
         tc.variables["ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK"] = True
         tc.variables["ZLINK_FRAMEWORK_CPP_WITH_ETCD"] = bool(self.options.with_etcd)
-        tc.variables["ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL"] = bool(self.options.with_postgresql)
         tc.variables["ZLINK_FRAMEWORK_CPP_STAGE_STANDALONE_DEPENDENCIES"] = False
         for suffix in ("TESTS", "FOUNDATION_TESTS", "SAMPLES", "E2E", "CROSS_LANGUAGE"):
             tc.variables["ZLINK_FRAMEWORK_CPP_BUILD_" + suffix] = False

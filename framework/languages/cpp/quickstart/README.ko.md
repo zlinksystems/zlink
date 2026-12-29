@@ -19,7 +19,7 @@ server endpoint를 직접 지정한다. 사이트의 `framework/doc/framework/cp
 
 bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
 
-tutorial과 같지만 Docker는 필요 없다(이 프로젝트는 Redis를 쓰지 않는다).
+tutorial과 같지만 Docker는 필요 없다(이 프로젝트는 etcd를 쓰지 않는다).
 
 | 도구 | Windows | Linux / WSL |
 |---|---|---|
@@ -176,4 +176,4 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
 - `Server/main.cpp`의 `add_route_mesh(...).listen(...).set_object_role(none).set_routing_id(...)`
   블록 — channel만 쓰는 node에도 모두 필요하다.
 - `Client/main.cpp`의 `peer_connections().connect(...)`와 HTTP handler 구성. 실제 서비스는 수동
-  연결 대신 Location Store(Redis)를 사용하며, tutorial의 Location 단계가 그 구성을 보인다.
+  연결 대신 Location Store(etcd)를 사용하며, tutorial의 Location 단계가 그 구성을 보인다.

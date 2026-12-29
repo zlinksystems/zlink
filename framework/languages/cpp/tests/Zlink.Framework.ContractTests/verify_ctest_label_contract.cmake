@@ -135,7 +135,6 @@ set(known_labels
   metrics
   registry
   reliability
-  redis
   runtime
   scope
   serializer

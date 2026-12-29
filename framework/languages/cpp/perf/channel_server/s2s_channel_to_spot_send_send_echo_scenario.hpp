@@ -6,7 +6,7 @@
 // the Server of a run/cell-only return ChannelName, this file) x1, Spot process (Object Server) x1.
 // One operation: the correlation is registered and the first `route_client_t.send_to_spot(...).async()` starts; it ends when the
 // return Channel handler validates the echo (§13). send-send, ordinary; payload 4096 bytes; `streamId mod spotCount` picks
-// the Spot. Store: run Docker Redis. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
+// the Spot. Store: run Location server. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
 
 #include <perf/server/spot_role.hpp>
 

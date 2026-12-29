@@ -8,7 +8,7 @@
 // the Channel's send comes back to the Spot's return handler. The driver, outside the turn, waits for the correlation and
 // records completion when the echo is validated (§13). One operation: correlation registration / first send -> return
 // handler echo validation. The DTO's returnSpotId names the source User SpotId. send-send; ordinary; payload 4096 bytes.
-// Store: run Docker Redis. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
+// Store: run Location server. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
 
 #include <perf/server/spot_role.hpp>
 

@@ -8,7 +8,7 @@ namespace cross_language
 namespace fw = zlink::framework;
 
 // Observation uses the repository's own key and record codecs. The overlay is
-// read-only: candidate writes never escape to Redis before their release.
+// read-only: candidate writes never escape to etcd before their release.
 class location_store_observation_t final : public fw::location_store_t
 {
   public:

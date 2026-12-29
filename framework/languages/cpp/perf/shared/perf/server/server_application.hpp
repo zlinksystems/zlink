@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <zlink/core/api.h>
-#include <zlink/locations/redis.hpp>
+#include <zlink/locations/etcd.hpp>
 
 namespace fw = zlink::framework;
 
@@ -485,7 +485,7 @@ void wait_for_public (const role_t &role,
     }
 }
 
-// The framework options every role starts from (§5.2, §20): loopback hosts, the run's Redis when the cell needs a
+// The framework options every role starts from (§5.2, §20): loopback hosts, the run's Location server when the cell needs a
 // Store, the request timeout, and the admin/trigger HTTP listeners. Scenario code adds only its own topology.
 inline void configure_base (fw::zlink_framework_options_t &options, role_t &role)
 {
@@ -494,11 +494,11 @@ inline void configure_base (fw::zlink_framework_options_t &options, role_t &role
       std::chrono::milliseconds (config.workload.setup_timeout_ms));
     options.configure_network ().set_bind_host ("127.0.0.1");
     options.configure_network ().set_advertise_host (std::optional<std::string> ("127.0.0.1"));
-    // Perf spec §20: the run-owned Docker Redis, one namespace per cell; only Store scenarios carry it.
+    // Perf spec §20: the run-owned Location server, one namespace per cell; only Store scenarios carry it.
     if (config.store)
-        options.add_location_store<fw::redis::redis_location_store_t> ()
-          .set_connection_string (config.store->endpoint)
-          .set_key_prefix (config.store->ns + ":");
+        options.add_location_store (
+          std::make_shared<fw::etcd::etcd_location_store_t> (fw::etcd::etcd_location_options_t{
+            .endpoints = {config.store->endpoint}, .key_namespace = config.store->ns}));
     // §16: the admin listener and the application trigger listener are separate URLs; both are served by this host's
     // HTTP hosting, which routes by path (the hosting exposes no per-listener routes).
     options.http ()

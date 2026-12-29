@@ -817,7 +817,7 @@ source "${SCRIPT_DIR}/spot_route_stages.sh"
 # 통과한다." Uses JoinEntrySpot (spec 15-spot-actor.ko.md:489, 938) -- the
 # only join shape usable cross-language today, since normal User Spot join's
 # four dialect-incompatible actorJoin admission replies make that impossible.
-# Two nodes share a locally-provisioned Redis-backed Location/Relocation
+# Two nodes share a locally-provisioned etcd Location
 # Store; both register the same entry spot + actor factory; the source
 # creates a >32 KiB actor (forcing multi-chunk relocationState(52) transfer)
 # and triggers a whole-node relocate() drain; with exactly one other eligible
@@ -1898,7 +1898,7 @@ stage_dotnet_source_java_target_remote_actor_create() {
 # direct repro that .NET's RelocateAsync explicitly refuses a manually
 # connected topology (ZLinkFrameworkRelocationReason.ManualTopologyUnsupported)
 # -- so neither host calls PeerConnections.connect/peerConnections().connect
-# at all; both rely solely on the shared Redis Location/Relocation Store.
+# at all; both rely solely on the shared etcd Location Store.
 # Java (unlike .NET) tolerates a fixed own routing id alongside auto-discovery
 # (its own SpotActorTransfer e2e runs the same way), so the Java side keeps a
 # known --node-rid for the owner-before/probe assertions.

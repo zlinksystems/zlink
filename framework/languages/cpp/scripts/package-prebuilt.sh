@@ -497,7 +497,7 @@ cmake --install "$build_dir"
 "$python_command" "$script_dir/write-package-requirements.py" "$platform" "$prefix"
 
 libraries=(
-  zlink_framework zlink_framework_locations_redis zlink_framework_locations_etcd
+  zlink_framework zlink_framework_locations_etcd
   zlink_http_client zlink_stream_connector
 )
 # Check defined exports, not imports from other shipped libraries. A zlink type
@@ -684,7 +684,7 @@ for config in "$prefix"/lib/cmake/zlink_framework*/*Config.cmake \
     esac
   done < <(sed -n 's/^[[:space:]]*find_dependency(\([^ )]*\).*/\1/p' "$config")
 done
-embedded_target_pattern='(redis\+\+|hiredis|libuv|lz4|Boost|absl|gRPC)::'
+embedded_target_pattern='(lz4|Boost|absl|gRPC)::'
 if grep -Eq "$embedded_target_pattern" "$prefix"/lib/cmake/zlink_*/*Targets*.cmake; then
   grep -En "$embedded_target_pattern" "$prefix"/lib/cmake/zlink_*/*Targets*.cmake >&2
   echo "an exported Framework target links an embedded third-party library" >&2

@@ -1215,12 +1215,11 @@ bool location_store_public_surface_hides_domain_repositories (const std::filesys
 {
     bool ok = true;
     const std::filesystem::path include_roots[] = {
-      root / "framework/include", root / "extensions/framework-locations-redis/include"};
-    const std::string forbidden[] = {
-      "maintenance_stores.hpp",      "location_repository_t",
-      "relocation_repository_t",     "authority_key_t",
-      "aggregate_prepare_request_t", "location_owner_token_t",
-      "redis_location_repository_t", "redis_relocation_repository_t"};
+      root / "framework/include", root / "extensions/framework-locations-etcd/include"};
+    const std::string forbidden[] = {"maintenance_stores.hpp",      "location_repository_t",
+                                     "relocation_repository_t",     "authority_key_t",
+                                     "aggregate_prepare_request_t", "location_owner_token_t",
+                                     "etcd_location_repository_t",  "etcd_relocation_repository_t"};
 
     for (const auto &include_root : include_roots) {
         for (const auto &entry : layout_recursive_directory_entries (include_root)) {
@@ -1280,15 +1279,14 @@ int main (int argc, char **argv)
       root / "framework/include/zlink/framework/contracts/locations/resolvers.hpp",
       std::string ("route_") + "location_resolver_t",
       "route resolver is internal-only and must not return to the public location surface");
-    const auto redis_store_header =
-      root / "extensions/framework-locations-redis/include/zlink/locations/redis.hpp";
-    ok &=
-      file_does_not_contain (redis_store_header, "options () const",
-                             "Redis Store concrete classes must not add a public options query");
-    ok &= file_does_not_contain (redis_store_header, "options = {}",
-                                 "Redis Store constructors require explicit provider options");
-    ok &= file_does_not_contain (redis_store_header, "127.0.0.1",
-                                 "Redis provider options must not publish a default endpoint");
+    const auto etcd_store_header =
+      root / "extensions/framework-locations-etcd/include/zlink/locations/etcd.hpp";
+    ok &= file_does_not_contain (etcd_store_header, "options () const",
+                                 "etcd Store concrete classes must not add a public options query");
+    ok &= file_does_not_contain (etcd_store_header, "options = {}",
+                                 "etcd Store constructors require explicit provider options");
+    ok &= file_does_not_contain (etcd_store_header, "127.0.0.1",
+                                 "etcd provider options must not publish a default endpoint");
     const std::string removed_framework_facades[] = {
       "actors.hpp", "app.hpp",           "assembly.hpp",  "call.hpp",       "channels.hpp",
       "config.hpp", "error.hpp",         "execution.hpp", "handlers.hpp",   "health.hpp",
@@ -1523,7 +1521,7 @@ int main (int argc, char **argv)
       "create_request.decode<ensure_player_actor_req_t> ()");
     ok &= require_exists (root / "samples/Bingo/Server/Play/play_server_host_factory.hpp");
     ok &= require_absent (root / "samples/Bingo/Server/Registry",
-                          "Bingo uses Redis location store instead of a registry role");
+                          "Bingo uses etcd location store instead of a registry role");
     ok &= require_exists (root / "samples/Bingo/Server/Session/main.cpp");
     ok &= require_exists (root / "samples/Bingo/Server/Session/session_server_host_factory.hpp");
     ok &= require_exists (root / "samples/Bingo/Server/Session/Sessions/bingo_session.hpp");

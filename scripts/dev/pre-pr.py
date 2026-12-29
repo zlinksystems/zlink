@@ -273,7 +273,6 @@ def core(temp):
 
 
 def cpp(temp):
-    redis_required()
     env = os.environ
     parallel = env.get("BUILD_PARALLEL") or "2"
     # The one place that picks the local compiler cache: an explicit sccache launcher

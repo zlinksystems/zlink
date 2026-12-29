@@ -57,7 +57,6 @@ set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
 if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "" AND NOT ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_ONLY_TESTS requires ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON")
 endif()
-option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
 option(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE "Build the C++ cross-language e2e host" ON)
 if(ZLINK_FRAMEWORK_CPP_CONAN_PROTOBUF)
@@ -1002,63 +1001,6 @@ add_zlink_framework_codec_extension(
   zlink::framework_codec_messagepack
   extensions/framework-codec-messagepack)
 
-find_package(redis++ CONFIG QUIET)
-
-# The Redis client (redis-plus-plus, hiredis, libuv) is private to this
-# library: its public header names no third-party type, so the shared package
-# embeds the client and its consumers link zlink::framework_locations_redis
-# like the other Framework libraries.
-add_library(zlink_framework_locations_redis ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
-  extensions/framework-locations-redis/src/redis.cpp)
-add_library(zlink::framework_locations_redis ALIAS zlink_framework_locations_redis)
-set_target_properties(zlink_framework_locations_redis PROPERTIES
-  EXPORT_NAME framework_locations_redis)
-zlink_framework_cpp_configure_shared_library(zlink_framework_locations_redis)
-zlink_framework_cpp_configure_msvc_target(zlink_framework_locations_redis)
-target_compile_features(zlink_framework_locations_redis PUBLIC cxx_std_20)
-target_include_directories(zlink_framework_locations_redis PUBLIC
-  $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-redis/include>
-  $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/include>
-  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-  PRIVATE "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
-target_link_libraries(zlink_framework_locations_redis PUBLIC
-  zlink::framework_provider_abstractions
-  zlink::framework)
-# redis.cpp hashes its Lua scripts with Beast's SHA-1 for EVALSHA (#5458). The
-# Framework targets keep their Boost tree to themselves in an installed archive,
-# so this target resolves the same Boost checkout through the shared helper.
-zlink_framework_cpp_add_boost_headers(zlink_framework_locations_redis)
-set(ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES "")
-set(ZLINK_FRAMEWORK_REDIS_EXPORTS_REDIS_PLUS_PLUS OFF)
-set(ZLINK_FRAMEWORK_REDIS_EXPORTS_LIBUV OFF)
-set(_zlink_framework_redis_target "")
-if(TARGET redis++::redis++)
-  set(_zlink_framework_redis_target redis++::redis++)
-elseif(TARGET redis++::redis++_static)
-  set(_zlink_framework_redis_target redis++::redis++_static)
-endif()
-
-if(_zlink_framework_redis_target)
-  find_package(libuv CONFIG REQUIRED)
-  if(TARGET libuv::uv_a)
-    set(_zlink_framework_libuv_target libuv::uv_a)
-  elseif(TARGET libuv::uv)
-    set(_zlink_framework_libuv_target libuv::uv)
-  else()
-    message(FATAL_ERROR "The Redis async client requires libuv::uv_a or libuv::uv")
-  endif()
-  target_link_libraries(zlink_framework_locations_redis PRIVATE
-    ${_zlink_framework_redis_target} ${_zlink_framework_libuv_target})
-  target_compile_definitions(zlink_framework_locations_redis PRIVATE
-    ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
-  set(ZLINK_FRAMEWORK_REDIS_EXPORTS_REDIS_PLUS_PLUS ON)
-  set(ZLINK_FRAMEWORK_REDIS_EXPORTS_LIBUV ON)
-  string(APPEND ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES
-    "find_dependency(redis++ CONFIG)\n"
-    "find_dependency(libuv CONFIG)\n")
-endif()
-
-
 set(ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS "")
 if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   # The extension and its parent-directory test target share the transport targets.
@@ -1086,29 +1028,11 @@ if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     "endif()")
 endif()
 
-if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-  find_package(PostgreSQL 17 CONFIG QUIET)
-  if(NOT TARGET PostgreSQL::PostgreSQL)
-    find_package(PostgreSQL 17 REQUIRED MODULE)
-  endif()
-  add_subdirectory(extensions/framework-locations-postgresql)
-  string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
-    "\nif(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsPostgresqlTargets.cmake\")\n"
-    "  find_package(PostgreSQL 17 CONFIG QUIET)\n"
-    "  if(NOT TARGET PostgreSQL::PostgreSQL)\n"
-    "    find_dependency(PostgreSQL 17 MODULE)\n"
-    "  endif()\n"
-    "  find_dependency(OpenSSL)\n"
-    "  include(\"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsPostgresqlTargets.cmake\")\n"
-    "endif()")
-endif()
-
 set(ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
   ${CMAKE_PREFIX_PATH})
 # Every dependency the installed package config resolves with
 # find_dependency must be reachable from the consumer prefix path.
 foreach(dependency_dir IN ITEMS
-    "${redis++_DIR}" "${hiredis_DIR}" "${libuv_DIR}"
     "${opentelemetry-cpp_DIR}" "${nlohmann_json_DIR}" "${Protobuf_DIR}"
     "${protobuf_DIR}" "${gRPC_DIR}" "${zlink_udp_issuer_DIR}")
   if(dependency_dir)
@@ -1128,20 +1052,10 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
     zlink_framework_codec_protobuf
     EXPORT zlink_framework_cppCodecProtobufTargets
     COMPONENT Framework)
-  install(TARGETS
-    zlink_framework_locations_redis
-    EXPORT zlink_framework_cppLocationsRedisTargets
-    COMPONENT Framework)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     install(TARGETS
       zlink_framework_locations_etcd
       EXPORT zlink_framework_cppLocationsEtcdTargets
-      COMPONENT Framework)
-  endif()
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    install(TARGETS
-      zlink_framework_locations_postgresql
-      EXPORT zlink_framework_cppLocationsPostgresqlTargets
       COMPONENT Framework)
   endif()
   install(TARGETS
@@ -1151,15 +1065,9 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   zlink_framework_cpp_restrict_installed_static_archive(zlink_framework Framework)
   zlink_framework_cpp_restrict_installed_static_archive(
     zlink_framework_provider_abstractions Framework)
-  zlink_framework_cpp_restrict_installed_static_archive(
-    zlink_framework_locations_redis Framework)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     zlink_framework_cpp_restrict_installed_static_archive(
       zlink_framework_locations_etcd Framework)
-  endif()
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    zlink_framework_cpp_restrict_installed_static_archive(
-      zlink_framework_locations_postgresql Framework)
   endif()
   zlink_framework_cpp_restrict_installed_static_archive(zlink_http_client HttpClient)
 endif()
@@ -1287,18 +1195,8 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     COMPONENT Framework
     FILES_MATCHING PATTERN "*.hpp")
-  install(DIRECTORY extensions/framework-locations-redis/include/
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    COMPONENT Framework
-    FILES_MATCHING PATTERN "*.hpp")
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     install(DIRECTORY extensions/framework-locations-etcd/include/
-      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-      COMPONENT Framework
-      FILES_MATCHING PATTERN "*.hpp")
-  endif()
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    install(DIRECTORY extensions/framework-locations-postgresql/include/
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
       COMPONENT Framework
       FILES_MATCHING PATTERN "*.hpp")
@@ -1312,22 +1210,10 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
     FILE zlink_framework_cppCodecProtobufTargets.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
     COMPONENT Framework)
-  install(EXPORT zlink_framework_cppLocationsRedisTargets
-    NAMESPACE zlink::
-    FILE zlink_framework_cppLocationsRedisTargets.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
-    COMPONENT Framework)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     install(EXPORT zlink_framework_cppLocationsEtcdTargets
       NAMESPACE zlink::
       FILE zlink_framework_cppLocationsEtcdTargets.cmake
-      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
-      COMPONENT Framework)
-  endif()
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    install(EXPORT zlink_framework_cppLocationsPostgresqlTargets
-      NAMESPACE zlink::
-      FILE zlink_framework_cppLocationsPostgresqlTargets.cmake
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
       COMPONENT Framework)
   endif()
@@ -1350,7 +1236,6 @@ if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
     "${ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES}"
     "find_dependency(yyjson CONFIG)\n"
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}\n"
-    "${ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES}"
     "set(_zlink_saved_module_path \"\${CMAKE_MODULE_PATH}\")\n"
     "list(APPEND CMAKE_MODULE_PATH \"\${CMAKE_CURRENT_LIST_DIR}\")\n"
     "${ZLINK_FRAMEWORK_EXPORT_LZ4_DEPENDENCY}\n"
@@ -1734,7 +1619,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_store_record_golden PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-redis/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/include)
   target_link_libraries(test_cpp_framework_store_record_golden PRIVATE
     nlohmann_json::nlohmann_json
@@ -3951,14 +3835,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_contention --gtest_filter=InMemory/*
     LABELS "framework-unit;framework-location"
     TIMEOUT 180)
-  if(_zlink_framework_redis_target)
-    target_link_libraries(test_cpp_framework_location_contention PRIVATE zlink::framework_locations_redis)
+  if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
+    target_link_libraries(test_cpp_framework_location_contention PRIVATE zlink::framework_locations_etcd)
     target_compile_definitions(test_cpp_framework_location_contention PRIVATE
-      ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
+      ZLINK_TEST_LOCATION_CONTENTION_ETCD=1)
     zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_location_contention_redis
-      COMMAND test_cpp_framework_location_contention --gtest_filter=Redis/*
-      LABELS "framework-extension;framework-location;redis"
+      NAME test_cpp_framework_location_contention_etcd
+      COMMAND test_cpp_framework_location_contention --gtest_filter=Etcd/*
+      LABELS "framework-extension;framework-location"
       TIER integration
       TIMEOUT 180)
   endif()
@@ -5258,37 +5142,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       -P ${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.ContractTests/verify_test_program_selection.cmake
     LABELS "framework-contract;framework-tooling;gtest"
     TIMEOUT 60)
-  if(TARGET redis++::redis++ OR TARGET redis++::redis++_static)
-    add_executable(test_cpp_framework_locations_redis
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_locations_redis.cpp
-      tests/Zlink.Framework.UnitTests/test_cpp_provider_spi_redis.cpp
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_aggregate_inventory_matrix.cpp
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_entry_spot_store_parity.cpp)
-    zlink_enable_coverage(test_cpp_framework_locations_redis)
-    target_compile_definitions(test_cpp_framework_locations_redis PRIVATE
-      ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
-    target_use_zlink_gtest_main(test_cpp_framework_locations_redis)
-    target_link_libraries(test_cpp_framework_locations_redis PRIVATE
-      zlink::framework_locations_redis)
-    target_include_directories(test_cpp_framework_locations_redis PRIVATE
-      ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-    zlink_framework_cpp_add_boost_headers(test_cpp_framework_locations_redis)
-    zlink_framework_cpp_add_asio_system_libraries(test_cpp_framework_locations_redis)
-    if(TARGET redis++::redis++)
-      target_link_libraries(test_cpp_framework_locations_redis PRIVATE redis++::redis++)
-    else()
-      target_link_libraries(test_cpp_framework_locations_redis PRIVATE redis++::redis++_static)
-    endif()
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_locations_redis
-      COMMAND test_cpp_framework_locations_redis
-      LABELS "framework-extension;framework-location;redis"
-      TIER integration
-      TIMEOUT 30)
-  endif()
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     add_executable(test_cpp_framework_locations_etcd
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_entry_spot_store_parity.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_etcd_aggregate_inventory_matrix.cpp
       extensions/framework-locations-etcd/tests/test_etcd.cpp
       extensions/framework-locations-etcd/tests/test_etcd_spi.cpp
       extensions/framework-locations-etcd/tests/test_etcd_counters.cpp
@@ -5306,36 +5163,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd
-      COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
+      COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*:etcd/*
       LABELS "framework-unit;framework-location"
       TIER unit
       TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=EtcdLive.*
-      LABELS "framework-extension;framework-location"
-      TIER integration
-      TIMEOUT 120)
-  endif()
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    add_executable(test_cpp_framework_locations_postgresql
-      extensions/framework-locations-postgresql/tests/test_postgresql.cpp
-      extensions/framework-locations-postgresql/tests/test_postgresql_failover.cpp)
-    target_include_directories(test_cpp_framework_locations_postgresql PRIVATE
-      extensions/framework-locations-postgresql/src framework/src)
-    zlink_framework_cpp_add_boost_headers(test_cpp_framework_locations_postgresql)
-    zlink_framework_cpp_add_asio_system_libraries(test_cpp_framework_locations_postgresql)
-    if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-      target_compile_definitions(zlink_framework_locations_postgresql PRIVATE ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-      target_compile_definitions(test_cpp_framework_locations_postgresql PRIVATE ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-    endif()
-    zlink_enable_coverage(test_cpp_framework_locations_postgresql)
-    target_use_zlink_gtest_main(test_cpp_framework_locations_postgresql)
-    target_link_libraries(test_cpp_framework_locations_postgresql PRIVATE
-      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_locations_postgresql
-      COMMAND test_cpp_framework_locations_postgresql
       LABELS "framework-extension;framework-location"
       TIER integration
       TIMEOUT 120)
@@ -5367,30 +5201,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_store_counters --gtest_filter=InMemory/*
     LABELS "framework-unit;framework-location"
     TIMEOUT 30)
-  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-    target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
-      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
-    target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
-      ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_location_store_counters_postgresql
-      COMMAND test_cpp_framework_location_store_counters --gtest_filter=PostgreSQL/*AuthorityIsolation*
-      LABELS "framework-extension;framework-location"
-      TIER integration
-      TIMEOUT 30)
-  endif()
-  if(_zlink_framework_redis_target)
-    target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
-      zlink::framework_locations_redis ${_zlink_framework_redis_target})
-    target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
-      ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_location_store_counters_redis
-      COMMAND test_cpp_framework_location_store_counters --gtest_filter=Redis/*
-      LABELS "framework-extension;framework-location;redis"
-      TIER integration
-      TIMEOUT 30)
-  endif()
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
       zlink::framework_locations_etcd)
@@ -5406,12 +5216,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   # TEST_PROBES forces INSTALL_FRAMEWORK=OFF, so that build has no package to consume.
   if(NOT ZLINK_FRAMEWORK_CPP_TEST_PROBES)
     set(_zlink_framework_static_archives
-      "$<TARGET_FILE_NAME:zlink_framework>;$<TARGET_FILE_NAME:zlink_framework_provider_abstractions>;$<TARGET_FILE_NAME:zlink_http_client>;$<TARGET_FILE_NAME:zlink_framework_locations_redis>;$<TARGET_FILE_NAME:zlink_stream_connector>")
+      "$<TARGET_FILE_NAME:zlink_framework>;$<TARGET_FILE_NAME:zlink_framework_provider_abstractions>;$<TARGET_FILE_NAME:zlink_http_client>;$<TARGET_FILE_NAME:zlink_stream_connector>")
     if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
       list(APPEND _zlink_framework_static_archives "$<TARGET_FILE_NAME:zlink_framework_locations_etcd>")
-    endif()
-    if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
-      list(APPEND _zlink_framework_static_archives "$<TARGET_FILE_NAME:zlink_framework_locations_postgresql>")
     endif()
     if(TARGET zlink::udp_issuer)
       set(_zlink_framework_exports_udp_issuer ON)
@@ -5426,8 +5233,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         -DZLINK_FRAMEWORK_CPP_CONFIGURATION=${ZLINK_FRAMEWORK_CPP_TEST_CONFIGURATION}
         -DZLINK_FRAMEWORK_CPP_IS_MULTI_CONFIG=${ZLINK_FRAMEWORK_CPP_TEST_IS_MULTI_CONFIG}
         "-DZLINK_FRAMEWORK_CPP_DEPENDENCY_PREFIX_PATH=${ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH}"
-        -DZLINK_FRAMEWORK_CPP_EXPECT_REDIS_PLUS_PLUS=${ZLINK_FRAMEWORK_REDIS_EXPORTS_REDIS_PLUS_PLUS}
-        -DZLINK_FRAMEWORK_CPP_EXPECT_LIBUV=${ZLINK_FRAMEWORK_REDIS_EXPORTS_LIBUV}
         -DZLINK_FRAMEWORK_CPP_EXPECT_ETCD=${ZLINK_FRAMEWORK_CPP_WITH_ETCD}
         -DZLINK_FRAMEWORK_CPP_EXPECT_UDP_ISSUER=${_zlink_framework_exports_udp_issuer}
         -DZLINK_FRAMEWORK_CPP_HIDES_STATIC_ARCHIVES=${ZLINK_FRAMEWORK_CPP_HIDES_STATIC_ARCHIVES}

@@ -5,7 +5,7 @@
 // is reached without any Session binding. Roles: HTTP Client x1 (trigger only), ActorCaller (Object Client, this file) x1,
 // Actor (Object Server, actor_server/) x1. One operation: `actor_client_t.request(actorId,dto).async<PerfEchoReply>()` starts
 // and ends when the typed echo has been validated. request, ordinary; 4096 bytes; one unbound Actor per logical stream,
-// created during setup. Store: run Docker Redis. Null: physical connections, Spot, worker, fanout and actor.sourceAdmission
+// created during setup. Store: run Location server. Null: physical connections, Spot, worker, fanout and actor.sourceAdmission
 // (no send).
 
 #include "actor_caller_setup.hpp"
@@ -76,8 +76,9 @@ class actor_no_bind_request_echo_scenario_t
                              .timeout (measurement.call_timeout ())
                              .async<echo_reply_t> ();
             auto admitted = pending.admitted ();
-            return request_iteration_t{std::move (admitted),
-                                       observe_reply (std::move (pending), std::move (request), started)};
+            return request_iteration_t{
+              std::move (admitted),
+              observe_reply (std::move (pending), std::move (request), started)};
         }
         catch (...) {
             measurement.complete_operation (started, std::current_exception ());
@@ -85,7 +86,8 @@ class actor_no_bind_request_echo_scenario_t
         }
     }
 
-    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
+    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending,
+                                    echo_request_t request,
                                     std::int64_t started)
     {
         std::exception_ptr error;

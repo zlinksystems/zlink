@@ -3,7 +3,7 @@
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/aggregate_inventory_golden_fixture.hpp"
-#include "../support/redis_location_options.hpp"
+#include "zlink/locations/etcd.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,34 +12,29 @@
 namespace
 {
 using namespace zlink::framework;
-using namespace zlink::framework::redis;
+using namespace zlink::framework::etcd;
 
 std::string provider_key (const nlohmann::json &key)
 {
     return "zlink:v11:" + key.get<std::string> ().substr (std::string_view ("golden:").size ());
 }
 
-class redis_aggregate_inventory_matrix_t : public testing::TestWithParam<const char *>
+class etcd_aggregate_inventory_matrix_t : public testing::TestWithParam<const char *>
 {
 };
 
-TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
+TEST_P (etcd_aggregate_inventory_matrix_t, shared_inventory)
 {
     const auto *mode = std::getenv ("ZLINK_INVENTORY_MATRIX_MODE");
     if (mode == nullptr)
-        GTEST_SKIP () << "Set the inventory matrix mode and Redis namespace";
+        GTEST_SKIP () << "Set the inventory matrix mode and etcd namespace";
     ASSERT_TRUE (std::string_view (mode) == "write" || std::string_view (mode) == "read");
     const auto *prefix = std::getenv ("ZLINK_INVENTORY_MATRIX_PREFIX");
     const auto *golden_path = std::getenv ("ZLINK_INVENTORY_MATRIX_GOLDEN");
     ASSERT_TRUE (prefix && *prefix && golden_path && *golden_path);
-    const auto *endpoint = std::getenv ("ZLINK_REDIS_TEST_ENDPOINT");
-    ASSERT_TRUE (endpoint && *endpoint);
-    auto options = zlink::framework::test::find_redis_options ();
-    ASSERT_TRUE (options);
 
     auto name = std::string (GetParam ());
     std::replace (name.begin (), name.end (), '_', '-');
-    options->key_prefix = std::string (prefix) + ":" + name;
     std::ifstream file (golden_path);
     ASSERT_TRUE (file);
     const auto golden = nlohmann::json::parse (file);
@@ -64,7 +59,10 @@ TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
     }
     const auto &root = vector.at ("root");
     const auto digest = root.at ("decoded").at ("digestSha256").get<std::string> ();
-    redis_location_store_t store (*options);
+    const auto *endpoint = std::getenv ("ZLINK_ETCD_TEST_ENDPOINT");
+    ASSERT_TRUE (endpoint && *endpoint);
+    etcd_location_store_t store (
+      {.endpoints = {endpoint}, .key_namespace = std::string (prefix) + ":" + name});
     location_store_t &provider = store;
     runtime::provider_location_repository_t repository (provider);
 
@@ -125,8 +123,8 @@ TEST_P (redis_aggregate_inventory_matrix_t, shared_inventory)
     }
 }
 
-INSTANTIATE_TEST_SUITE_P (redis,
-                          redis_aggregate_inventory_matrix_t,
+INSTANTIATE_TEST_SUITE_P (etcd,
+                          etcd_aggregate_inventory_matrix_t,
                           testing::Values ("small_3",
                                            "two_level_1025",
                                            "direct_join_1",

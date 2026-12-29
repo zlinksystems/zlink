@@ -139,7 +139,7 @@ libraries. Consumer toolchains must meet these requirements.
 
 | Target | When to add it |
 | --- | --- |
-| `zlink::framework_locations_redis` | When using the Redis location store for auto-connect ([Location](guide/server/25-location.en.md)) |
+| `zlink::framework_locations_etcd` | When using the etcd location store for auto-connect ([Location](guide/server/25-location.en.md)) |
 | `zlink::framework_codec_messagepack` | To use the MessagePack extension. Protobuf is built into Framework ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
 | `zlink::stream_connector` | When building an external client (a game client, mobile) ([STREAM](guide/server/23-stream.en.md)) |
 | `zlink::http_client` | When the server calls out over HTTP ([HTTP Client guide](guide/http-client/README.en.md)) |

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/spot_authority_fixture.hpp"
-#include "../support/redis_location_options.hpp"
+#include "../../extensions/framework-locations-etcd/tests/fake_etcd.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 
@@ -86,25 +86,23 @@ class EntrySpotStoreParity : public ::testing::TestWithParam<placement_object_ki
 
 TEST_P (EntrySpotStoreParity, DescriptorWritesAndSpotReserve)
 {
-    const auto options = zlink::framework::test::find_redis_options ();
-    if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
-    redis::redis_location_store_t provider (*options);
-    provider_location_repository_t redis_repository (provider);
+    etcd_test::fake_etcd_t backend;
+    etcd::etcd_location_store_t provider (backend.options ());
+    provider_location_repository_t actual_repository (provider);
     in_memory_location_repository_t memory_repository;
 
-    const auto redis = write_sequence (redis_repository, GetParam ());
+    const auto actual = write_sequence (actual_repository, GetParam ());
     const auto memory = write_sequence (memory_repository, GetParam ());
-    EXPECT_EQ (redis.first, location_write_status_t::stored);
-    EXPECT_EQ (redis.second, location_write_status_t::stored);
-    EXPECT_TRUE (redis.reserved);
-    EXPECT_EQ (redis.third, location_write_status_t::stored);
-    EXPECT_TRUE (redis.competing_type_mismatch);
-    EXPECT_EQ (memory.first, redis.first);
-    EXPECT_EQ (memory.second, redis.second);
-    EXPECT_EQ (memory.reserved, redis.reserved);
-    EXPECT_EQ (memory.third, redis.third);
-    EXPECT_EQ (memory.competing_type_mismatch, redis.competing_type_mismatch);
+    EXPECT_EQ (actual.first, location_write_status_t::stored);
+    EXPECT_EQ (actual.second, location_write_status_t::stored);
+    EXPECT_TRUE (actual.reserved);
+    EXPECT_EQ (actual.third, location_write_status_t::stored);
+    EXPECT_TRUE (actual.competing_type_mismatch);
+    EXPECT_EQ (memory.first, actual.first);
+    EXPECT_EQ (memory.second, actual.second);
+    EXPECT_EQ (memory.reserved, actual.reserved);
+    EXPECT_EQ (memory.third, actual.third);
+    EXPECT_EQ (memory.competing_type_mismatch, actual.competing_type_mismatch);
 }
 
 INSTANTIATE_TEST_SUITE_P (UserAndInstance,

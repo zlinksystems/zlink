@@ -9,14 +9,8 @@
 
 #include <gtest/gtest.h>
 
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-#include "../support/redis_location_options.hpp"
-#endif
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
 #include <zlink/locations/etcd.hpp>
-#endif
-#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-#include "../../extensions/framework-locations-postgresql/tests/postgresql_test_database.hpp"
 #endif
 
 #include <array>
@@ -42,8 +36,6 @@ using namespace std::chrono_literals;
 enum class provider_t
 {
     memory,
-    redis,
-    postgresql,
     etcd
 };
 
@@ -62,27 +54,6 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
             case provider_t::memory:
                 store = std::make_unique<in_memory_location_store_t> ();
                 return;
-            case provider_t::redis:
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-                if (const auto options = test::find_redis_options ()) {
-                    store = std::make_unique<redis::redis_location_store_t> (*options);
-                    return;
-                }
-#endif
-                GTEST_SKIP () << "Set ZLINK_REDIS_TEST_ENDPOINT with Redis support enabled";
-            case provider_t::postgresql:
-#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-                if (const auto *connection = test::postgresql_test::test_connection_string ()) {
-                    database = std::make_unique<test::postgresql_test::database_t> (connection);
-                    // This fixture dates an old marker at the Unix epoch. Start the database
-                    // clock in the same time range as the other stores before claiming a lease.
-                    database->advance (std::chrono::system_clock::now ());
-                    store =
-                      std::make_unique<postgresql::postgresql_location_store_t> (database->options);
-                    return;
-                }
-#endif
-                GTEST_SKIP () << "Set ZLINK_POSTGRESQL_CONNECTION_STRING";
             case provider_t::etcd:
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
                 if (const auto *endpoint = std::getenv ("ZLINK_ETCD_ENDPOINTS");
@@ -122,9 +93,6 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
           write ({{}, {store_put_t{key, bytes (value), std::nullopt}}})));
     }
 
-#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-    std::unique_ptr<test::postgresql_test::database_t> database;
-#endif
     std::unique_ptr<location_store_t> store;
     const std::string prefix =
       "cpp-counters/"
@@ -234,8 +202,7 @@ TEST_P (LocationStoreCounters, CorruptBatchLeavesEveryValueAndVersionUntouched)
     const auto zero = std::get<store_found_t> (read (counter)).value;
     EXPECT_EQ (zero.bytes, bytes ("0"));
     EXPECT_NE (zero.version.value, before.version.value);
-    // Isolated namespaces give both Redis and memory consecutive write versions.
-    if (GetParam () != provider_t::etcd)
+    if (GetParam () == provider_t::memory)
         EXPECT_EQ (std::stoull (zero.version.value), std::stoull (opaque_before.version.value) + 1);
 }
 
@@ -401,14 +368,6 @@ TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
 }
 
 INSTANTIATE_TEST_SUITE_P (InMemory, LocationStoreCounters, testing::Values (provider_t::memory));
-#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
-INSTANTIATE_TEST_SUITE_P (PostgreSQL,
-                          LocationStoreCounters,
-                          testing::Values (provider_t::postgresql));
-#endif
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-INSTANTIATE_TEST_SUITE_P (Redis, LocationStoreCounters, testing::Values (provider_t::redis));
-#endif
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
 INSTANTIATE_TEST_SUITE_P (Etcd, LocationStoreCounters, testing::Values (provider_t::etcd));
 #endif

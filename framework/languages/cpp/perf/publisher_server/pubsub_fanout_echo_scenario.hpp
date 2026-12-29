@@ -5,7 +5,7 @@
 // (`publisher_t.publish(channel,topic,event).async()`); nothing waits for a subscriber. Delivery is not observed here: the
 // Subscribers' own originals are intersected with this process's window-success set by the runner (§15.4).
 // Publisher x1 (source, this file), Subscriber x subscriberCount (each its own process); publish, ordinary; payload 1024 bytes.
-// Store: run Docker Redis (automatic discovery). Null: echo completed/KOPS/echo latency; Spot, worker, Actor.
+// Store: run Location server (automatic discovery). Null: echo completed/KOPS/echo latency; Spot, worker, Actor.
 
 #include <perf/server/fanout_support.hpp>
 #include <perf/server/stream_loops.hpp>
