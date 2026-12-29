@@ -3181,7 +3181,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 60,
                 boundaryRevision.DescriptorRevision
             );
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await WaitForSnapshotRevisionAsync(expiredGraceRevision);
             await WaitUntilAsync(
                 transport,
