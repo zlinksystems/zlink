@@ -141,15 +141,22 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
 {
     spot_node_runtime_t spots (_state->spot_state);
     if (!ready) {
+        // The discard is asynchronous. Keep a higher generation behind the local
+        // cleanup that the discard is about to start.
+        spots.begin_local_object_cleanup ("actor:" + std::string (actor.actor_id ().value ()),
+                                          actor.object_generation ());
         spots.cancel_local_actor_handoff (actor);
         auto discarded = spots.discard_local_actor_async (
           actor, runtime::serial_execution_queue_t::execution_status_t::stopped,
           framework_error_kind_t::not_found);
         detail::observe_task_completion (
-          discarded, [state = _state->spot_state] (const result_t<result_t<bool>> &completion) {
+          discarded,
+          [state = _state->spot_state, key = "actor:" + std::string (actor.actor_id ().value ()),
+           generation = actor.object_generation ()] (const result_t<result_t<bool>> &completion) {
               if (auto failure =
                     completion ? completion.value ().exception () : completion.exception ())
                   state->runtime_failures ()->report_diagnostic (std::move (failure));
+              spot_node_runtime_t (state).complete_local_object_cleanup (key, generation);
           });
         return;
     }

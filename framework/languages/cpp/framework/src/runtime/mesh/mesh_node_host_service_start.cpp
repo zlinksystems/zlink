@@ -307,6 +307,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                 if (accepted && !failure)
                                     runtime.complete_local_object_creation (key, generation);
                                 else {
+                                    runtime.begin_local_object_cleanup (key, generation);
                                     runtime.complete_local_object_creation (key, generation);
                                     runtime.complete_local_object_cleanup (key, generation);
                                 }
