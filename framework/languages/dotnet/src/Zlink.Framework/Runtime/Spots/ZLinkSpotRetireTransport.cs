@@ -844,8 +844,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             )
         )
             return;
-        await AbortTargetStageAsync(stage).ConfigureAwait(false);
-        stage.Terminal.TrySetResult();
+        try
+        {
+            await AbortTargetStageAsync(stage).ConfigureAwait(false);
+            stage.Terminal.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            stage.Terminal.TrySetException(error);
+            throw;
+        }
     }
 
     private async Task ObservePreviousAsync(ZLinkAggregateFence fence, TargetStage stage)
