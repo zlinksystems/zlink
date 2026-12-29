@@ -7,6 +7,7 @@
 
 #include "../support/channel_messaging_route_fixture.hpp"
 #include "../support/owner_lease_options.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/scope_exit.hpp"
@@ -585,6 +586,12 @@ TEST (UserSpotRouting, ResolvedSendAndRequestFollowTheSameOwner)
     auto channel =
       fw::detail::channel_runtime_t::from (hosts.target.app.advanced ().zlink ().message_bus ());
     channel.bind_spot_address_resolver (cached);
+    auto runtime =
+      fw::detail::spot_node_runtime_t::from (hosts.target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto lookups =
+      fw::runtime::host::public_host_runtime_test_access_t::count_spot_fence_lookups (
+        *runtime->native_node ());
     ASSERT_TRUE (hosts.send (5));
     ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (5) == 1; }));
     const auto reply = hosts.route->request_to_spot (room_id, asked_t{6})
@@ -594,6 +601,7 @@ TEST (UserSpotRouting, ResolvedSendAndRequestFollowTheSameOwner)
     ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
     EXPECT_EQ (reply.value ().item, 6);
     EXPECT_EQ (cached->resolve_count.load (), 2);
+    EXPECT_EQ (lookups->load (), 0u);
     EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{5, 6}));
     const auto missing = hosts.route->send_to_spot ("missing", sent_t{7}).async ().result ();
     ASSERT_FALSE (missing);

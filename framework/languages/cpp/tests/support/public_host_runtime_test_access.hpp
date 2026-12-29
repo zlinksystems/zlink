@@ -23,6 +23,19 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static auto count_spot_fence_lookups (public_host_runtime_t &host)
+    {
+        auto count = std::make_shared<std::atomic_uint> (0);
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &resolver = host._spot_route_fence_resolver;
+            resolver = [resolve = resolver, count] (auto node, auto id, auto generation) {
+                ++*count;
+                return resolve (std::move (node), std::move (id), generation);
+            };
+        });
+        return count;
+    }
+
     static bool holds_publication (public_host_runtime_t &host)
     {
         return host.has_finishing_relocation_target ().result ().value ();
