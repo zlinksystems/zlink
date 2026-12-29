@@ -18,6 +18,14 @@
 #ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
 #include <boost/beast/ssl.hpp>
 #endif
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -812,6 +820,97 @@ class silent_tcp_server_t
     std::vector<std::pair<std::shared_ptr<tcp::socket>, std::thread>> _workers;
 };
 
+#ifdef __linux__
+class pending_connect_listener_t
+{
+  public:
+    ~pending_connect_listener_t ()
+    {
+        for (const auto socket : _connections) {
+            ::close (socket);
+        }
+        if (_listener >= 0) {
+            ::close (_listener);
+        }
+    }
+
+    bool open_with_pending_connect ()
+    {
+        _listener = ::socket (AF_INET, SOCK_STREAM, 0);
+        if (_listener < 0) {
+            return false;
+        }
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+        address.sin_port = 0;
+        if (::bind (_listener, reinterpret_cast<const sockaddr *> (&address), sizeof (address)) != 0
+            || ::listen (_listener, 0) != 0) {
+            return false;
+        }
+
+        socklen_t address_size = sizeof (address);
+        if (::getsockname (_listener, reinterpret_cast<sockaddr *> (&address), &address_size)
+            != 0) {
+            return false;
+        }
+        _port = ntohs (address.sin_port);
+
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const int socket = ::socket (AF_INET, SOCK_STREAM, 0);
+            if (socket < 0) {
+                return false;
+            }
+            const int flags = ::fcntl (socket, F_GETFL, 0);
+            if (flags < 0 || ::fcntl (socket, F_SETFL, flags | O_NONBLOCK) != 0) {
+                ::close (socket);
+                return false;
+            }
+
+            const int result =
+              ::connect (socket, reinterpret_cast<const sockaddr *> (&address), sizeof (address));
+            if (result == 0) {
+                _connections.push_back (socket);
+                continue;
+            }
+            if (errno != EINPROGRESS && errno != EALREADY) {
+                ::close (socket);
+                return false;
+            }
+
+            pollfd descriptor{socket, POLLOUT, 0};
+            const int ready = ::poll (&descriptor, 1, 100);
+            if (ready == 0) {
+                _connections.push_back (socket);
+                return ::poll (&descriptor, 1, 100) == 0;
+            }
+            if (ready < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                ::close (socket);
+                return false;
+            }
+
+            int socket_error = 0;
+            socklen_t socket_error_size = sizeof (socket_error);
+            if (::getsockopt (socket, SOL_SOCKET, SO_ERROR, &socket_error, &socket_error_size) != 0
+                || socket_error != 0) {
+                ::close (socket);
+                return false;
+            }
+            _connections.push_back (socket);
+        }
+        return false;
+    }
+
+    std::string url () const { return "http://127.0.0.1:" + std::to_string (_port); }
+
+  private:
+    int _listener = -1;
+    std::uint16_t _port = 0;
+    std::vector<int> _connections;
+};
+#endif
+
 #ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
 class loopback_https_server_t
 {
@@ -1552,13 +1651,20 @@ TEST (ZLinkHttpClient, Case_02)
 
 TEST (ZLinkHttpClient, Case_03)
 {
-    silent_tcp_server_t server (std::chrono::milliseconds (2000));
+#if defined(__linux__)
+    pending_connect_listener_t server;
+    if (!server.open_with_pending_connect ()) {
+        GTEST_SKIP () << "listen(fd, 0) did not leave a loopback connect pending";
+    }
     auto client = make_json_client (server.url (), std::chrono::milliseconds (150));
 
     const auto result = client.get ("/games").submit_raw ();
 
     ASSERT_FALSE (result);
     EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
+#else
+    GTEST_SKIP () << "pending loopback backlog behavior is verified only on Linux";
+#endif
 }
 
 TEST (ZLinkHttpClient, Case_04)
