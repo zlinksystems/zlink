@@ -961,7 +961,7 @@ test('HTTPS proxy CONNECT rejection remains Unavailable with the undici cause', 
   }
 });
 
-test('each direct and proxied TLS connection retry is bounded by its 900ms attempt timeout', { timeout: 60000 }, async () => {
+test('each retry receives its own timeout budget', { timeout: 60000 }, async () => {
   const target = await startRawStalledServer(() => {});
   const proxy = await startConnectProxy(() => 200);
   const directClient = ZLinkHttpClient.create(`https://127.0.0.1:${target.port}`)
@@ -994,7 +994,7 @@ test('each direct and proxied TLS connection retry is bounded by its 900ms attem
   }
 });
 
-test('per-request timeouts share one keep-alive connection', async () => {
+test('request timeout overrides preserve connection reuse', async () => {
   let connections = 0;
   const server = await startServer((_req, res) => res.end('{}'));
   server.onConnection(() => { connections++; });
@@ -1011,7 +1011,38 @@ test('per-request timeouts share one keep-alive connection', async () => {
   }
 });
 
-test('close destroys a stalled TLS socket so a child process exits normally', { timeout: 10000 }, () => {
+test('an expired attempt leaves a reused connection available to its next request', async () => {
+  const { ConnectionTracker } = require('../../packages/http-client/dist/runtime/connection-tracker');
+  const { buildConnector } = require('undici');
+  const tracker = new ConnectionTracker();
+  const first = new AbortController();
+  let original;
+  const server = await startServer((req, res) => {
+    if (req.url === '/first') {
+      original = req.socket;
+      res.end('first');
+      return;
+    }
+    first.abort();
+    setTimeout(() => res.end(req.socket === original ? 'reused' : 'new'), 50);
+  });
+  const dispatcher = tracker.client(server.baseUrl, { connect: buildConnector({}) });
+  try {
+    const response = await dispatcher.request({
+      origin: server.baseUrl, path: '/first', method: 'GET', signal: first.signal
+    });
+    await response.body.text();
+    const next = await dispatcher.request({
+      origin: server.baseUrl, path: '/next', method: 'GET', signal: new AbortController().signal
+    });
+    assert.equal(await next.body.text(), 'reused');
+  } finally {
+    await dispatcher.destroy();
+    await server.close();
+  }
+});
+
+test('close releases pending connections', { timeout: 10000 }, () => {
   const clientPath = path.resolve(__dirname, '../../packages/http-client/dist');
   const certificatePath = tlsPath('server-cert.pem');
   const child = `

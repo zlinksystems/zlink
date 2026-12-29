@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { rootCertificates } from 'node:tls';
-import { Agent, buildConnector, Client, Pool, ProxyAgent, type Dispatcher } from 'undici';
+import { Agent, buildConnector, Pool, ProxyAgent, type Dispatcher } from 'undici';
 import type { HttpClientOptions } from './options';
 import { ConnectionTracker } from './connection-tracker';
 
@@ -28,30 +28,20 @@ export function createDispatcher(
   }
 
   connect['timeout'] = 0;
-  const wrapConnector = (connector: ReturnType<typeof buildConnector>) => tracker.wrap(connector);
+  const factory = (origin: string | URL, options: object) =>
+    new Pool(origin, { ...options, factory: tracker.client.bind(tracker) });
   if (options.proxy !== undefined) {
     return new ProxyAgent({
       uri: options.proxy,
       ...(options.proxyAuthorization !== undefined ? { token: options.proxyAuthorization } : {}),
       proxyTls: { timeout: 0 },
       requestTls: connect,
-      clientFactory: (origin, factoryOptions) => {
-        const proxyConnect = (factoryOptions as { connect: ReturnType<typeof buildConnector> })
-          .connect;
-        return new Client(origin, {
-          ...factoryOptions,
-          connect: wrapConnector(proxyConnect),
-          headersTimeout: 0
-        });
-      },
-      factory: (origin, poolOptions) => {
-        const requestConnect = (poolOptions as { connect: ReturnType<typeof buildConnector> })
-          .connect;
-        return new Pool(origin, { ...poolOptions, connect: wrapConnector(requestConnect) });
-      }
+      clientFactory: (origin, options) => tracker.client(origin, { ...options, headersTimeout: 0 }),
+      factory
     });
   }
   return new Agent({
-    connect: wrapConnector(buildConnector(connect as Parameters<typeof buildConnector>[0]))
+    factory,
+    connect: buildConnector(connect as Parameters<typeof buildConnector>[0])
   });
 }

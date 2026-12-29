@@ -23,7 +23,7 @@ export class HttpClientRuntime {
   private closed = false;
 
   constructor(options: HttpClientOptions) {
-    this.connectionTracker = new ConnectionTracker(options.timeoutMs);
+    this.connectionTracker = new ConnectionTracker();
     this.dispatcher = createDispatcher(options, this.connectionTracker);
     this.performer = new RequestPerformer(options, this.cookieJar, this.dispatcher);
     this.retryPolicy = new RetryPolicy(options);
@@ -36,11 +36,9 @@ export class HttpClientRuntime {
         'HTTP client is closed'
       );
     }
-    return this.retryPolicy.execute(spec, async (request, controller, timeoutMs) => {
-      return this.connectionTracker.run(controller.signal, timeoutMs, () =>
-        this.performer.perform(request, controller.signal)
-      );
-    });
+    return this.retryPolicy.execute(spec, (request, controller) =>
+      this.performer.perform(request, controller.signal)
+    );
   }
 
   async close(): Promise<void> {

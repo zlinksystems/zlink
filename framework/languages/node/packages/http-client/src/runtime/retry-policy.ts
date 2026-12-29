@@ -30,11 +30,7 @@ export class RetryPolicy {
 
   async execute(
     spec: HttpRequestSpec,
-    perform: (
-      spec: HttpRequestSpec,
-      controller: AbortController,
-      timeoutMs: number
-    ) => Promise<RawResult>
+    perform: (spec: HttpRequestSpec, controller: AbortController) => Promise<RawResult>
   ): Promise<RawResult> {
     const maxRetries =
       spec.sink !== undefined || spec.bodyProvider !== undefined ? 0 : this.options.retryAttempts;
@@ -53,7 +49,7 @@ export class RetryPolicy {
       }, timeoutMs);
       try {
         // The timeout must also settle a request whose socket is still connecting.
-        return await Promise.race([perform(spec, controller, timeoutMs), timeout]);
+        return await Promise.race([perform(spec, controller), timeout]);
       } catch (error) {
         const failure =
           controller.signal.reason === timeoutError
