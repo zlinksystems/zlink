@@ -4277,7 +4277,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             new ZLinkStringMessageSerializer(),
                             null,
                             true,
-                            ZLinkStreamCodec.RAW);
+                            ZLinkStreamCodec.RAW,
+                            ignored -> {});
             sessionNode.setBoundSessionSendHandler(
                     (sourceNodeRid, sourceNodeGeneration, command, payload, traceDrops) -> {
                         boolean accepted =

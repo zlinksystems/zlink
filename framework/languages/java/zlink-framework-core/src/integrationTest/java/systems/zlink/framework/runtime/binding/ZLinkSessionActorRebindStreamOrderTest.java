@@ -130,7 +130,8 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                     new ZLinkStringMessageSerializer(),
                                     null,
                                     true,
-                                    ZLinkStreamCodec.RAW);
+                                    ZLinkStreamCodec.RAW,
+                                    ignored -> {});
                     var original = await(session.bind(ref(old)));
                     var initial = readSkippingHeartbeatPings(upstream);
                     assertControl(

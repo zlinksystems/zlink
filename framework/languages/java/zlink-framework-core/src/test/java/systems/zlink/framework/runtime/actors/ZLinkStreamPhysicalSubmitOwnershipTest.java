@@ -680,7 +680,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 new RawSerializer(),
                 null,
                 true,
-                ZLinkStreamCodec.RAW);
+                ZLinkStreamCodec.RAW,
+                ignored -> {});
     }
 
     private static ZLinkBackendStreamSocket relocationStream(

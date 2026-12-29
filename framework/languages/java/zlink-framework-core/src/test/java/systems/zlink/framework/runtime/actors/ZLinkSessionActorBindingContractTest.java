@@ -165,7 +165,8 @@ final class ZLinkSessionActorBindingContractTest {
                         null,
                         Duration.ofSeconds(30),
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
-                        clock::get);
+                        clock::get,
+                        ignored -> {});
         stream.runtime = runtime;
         try {
             var binding =
@@ -280,7 +281,8 @@ final class ZLinkSessionActorBindingContractTest {
                         null,
                         Duration.ofSeconds(30),
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
-                        System::nanoTime);
+                        System::nanoTime,
+                        ignored -> {});
         stream.runtime = runtime;
         try {
             var submitted =
@@ -597,7 +599,8 @@ final class ZLinkSessionActorBindingContractTest {
                             defaultCodec,
                             null,
                             Duration.ofSeconds(1),
-                            () -> binding);
+                            () -> binding,
+                            ignored -> {});
             stream.runtime = runtime;
             stream.nativeBindingGeneration = binding;
             var actor =
@@ -641,7 +644,8 @@ final class ZLinkSessionActorBindingContractTest {
                         serializer,
                         null,
                         true,
-                        ZLinkStreamCodec.RAW);
+                        ZLinkStreamCodec.RAW,
+                        ignored -> {});
         stream.runtime = runtime;
         var actor =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
@@ -1007,7 +1011,8 @@ final class ZLinkSessionActorBindingContractTest {
                         Duration.ofSeconds(30),
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
                         index,
-                        () -> true);
+                        () -> true,
+                        ignored -> {});
         stream.runtime = runtime;
         return runtime;
     }
@@ -2240,6 +2245,7 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     static ZLinkSessionActorsRuntime runtime(FakeStream stream) {
+        var owner = new java.util.concurrent.atomic.AtomicReference<ZLinkSessionActorsRuntime>();
         ZLinkSessionActorsRuntime runtime =
                 new ZLinkSessionActorsRuntime(
                         authoritySpotNode(Map.of()),
@@ -2249,13 +2255,19 @@ final class ZLinkSessionActorBindingContractTest {
                         new RawSerializer(),
                         null,
                         true,
-                        ZLinkStreamCodec.RAW);
+                        ZLinkStreamCodec.RAW,
+                        failure -> {
+                            stream.disconnectPeer(SESSION);
+                            owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                        });
+        owner.set(runtime);
         stream.runtime = runtime;
         return runtime;
     }
 
     private static ZLinkSessionActorsRuntime runtime(
             FakeStream stream, ZLinkInternalSpotNode spotNode) {
+        var owner = new java.util.concurrent.atomic.AtomicReference<ZLinkSessionActorsRuntime>();
         ZLinkSessionActorsRuntime runtime =
                 new ZLinkSessionActorsRuntime(
                         spotNode,
@@ -2265,7 +2277,12 @@ final class ZLinkSessionActorBindingContractTest {
                         new RawSerializer(),
                         null,
                         true,
-                        ZLinkStreamCodec.RAW);
+                        ZLinkStreamCodec.RAW,
+                        failure -> {
+                            stream.disconnectPeer(SESSION);
+                            owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                        });
+        owner.set(runtime);
         stream.runtime = runtime;
         return runtime;
     }
@@ -2279,6 +2296,7 @@ final class ZLinkSessionActorBindingContractTest {
 
     private static ZLinkSessionActorsRuntime runtime(
             FakeStream stream, Duration sessionRelocationSealTimeout) {
+        var owner = new java.util.concurrent.atomic.AtomicReference<ZLinkSessionActorsRuntime>();
         ZLinkSessionActorsRuntime runtime =
                 new ZLinkSessionActorsRuntime(
                         authoritySpotNode(Map.of()),
@@ -2290,7 +2308,13 @@ final class ZLinkSessionActorBindingContractTest {
                         true,
                         ZLinkStreamCodec.RAW,
                         null,
-                        sessionRelocationSealTimeout);
+                        sessionRelocationSealTimeout,
+                        new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
+                        failure -> {
+                            stream.disconnectPeer(SESSION);
+                            owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                        });
+        owner.set(runtime);
         stream.runtime = runtime;
         return runtime;
     }

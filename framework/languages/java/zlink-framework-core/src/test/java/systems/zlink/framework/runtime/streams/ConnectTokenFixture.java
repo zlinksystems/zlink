@@ -178,7 +178,8 @@ final class ConnectTokenFixture {
                                                     throw new UnsupportedOperationException(
                                                             method.getName());
                                         });
-        var actors = new ZLinkSessionActorsRuntime(stream, routingId, null, serializer);
+        var actors =
+                new ZLinkSessionActorsRuntime(stream, routingId, null, serializer, ignored -> {});
         return new ZLinkStreamSessionContextState(
                 "test-stream",
                 stream,

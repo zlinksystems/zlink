@@ -2444,9 +2444,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         state.reader.removePending(state);
         state.reader.activeConnectionCount--;
         if (wake && state.reader.nextConfirmation != 0) state.stream().wakeReceive();
-        if (state.actorRuntime() != null) state.actorRuntime().retireBoundSessionPushes();
         if (!state.routeEstablished) state.serials().discardPending();
         state.routeClosing.complete(null);
+        if (state.actorRuntime() != null) state.actorRuntime().retireBoundSessionPushes();
         return true;
     }
 
@@ -2855,7 +2855,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         sessionRelocationSealTimeout,
                                         sessionBindingGenerations::incrementAndGet,
                                         bindingIndex,
-                                        () -> !serials.admissionSealed())
+                                        () -> !serials.admissionSealed(),
+                                        failure ->
+                                                closeSessionForRelocation(
+                                                        Objects.requireNonNull(
+                                                                sessionState.get(),
+                                                                "relocation SessionState"),
+                                                        failure))
                                 .drainSignal(drainSignal)
                                 .metadataPolicy(
                                         metadataPolicy.sessionToActorKeys(),
@@ -2986,24 +2992,81 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private void closeForRoute(SessionState state, Throwable failure) {
-        SessionState sealed =
+        boolean claimed =
                 inStateLane(
-                        () ->
-                                findSessionState(state.streamNode.name(), state.routingId) == state
-                                        ? sealSessionAdmissionOnLane(
-                                                state.streamNode, state.routingId)
-                                        : null);
-        if (sealed == null) return;
-        recordSessionClosed(sealed, "transport_error");
+                        () -> {
+                            if (findSessionState(state.streamNode.name(), state.routingId())
+                                            != state
+                                    || !sealSessionOnLane(state)) {
+                                return false;
+                            }
+                            state.cancelLivenessTimer();
+                            return true;
+                        });
+        if (!claimed) return;
+        recordSessionClosed(state, "transport_error");
         String errorMessage = failure.getMessage();
         ZLinkStreamError error =
                 new ZLinkStreamError(
                         ZLinkStreamSessionError.TRANSPORT_ERROR, errorMessage, Optional.empty());
         logSessionEnd(
-                sealed,
+                state,
                 "route",
                 failure.getClass().getName() + (errorMessage == null ? "" : ": " + errorMessage));
-        disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
+        disconnectPhysicalSession(state, error, failure);
+    }
+
+    private void closeSessionForRelocation(SessionState state, Throwable failure) {
+        boolean claimed =
+                inStateLane(
+                        () -> {
+                            if (findSessionState(state.streamNode.name(), state.routingId())
+                                            != state
+                                    || !sealSessionOnLane(state)) {
+                                return false;
+                            }
+                            state.cancelLivenessTimer();
+                            return true;
+                        });
+        if (!claimed) return;
+
+        String message = failure.getMessage();
+        ZLinkStreamError error =
+                new ZLinkStreamError(
+                        ZLinkStreamSessionError.TRANSPORT_ERROR, message, Optional.empty());
+        recordSessionClosed(state, "transport_error");
+        logSessionEnd(
+                state,
+                "relocation",
+                failure.getClass().getName() + (message == null ? "" : ": " + message));
+        disconnectPhysicalSession(state, error, failure);
+    }
+
+    private void disconnectPhysicalSession(
+            SessionState state, ZLinkStreamError error, Throwable failure) {
+        try {
+            state.stream().disconnectPeer(state.routingId());
+        } catch (RuntimeException disconnectFailure) {
+            failure.addSuppressed(disconnectFailure);
+            reportDisconnectPeerFailure(state.routingId(), disconnectFailure);
+        }
+        disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
+    }
+
+    private void reportDisconnectPeerFailure(RoutingId routingId, RuntimeException failure) {
+        if (flow != null) {
+            flow.reportFailure(
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface
+                            .STREAM_SESSION,
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind
+                            .SEND,
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason
+                            .TARGET_CLOSED,
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction
+                            .DROP,
+                    routingId.toString(),
+                    failure);
+        }
     }
 
     private SessionState findSessionState(String streamName, RoutingId routingId) {

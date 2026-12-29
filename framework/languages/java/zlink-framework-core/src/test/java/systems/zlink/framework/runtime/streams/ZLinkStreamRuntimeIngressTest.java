@@ -130,6 +130,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Handler;
@@ -1923,6 +1924,7 @@ final class ZLinkStreamRuntimeIngressTest {
         TestSession.connectedGate = null;
         TestSession.connectedEntered = null;
         TestSession.connectionOrderProbe = null;
+        TestSession.dispatchHook = null;
         TestSession.recordCreationCallbacks = false;
         TestSession.replacementMode = ReplacementMode.NONE;
         TestSession.decodeWirePayload = false;
@@ -4133,6 +4135,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         3);
         assertTrue(deliverBoundPush(runtime, disconnectSeal.actor(), 3));
         stream.errorHandler.handle(PEER_B, MonitorEventType.DISCONNECTED, 0, "closed");
+        assertTrue(second.transportClosed.get(5, TimeUnit.SECONDS).contains("disconnected"));
         assertFalse(deliverBoundPush(runtime, disconnectSeal.actor(), 3));
         assertEquals(
                 ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
@@ -4238,7 +4241,7 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    private static final class PendingBindingStream extends FakeStream {
+    private static class PendingBindingStream extends FakeStream {
         final CompletableFuture<Void> acknowledged = new CompletableFuture<>();
         final CompletableFuture<Void> installation = new CompletableFuture<>();
         final AtomicInteger publications = new AtomicInteger();
@@ -5149,6 +5152,229 @@ final class ZLinkStreamRuntimeIngressTest {
                 7);
     }
 
+    @Test
+    void relocationTimeoutRunsNormalCloseWhenDisconnectPeerThrows() throws Exception {
+        var disconnectAttempts = new AtomicInteger();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public void disconnectPeer(RoutingId routingId) {
+                        disconnectAttempts.incrementAndGet();
+                        throw new IllegalStateException("disconnect submission failed");
+                    }
+                };
+        var fixture = startReplacement(stream, Duration.ofMillis(25));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkActor actor =
+                fixture.actors()
+                        .getOrCreateLocalActor("relocation-close-actor", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        ZLinkBackendActorRef actorRef = fixture.actors().currentRef(actor);
+        session.context()
+                .actors()
+                .bind(
+                        new ActorRef(
+                                actorRef.actorId(),
+                                actorRef.generation(),
+                                MESH,
+                                actorRef.nodeRid()))
+                .toCompletableFuture()
+                .join();
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(actorRef.actorId()).orElseThrow();
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(71, 72),
+                        actorRef,
+                        PEER_A,
+                        bindingGeneration);
+        assertTrue(
+                fixture.runtime()
+                        .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                        .toCompletableFuture()
+                        .join()
+                        .sealed());
+
+        assertEquals(
+                List.of(
+                        "error:Session relocation route update timed out: relocation-close-actor",
+                        "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+        assertEquals(1, session.transportErrors.size());
+        assertEquals(1, disconnectAttempts.get());
+        stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, 0, "late close event");
+        assertEquals(1, session.transportErrors.size());
+        assertEquals(1, session.transportCallbacks.stream().filter("disconnected"::equals).count());
+    }
+
+    @Test
+    void relocationTimeoutFailsHeldRelayBeforeDisconnectNotificationCompletes() throws Exception {
+        var notificationStarted = new CountDownLatch(1);
+        var notification = new CompletableFuture<Void>();
+        FakeStream stream = new FakeStream();
+        var fixture = startReplacement(stream, Duration.ofMillis(25));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkBackendActorRef actorRef = bindLocalActor(fixture, session, "relocation-held-actor");
+        fixture.actors()
+                .setDisconnectedNotifier(
+                        ignored -> {
+                            notificationStarted.countDown();
+                            return notification;
+                        });
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(actorRef.actorId()).orElseThrow();
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(91, 92),
+                        actorRef,
+                        PEER_A,
+                        bindingGeneration);
+        fixture.runtime()
+                .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                .toCompletableFuture()
+                .join();
+        var held =
+                owner.find(actorRef.actorId())
+                        .orElseThrow()
+                        .relay(
+                                new ZLinkSessionDispatchContext(
+                                        "held-before-seal-timeout", Map.of(), false, null),
+                                ZLinkMessage.empty())
+                        .toCompletableFuture();
+
+        assertTrue(notificationStarted.await(5, TimeUnit.SECONDS));
+        assertTrue(held.isCompletedExceptionally());
+        assertFalse(notification.isDone());
+        assertTrue(owner.find(actorRef.actorId()).isPresent());
+        notification.complete(null);
+        assertEquals(
+                List.of(
+                        "error:Session relocation route update timed out: relocation-held-actor",
+                        "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+        assertTrue(owner.find(actorRef.actorId()).isEmpty());
+    }
+
+    @Test
+    void acceptedSendToOtherBindingFinishesBeforeItsDisconnectCallback() throws Exception {
+        var acceptedSendStarted = new CountDownLatch(1);
+        var acceptedSend = new CompletableFuture<Void>();
+        var otherActorDisconnected = new CountDownLatch(1);
+        var disconnectedActorCallbacks = new CopyOnWriteArrayList<String>();
+        FakeStream stream = new FakeStream();
+        var fixture = startReplacement(stream, Duration.ofMillis(25));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        fixture.actors()
+                .setDisconnectedNotifier(
+                        actor -> {
+                            if (actor.context().actorId().equals("other-actor")) {
+                                disconnectedActorCallbacks.add(actor.context().actorId());
+                                otherActorDisconnected.countDown();
+                            }
+                            return CompletableFuture.completedFuture(null);
+                        });
+        ZLinkBackendActorRef movingRef = bindLocalActor(fixture, session, "moving-actor");
+        ZLinkBackendActorRef otherRef = bindLocalActor(fixture, session, "other-actor");
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        assertTrue(owner.boundBindingGeneration(otherRef.actorId()).isPresent());
+        assertTrue(
+                owner.bound().stream()
+                        .anyMatch(actor -> actor.actorId().equals(otherRef.actorId())));
+        TestSession.dispatchHook =
+                (current, dispatch) ->
+                        dispatch.packetName().equals("accepted-other-actor-send")
+                                ? owner.find(otherRef.actorId())
+                                        .orElseThrow()
+                                        .relay(dispatch, ZLinkMessage.empty())
+                                        .thenCompose(
+                                                ignored -> {
+                                                    acceptedSendStarted.countDown();
+                                                    return acceptedSend;
+                                                })
+                                : null;
+        stream.enqueue(PEER_A, frame("accepted-other-actor-send", "{}"));
+        assertTrue(acceptedSendStarted.await(5, TimeUnit.SECONDS));
+
+        long bindingGeneration = owner.boundBindingGeneration(movingRef.actorId()).orElseThrow();
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(101, 102),
+                        movingRef,
+                        PEER_A,
+                        bindingGeneration);
+        fixture.runtime()
+                .handleSessionRelocationSeal(movingRef.nodeRid(), seal)
+                .toCompletableFuture()
+                .join();
+        assertEquals(
+                1L,
+                otherActorDisconnected.getCount(),
+                "the automatic disconnect waits for the accepted packet callback");
+
+        acceptedSend.complete(null);
+        assertTrue(
+                otherActorDisconnected.await(5, TimeUnit.SECONDS),
+                "disconnect notifications: " + disconnectedActorCallbacks);
+        assertEquals(
+                List.of(
+                        "error:Session relocation route update timed out: moving-actor",
+                        "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void monitorDisconnectWinsBeforeSealTimeoutAndClosesTheExactSessionOnce() throws Exception {
+        FakeStream stream = new FakeStream();
+        var fixture = startReplacement(stream, Duration.ofMillis(40));
+        runtimes.add(fixture.runtime());
+        TestSession session = awaitSession();
+        assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+        ZLinkActor actor =
+                fixture.actors()
+                        .getOrCreateLocalActor("relocation-race-actor", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        ZLinkBackendActorRef actorRef = fixture.actors().currentRef(actor);
+        session.context()
+                .actors()
+                .bind(
+                        new ActorRef(
+                                actorRef.actorId(),
+                                actorRef.generation(),
+                                MESH,
+                                actorRef.nodeRid()))
+                .toCompletableFuture()
+                .join();
+        var owner = fixture.runtime().sessionActors("stream", PEER_A);
+        long bindingGeneration = owner.boundBindingGeneration(actorRef.actorId()).orElseThrow();
+        var seal =
+                sessionSeal(
+                        new ZLinkServiceM6BWireCodec.RelocationIdentity(81, 82),
+                        actorRef,
+                        PEER_A,
+                        bindingGeneration);
+        fixture.runtime()
+                .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                .toCompletableFuture()
+                .join();
+
+        stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, 0, "monitor close");
+        assertEquals(
+                List.of("error:monitor close", "disconnected"),
+                session.transportClosed.get(5, TimeUnit.SECONDS));
+        assertEquals(1, session.transportErrors.size());
+        assertEquals(1, session.transportCallbacks.stream().filter("disconnected"::equals).count());
+    }
+
     private static ZLinkServiceM6BWireCodec.SessionRelocationRoute sessionAbort(
             ZLinkServiceM6BWireCodec.SessionRelocationSeal seal) {
         return new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
@@ -5478,9 +5704,43 @@ final class ZLinkStreamRuntimeIngressTest {
             java.util.function.LongPredicate acceptedLease,
             java.util.function.LongSupplier nanoTime,
             Map<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>> sessions) {
+        return startReplacement(
+                stream,
+                stateLane,
+                ownerAvailable,
+                replyRetryExecutorFactory,
+                acceptedLease,
+                nanoTime,
+                sessions,
+                Duration.ofSeconds(30));
+    }
+
+    private static ReplacementFixture startReplacement(
+            FakeStream stream, Duration sessionRelocationSealTimeout) {
+        return startReplacement(
+                stream,
+                new ZLinkStateLane(),
+                () -> true,
+                ZLinkStreamRuntime::newReplyRetryExecutor,
+                generation -> generation == 5,
+                System::nanoTime,
+                new HashMap<>(),
+                sessionRelocationSealTimeout);
+    }
+
+    private static ReplacementFixture startReplacement(
+            FakeStream stream,
+            ZLinkStateLane stateLane,
+            java.util.function.BooleanSupplier ownerAvailable,
+            Supplier<ScheduledExecutorService> replyRetryExecutorFactory,
+            java.util.function.LongPredicate acceptedLease,
+            java.util.function.LongSupplier nanoTime,
+            Map<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>> sessions,
+            Duration sessionRelocationSealTimeout) {
         stream.enqueue(PEER_A, frame("initial", "{}"));
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.setSessionReplacementCallbackTimeout(Duration.ofMillis(100));
+        options.configureLocations().setSessionRelocationSealTimeout(sessionRelocationSealTimeout);
         boolean nativeRelay = stream instanceof PendingBindingStream;
         if (nativeRelay) {
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -5926,6 +6186,8 @@ final class ZLinkStreamRuntimeIngressTest {
         private static volatile CompletableFuture<Void> connectedEntered;
         private static volatile Consumer<String> connectionOrderProbe;
         static volatile Runnable onDisconnectedHook;
+        static volatile BiFunction<TestSession, ZLinkSessionDispatchContext, CompletionStage<Void>>
+                dispatchHook;
         private static volatile boolean recordCreationCallbacks;
         private final List<String> creationCallbacks = new CopyOnWriteArrayList<>();
         private static volatile ReplacementMode replacementMode = ReplacementMode.NONE;
@@ -6038,6 +6300,11 @@ final class ZLinkStreamRuntimeIngressTest {
             packetNames.add(dispatch.packetName());
             int count = dispatchCount.incrementAndGet();
             dispatchLatch.countDown();
+            var hook = dispatchHook;
+            if (hook != null) {
+                CompletionStage<Void> hooked = hook.apply(this, dispatch);
+                if (hooked != null) return hooked;
+            }
             if (replyOnDispatch && dispatch.canReply()) {
                 return context.client().reply(Map.of("ok", true)).submit();
             }
