@@ -5255,7 +5255,7 @@ test('relocation target binding republish delivers the post-Join bound-session p
   );
 });
 
-test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact terminal', async () => {
+test('M2 actorJoin A-to-B-to-A successor command 42 proceeds after command 44 applies before target terminal', async () => {
   const actorId = 'actor-serialized-round-trip';
   const predecessorTemplate = serviceSessionRelocationSeal(actorId);
   const predecessor = {
@@ -5394,11 +5394,11 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
       return value;
     });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      successorAdmitted,
-      false,
-      'a successor command 42 waits for the predecessor one-way command 44 terminal'
-    );
+    assert.equal(successorAdmitted, true);
+    assert.deepEqual(sentCommands, [
+      serviceStatefulWire.M6bServiceWireCommand.sessionRelocationSealed,
+      serviceStatefulWire.M6bServiceWireCommand.sessionRelocationSealed
+    ]);
     releaseFirstCommit();
     const concurrentRoutes = await Promise.allSettled(concurrentRoutePromises);
     assert.equal(
@@ -5407,7 +5407,6 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
     );
     assert.equal(routeCommitCalls, 1);
     assert.equal(await successorSeal, true);
-    assert.equal(successorAdmitted, true);
     assert.equal(
       await dispatch('source', serviceStatefulWire.encodeSessionRelocationRoute(successorRoute)),
       true

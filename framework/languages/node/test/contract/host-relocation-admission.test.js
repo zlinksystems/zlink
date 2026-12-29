@@ -1550,6 +1550,28 @@ test('target disappearing after step 2 drain past deadline reopens admission and
   }
 });
 
+test('local target awaiting publication blocks Host relocation after Store cleanup', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialWork: true,
+    initialTargetReady: true,
+    initialUnfinished: false
+  });
+  const runtime = harness.host.serviceRelocation;
+  delete runtime.hasUnfinishedRelocation;
+  runtime.targetStages.set('publishing', { committedRows: [], terminal: new Promise(() => {}) });
+  try {
+    const result = await harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 5000
+    });
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.OperationInProgress);
+    assert.equal(harness.relocateCalls, 0);
+  } finally {
+    runtime.targetStages.delete('publishing');
+  }
+});
+
 test('unfinished relocation detected after step 2 drain rolls back retiring and reopens admission', async (t) => {
   const harness = await createPreflightLoopHost(t, {
     initialWork: true,

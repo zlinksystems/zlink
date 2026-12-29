@@ -86,7 +86,8 @@ export class ZLinkLocalNativeActorJoin {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const target = requireUserSpotRoute(spotRouteTarget, spotId);
@@ -109,7 +110,8 @@ export class ZLinkLocalNativeActorJoin {
         signal,
         completionOperationId,
         false,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
     }
     return await this.joinLocal(
@@ -135,7 +137,8 @@ export class ZLinkLocalNativeActorJoin {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const targetNodeRid = spotRouteTarget?.targetNodeRid ?? nodeRid;
@@ -158,7 +161,8 @@ export class ZLinkLocalNativeActorJoin {
         signal,
         completionOperationId,
         true,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
     }
     const target = {
@@ -190,15 +194,15 @@ export class ZLinkLocalNativeActorJoin {
     request: Message,
     signal: AbortSignal | undefined
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
+    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
       signal
     );
-    const location = node.actorLookup(actor.context.actorId);
-    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
-    if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
+    const locationAfterPrevious = node.actorLookup(actor.context.actorId);
+    if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
       return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
     }
     if (state.actorType === undefined)
@@ -215,7 +219,7 @@ export class ZLinkLocalNativeActorJoin {
         'Local Actor Join requires a valid target generation and stateful membership runtime.'
       );
     }
-    const membershipEpoch = location.membershipEpoch + 1n;
+    const membershipEpoch = locationAfterPrevious.membershipEpoch + 1n;
     const currentActor = toFrameworkActorRef(actorRef, meshName);
     const authorityOwnerGeneration = state.locationGeneration ?? actorRef.generation;
     const commit = async (spot?: ZLinkSpot): Promise<void> => {
@@ -311,7 +315,8 @@ export class ZLinkLocalNativeActorJoin {
     signal: AbortSignal | undefined,
     completionOperationId: ZLinkActorJoinOperationId | undefined,
     entrySpot: boolean,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     deadlineAtMs ??= timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const actorType = state.actorType;
@@ -499,7 +504,10 @@ export class ZLinkLocalNativeActorJoin {
         relocationId,
         operationId,
         completionRequested,
-        deadlineAtMs,
+        releaseClaim,
+        ...(signal === undefined
+          ? { signal: undefined, deadlineAtMs: undefined }
+          : { signal, deadlineAtMs }),
         ...(control.canonicalHandoffId === undefined || canonicalAdmission === undefined
           ? {}
           : {
@@ -517,8 +525,7 @@ export class ZLinkLocalNativeActorJoin {
                 targetSpotAuthorityOwnerGeneration: target.authorityOwnerGeneration ?? 1n
               }
             }),
-        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes,
-        signal
+        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes
       });
     } catch (error) {
       admission.parts[0]?.close();

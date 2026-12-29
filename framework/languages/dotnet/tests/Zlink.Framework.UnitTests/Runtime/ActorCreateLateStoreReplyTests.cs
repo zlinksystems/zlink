@@ -17,13 +17,42 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task Remote_actor_create_distinguishes_closed_admission_from_callback_rejection(
+    [Fact]
+    public Task Remote_actor_create_rejects_when_admission_was_closed_at_receipt() =>
+        RunRemoteActorCreateAdmissionCaseAsync(
+            rejectInCallback: false,
+            closeAdmissionAfterAccept: false,
+            expireAcceptedCreation: false
+        );
+
+    [Fact]
+    public Task Remote_actor_create_preserves_callback_rejection_after_admission_closes() =>
+        RunRemoteActorCreateAdmissionCaseAsync(
+            rejectInCallback: true,
+            closeAdmissionAfterAccept: false,
+            expireAcceptedCreation: false
+        );
+
+    [Fact]
+    public Task Accepted_remote_actor_create_resumes_after_admission_reopens() =>
+        RunRemoteActorCreateAdmissionCaseAsync(
+            rejectInCallback: false,
+            closeAdmissionAfterAccept: true,
+            expireAcceptedCreation: false
+        );
+
+    [Fact]
+    public Task Accepted_remote_actor_create_deadline_expires_and_cleans_up() =>
+        RunRemoteActorCreateAdmissionCaseAsync(
+            rejectInCallback: false,
+            closeAdmissionAfterAccept: true,
+            expireAcceptedCreation: true
+        );
+
+    private async Task RunRemoteActorCreateAdmissionCaseAsync(
         bool rejectInCallback,
-        bool closeAdmissionAfterAccept
+        bool closeAdmissionAfterAccept,
+        bool expireAcceptedCreation
     )
     {
         const string actorId = "location-admission-closed";
@@ -49,6 +78,19 @@ public sealed partial class EntrySpotActorDispatchTests
             LifecycleGeneration = target.LifecycleGeneration,
             ActorLookupResult = new ZLinkBackendActorRef(RoutingId.From("seed-node"), "actor-a", 1),
         };
+        if (closeAdmissionAfterAccept)
+        {
+            AdmissionClosingAcceptingEntrySpot.CallbackClosed = NewSignal();
+            AdmissionClosingAcceptingEntrySpot.CallbackCount = 0;
+        }
+        CleanupObservedStore? cleanupStore = null;
+        var actorDestroyed = NewSignal();
+        node.DestroyHandler = (_, _) =>
+        {
+            actorDestroyed.TrySetResult();
+            return ValueTask.CompletedTask;
+        };
+        ZLinkLocationRuntime? locationRuntime = null;
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             observer,
@@ -57,7 +99,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 : closeAdmissionAfterAccept ? typeof(AdmissionClosingAcceptingEntrySpot)
                 : typeof(AcceptingProbeEntrySpot),
             preseedActorOwnership: false,
-            locationTimeProvider: time
+            locationTimeProvider: time,
+            locationStoreWrapper: inner => cleanupStore = new CleanupObservedStore(inner, actorId),
+            locationRuntimeCapture: value => locationRuntime = value
         );
         try
         {
@@ -176,7 +220,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 return;
             }
 
-            // Expire the target's local admission while the Store reservation is still valid.
+            // Close the owner during the callback, after this create has been accepted.
             if (closeAdmissionAfterAccept)
                 node.ActorLookupResult = null;
             if (!closeAdmissionAfterAccept)
@@ -185,37 +229,90 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.False(runtime.IsOwnerAdmissionOpen);
             }
 
-            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                caller
-                    .CreateActorRemoteAsync(
-                        target.RoutingId,
-                        actorId,
-                        actorType,
-                        fence,
-                        operation,
-                        checked(
-                            (ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()
-                        ),
-                        TimeSpan.FromSeconds(5),
-                        CancellationToken.None
-                    )
-                    .AsTask()
+            var deadlineUnixMs = checked(
+                (ulong)
+                    DateTimeOffset
+                        .UtcNow.AddMilliseconds(expireAcceptedCreation ? 1_000 : 5_000)
+                        .ToUnixTimeMilliseconds()
             );
+            var requestTimeout = expireAcceptedCreation
+                ? TimeSpan.FromSeconds(1)
+                : TimeSpan.FromSeconds(5);
+            var createTask = caller
+                .CreateActorRemoteAsync(
+                    target.RoutingId,
+                    actorId,
+                    actorType,
+                    fence,
+                    operation,
+                    deadlineUnixMs,
+                    requestTimeout,
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            if (closeAdmissionAfterAccept)
+            {
+                await AdmissionClosingAcceptingEntrySpot.CallbackClosed.Task.WaitAsync(
+                    TimeSpan.FromSeconds(5)
+                );
+                Assert.False(runtime.IsOwnerAdmissionOpen);
+                if (expireAcceptedCreation)
+                {
+                    var deadline = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                        createTask
+                    );
+                    Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, deadline.Kind);
+                    await actorDestroyed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.NotNull(cleanupStore);
+                    await cleanupStore!.AbortCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(1, AdmissionClosingAcceptingEntrySpot.CallbackCount);
+                    Assert.Single(node.CreatedActors);
+                    Assert.Single(node.DestroyedActors);
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        await store.ReadAuthorityAsync(key)
+                    );
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+                        await store.ReadCreationTerminalAsync(operation)
+                    );
+                    return;
+                }
+
+                Assert.False(createTask.IsCompleted);
+                Assert.NotNull(locationRuntime);
+                Assert.True(await locationRuntime!.RenewOwnerLeaseOnceAsync());
+                var (completion, reply) = await createTask;
+                try
+                {
+                    Assert.Equal(
+                        ActorCreateResult.Created,
+                        Assert.IsType<ActorCreateCompletion>(completion).Result
+                    );
+                    Assert.Empty(reply);
+                    Assert.Single(node.CreatedActors);
+                    Assert.Equal(1, AdmissionClosingAcceptingEntrySpot.CallbackCount);
+                    Assert.Empty(node.DestroyedActors);
+                    Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                        await store.ReadAuthorityAsync(key)
+                    );
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                        await store.ReadCreationTerminalAsync(operation)
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(reply);
+                }
+                return;
+            }
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => createTask);
 
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
             Assert.Equal(ZLinkRetryAdvice.RetryAfterStateChange, failure.RetryAdvice);
             Assert.Contains($"result={(int)RequestResult.Terminated};", failure.Message);
             Assert.Equal(0, failure.FrameworkFailureCode);
-            if (closeAdmissionAfterAccept)
-            {
-                Assert.False(runtime.IsOwnerAdmissionOpen);
-                Assert.Single(node.CreatedActors);
-                Assert.Single(node.DestroyedActors);
-            }
-            else
-            {
-                Assert.Empty(node.CreatedActors);
-            }
+            Assert.Empty(node.CreatedActors);
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
             Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                 await store.ReadCreationTerminalAsync(operation)
@@ -225,6 +322,42 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    private static TaskCompletionSource NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private sealed class CleanupObservedStore(IZLinkLocationStore inner, string actorId)
+        : IZLinkLocationStore
+    {
+        internal TaskCompletionSource AbortCompleted { get; } = NewSignal();
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            if (
+                result is ZLinkStoreWriteResult.Applied
+                && request.Mutations.Any(mutation =>
+                    mutation is ZLinkStoreMutation.Delete delete
+                    && delete.Key.Value.Contains(actorId, StringComparison.Ordinal)
+                )
+            )
+                AbortCompleted.TrySetResult();
+            return result;
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
     }
 
     private sealed class AdmissionClosingRejectingEntrySpot(
@@ -259,6 +392,10 @@ public sealed partial class EntrySpotActorDispatchTests
         ManualTimeProvider time
     ) : IZLinkEntrySpot<ProbeActor>
     {
+        internal static TaskCompletionSource CallbackClosed { get; set; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal static int CallbackCount;
+
         public IZLinkEntrySpotContext Context { get; } = context;
 
         public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
@@ -267,7 +404,9 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken
         )
         {
+            Interlocked.Increment(ref CallbackCount);
             time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
+            CallbackClosed.TrySetResult();
             return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
         }
 
@@ -409,6 +548,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
             );
             Assert.Equal(ZLinkActorAuthorityState.Ready, readyAuthority.State);
+            Assert.IsType<ZLinkActorCreateResult.Existing>(
+                await manager.GetOrCreate(actorId, "probe").InMesh("entry").Async()
+            );
         }
         finally
         {

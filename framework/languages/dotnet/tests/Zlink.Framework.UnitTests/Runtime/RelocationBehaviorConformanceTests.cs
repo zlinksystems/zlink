@@ -4500,6 +4500,7 @@ internal sealed class RelocationBehaviorTrace
     >? OnSpotClosing { get; set; }
     internal Func<BehaviorActor, ValueTask>? OnPublicJoinCompleted { get; set; }
     internal Action<BehaviorActor, BehaviorWork>? OnTargetWork { get; set; }
+    internal Action<IZLinkActorContext>? OnActorContextCreated { get; set; }
 
     // The source Actor state capture and the target Actor restore wait for
     // these tasks. The source unit is sealed and holds member ingress while
@@ -5334,7 +5335,11 @@ internal sealed class BehaviorActorFactory(RelocationBehaviorTrace trace, Behavi
     public ValueTask<BehaviorActor> CreateAsync(
         IZLinkActorContext context,
         CancellationToken cancellationToken = default
-    ) => ValueTask.FromResult(new BehaviorActor(context.ActorId, context, trace, node));
+    )
+    {
+        trace.OnActorContextCreated?.Invoke(context);
+        return ValueTask.FromResult(new BehaviorActor(context.ActorId, context, trace, node));
+    }
 }
 
 internal sealed class BehaviorActorRelocationAdapter(
