@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -29,6 +31,36 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaPeerLifecycleNotificationTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void submitAndCompletionSectionFive(boolean localClose) throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "request")) {
+            start(source);
+            var target = RoutingId.from("peer");
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareRequestOperation(
+                            UUID.randomUUID());
+            var ended = new AtomicInteger();
+            var delivered = new CompletableFuture<Void>();
+            // Observers run in registration order. The last one confirms delivery of the signal.
+            try (var wait = source.waitForPeer(target, caller, () -> {}, ended::incrementAndGet);
+                    var last =
+                            source.onPeerStateChanged(
+                                    target, () -> {}, () -> delivered.complete(null))) {
+                assertTrue(caller.tryMarkSubmissionStarted());
+                caller.markSubmissionAccepted();
+                if (localClose) source.close();
+                else
+                    source.signalLifecycleEnded(target)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+                delivered.get(5, TimeUnit.SECONDS);
+                assertEquals(localClose ? 0 : 1, ended.get());
+            }
+        }
+    }
+
     @Test
     void lateActorRequestObserverCompletesOnceAfterLifecycleEnds() throws Exception {
         assertLateRequestObserverCompletesOnce("late-actor-request");

@@ -10374,8 +10374,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             Runnable changed,
             Runnable ended) {
         caller.retractSent(port.sentRequests);
-        AutoCloseable peerObserver = onPeerStateChanged(target, changed, ended);
-        if (logicalClose.get() != null) ended.run();
+        // A local close terminates submitted requests through the binding (§5).
+        // Only requests still waiting for a route need the local lifecycle signal.
+        Runnable peerEnded =
+                () -> {
+                    if (logicalClose.get() == null || caller.wasDefinitelyNotSubmitted())
+                        ended.run();
+                };
+        AutoCloseable peerObserver = onPeerStateChanged(target, changed, peerEnded);
+        if (logicalClose.get() != null) peerEnded.run();
         Runnable unregisterDrain = drainWaiters.register(changed);
         return () -> {
             unregisterDrain.run();
