@@ -951,7 +951,6 @@ test('successor Actor capture carries the same Session to the next target after 
       owner.receiveServiceWireSessionRelocationSeal(next),
       framework.ZLinkRemoteBoundSessionFenceError
     );
-    await h.commit(sealed);
     const authority = {
       payload: require('./helpers/location-aggregate-fixture').actorAuthorityPayload(
         'a',
@@ -1001,16 +1000,32 @@ test('successor Actor capture carries the same Session to the next target after 
       spotManager: () => undefined,
       actorTransfer: transfer
     });
-    const state = {
-      ...h.state,
-      actor: h.actor,
-      actorId: 'a',
-      actorType: 'Player',
-      beginMove() {},
-      nativeActorRef: next.actor.actor,
-      locationGeneration: 12n,
-      boundSession: { ...h.state.boundSession, sessionNodeRid: 'session-owner' }
-    };
+    const { session } = sealed.serviceWireRelocation;
+    const first = fixture({
+      key: 'actor:a',
+      objectKind: 'actor',
+      stableType: 'Player',
+      objectGeneration: 5n,
+      authorityOwnerGeneration: 11n,
+      applicationState: Buffer.alloc(0),
+      boundSessionState: Buffer.alloc(0),
+      sessionBinding: {
+        ...session,
+        participantId: 1n,
+        sessionOwnerNodeRid: Buffer.from(session.sessionOwnerNodeRid),
+        sessionRid: Buffer.from(session.sessionRid),
+        membershipEpoch: 1n
+      },
+      queuedMessages: [],
+      timers: []
+    });
+    first.connect();
+    assert.equal((await first.prepareTarget()).kind, 'ready');
+    await h.commit(sealed);
+    const state = first.state;
+    state.setLocationGeneration(12n);
+    assert.equal(state.nativeActorRef.nodeRid, 'target');
+    assert.equal(state.boundSession?.bindingGeneration, 6n);
     let work;
     runtime.runCoordinator = async (_mesh, _target, _authority, captured) => {
       [work] = captured.envelope.participants;
@@ -1026,13 +1041,20 @@ test('successor Actor capture carries the same Session to the next target after 
       { sourceActorRef: next.actor.actor, targetNodeRid: 'source', targetNodeGeneration: 2n }
     );
     assert.ok(work.sessionBinding);
-    const target = fixture(work);
+    const target = fixture(work, true);
     target.connect();
     assert.equal((await target.prepareTarget()).kind, 'ready');
-    const carried = JSON.parse(target.envelope.participants[0].boundSessionState.toString());
-    assert.equal(carried.sessionRid, 'session');
-    assert.equal(carried.bindingGeneration, '6');
+    assert.equal(target.state.nativeActorRef.nodeRid, 'source');
+    const carried = target.state.boundSession;
+    assert.ok(carried);
+    assert.equal(String(carried.sessionRid), 'session');
+    assert.equal(String(carried.sessionNodeRid), 'session-owner');
+    assert.equal(carried.bindingGeneration, 6n);
     assert.equal(carried.sessionOwnerId, 'session-owner-id');
+    assert.equal(carried.sessionOwnerNodeGeneration, 4n);
+    assert.equal(carried.sessionOwnerLeaseGeneration, 8n);
+    first.runtime.targetStages.clear();
+    await first.runtime.dispose();
     target.runtime.targetStages.clear();
     await target.runtime.dispose();
     await runtime.dispose();

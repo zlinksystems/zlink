@@ -491,8 +491,6 @@ export class ZLinkLocalNativeActorJoin {
       ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
-      if (deadlineAtMs !== undefined && signal === undefined)
-        throw new TypeError('A timed Actor Join requires its deadline signal.');
       relocated = await relocation.relocateActorJoin({
         meshName,
         actor,
