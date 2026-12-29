@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/location_runtime_test_access.hpp"
 #include "../support/location_reclaim_clock.hpp"
 
@@ -593,8 +594,21 @@ void check_auto_manual ()
 
 task_t<void> disconnect_and_check_notification (mesh::raw_mesh_node_owner_t *raw, unsigned *changes)
 {
+    auto observe = raw->topology ().observe_peer (zlink::routing_id_t::from ("remote").to_bytes ());
+    auto before = observe ();
+    EXPECT_NE (nullptr, before.expectation);
     co_await raw_auto_update (raw, 1);
-    EXPECT_EQ (1u, *changes);
+    EXPECT_EQ (0u, *changes);
+    EXPECT_FALSE (before.changed.await_ready ());
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_EQ (1u, mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (*raw));
+#endif
+    // Retiring the expectation publishes its change before the async call completes.
+    co_await raw_auto_update (raw, 3);
+    EXPECT_EQ (nullptr, state_lane_t::current ());
+    EXPECT_TRUE (before.changed.await_ready ());
+    EXPECT_EQ (nullptr, observe ().expectation);
+    EXPECT_TRUE (observe ().peer.has_value ());
 }
 
 void check_auto_notifications ()
@@ -620,6 +634,9 @@ void check_auto_notifications ()
     });
     check_auto_owner_wait (auto_connect_owner_lane (raw),
                            [&] { return disconnect_and_check_notification (&raw, &changes); });
+    EXPECT_EQ (0u, changes);
+    // Only the actual peer disconnect invokes the peer change handler.
+    (void) raw.disconnect_peer (rid.to_bytes (), peer.advertised_endpoint);
     EXPECT_EQ (1u, changes);
     EXPECT_EQ (nullptr, raw.topology ().peer (rid.to_bytes ()));
     raw.topology ().set_change_handler ({});
