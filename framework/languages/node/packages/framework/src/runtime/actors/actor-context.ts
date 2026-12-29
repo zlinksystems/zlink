@@ -164,20 +164,23 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
   async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
     nodeRid: RoutingId | undefined,
     request: unknown,
-    ensureSource: () => void
+    signal?: AbortSignal,
+    ensureSource?: () => void
   ): Promise<boolean> {
+    if (ensureSource === undefined) return this.returnToEntry(nodeRid, request, signal);
     return new Promise<boolean>((resolve, reject) => {
-      this.returnToEntry(nodeRid, request, { ensureSource, committed: () => resolve(true) }).then(
-        resolve,
-        reject
-      );
+      this.returnToEntry(nodeRid, request, signal, {
+        ensureSource,
+        committed: () => resolve(true)
+      }).then(resolve, reject);
     });
   }
 
   private async returnToEntry(
     nodeRid: RoutingId | undefined,
     request: unknown,
-    leave: ZLinkActorLeave
+    signal: AbortSignal | undefined,
+    leave?: ZLinkActorLeave
   ): Promise<boolean> {
     const requestMessage = encodeJoinRequest(
       this.state,
@@ -192,7 +195,7 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
         nodeRid,
         requestMessage,
         undefined,
-        undefined,
+        signal,
         undefined,
         undefined,
         undefined,

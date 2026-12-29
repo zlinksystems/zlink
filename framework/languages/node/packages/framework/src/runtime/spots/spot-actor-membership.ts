@@ -230,12 +230,14 @@ export class ZLinkSpotActorMembership {
         [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
           nodeRid: RoutingId | undefined,
           request: unknown,
+          signal: AbortSignal | undefined,
           ensureSource: () => void
         ): Promise<boolean>;
       };
       const joinEntry = context[ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
         entryNodeRid,
         ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(request.data())),
+        undefined,
         ensureSource
       );
       // An Actor request may leave its Spot before producing its terminal
