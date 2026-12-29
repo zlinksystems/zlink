@@ -466,7 +466,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 sourceState.ForceStopTokenSource.Cancel();
             var operation = await diagnostics.First.Task.WaitAsync(timeout);
             Assert.Matches(@"^\d+:\d+$", operation);
-            Assert.Equal(1, diagnostics.Count);
             if (preserved)
             {
                 await trace.WaitAsync("publicJoinCompleted");
@@ -508,6 +507,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
             if (shutdown is not null)
                 await shutdown.WaitAsync(timeout);
         }
+        if (!usePublicShutdown)
+            await source.StopAsync().WaitAsync(timeout);
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(1, diagnostics.Count);
+        Assert.Equal(preserved ? 1 : 0, trace.JoinCompletions.Count);
     }
 
     [Fact]
@@ -611,7 +615,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 $"{accepted.OperationId.High}:{accepted.OperationId.Low}",
                 await diagnostics.First.Task.WaitAsync(timeout)
             );
-            Assert.Equal(1, diagnostics.Count);
             Assert.Equal(targetCompletion, Assert.Single(trace.JoinCompletions));
         }
         finally
@@ -619,6 +622,10 @@ public sealed class RemoteActorJoinStopDeadlineTests
             transport.ReleaseCutoverSend.TrySetResult();
             sourceStore.ReleaseReads.TrySetResult();
         }
+        await source.StopAsync().WaitAsync(timeout);
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(1, diagnostics.Count);
+        Assert.Equal("target", Assert.Single(trace.JoinCompletions).Node);
     }
 
     private sealed class SourceJoinTimerProvider : TimeProvider

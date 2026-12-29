@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "runtime/fanout/publish_test_probe.hpp"
+#endif
 #include "runtime/channels/channel_runtime.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/channels/channel_runtime_manager.hpp"
@@ -443,6 +446,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                    }))
                 return;
             if (auto context = detail::channel_runtime_t::from (_bus).core_context ()) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                if (detail::before_publisher_context_shutdown)
+                    detail::before_publisher_context_shutdown ();
+#endif
                 context->shutdown ();
                 _publishers_interrupted = true;
             }
