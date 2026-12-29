@@ -2,6 +2,7 @@
 #pragma once
 
 #include <zlink/json_profile.hpp>
+#include <zlink/framework/codecs/messagepack_profile.hpp>
 #include <zlink/stream_connector/contracts/connector.hpp>
 #include <zlink/stream_connector/contracts/stream_payload.hpp>
 
@@ -24,10 +25,7 @@ template <typename T> struct codec_traits
                                          T &value,
                                          std::string *error = nullptr)
     {
-        const auto json = nlohmann::json::from_msgpack (payload, true, false);
-        if (json.is_discarded ())
-            return zlink::detail::json_profile::fail (error, "Invalid MessagePack payload");
-        return zlink::detail::json_profile::from_value (json, value, error);
+        return zlink::framework::detail::messagepack_profile::try_decode (payload, value, error);
     }
 
 #if ZLINK_HAS_EXCEPTIONS

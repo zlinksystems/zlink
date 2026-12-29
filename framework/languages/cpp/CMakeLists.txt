@@ -1476,7 +1476,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   add_executable(test_cpp_framework_typed_json_message_pack
     tests/Zlink.Framework.UnitTests/test_cpp_framework_typed_json_message_pack.cpp)
   zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_typed_json_message_pack)
-  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE zlink::stream_connector)
+  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE
+    zlink::stream_connector zlink::framework_codec_messagepack)
   target_include_directories(test_cpp_framework_typed_json_message_pack PRIVATE framework/include)
   if(MSVC)
     target_compile_options(test_cpp_framework_typed_json_message_pack PRIVATE /UNDEBUG)

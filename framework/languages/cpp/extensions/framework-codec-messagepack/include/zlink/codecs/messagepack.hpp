@@ -2,6 +2,7 @@
 #pragma once
 
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
+#include <zlink/framework/codecs/messagepack_profile.hpp>
 
 namespace zlink::framework_codecs
 {
@@ -20,12 +21,13 @@ class messagepack_codec_extension_t
     {
         codecs.template add_serializer<TPayload> (
           [] (const TPayload &value) {
+              const auto bytes = zlink::framework::detail::messagepack_profile::encode (value);
               return zlink::framework::detail::encoded_payload_from_raw (
-                zlink::message_t::from_json (value));
+                zlink::message_t::from (bytes));
           },
           [] (const zlink::framework::encoded_payload_t &payload) {
-              return zlink::framework::detail::encoded_payload_to_raw (payload)
-                .template parse_json<TPayload> ();
+              return zlink::framework::detail::messagepack_profile::decode<TPayload> (
+                zlink::framework::detail::encoded_payload_to_raw (payload).to_bytes ());
           },
           "application/x-msgpack");
     }
