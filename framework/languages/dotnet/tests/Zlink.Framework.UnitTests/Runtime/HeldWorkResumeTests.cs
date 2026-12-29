@@ -260,6 +260,89 @@ public sealed class HeldWorkResumeTests
         Assert.Equal(1, host.Calls);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Location_runtime_section_5_1(bool instance, bool lost)
+    {
+        await using var host = await RecoveryHost.StartAsync(
+            ZLinkUserSpotExecutionMode.SpotWide,
+            instance
+        );
+        var spot = host.Spot;
+        var entered = NewSignal();
+        var release = NewSignal();
+        var running = spot
+            ._serial.ExecuteAsync(
+                (_, _) =>
+                {
+                    entered.TrySetResult();
+                    return new ValueTask(release.Task);
+                },
+                CancellationToken.None
+            )
+            .AsTask();
+        await entered.Task.WaitAsync(Limit);
+        var messages = 0;
+        var ticks = 0;
+        var message = spot
+            ._serial.ExecuteAsync(
+                (_, _) =>
+                {
+                    ++messages;
+                    return ValueTask.CompletedTask;
+                },
+                CancellationToken.None
+            )
+            .AsTask();
+        var timer = spot
+            ._serial.ExecuteTimerAsync(
+                "tick",
+                (_, _, _) =>
+                {
+                    ++ticks;
+                    return ValueTask.CompletedTask;
+                },
+                0,
+                CancellationToken.None
+            )
+            .AsTask();
+
+        // The first queued turn must check the clock without a timer or an admission query.
+        host.Stall();
+        release.TrySetResult();
+        await running.WaitAsync(Limit);
+        await FlushAsync(spot);
+        Assert.False(message.IsCompleted);
+        Assert.False(timer.IsCompleted);
+        Assert.Equal((0, 0), (messages, ticks));
+        var refused = Assert.Throws<ZLinkFrameworkException>(() =>
+        {
+            using var request = host.Runtime.EnterOperation(countAsRequest: true);
+            ++messages;
+        });
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, refused.Kind);
+
+        if (lost)
+        {
+            await host.Runtime.DiscardLocationExecutionAsync(spot).AsTask().WaitAsync(Limit);
+            foreach (var work in new[] { message, timer })
+            {
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    work.WaitAsync(Limit)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.NotFound, failure.Kind);
+            }
+            Assert.Equal((0, 0), (messages, ticks));
+            return;
+        }
+
+        await host.ConfirmAsync(spot);
+        await Task.WhenAll(message, timer).WaitAsync(Limit);
+        Assert.Equal((1, 1), (messages, ticks));
+    }
+
     // The request passes the real client, Entry dispatch pump and Actor router. Another caller
     // owns the mailbox's state lane, so the request enters the mailbox only after the gate paused.
     [Theory]
@@ -1592,8 +1675,8 @@ public sealed class HeldWorkResumeTests
             Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
         }
 
-        /// <summary>Starts a rule-4 stall pause and keeps the confirmation renewal in flight.</summary>
-        internal Task PauseAsync()
+        /// <summary>Advances only the clock and holds the next renewal for confirmation.</summary>
+        internal void Stall()
         {
             _store.HoldRenew = true;
             _store.Fail = false;
@@ -1602,6 +1685,11 @@ public sealed class HeldWorkResumeTests
                     + _options.OwnerLeaseRenewTimeout
                     + TimeSpan.FromTicks(1)
             );
+        }
+
+        internal Task PauseAsync()
+        {
+            Stall();
             Assert.Equal(ZLinkObjectExecutionStatus.Paused, Spot.ExecutionStatus);
             return Task.CompletedTask;
         }
