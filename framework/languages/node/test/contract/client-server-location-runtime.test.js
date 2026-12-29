@@ -779,6 +779,95 @@ test('automatic ClientServer client reconciles dedicated server descriptors by R
   await localRuntime.stop();
 });
 
+test('ClientServer discovery defers removals after Store recovery for one owner lease TTL', async () => {
+  const store = new internal.ZLinkInMemoryLocationStore();
+  const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
+  await localRuntime.start('client-host');
+  const remoteOwner = await store.claimOwnerLease('remote-owner', 30_000);
+  assert.equal(remoteOwner.kind, 'claimed');
+  await store.updateClientServer(descriptor(remoteOwner), internal.ZLinkLocationWriteIntent.NewClaim);
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { useInMemoryStores: true }
+  });
+  const sockets = automaticClientServerSockets();
+  let nowMs = 0;
+  const discovery = new internal.ZLinkClientServerLocationRuntime(
+    registration,
+    sockets,
+    localRuntime,
+    stores(store),
+    { pollingIntervalMs: 60_000, ownerLeaseTtlMs: 30_000 },
+    () => nowMs
+  );
+  await discovery.start();
+  const originalList = store.listClientServers.bind(store);
+  store.listClientServers = async () => { throw new Error('store-offline'); };
+  await assert.rejects(() => discovery.tick(), /store-offline/);
+  const newDescriptor = descriptor(remoteOwner, {
+    serverRid: 'server-b', endpoint: 'tcp://10.0.0.2:9401'
+  });
+  await store.updateClientServer(newDescriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+  store.listClientServers = originalList;
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders').length, 2, 'a new target connects while the prior target is retained');
+  assert.ok(sockets.calls.includes('connect:tcp://10.0.0.2:9401'));
+
+  // Start a full-list scan before TTL and let it finish after TTL: its start time
+  // must decide whether it can remove the old endpoint.
+  nowMs = 29_999;
+  store.listClientServers = async () => {
+    nowMs = 30_001;
+    return { items: [], continuationToken: undefined };
+  };
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders').length, 2, 'a scan crossing the TTL boundary retains the prior list');
+
+  // A Store failure after recovery restarts the defer period from the next success.
+  store.listClientServers = async () => { throw new Error('store-offline-again'); };
+  await assert.rejects(() => discovery.tick(), /store-offline-again/);
+  nowMs = 31_000;
+  store.listClientServers = async () => ({ items: [], continuationToken: undefined });
+  await discovery.tick();
+  nowMs = 60_999;
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders').length, 2, 'recovery after a second outage starts a fresh TTL');
+  nowMs = 61_000;
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders').length, 0, 'a scan started after the refreshed TTL applies §7 removal');
+  await discovery.stop();
+  await localRuntime.stop();
+});
+
+test('ClientServer removes a nonzero-weight target when only its owner lease expires', async () => {
+  let storeNowMs = Date.UTC(2026, 6, 23, 0, 0, 0);
+  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(storeNowMs));
+  const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
+  await localRuntime.start('client-host');
+  const remoteOwner = await store.claimOwnerLease('remote-owner', 30_000);
+  assert.equal(remoteOwner.kind, 'claimed');
+  const row = descriptor(remoteOwner);
+  await store.updateClientServer(row, internal.ZLinkLocationWriteIntent.NewClaim);
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { useInMemoryStores: true }
+  });
+  const sockets = automaticClientServerSockets();
+  const discovery = new internal.ZLinkClientServerLocationRuntime(
+    registration, sockets, localRuntime, stores(store), { pollingIntervalMs: 60_000 }
+  );
+  await discovery.start();
+  storeNowMs += 30_001;
+  await discovery.tick();
+  assert.equal((await store.listClientServers('orders')).items.length, 1, 'the descriptor row remains in Store');
+  assert.deepEqual(sockets.calls, [
+    'connect:tcp://10.0.0.1:9401',
+    'disconnect:tcp://10.0.0.1:9401'
+  ], 'only the expired owner lease removes the still-published endpoint');
+  await discovery.stop();
+  await localRuntime.stop();
+});
+
 test('periodic ClientServer discovery failures remain observable on location runtime status', async () => {
   const store = new internal.ZLinkInMemoryLocationStore();
   const runtime = new internal.ZLinkLocationRuntime({

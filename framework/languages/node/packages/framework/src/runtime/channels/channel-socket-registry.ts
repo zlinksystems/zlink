@@ -685,10 +685,26 @@ export class ZLinkChannelSocketRegistry {
     if (channel?.client === undefined) return;
     const clientChannel = this.clientServerClientChannel(channelName);
     if (clientChannel.closing) return;
-    clientChannel.automaticDescriptors.clear();
+    const nextDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
     for (const descriptor of descriptors) {
       const normalized = normalizeEndpoint(descriptor.endpoint);
-      clientChannel.automaticDescriptors.set(normalized, descriptor);
+      nextDescriptors.set(normalized, descriptor);
+    }
+    // Spec 03-client-server-channel.ko.md §7: keep a descriptorless connection
+    // only while Core has announced weight zero and that physical connection lives.
+    // Keeping the existing descriptor entry makes the same reconciliation remove it
+    // as soon as Core announces a nonzero weight or the connection closes.
+    for (const [endpoint, descriptor] of clientChannel.automaticDescriptors) {
+      if (nextDescriptors.has(endpoint) || !clientChannel.connectedEndpoints.has(endpoint))
+        continue;
+      const peer = clientChannel.peersByEndpoint.get(endpoint);
+      if (peer?.hasObservedWeight === true && peer.weight === 0) {
+        nextDescriptors.set(endpoint, descriptor);
+      }
+    }
+    clientChannel.automaticDescriptors.clear();
+    for (const [endpoint, descriptor] of nextDescriptors) {
+      clientChannel.automaticDescriptors.set(endpoint, descriptor);
     }
     this.reconcileClientServerEndpoints(clientChannel, false, onError);
   }

@@ -163,6 +163,90 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
   await sockets.dispose();
 });
 
+test('ClientServer automatic descriptor removal follows Core weight and waits only for a live zero-weight peer', async () => {
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { useInMemoryStores: true }
+  });
+  const disconnects = [];
+  let emitMonitor;
+  const sockets = new internal.ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {}, peerWeight: 100, sendHighWaterMark: 0, receiveHighWaterMark: 0,
+        sendTimeoutMs: -1, maxMessageSize: -1, setChannelName() {}, setRoutingId() {},
+        connect() {}, disconnect(endpoint) { disconnects.push(endpoint); },
+        connectionAttemptsSnapshot: () => [
+          { endpoint, state: zlink.ConnectionAttemptState.Connected }
+        ], recv() { return undefined; }, async dispose() {}
+      })
+    },
+    {},
+    { openSocketMonitor: () => ({ nativeInstance: {}, onEvent(cb) { emitMonitor = cb; }, drain() { return 0; }, async dispose() {} }) }
+  );
+  const endpoint = 'tcp://127.0.0.1:9401';
+  const descriptor = {
+    channelName: 'orders', serverRid: 'server-1', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, endpoint, weight: 100,
+    state: framework.ZLinkFrameworkRuntimeState.Serving, securityIdentity: 'default',
+    ownerId: 'owner-1', leaseGeneration: 1n, updatedAt: new Date()
+  };
+  sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
+  emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+    routingId: 'server-1', localAddr: '', remoteAddr: endpoint, value: 0n, readyEdge: false, connectionId: 1n });
+  assert.equal(sockets.clientServerActiveTargets('orders')[0].weight, 0, 'target snapshots use Core weight');
+  sockets.replaceAutomaticClientServerDescriptors('orders', [{ ...descriptor, serverRid: 'server-2', descriptorRevision: 2n }]);
+  assert.deepEqual(disconnects, [], 'a live descriptor for the same endpoint replaces the old descriptor');
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  assert.deepEqual(disconnects, [], 'Core weight zero keeps a live connection for final replies');
+  emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+    routingId: 'server-1', localAddr: '', remoteAddr: endpoint, value: 100n, readyEdge: false, connectionId: 1n });
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  assert.deepEqual(disconnects, [endpoint], 'a restored nonzero Core weight removes the descriptorless connection');
+  sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  assert.deepEqual(disconnects, [endpoint, endpoint], 'an unobserved Core weight removes the endpoint immediately');
+  await sockets.dispose();
+});
+
+test('manual endpoint removal disconnects only that endpoint while an automatic zero-weight peer stays connected', async () => {
+  const automaticEndpoint = 'tcp://127.0.0.1:9401';
+  const manualEndpoint = 'tcp://127.0.0.1:9402';
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [manualEndpoint] } } }
+  });
+  const manualHandle = endpointConnections(registration.channels.get('orders').client, [manualEndpoint]);
+  const disconnects = [];
+  let emitMonitor;
+  const sockets = new internal.ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {}, peerWeight: 100, sendHighWaterMark: 0, receiveHighWaterMark: 0,
+        sendTimeoutMs: -1, maxMessageSize: -1, setChannelName() {}, setRoutingId() {},
+        connect() {}, disconnect(endpoint) { disconnects.push(endpoint); },
+        connectionAttemptsSnapshot: () => [], recv() { return undefined; }, async dispose() {}
+      })
+    },
+    {},
+    { openSocketMonitor: () => ({ nativeInstance: {}, onEvent(cb) { emitMonitor = cb; }, drain() { return 0; }, async dispose() {} }) }
+  );
+  sockets.startManualClientServerConnections();
+  sockets.replaceAutomaticClientServerDescriptors('orders', [{
+    channelName: 'orders', serverRid: 'server-1', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, endpoint: automaticEndpoint, weight: 100,
+    state: framework.ZLinkFrameworkRuntimeState.Serving, securityIdentity: 'default',
+    ownerId: 'owner-1', leaseGeneration: 1n, updatedAt: new Date()
+  }]);
+  emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+    routingId: 'server-1', localAddr: '', remoteAddr: automaticEndpoint, value: 0n, readyEdge: false, connectionId: 1n });
+  manualHandle.disconnect(manualEndpoint);
+  assert.deepEqual(disconnects, [manualEndpoint]);
+  assert.equal(sockets.clientServerAutomaticDescriptors('orders').length, 1);
+  await sockets.dispose();
+});
+
 test('3.2 Two manual loopback endpoints for same-process Server open only one connection using the first-registered address', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: {

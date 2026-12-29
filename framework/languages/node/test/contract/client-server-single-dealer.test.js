@@ -6,6 +6,7 @@ const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkChannelSocketRegistry
 } = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
+const { ZLinkNodeBackendAdapterFactory } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
 const {
   decodeChannelEnvelope,
   encodeChannelReplyParts,
@@ -144,6 +145,56 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
     r1.close();
     r2.close();
     ctx.close();
+  }
+});
+
+test('automatic endpoint removal prevents Core reconnect after same-port listener restart', async () => {
+  const context = zlink.createContext();
+  const router1 = zlink.createRouterSocket(context);
+  router1.options.linger = 0;
+  router1.setRoutingId(zlink.RoutingId.from('restart-server-1'));
+  router1.bind('tcp://127.0.0.1:0');
+  const endpoint = router1.options.lastEndpoint;
+  const registration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } }, },
+    locations: { useInMemoryStores: true }
+  });
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const channelAdapter = factory.createChannelAdapter();
+  const backendContext = channelAdapter.createContext();
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    channelAdapter,
+    backendContext,
+    factory.createMonitoringAdapter()
+  );
+  const descriptor = {
+    channelName: 'orders', serverRid: 'restart-server-1', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, endpoint, weight: 100,
+    state: framework.ZLinkFrameworkRuntimeState.Serving, securityIdentity: 'default',
+    ownerId: 'owner-1', leaseGeneration: 1n, updatedAt: new Date()
+  };
+  const connected = () => sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()
+    .some((attempt) => attempt.endpoint === endpoint && attempt.state === zlink.ConnectionAttemptState.Connected);
+  let router2;
+  try {
+    sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
+    await waitUntil(connected, 2_000, () => JSON.stringify(sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()));
+    sockets.replaceAutomaticClientServerDescriptors('orders', []);
+    assert.equal(connected(), false, 'completed list reconciliation removed the Core connect registration');
+    router1.close();
+    router2 = zlink.createRouterSocket(context);
+    router2.options.linger = 0;
+    router2.setRoutingId(zlink.RoutingId.from('restart-server-2'));
+    router2.bind(endpoint);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(connected(), false, 'same-port listener restart must not restore a removed endpoint');
+  } finally {
+    await sockets.dispose();
+    router2?.close();
+    router1.close();
+    backendContext.shutdown();
+    context.close();
   }
 });
 
