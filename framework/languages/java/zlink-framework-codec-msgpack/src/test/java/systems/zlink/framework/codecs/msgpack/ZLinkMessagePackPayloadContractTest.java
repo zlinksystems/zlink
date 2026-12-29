@@ -713,14 +713,33 @@ final class ZLinkMessagePackPayloadContractTest {
                 () -> ZLinkMessagePackPayloads.decode(bytes, type, "payload"));
     }
 
+    @Test
+    void sharedMessagePackBoundaries() throws IOException {
+        JsonNode vectors = fixture("typed-msgpack-boundaries.json");
+        JsonNode integers = vectors.path("integers");
+        byte[] bytes = HEX.parseHex(integers.path("hex").asText());
+        long[] values = ZLinkMessagePackPayloads.decode(bytes, long[].class, "payload");
+        assertArrayEquals(JSON.treeToValue(integers.path("expected"), long[].class), values);
+        assertArrayEquals(bytes, ZLinkMessagePackPayloads.encode(values, "payload"));
+
+        JsonNode flags = vectors.path("flags");
+        byte[] mapBytes = HEX.parseHex(flags.path("hex").asText());
+        var map = ZLinkMessagePackPayloads.decode(mapBytes, Map.class, "payload");
+        assertEquals(JSON.treeToValue(flags.path("expected"), Map.class), map);
+        assertArrayEquals(mapBytes, ZLinkMessagePackPayloads.encode(map, "payload"));
+    }
+
     private static JsonNode fixture() throws IOException {
+        return fixture("typed-msgpack-payloads.json");
+    }
+
+    private static JsonNode fixture(String file) throws IOException {
         Path root = Path.of("").toAbsolutePath();
         while (root != null && !Files.isDirectory(root.resolve("framework/test/fixtures"))) {
             root = root.getParent();
         }
         if (root == null) throw new IOException("could not locate framework/test/fixtures");
-        return JSON.readTree(
-                root.resolve("framework/test/fixtures/typed-msgpack-payloads.json").toFile());
+        return JSON.readTree(root.resolve("framework/test/fixtures").resolve(file).toFile());
     }
 
     enum State {
