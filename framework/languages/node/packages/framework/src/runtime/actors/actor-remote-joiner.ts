@@ -107,7 +107,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinSpot');
@@ -133,7 +134,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         timeoutMs ?? this.options.actorTransferTimeoutMs,
         signal,
         completionOperationId,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,
@@ -170,7 +172,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
@@ -232,7 +235,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         timeoutMs,
         signal,
         completionOperationId,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,

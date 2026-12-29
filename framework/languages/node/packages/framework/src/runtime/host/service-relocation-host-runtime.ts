@@ -557,6 +557,7 @@ interface SourceActorJoinProfile {
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
   relayAccepted?: boolean;
+  readonly releaseClaim?: () => void;
   sourcePreservedNotified?: boolean;
   sourceMembership?: PreviousActorMembership;
   sourceAuthorityOwnerGeneration?: bigint;
@@ -787,6 +788,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           : RECREATE_RELOCATION_CONTENT_TYPE,
       operationId: input.operationId,
       completionRequested: input.completionRequested,
+      releaseClaim: input.releaseClaim,
       canonicalRecovery: input.canonicalRecovery,
       relayReady: () => {
         profile.relayAccepted = true;
@@ -3657,6 +3659,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                     }
                   );
                 }
+                actorJoinProfile.releaseClaim?.();
               }
               // Source restoration is authorized: captured queue, timers and held records
               // return in their accepted order, and source dispatch reopens.
