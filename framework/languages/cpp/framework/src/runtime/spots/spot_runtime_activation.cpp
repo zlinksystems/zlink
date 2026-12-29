@@ -677,7 +677,7 @@ void spot_node_runtime_t::complete_local_object_creation (std::string object_key
               || found->second->object_generation != object_generation)
               return;
           found->second->creation_in_progress = false;
-          if (found->second->cleanup_in_progress)
+          if (found->second->active_cleanups != 0)
               return;
           auto completion = std::move (found->second->terminal);
           state->local_object_settlements.erase (found);
@@ -699,10 +699,10 @@ void spot_node_runtime_t::begin_local_object_cleanup (std::string object_key,
                 std::make_shared<spot_node_builder_state_t::local_object_settlement_t> ();
               cleanup->object_generation = object_generation;
               cleanup->creation_in_progress = false;
-              cleanup->cleanup_in_progress = true;
+              cleanup->active_cleanups = 1;
               state->local_object_settlements.emplace (std::move (object_key), std::move (cleanup));
           } else if (found->second->object_generation == object_generation) {
-              found->second->cleanup_in_progress = true;
+              ++found->second->active_cleanups;
           }
       });
 }
@@ -717,8 +717,9 @@ void spot_node_runtime_t::complete_local_object_cleanup (std::string object_key,
           if (found == state->local_object_settlements.end ()
               || found->second->object_generation != object_generation)
               return;
-          found->second->cleanup_in_progress = false;
-          if (found->second->creation_in_progress)
+          if (found->second->active_cleanups != 0)
+              --found->second->active_cleanups;
+          if (found->second->active_cleanups != 0 || found->second->creation_in_progress)
               return;
           auto completion = std::move (found->second->terminal);
           state->local_object_settlements.erase (found);

@@ -266,7 +266,7 @@ class spot_node_builder_state_t
     {
         std::uint64_t object_generation = 0;
         bool creation_in_progress = true;
-        bool cleanup_in_progress = false;
+        std::size_t active_cleanups = 0;
         std::shared_ptr<task_completion_source_t<void>> terminal =
           std::make_shared<task_completion_source_t<void>> ();
     };

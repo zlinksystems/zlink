@@ -384,6 +384,20 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
             std::string actor_id;
             std::uint64_t generation;
             bool owns;
+            actor_cleanup_guard_t (spot_node_runtime_t runtime_in,
+                                   std::string actor_id_in,
+                                   std::uint64_t generation_in,
+                                   bool owns_in) :
+                runtime (std::move (runtime_in)),
+                actor_id (std::move (actor_id_in)),
+                generation (generation_in),
+                owns (owns_in)
+            {
+            }
+            actor_cleanup_guard_t (const actor_cleanup_guard_t &) = delete;
+            actor_cleanup_guard_t &operator= (const actor_cleanup_guard_t &) = delete;
+            actor_cleanup_guard_t (actor_cleanup_guard_t &&) = delete;
+            actor_cleanup_guard_t &operator= (actor_cleanup_guard_t &&) = delete;
             ~actor_cleanup_guard_t ()
             {
                 if (owns)
@@ -540,8 +554,8 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                       admission, "Actor local cleanup wait failed"));
                     co_return;
                 }
-                actor_cleanup.emplace (actor_cleanup_guard_t{
-                  runtime, request.actor_id, request.actor_generation, admission.value ().owns});
+                actor_cleanup.emplace (runtime, request.actor_id, request.actor_generation,
+                                       admission.value ().owns);
                 if (admission.value ().waited
                     && (runtime.stopping () || std::chrono::steady_clock::now () >= deadline)) {
                     complete (result_t<zlink::message_t>::failure (
