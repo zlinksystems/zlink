@@ -106,7 +106,7 @@ class ZLinkCpuWorkerPool {
     for (const { job } of this.slots) {
       if (job?.started !== undefined)
         items.push({
-          owner: job.owner ? 'spot=' + String(job.owner.id) : 'host',
+          owner: job.owner !== undefined ? 'spot=' + String(job.owner.id) : 'host',
           kind: 'cpu-worker',
           name: job.name,
           started: job.started
@@ -167,7 +167,7 @@ class ZLinkCpuWorkerPool {
     }
     return new Promise<T>((resolve, reject) => {
       const job = {
-        name: work.name || 'anonymous',
+        name: work.name === '' ? 'anonymous' : work.name,
         owner,
         source: work.toString(),
         signal,
@@ -180,7 +180,7 @@ class ZLinkCpuWorkerPool {
       if (timeoutMs !== undefined) {
         job.timeout = scheduleDeadline(() => {
           const error = workerTimedOut(timeoutMs);
-          if (job.slot) this.cancelRunningJob(job.slot, job, error);
+          if (job.slot !== undefined) this.cancelRunningJob(job.slot, job, error);
           else this.cancelQueued(job, error);
         }, timeoutMs);
       }
@@ -208,7 +208,8 @@ class ZLinkCpuWorkerPool {
   private rejectQueued(job: ZLinkCpuJob<unknown>, error: unknown): void {
     job.settled = true;
     job.timeout?.cancel();
-    if (job.abortListener) job.signal?.removeEventListener('abort', job.abortListener);
+    if (job.abortListener !== undefined)
+      job.signal?.removeEventListener('abort', job.abortListener);
     job.owner?.finish();
     job.reject(error);
   }
@@ -230,7 +231,7 @@ class ZLinkCpuWorkerPool {
       }
     } finally {
       this.pumping = false;
-      if (this.idle && this.queueCount === 0 && this.inFlight === 0) this.idle();
+      if (this.idle !== undefined && this.queueCount === 0 && this.inFlight === 0) this.idle();
     }
   }
 
@@ -506,7 +507,7 @@ class ZLinkIoWorkerRuntime {
     for (let job = this.first; job !== undefined; job = job.next)
       if (job.started !== undefined)
         items.push({
-          owner: job.owner ? 'spot=' + String(job.owner.id) : 'host',
+          owner: job.owner !== undefined ? 'spot=' + String(job.owner.id) : 'host',
           kind: 'io-worker',
           name: job.name,
           started: job.started
@@ -557,7 +558,7 @@ class ZLinkIoWorkerRuntime {
     }
     return new Promise<T>((resolve, reject) => {
       const controller = new IoWork(
-        work.name || 'anonymous',
+        work.name === '' ? 'anonymous' : work.name,
         (reason) => settle(() => reject(reason)),
         owner
       );
@@ -629,7 +630,8 @@ export class ZLinkWorkerRuntime {
   }
 
   async drain(): Promise<void> {
-    if (!this.closing) await Promise.all([this.cpu.waitForIdle(), this.io.waitForIdle()]);
+    if (this.closing === undefined)
+      await Promise.all([this.cpu.waitForIdle(), this.io.waitForIdle()]);
     await this.stop();
   }
 

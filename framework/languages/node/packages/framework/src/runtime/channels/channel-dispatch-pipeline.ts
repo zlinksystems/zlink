@@ -104,21 +104,21 @@ export class ZLinkChannelDispatchPipeline {
   private first?: ZLinkChannelDispatchFields;
 
   collectRunning(items: RunningApplication[]): void {
-    for (let call = this.first; call; call = call.next) {
+    for (let call = this.first; call !== undefined; call = call.next) {
       items.push({ owner: 'host', kind: 'handler', name: call.packetName, started: call.started! });
     }
   }
 
   private retain(call: ZLinkChannelDispatchFields): void {
     call.next = this.first;
-    if (this.first) this.first.previous = call;
+    if (this.first !== undefined) this.first.previous = call;
     this.first = call;
   }
 
   private release(call: ZLinkChannelDispatchFields): void {
-    if (call.previous) call.previous.next = call.next;
+    if (call.previous !== undefined) call.previous.next = call.next;
     else this.first = call.next;
-    if (call.next) call.next.previous = call.previous;
+    if (call.next !== undefined) call.next.previous = call.previous;
     call.next = call.previous = undefined;
   }
 
