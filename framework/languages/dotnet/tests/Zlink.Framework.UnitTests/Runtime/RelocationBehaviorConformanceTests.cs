@@ -1714,6 +1714,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 var ready = await transport.PrepareNextTargetAttemptAsync(CancellationToken.None);
                 Assert.Equal(2UL, ready.TargetAttemptGeneration);
+                await transport.DeliverCapturedCutoverAsync();
                 var authority = Assert
                     .IsType<ZLinkAuthorityReadResult.Found>(
                         await target

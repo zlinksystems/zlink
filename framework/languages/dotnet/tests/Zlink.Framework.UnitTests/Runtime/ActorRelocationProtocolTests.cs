@@ -16,6 +16,162 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class ActorRelocationProtocolTests
 {
     [Fact]
+    public async Task Target_prepare_follows_relocation_flow_section_nine()
+    {
+        var source = RoutingId.From("source");
+        var target = RoutingId.From("target");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new List<Guid>();
+        var clock = new SpotRelocationSettlementTests.AdvancingClock();
+        var gate = new ZLinkDrainAdmissionGate();
+        var owner = new ZLinkCanonicalRelocationTargetOwner(
+            target,
+            1,
+            gate,
+            awaitTargetReady: (envelope, token) =>
+            {
+                entered.Add(envelope.AggregateId);
+                return new ValueTask(release.Task.WaitAsync(token));
+            }
+        );
+        Task Prepare(ulong id, CancellationToken token = default) =>
+            owner
+                .PrepareAsync(
+                    new(
+                        new(1, id),
+                        1,
+                        new("source", 1, source, 1, "v1"),
+                        new(target, 1, "target", 1),
+                        ZLinkRelocationRole.Source,
+                        new(1, "Actor", "actor", 1, 1),
+                        source,
+                        1,
+                        0,
+                        0,
+                        0,
+                        1,
+                        checked((ulong)clock.GetUtcNow().AddHours(1).ToUnixTimeMilliseconds())
+                    ),
+                    new(Guid.NewGuid(), 1, ReadOnlyMemory<byte>.Empty, []),
+                    source,
+                    new(clock),
+                    token
+                )
+                .AsTask();
+
+        var first = Prepare(1);
+        using var stop = new CancellationTokenSource();
+        var second = Prepare(2, stop.Token);
+        try
+        {
+            Assert.Single(entered);
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+            var pending = Prepare(4);
+            Assert.False(pending.IsCompleted);
+            clock.Advance(TimeSpan.FromHours(2));
+            var expired = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                pending.WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, expired.Kind);
+            Assert.False(first.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(() => first);
+        }
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => Prepare(3));
+        Assert.Equal(2, entered.Count);
+        gate.ClaimShutdown();
+        var stopped = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => Prepare(5));
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, stopped.Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Target_inventory_follows_relocation_flow_section_nine(bool retained)
+    {
+        var gate = new ZLinkDrainAdmissionGate();
+        var source = RoutingId.From("source");
+        ZLinkTargetPreparation Attempt(ulong id, params string[] actors) =>
+            new(
+                new(
+                    new(1, id),
+                    1,
+                    new("source", 1, source, 1, "v1"),
+                    new(RoutingId.From("target"), 1, "target", 1),
+                    ZLinkRelocationRole.Source,
+                    new(1, "Actor", actors[0], 1, 1),
+                    source,
+                    1,
+                    0,
+                    0,
+                    0,
+                    1,
+                    1
+                ),
+                actors.Select(ZLinkActorAuthorityPayloadCodec.AuthorityKey).ToArray()
+            );
+        var a = Attempt(1, "x");
+        var replacement = new ZLinkTargetPreparation(
+            a.Prepare with
+            {
+                TargetAttemptGeneration = 2,
+            },
+            a.Keys
+        );
+        var b = Attempt(2, "x", "y");
+        var c = Attempt(3, "y");
+        Assert.Null(gate.ClaimPreparation(a));
+        Assert.Same(a, gate.ClaimPreparation(b));
+        var wait = a.WaitAsync(b, CancellationToken.None);
+        Assert.Null(gate.ClaimPreparation(c));
+        Assert.False(wait.IsCompleted);
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Attach(
+            cleanup.Task,
+            () =>
+            {
+                observed.TrySetResult();
+                return Task.CompletedTask;
+            },
+            () => retained
+        );
+        gate.FinishPreparation(a);
+        await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(wait.IsCompleted);
+        using var stop = new CancellationTokenSource();
+        var observer = a.WaitAsync(b, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => observer);
+        Assert.False(cleanup.Task.IsCompleted);
+        if (!retained)
+        {
+            Assert.Null(gate.ClaimPreparation(replacement));
+            Assert.Same(replacement, gate.ClaimPreparation(b));
+        }
+        cleanup.SetResult();
+        if (retained)
+        {
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => wait);
+            Assert.Contains(a.Prepare.RelocationId.ToString(), error.Message);
+            Assert.Contains(b.Prepare.RelocationId.ToString(), error.Message);
+            Assert.Contains(a.Keys[0].Value, error.Message);
+            return;
+        }
+        await wait;
+        Assert.Same(replacement, gate.ClaimPreparation(b));
+        gate.FinishPreparation(replacement);
+        Assert.Same(c, gate.ClaimPreparation(b));
+        gate.FinishPreparation(c);
+        Assert.Null(gate.ClaimPreparation(b));
+        gate.FinishPreparation(b);
+    }
+
+    [Fact]
     public async Task Target_prepare_uses_command_40_deadline_instead_of_local_timeout()
     {
         var source = RoutingId.From("source");

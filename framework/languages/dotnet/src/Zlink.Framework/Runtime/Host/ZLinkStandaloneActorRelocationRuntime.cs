@@ -1368,7 +1368,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim = null
     )
     {
         await SweepCompletedTargetAbortsAsync().ConfigureAwait(false);
@@ -1400,7 +1401,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             prepare,
                             envelope,
                             authenticatedSourceNodeRid,
-                            stagingCancellation.Token
+                            stagingCancellation.Token,
+                            claim
                         )
                         .ConfigureAwait(false)
                 )
@@ -1902,7 +1904,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim = null
     )
     {
         ValidatePrepare(prepare, authenticatedSourceNodeRid);
@@ -2356,6 +2359,13 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
                 );
+            claim?.Attach(
+                stage.Terminal.Task,
+                () =>
+                    WatchUnverifiedTargetOnceAsync(key, authorityStore, runtime.ForceStopToken)
+                        .AsTask(),
+                () => ReferenceEquals(slot.Stage, stage) && !stage.AuthorityPublished
+            );
             stage.BeginReadySubmission();
         }
         catch
@@ -3226,6 +3236,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 stage.Admission.Release();
             }
             abort.Complete();
+            stage.Terminal.TrySetResult();
         }
         catch
         {
