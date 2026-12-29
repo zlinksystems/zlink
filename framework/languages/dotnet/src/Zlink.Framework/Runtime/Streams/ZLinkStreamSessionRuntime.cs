@@ -12,7 +12,6 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 {
     private readonly ZLinkSessionContext _context;
-    internal bool AdmissionWasEnqueued => _enqueuedForAdmission;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly string? _streamName;
     private bool _enqueuedForAdmission;

@@ -80,18 +80,18 @@ public sealed partial class StreamSessionForcedCleanupTests
         var protectedPeer = RoutingId.From("protected-disconnected-peer");
 
         Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
-        await table.TryResolveMonitorSessionAsync(protectedPeer);
+        await table.RecordDisconnectAsync(protectedPeer);
         for (var index = 0; index < 4097; index++)
-            await table.TryResolveMonitorSessionAsync(RoutingId.From($"ended-peer-{index}"));
+            await table.RecordDisconnectAsync(RoutingId.From($"ended-peer-{index}"));
 
         Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
         await table.CompleteQueuedPacketAsync(protectedPeer);
         Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
 
         for (var index = 0; index < 4095; index++)
-            await table.TryResolveMonitorSessionAsync(RoutingId.From($"ended-peer-later-{index}"));
+            await table.RecordDisconnectAsync(RoutingId.From($"ended-peer-later-{index}"));
         Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
-        await table.TryResolveMonitorSessionAsync(RoutingId.From("ended-peer-later-boundary"));
+        await table.RecordDisconnectAsync(RoutingId.From("ended-peer-later-boundary"));
         Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
     }
 
@@ -389,12 +389,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
         }
 
-        internal async Task WaitConnectedAsync(RoutingId peer) =>
-            Assert.Equal(
-                peer,
-                await _sessions.Connected.Reader.ReadAsync().AsTask().WaitAsync(PacketOrderWait)
-            );
-
         internal void EmitReady(RoutingId peer) =>
             _monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
@@ -420,9 +414,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
 
         internal int CreatedCount(RoutingId peer) => _sessions.CreatedCount(peer);
-
-        internal Task WaitCreatedCountAsync(RoutingId peer, int count) =>
-            WaitUntilAsync(() => _sessions.CreatedCount(peer) >= count);
 
         internal async Task WaitCreatedAsync(RoutingId peer)
         {

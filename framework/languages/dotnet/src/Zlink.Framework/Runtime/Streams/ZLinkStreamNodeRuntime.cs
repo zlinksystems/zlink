@@ -985,15 +985,11 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 {
                     if (
                         await _sessions
-                            .TryResolveMonitorSessionAsync(monitorEvent.RoutingId)
+                            .RecordDisconnectAsync(monitorEvent.RoutingId)
                             .ConfigureAwait(false) is
                         { } disconnectedSession
                     )
                     {
-                        if (disconnectedSession.AdmissionWasEnqueued)
-                            await _admissionQueue!
-                                .EndedAsync(NodeName, monitorEvent.RoutingId!.Value)
-                                .ConfigureAwait(false);
                         disconnectedSession.EnqueueDisconnected(
                             new ZLinkStreamError(
                                 ZLinkStreamSessionError.TransportError,
