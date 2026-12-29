@@ -2985,9 +2985,27 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
 
             transport.RemoveManual(manualDescriptor.Endpoint);
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport
+                        .SnapshotConnections()
+                        .Any(row =>
+                            row.Endpoint == automaticDescriptor.Endpoint
+                            && row.DescriptorRevision == 0
+                        )
+                    && transport
+                        .SnapshotConnections()
+                        .All(row => row.Endpoint != manualDescriptor.Endpoint),
+                TimeSpan.FromSeconds(5)
+            );
             Assert.Contains(
                 transport.SnapshotConnections(),
                 row => row.Endpoint == automaticDescriptor.Endpoint && row.DescriptorRevision == 0
+            );
+            Assert.DoesNotContain(
+                transport.SnapshotConnections(),
+                row => row.Endpoint == manualDescriptor.Endpoint
             );
             probe.Release.TrySetResult();
             Assert.Equal(
@@ -3068,6 +3086,39 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items,
                 row => row.OwnerId == addedLocations.OwnerId
             );
+            async Task<ZLinkClientServerServerDescriptor> UpdateAddedWeightAsync(
+                int weight,
+                ulong priorRevision
+            )
+            {
+                addedServer
+                    .GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+                    .Channel("work")
+                    .Weight = weight;
+                var started = Stopwatch.GetTimestamp();
+                while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5))
+                {
+                    var row = (
+                        await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))
+                    ).Items.Single(candidate => candidate.OwnerId == addedLocations.OwnerId);
+                    if (row.Weight == weight && row.DescriptorRevision > priorRevision)
+                        return row;
+                    await Task.Delay(10);
+                }
+                throw new TimeoutException("Updated recovery descriptor was not published.");
+            }
+            async Task WaitForSnapshotRevisionAsync(ZLinkClientServerServerDescriptor expected) =>
+                await WaitUntilAsync(
+                    transport,
+                    () =>
+                        transport
+                            .SnapshotConnections()
+                            .Any(row =>
+                                row.Endpoint == expected.Endpoint
+                                && row.DescriptorRevision == expected.DescriptorRevision
+                            ),
+                    TimeSpan.FromSeconds(5)
+                );
             addedServer
                 .GetRequiredService<ZLinkFrameworkRegistration>()
                 .Channels["work"]
@@ -3075,6 +3126,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             store.FailScans = false;
             time.Advance(TimeSpan.FromMilliseconds(10));
             await store.SuccessObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitForSnapshotRevisionAsync(addedDescriptor);
             await WaitUntilAsync(
                 transport,
                 () => transport.ReadyCount == 2,
@@ -3085,20 +3137,48 @@ public sealed partial class ClientServerChannelRuntimeTests(
             store.FailScans = true;
             time.Advance(TimeSpan.FromMilliseconds(10));
             await WaitUntilAsync(transport, () => store.FailureCount >= 2, TimeSpan.FromSeconds(5));
+            var secondRecoveryDescriptor = await UpdateAddedWeightAsync(
+                90,
+                addedDescriptor.DescriptorRevision
+            );
             store.FailScans = false;
             time.Advance(TimeSpan.FromMilliseconds(10));
             await WaitUntilAsync(transport, () => store.SuccessCount >= 2, TimeSpan.FromSeconds(5));
-            await Task.Delay(TimeSpan.FromMilliseconds(20));
+            await WaitForSnapshotRevisionAsync(secondRecoveryDescriptor);
+
+            // Recovery 1's TTL ends at fake t=50s. Recovery 2 started at t=40s,
+            // so this scan starts and completes after the first deadline but before
+            // recovery 2's t=70s deadline; the old endpoint must remain.
+            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(10));
+            store.BlockNextSuccessfulScan();
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var betweenRecoveryDeadlines = await UpdateAddedWeightAsync(
+                80,
+                secondRecoveryDescriptor.DescriptorRevision
+            );
+            store.ReleaseScan();
+            await WaitForSnapshotRevisionAsync(betweenRecoveryDeadlines);
+            Assert.Equal(2, transport.ReadyCount);
 
             store.BlockNextSuccessfulScan();
             time.Advance(TimeSpan.FromMilliseconds(10));
-            await store.ScanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var boundaryRevision = await UpdateAddedWeightAsync(
+                70,
+                betweenRecoveryDeadlines.DescriptorRevision
+            );
             time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(30));
             store.ReleaseScan();
-            await Task.Delay(TimeSpan.FromMilliseconds(20));
+            await WaitForSnapshotRevisionAsync(boundaryRevision);
             Assert.Equal(2, transport.ReadyCount);
 
+            var expiredGraceRevision = await UpdateAddedWeightAsync(
+                60,
+                boundaryRevision.DescriptorRevision
+            );
             time.Advance(TimeSpan.FromMilliseconds(10));
+            await WaitForSnapshotRevisionAsync(expiredGraceRevision);
             await WaitUntilAsync(
                 transport,
                 () => transport.ReadyCount == 1,
@@ -4252,18 +4332,26 @@ public sealed partial class ClientServerChannelRuntimeTests(
         private int _failureCount;
         private int _successCount;
         private TaskCompletionSource? _scanRelease;
+        private TaskCompletionSource _scanStarted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         internal bool FailScans { get; set; }
         internal TaskCompletionSource FailureObserved { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource SuccessObserved { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource ScanStarted { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task ScanStarted => Volatile.Read(ref _scanStarted).Task;
         internal int FailureCount => Volatile.Read(ref _failureCount);
         internal int SuccessCount => Volatile.Read(ref _successCount);
 
-        internal void BlockNextSuccessfulScan() =>
+        internal void BlockNextSuccessfulScan()
+        {
+            Interlocked.Exchange(
+                ref _scanStarted,
+                new(TaskCreationOptions.RunContinuationsAsynchronously)
+            );
             _scanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         internal void ReleaseScan() => Interlocked.Exchange(ref _scanRelease, null)?.TrySetResult();
 
@@ -4298,7 +4386,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var release = Volatile.Read(ref _scanRelease);
             if (release is not null)
             {
-                ScanStarted.TrySetResult();
+                Volatile.Read(ref _scanStarted).TrySetResult();
                 await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
             return await inner.ScanAsync(request, cancellationToken).ConfigureAwait(false);
