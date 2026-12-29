@@ -67,7 +67,7 @@ final class ZLinkChannelMessageDispatcherTest {
     }
 
     @Test
-    void meshReplyReleasesTerminalOwnershipBeforePublishing() {
+    void meshReplyKeepsInboundOwnershipUntilRecordCloses() {
         List<String> order = new CopyOnWriteArrayList<>();
         var record =
                 new ZLinkMeshDispatchRecord(
@@ -79,9 +79,9 @@ final class ZLinkChannelMessageDispatcherTest {
 
         record.reply(List.of());
 
-        assertEquals(List.of("release", "reply"), order);
+        assertEquals(List.of("reply"), order);
         record.close();
-        assertEquals(List.of("release", "reply"), order);
+        assertEquals(List.of("reply", "release"), order);
     }
 
     @Test

@@ -930,7 +930,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                    + " descriptor is not live"))));
+                                                                        + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -4924,6 +4924,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE
                                             }
                                             : relayedFailurePair(unwrapCompletionFailure(failure));
+                            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                             port.reply(
                                     requireStarted(),
                                     inbound.source(),
@@ -7192,6 +7193,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 (reply, failure) -> {
                     if (failure != null) return;
                     try {
+                        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                         port.reply(
                                 requireStarted(),
                                 source,
@@ -8587,6 +8589,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8604,6 +8607,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         response[0], response[1], null, null);
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8621,6 +8625,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         var terminal =
                 statefulWire.decodeCreationOperationTerminal(
                         terminalEnvelope, meshName, routingId());
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8657,6 +8662,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (reply == null || inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8676,6 +8682,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (reply == null || inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8696,6 +8703,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8728,6 +8736,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -8800,6 +8809,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                     .newBuilder()
                                                                     .setJoin(tail))
                                                     .build();
+                                    ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                                     port.replyMessages(
                                             requireStarted(),
                                             inbound.source(),
@@ -8837,6 +8847,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -9119,6 +9130,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         Optional<ZLinkServiceTopologyRegistry.Peer> source =
                 topology == null ? Optional.empty() : topology.peerFromOwner(inbound.source());
         if (source.isEmpty()) {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             port.reply(
                     requireStarted(),
                     inbound.source(),
@@ -9166,6 +9178,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             ZLinkJavaRawServicePort.Inbound inbound,
             ZLinkServiceM6BWireCodec.BoundSessionBind binding,
             ZLinkServiceM6BWireCodec.BoundSessionBindReply reply) {
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -9177,6 +9190,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             ZLinkJavaRawServicePort.Inbound inbound,
             ZLinkServiceM6BWireCodec.BoundSessionBind binding,
             int[] terminalAndCode) {
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
@@ -9280,6 +9294,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return;
         }
         try {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             port.reply(
                     current,
                     inbound.source(),
