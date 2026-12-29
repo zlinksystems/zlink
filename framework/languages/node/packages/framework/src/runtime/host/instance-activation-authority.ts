@@ -69,7 +69,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     target: ServiceInstanceActivationTarget,
     current?: ZLinkAuthoritySnapshot
   ): void {
-    if (!this.options.shutdownSignal?.aborted) return;
+    if (this.options.shutdownSignal?.aborted !== true) return;
     if (current !== undefined) {
       if (
         current.allocation.objectKind !== 'instance_spot' ||
