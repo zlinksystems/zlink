@@ -405,7 +405,8 @@ export class ZLinkBoundActorRelaySender {
           bindingToken,
           physical === undefined
             ? ZLinkActorSessionBindingTermination.BindingEnd
-            : ZLinkActorSessionBindingTermination.PhysicalDisconnect
+            : ZLinkActorSessionBindingTermination.PhysicalDisconnect,
+          stop
         );
       }
     } finally {

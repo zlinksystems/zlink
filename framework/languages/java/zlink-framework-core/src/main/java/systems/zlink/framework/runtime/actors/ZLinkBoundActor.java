@@ -710,7 +710,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
                             actorSpotNode,
                             accepted);
-            return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, true)
+            return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal)
                     .thenAccept(
                             response -> {
                                 if (response == null) {
@@ -725,16 +725,15 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         }
     }
 
-    static <T> CompletableFuture<T> awaitReplyOrAcceptOnDrain(
-            CompletionStage<T> replyStage,
+    static CompletableFuture<List<Message>> awaitReplyOrAcceptOnDrain(
+            CompletionStage<List<Message>> replyStage,
             CompletableFuture<Void> accepted,
-            ZLinkShutdownDrainSignal drainSignal,
-            boolean closeListOnDiscard) {
-        CompletableFuture<T> reply = replyStage.toCompletableFuture();
+            ZLinkShutdownDrainSignal drainSignal) {
+        CompletableFuture<List<Message>> reply = replyStage.toCompletableFuture();
         if (drainSignal == null) {
             return reply;
         }
-        CompletableFuture<T> result = new CompletableFuture<>();
+        CompletableFuture<List<Message>> result = new CompletableFuture<>();
         if (reply.isDone()) {
             reply.whenComplete(
                     (value, failure) -> {
@@ -771,11 +770,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     if (failure == null) {
                         boolean delivered = result.complete(value);
                         accepted.complete(null);
-                        if (!delivered && closeListOnDiscard && value instanceof List<?> list) {
-                            @SuppressWarnings("unchecked")
-                            List<Message> messages = (List<Message>) list;
-                            Message.closeAll(messages);
-                        }
+                        if (!delivered && value != null) Message.closeAll(value);
                     } else {
                         accepted.completeExceptionally(failure);
                         result.completeExceptionally(failure);

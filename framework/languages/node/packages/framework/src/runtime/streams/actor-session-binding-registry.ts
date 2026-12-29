@@ -6,7 +6,7 @@ import {
   ZLinkFrameworkException
 } from '../../contracts/Errors/ZLinkFrameworkException';
 import { zlinkDefaultLocationOptions } from '../../contracts/Locations/Options';
-import { createAbortError, throwIfAborted } from '../abort';
+import { awaitWithAbort, createAbortError, throwIfAborted } from '../abort';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import type { RoutingId } from '../../contracts';
 import { routingIdsEqual } from '../routing-id';
@@ -514,12 +514,14 @@ export class ZLinkActorSessionBindingRegistry<
     actorId: string,
     context: TContext,
     bindingToken: string,
-    termination = ZLinkActorSessionBindingTermination.BindingEnd
+    termination = ZLinkActorSessionBindingTermination.BindingEnd,
+    signal?: AbortSignal
   ): Promise<void> {
     const { submission } = await this.lane.run(() => ({
       submission: this.unbindCore(actorId, context, bindingToken, termination)
     }));
-    await submission;
+    // Local removal is unconditional. Only the ordered slot write can outlive the deadline.
+    if (submission !== undefined) await awaitWithAbort(submission, signal);
   }
 
   /** Fixes the unbind order in the lane; the caller awaits transport completion outside it. */
