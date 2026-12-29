@@ -289,7 +289,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                 () -> unit.activation().resolveClosingDecision(),
                 () -> locations.read(ZLinkAuthorityKeyCodec.spot(unit.id()), cancellation),
                 current ->
-                        ZLinkRelocationClosingRace.isClosingOrMissing(
+                        ZLinkRelocationClosingRace.isClosingOrMissingForRelocation(
                                 unit.kind(),
                                 unit.id(),
                                 unit.generation(),

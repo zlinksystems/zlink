@@ -282,7 +282,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 .descriptorLifecycleGeneration()
                                                         == localNodeGeneration
                                                 && snapshot.actorClosing())
-                                : ZLinkRelocationClosingRace.isClosingOrMissing(
+                                : ZLinkRelocationClosingRace.isClosingOrMissingForRelocation(
                                         ZLinkPlacementObjectKind.ACTOR,
                                         actorId,
                                         expectedGeneration,

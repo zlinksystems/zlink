@@ -1155,6 +1155,16 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             if (SENT.compareAndSet(this, requests, null)) requests.end();
         }
 
+        /**
+         * Claims a terminal only while this operation has not crossed the send admission boundary.
+         * A concurrent {@link #beginSent(ZLinkSentRequests)} either wins first and preserves the
+         * reply wait, or observes {@code ENDED} and retracts its temporary sent count.
+         */
+        public boolean failBeforeSent(Throwable failure) {
+            Objects.requireNonNull(failure, "failure");
+            return SENT.compareAndSet(this, null, ENDED) && completeExceptionally(failure);
+        }
+
         <V> Entry<V> newEntry(Consumer<? super V> discardValue) {
             return new Entry<>(id, this, discardValue);
         }

@@ -1934,7 +1934,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return CompletableFuture.failedFuture(
                     new java.util.concurrent.CancellationException("Creation has ended"));
         return locations
-                .reserve(reserve, () -> System.currentTimeMillis() >= deadline, terminal::isDone)
+                .reserve(
+                        reserve,
+                        () -> System.currentTimeMillis() >= deadline,
+                        () ->
+                                terminal.isDone()
+                                        || (acceptedCreation != null && acceptedCreation.isEnded()))
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectConflict conflict
@@ -3818,6 +3823,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private record InstanceCreation(
             systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation right,
             ZLinkLocationOwnerToken owner,
+            ZLinkObjectReservation reservation,
             CompletableFuture<ZLinkInstanceSpotActivation> submitted) {
         void requireHeld() {
             if (right != null) right.requireHeld(owner);
@@ -3839,10 +3845,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             java.util.function.Function<InstanceCreation, CompletionStage<Void>> activate) {
         var submitted = new CompletableFuture<ZLinkInstanceSpotActivation>();
         if (userSpotLocationRuntime == null)
-            return activate.apply(new InstanceCreation(null, null, submitted));
+            return activate.apply(new InstanceCreation(null, null, null, submitted));
         var right = userSpotLocationRuntime.startCreation();
         if (reservation != null) right.reservedAs(reservation);
-        var creation = new InstanceCreation(right, owner, submitted);
+        var creation = new InstanceCreation(right, owner, reservation, submitted);
         return right.untilLost(
                         CompletableFuture.completedFuture(null)
                                 .thenCompose(
@@ -3884,34 +3890,44 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             if (refused == null) creation.submitted().complete(activation);
                         })
                 .thenCompose(
-                        first ->
-                                commitReady
-                                        .get()
-                                        .thenCompose(activation.context::confirmReady)
-                                        .thenRun(creation::tracked)
-                                        .thenRun(() -> beforeInstanceRegistrationForTest.run())
-                                        .thenCompose(
-                                                confirmed ->
-                                                        admitJoined.admit(
-                                                                () ->
-                                                                        recordInstanceActivation(
-                                                                                activation),
+                        first -> {
+                            Supplier<CompletionStage<Void>> publish =
+                                    () ->
+                                            commitReady
+                                                    .get()
+                                                    .thenCompose(activation.context::confirmReady)
+                                                    .thenRun(creation::tracked)
+                                                    .thenRun(
+                                                            () ->
+                                                                    beforeInstanceRegistrationForTest
+                                                                            .run())
+                                                    .thenCompose(
+                                                            confirmed ->
+                                                                    admitJoined.admit(
+                                                                            () ->
+                                                                                    recordInstanceActivation(
+                                                                                            activation),
+                                                                            activation.context
+                                                                                    ::openActivationPreparationAdmission));
+                            return (creation.reservation() == null
+                                            ? publish.get()
+                                            : creation.right()
+                                                    .publishSpot(creation.reservation(), publish))
+                                    .thenCompose(
+                                            ignored -> {
+                                                startInstanceIdleEviction(activation);
+                                                first.whenComplete(
+                                                        (done, failure) ->
                                                                 activation.context
-                                                                        ::openActivationPreparationAdmission))
-                                        .thenCompose(
-                                                ignored -> {
-                                                    startInstanceIdleEviction(activation);
-                                                    first.whenComplete(
-                                                            (done, failure) ->
-                                                                    activation.context
-                                                                            .finishActivationPreparation());
-                                                    // Ready belongs to the Spot. The first caller
-                                                    // observes its own
-                                                    // refusal through the handler terminal in the
-                                                    // registry.
-                                                    return admission.handle(
-                                                            (accepted, failure) -> (Void) null);
-                                                }));
+                                                                        .finishActivationPreparation());
+                                                // Ready belongs to the Spot. The first caller
+                                                // observes its own
+                                                // refusal through the handler terminal in the
+                                                // registry.
+                                                return admission.handle(
+                                                        (accepted, failure) -> (Void) null);
+                                            });
+                        });
     }
 
     private CompletionStage<Void> activateInstanceSpotTarget(
@@ -4190,6 +4206,37 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             allocation.descriptor(),
                                             allocation.descriptorLifecycleGeneration(),
                                             ownerOf(snapshot));
+                            if (userSpotLocationRuntime != null) {
+                                var previous = userSpotLocationRuntime.startCreation();
+                                previous.reservedAs(reservation);
+                                var waiting =
+                                        previous.precedingLocalGeneration(
+                                                reservation, deadlineUnixMs);
+                                if (waiting != null)
+                                    return previous.untilLost(waiting)
+                                            .exceptionallyCompose(
+                                                    failure ->
+                                                            ZLinkLocationRuntime.Creation
+                                                                    .<Void>abortBeforeSubmission(
+                                                                            previous,
+                                                                            store,
+                                                                            reservation,
+                                                                            unwrapCompletion(
+                                                                                    failure)))
+                                            .thenCompose(
+                                                    ignored ->
+                                                            activateInstanceSpotTargetCore(
+                                                                    meshName,
+                                                                    factory,
+                                                                    route,
+                                                                    backendSpot,
+                                                                    deadlineUnixMs,
+                                                                    enqueueFirst,
+                                                                    request,
+                                                                    admitJoined,
+                                                                    readySubmission));
+                                previous.tracked();
+                            }
                             var activation =
                                     createReservedInstance(
                                             store,
@@ -8309,8 +8356,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private static String errorText(
             ZLinkDispatchErrorReason reason, String packetName, Throwable error) {
-        if (error != null && error.getMessage() != null) {
-            return error.getMessage();
+        if (error != null) {
+            return ZLinkFrameworkErrorReply.remoteErrorMessage(error);
         }
         return reason + " for packet '" + packetName + "'";
     }

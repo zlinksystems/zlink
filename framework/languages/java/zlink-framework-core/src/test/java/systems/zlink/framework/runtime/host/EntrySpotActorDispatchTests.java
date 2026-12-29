@@ -466,9 +466,18 @@ final class EntrySpotActorDispatchTests {
                 if (!scenario.startsWith("callback-")) {
                     assertEquals(ZLinkStreamCodec.RAW, frame.header().codec());
                     assertEquals(0, frame.body().length);
-                } else
-                    assertTrue(
-                            new String(frame.body(), StandardCharsets.UTF_8).contains("callback"));
+                } else {
+                    var error =
+                            systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload
+                                    .decode(frame.body());
+                    if (scenario.equals("callback-error")) {
+                        assertEquals("internal_failure", error.code());
+                        assertEquals("The request failed.", error.message());
+                    } else {
+                        assertEquals("protocol_error", error.code());
+                        assertEquals("callback protocol failure", error.message());
+                    }
+                }
                 assertEquals(callback ? 1 : 0, actor.disconnectCallbacks.get());
                 assertTrue(
                         (replyFlags == NO_BIND
@@ -894,7 +903,11 @@ final class EntrySpotActorDispatchTests {
             ReplyRecord reply = awaitSingle(backend.node.noBindReplies);
             DecodedFrame frame = decodeFrame(reply.parts().get(0));
             assertEquals(ZLinkStreamMessageKind.ERROR, frame.header().kind());
-            assertTrue(new String(frame.body(), StandardCharsets.UTF_8).contains("boom"));
+            var error =
+                    systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload.decode(
+                            frame.body());
+            assertEquals("internal_failure", error.code());
+            assertEquals("The request failed.", error.message());
             assertTrue(backend.node.boundSessionReplies.isEmpty());
             assertEquals(0, backend.node.remoteSessionBinds.size());
         }

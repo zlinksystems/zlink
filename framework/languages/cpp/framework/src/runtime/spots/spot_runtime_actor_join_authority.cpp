@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/messaging/application_failure.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -189,10 +190,8 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
         release_context_reservation (false);
         fail_handoff_backlog (_state,
                               _state->actor_transfer_coordinator->fail_commit (transfer_id, false));
-        return result_t<actor_join_reply_t>::failure (detail::failure_kind (location_claim),
-                                                      location_claim.error ()
-                                                        ? location_claim.error ()->what ()
-                                                        : "actor location claim failed");
+        return detail::propagate_failure<actor_join_reply_t> (location_claim,
+                                                              "actor location claim failed");
     }
 
     auto fail_target_commit = [&] (bool reconcile) {
@@ -204,6 +203,16 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
           _state, _state->actor_transfer_coordinator->fail_commit (transfer_id, reconcile));
     };
 
+    const auto reply_failure = [&] (std::string_view operation, std::exception_ptr failure) {
+        report_spot_dispatch_error (
+          _state, dispatch_error_surface_t::actor_relocation, dispatch_message_kind_t::control,
+          dispatch_error_reason_t::handler_exception, dispatch_error_action_t::reply_error,
+          std::string (operation), {}, std::string (target_spot_id),
+          std::string (committed.actor_id ().value ()), failure, transfer_id);
+        return detail::result_access_t::failure<actor_join_reply_t> (
+          runtime::messaging::handler_failure (failure));
+    };
+    std::string_view operation = "CreateActor";
     auto committed_context =
       actor_context_t (actor_context._state, committed, 0, plan.context->mesh_name);
     std::shared_ptr<void> actor;
@@ -222,28 +231,17 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             payload.reserve (bytes.size ());
             std::transform (bytes.begin (), bytes.end (), std::back_inserter (payload),
                             [] (std::uint8_t value) { return static_cast<std::byte> (value); });
+            operation = "Restore";
             auto restored = registration.restore (actor.get (), std::move (payload), {}).result ();
             if (!restored) {
                 fail_target_commit (false);
-                return result_t<actor_join_reply_t>::failure (
-                  detail::failure_kind (restored),
-                  restored.error () ? restored.error ()->what () : "actor restore failed");
+                return reply_failure (operation, restored.exception ());
             }
         }
     }
-    catch (const framework_exception_t &error) {
-        fail_target_commit (false);
-        return detail::result_access_t::failure<actor_join_reply_t> (error);
-    }
-    catch (const std::exception &error) {
-        fail_target_commit (false);
-        return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                      error.what ());
-    }
     catch (...) {
         fail_target_commit (false);
-        return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                      "actor transfer-in failed");
+        return reply_failure (operation, std::current_exception ());
     }
     if (!actor) {
         fail_target_commit (false);
@@ -258,6 +256,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
     };
     try {
         if (!defer_joined_callback && plan.admission.on_actor_joined) {
+            operation = "OnActorJoined";
             const auto completed =
               target
                 .run_serial_task (
@@ -265,38 +264,20 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
                   [&] () -> task_t<void> {
                       const auto updated =
                         actor_gateway_runtime_t (actor_context._state).update_actor_ref (committed);
-                      if (!updated) {
-                          throw framework_exception_t (
-                            detail::failure_kind (updated),
-                            updated.error () != nullptr ? updated.error ()->what ()
-                                                        : "target actor gateway ref update failed");
-                      }
+                      updated.value ();
                       co_await plan.admission.on_actor_joined (target.spot_instance.get (),
                                                                actor.get ());
                   })
                 .result ();
             if (!completed) {
                 fail_target_commit (false);
-                return result_t<actor_join_reply_t>::failure (
-                  detail::failure_kind (completed), completed.error () != nullptr
-                                                      ? completed.error ()->what ()
-                                                      : "spot actor joined callback failed");
+                return reply_failure (operation, completed.exception ());
             }
         }
     }
-    catch (const framework_exception_t &error) {
-        reconcile_failed_join ();
-        return detail::result_access_t::failure<actor_join_reply_t> (error);
-    }
-    catch (const std::exception &error) {
-        reconcile_failed_join ();
-        return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                      error.what ());
-    }
     catch (...) {
         reconcile_failed_join ();
-        return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
-                                                      "target joined callback failed");
+        return reply_failure (operation, std::current_exception ());
     }
 
     // The node lane was released around the joined callback above — the
@@ -490,7 +471,8 @@ task_t<result_t<void>> spot_node_runtime_t::commit_remote_actor_authority (
         }
     }
     catch (const std::exception &error) {
-        co_return result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ());
+        co_return detail::result_access_t::failure<void> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ())));
     }
     const auto &current = published.current;
     if (!current) {

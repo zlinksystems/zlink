@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.actors.ZLinkActor;
+import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -8,12 +9,19 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 
+import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /** Test-only access to package-owned actor runtime state. */
 public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
+
+    /** Observe the creation result before delivery checks the discarded caller's turn. */
+    public static CompletionStage<?> createBeforeTurnDelivery(
+            ZLinkActorRuntime runtime, String id, Duration timeout) {
+        return runtime.submitCreate(id, "player", ZLinkMessage.empty(), false, null, timeout);
+    }
 
     public static void retainMessageFollowSource(
             ZLinkActorRuntime runtime,

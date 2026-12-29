@@ -214,14 +214,20 @@ gh workflow run framework-templates.yml --ref main -f source=public
 
 ## 7. Supported platforms and runtime requirements
 
-| Platform | Core release | Framework C++ prebuilt | Node prebuild | .NET runtimes | Notes |
-| --- | --- | --- | --- | --- | --- |
-| linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
-| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13; needs glibc ≥ 2.38 |
-| macos-arm64 | ✅ | ✅ | ✅ | ✅ | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
-| windows-x64 | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
-| windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
-| macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |
+| Platform | Core release | Framework C++ prebuilt | Node prebuild | .NET runtimes | Java | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| linux-x64 | ✅ | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
+| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13; needs glibc ≥ 2.38 |
+| macos-arm64 | ✅ | ✅ | ✅ | ✅ | ✅ | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| windows-x64 | ✅ | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
+| windows-arm64 | ❌ | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
+| macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |
+
+A ✅ in the Java column means the binding JAR and the Framework core JAR support the same four platforms, but they carry
+different natives. The binding JAR (`systems.zlink:zlink`) carries the Core runtime under `native/linux-x86_64`,
+`native/linux-aarch64`, `native/darwin-aarch64`, and `native/windows-x86_64`; the Framework core JAR
+(`zlink-framework-core`) references that JAR for Core and instead carries the Core UDP issuer under `native/linux-x64`,
+`native/linux-arm64`, `native/macos-arm64`, and `native/win-x64`.
 
 The macos-arm64 prebuilt requires Xcode 16.4 / Apple Clang. The installed `zlink::framework` CMake
 target propagates `-fexperimental-library` to both consumer compile and link lines because its public

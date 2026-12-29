@@ -358,6 +358,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             (RoutingId ServerRid, ulong LifecycleGeneration),
             ulong
         > _observedRevisions = [];
+        private bool _storeReadFailed;
+        private long? _storeRecoveredAt;
         private CancellationTokenSource? _stop;
         private Task? _loop;
 
@@ -383,6 +385,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 catch (Exception exception)
                 {
                     // Fail-static: retain the last successful connection set.
+                    _storeReadFailed = true;
+                    _storeRecoveredAt = null;
                     errorSink.ReportRuntimeTaskException(
                         $"client-server-discovery:{channelName}",
                         exception
@@ -392,6 +396,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
 
         private async ValueTask ReconcileAsync(CancellationToken cancellationToken)
         {
+            var scanStartedAt = timeProvider.GetTimestamp();
             var rows = await ListAllAsync(cancellationToken).ConfigureAwait(false);
             var desired = new List<ZLinkClientServerServerDescriptor>(rows.Count);
             foreach (var row in rows)
@@ -425,7 +430,20 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 desired.Add(row);
             }
 
-            await runtime.ReplaceAutomaticAsync(desired).ConfigureAwait(false);
+            if (_storeReadFailed)
+            {
+                _storeReadFailed = false;
+                _storeRecoveredAt = timeProvider.GetTimestamp();
+            }
+            var retainMissingEndpoints =
+                _storeRecoveredAt is { } recoveredAt
+                && timeProvider.GetElapsedTime(recoveredAt, scanStartedAt) < options.OwnerLeaseTtl;
+            if (!retainMissingEndpoints)
+                _storeRecoveredAt = null;
+
+            await runtime
+                .ReplaceAutomaticAsync(desired, retainMissingEndpoints)
+                .ConfigureAwait(false);
         }
 
         private async ValueTask<IReadOnlyList<ZLinkClientServerServerDescriptor>> ListAllAsync(

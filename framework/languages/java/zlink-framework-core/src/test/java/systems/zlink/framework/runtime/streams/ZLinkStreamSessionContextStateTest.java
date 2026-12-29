@@ -117,6 +117,7 @@ final class ZLinkStreamSessionContextStateTest {
                                 new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.REJECTED, "request rejected")));
         assertEquals("rejected", rejected.code());
+        assertEquals("request rejected", rejected.message());
         assertEquals(ZLinkFrameworkErrorKind.REJECTED, rejected.frameworkKind());
 
         ZLinkStreamErrorPayload.Decoded unexpected =
@@ -124,6 +125,7 @@ final class ZLinkStreamSessionContextStateTest {
                         ZLinkStreamErrorPayload.encode(
                                 new IllegalStateException("handler failed")));
         assertEquals("internal_failure", unexpected.code());
+        assertEquals("The request failed.", unexpected.message());
         assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, unexpected.frameworkKind());
     }
 

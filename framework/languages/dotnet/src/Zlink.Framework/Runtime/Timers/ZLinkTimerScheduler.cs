@@ -132,7 +132,11 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
                 using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken
                 );
-                var deadline = Task.Delay(next.Delay.Value, TimeProvider, waitCancellation.Token);
+                var deadline = ZLinkDeadlineDelay.WaitAsync(
+                    Elapsed + next.Delay.Value,
+                    TimeProvider,
+                    waitCancellation.Token
+                );
                 await Task.WhenAny(wake, deadline).ConfigureAwait(false);
                 if (wake.IsCompleted)
                 {

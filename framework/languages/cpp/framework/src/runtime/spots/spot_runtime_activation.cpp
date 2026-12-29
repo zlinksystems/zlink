@@ -800,8 +800,8 @@ spot_node_runtime_t::send_spot_mesh_parts (const zlink::routing_id_t &target_nod
         }
         co_return;
     }
-    catch (const framework_exception_t &error) {
-        throw error;
+    catch (const framework_exception_t &) {
+        throw;
     }
     catch (const std::exception &error) {
         throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());

@@ -311,7 +311,12 @@ public final class ZLinkActorCreationCoordinator
             return CompletableFuture.failedFuture(
                     new java.util.concurrent.CancellationException("Creation has ended"));
         return locations
-                .reserve(request, () -> System.currentTimeMillis() >= deadline, terminal::isDone)
+                .reserve(
+                        request,
+                        () -> System.currentTimeMillis() >= deadline,
+                        () ->
+                                terminal.isDone()
+                                        || (acceptedCreation != null && acceptedCreation.isEnded()))
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectAlreadyExists exists) {
@@ -633,6 +638,23 @@ public final class ZLinkActorCreationCoordinator
                             }
                             if (preparationFailure != null) {
                                 return abortReserved(request, reservation, preparationFailure);
+                            }
+                            if (creation != null) {
+                                var older =
+                                        creation.precedingLocalGeneration(
+                                                reservation, request.intent().deadlineUnixMs());
+                                if (older != null)
+                                    return older.handle((ignored, failure) -> failure)
+                                            .thenCompose(
+                                                    failure ->
+                                                            failure == null
+                                                                    ? executeReserved(
+                                                                            request, operation,
+                                                                            creation, null)
+                                                                    : abortReserved(
+                                                                            request,
+                                                                            reservation,
+                                                                            unwrap(failure)));
                             }
                             boolean accepts;
                             try {
