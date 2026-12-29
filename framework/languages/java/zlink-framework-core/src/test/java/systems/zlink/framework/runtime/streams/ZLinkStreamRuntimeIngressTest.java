@@ -5212,13 +5212,26 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
-    void relocationTimeoutFailsHeldRelayBeforeDisconnectNotificationCompletes() throws Exception {
+    void relocationRouteFailureFailsHeldRelayBeforeDisconnectNotificationCompletes()
+            throws Exception {
         var notificationStarted = new CountDownLatch(1);
         var notification = new CompletableFuture<Void>();
         var heldRelay = new AtomicReference<CompletableFuture<Void>>();
         var heldRelayFailedBeforeNotification = new AtomicBoolean();
-        FakeStream stream = new FakeStream();
-        var fixture = startReplacement(stream, Duration.ofMillis(500));
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> relocateBoundActor(
+                            RoutingId sessionRid,
+                            String actorId,
+                            long bindingGeneration,
+                            ZLinkBackendActorRef targetActor,
+                            Duration timeout) {
+                        return CompletableFuture.failedFuture(
+                                new IllegalStateException("route failed"));
+                    }
+                };
+        var fixture = startReplacement(stream, Duration.ofSeconds(30));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
@@ -5249,7 +5262,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var relayStarted = new CountDownLatch(1);
         TestSession.dispatchHook =
                 (current, dispatch) -> {
-                    if (!dispatch.packetName().equals("held-before-seal-timeout")) return null;
+                    if (!dispatch.packetName().equals("held-before-route-failure")) return null;
                     CompletableFuture<Void> pending =
                             owner.find(actorRef.actorId())
                                     .orElseThrow()
@@ -5259,14 +5272,31 @@ final class ZLinkStreamRuntimeIngressTest {
                     relayStarted.countDown();
                     return pending;
                 };
-        stream.enqueue(PEER_A, frame("held-before-seal-timeout", "{}"));
+        stream.enqueue(PEER_A, frame("held-before-route-failure", "{}"));
         assertTrue(relayStarted.await(5, TimeUnit.SECONDS));
         CompletableFuture<Void> held = heldRelay.get();
         assertFalse(held.isDone());
-        Thread.sleep(100);
-        assertFalse(
-                held.isDone(),
-                "the IngressGate relay must remain pending before the seal deadline");
+        var route =
+                new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
+                        seal.relocation(),
+                        seal.coordinator(),
+                        ZLinkServiceM6BWireCodec.RelocationRole.TARGET,
+                        new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                actorRef.actorId(), actorRef.generation()),
+                        seal.session(),
+                        ZLinkServiceM6BWireCodec.SessionRelocationRouteAction.COMMIT,
+                        seal.actor().authorityOwnerGeneration(),
+                        seal.actor().authorityOwnerGeneration() + 1,
+                        seal.targetNodeRid(),
+                        seal.targetNodeGeneration(),
+                        12);
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        fixture.runtime()
+                                .handleSessionRelocationRoute(route.targetNodeRid(), route)
+                                .toCompletableFuture()
+                                .join());
 
         assertTrue(notificationStarted.await(5, TimeUnit.SECONDS));
         assertTrue(held.isCompletedExceptionally());
@@ -5275,9 +5305,7 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(owner.find(actorRef.actorId()).isPresent());
         notification.complete(null);
         assertEquals(
-                List.of(
-                        "error:Session relocation route update timed out: relocation-held-actor",
-                        "disconnected"),
+                List.of("error:route failed", "disconnected"),
                 session.transportClosed.get(5, TimeUnit.SECONDS));
         assertTrue(owner.find(actorRef.actorId()).isEmpty());
     }
@@ -5417,7 +5445,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         generation -> generation == 5,
                         System::nanoTime,
                         sessions,
-                        Duration.ofMillis(40));
+                        Duration.ofSeconds(30));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));

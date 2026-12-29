@@ -121,7 +121,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private ZLinkRelayMetadataPolicy metadataPolicy = ZLinkRelayMetadataPolicy.EMPTY;
     private volatile ZLinkShutdownDrainSignal drainSignal;
     private boolean relocationStopped;
-    private boolean relocationFailed;
+    private final java.util.Set<SealRecordKey> failedRelocations = new java.util.HashSet<>();
 
     public ZLinkSessionActorsRuntime drainSignal(ZLinkShutdownDrainSignal drainSignal) {
         this.drainSignal = drainSignal;
@@ -555,7 +555,31 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             CompletableFuture<Void> deadline,
             CompletableFuture<Void> forcedStop) {
         Objects.requireNonNull(timeout, "timeout");
-        // The existing state owner fixes the binding identities and ends its admission together.
+        // A failed route closes the transport while other accepted seals still own their ingress.
+        var remaining =
+                inStateLane(
+                        () ->
+                                CompletableFuture.allOf(
+                                        failedRelocations.isEmpty()
+                                                ? new CompletableFuture<?>[0]
+                                                : sealTerminals.values().stream()
+                                                        .map(terminal -> terminal.drained)
+                                                        .toArray(CompletableFuture[]::new)));
+        if (!remaining.isDone()) {
+            if (forcedStop != null)
+                remaining =
+                        CompletableFuture.anyOf(remaining, forcedStop).thenApply(ignored -> null);
+            return remaining.thenComposeAsync(
+                    ignored -> finishDisconnect(timeout, deadline, forcedStop),
+                    ZLinkExecutionSubmission.infrastructureExecutor());
+        }
+        return finishDisconnect(timeout, deadline, forcedStop);
+    }
+
+    private CompletionStage<Void> finishDisconnect(
+            Duration timeout,
+            CompletableFuture<Void> deadline,
+            CompletableFuture<Void> forcedStop) {
         StopRelocationState stopped = stopRelocationOwnerCore();
         List<ZLinkSessionActor> current =
                 stopped == null ? List.copyOf(bound) : stopped.disconnected();
@@ -620,7 +644,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             SealTerminal timeoutTerminal, RouteFlight failedRoute) {
         return inStateLane(
                 () -> {
-                    if ((timeoutTerminal != null || failedRoute != null) && relocationStopped
+                    if (relocationStopped
                             || (timeoutTerminal != null
                                     && (timeoutTerminal.deadline == null
                                             || timeoutTerminal.consumed()))
@@ -632,7 +656,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                             != failedRoute)) {
                         return null;
                     }
-                    relocationFailed = true;
                     String actorId =
                             timeoutTerminal != null
                                     ? timeoutTerminal.seal().actor().actor().actorId()
@@ -641,6 +664,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             timeoutTerminal != null
                                     ? timeoutTerminal.seal().relocation()
                                     : failedRoute.command().relocation();
+                    failedRelocations.add(new SealRecordKey(relocation, actorId));
                     List<HeldIngress> held = new ArrayList<>();
                     IngressGate gate = ingressGates.get(actorId);
                     if (gate != null && relocation.equals(gate.seal)) {
@@ -991,7 +1015,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 () -> {
                     var route = bindingRoutes.get(actor.actorId());
                     if (relocationStopped
-                            || relocationFailed
+                            || failedRelocations.stream()
+                                    .anyMatch(key -> key.actorId().equals(actor.actorId()))
                             || route == null
                             || route.objectGeneration() != actor.generation()
                             || !route.nodeRid().equals(actor.nodeRid())
@@ -1260,7 +1285,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         long bindingGeneration = actor.bindingGeneration();
         List<HeldIngress> abandoned = List.of();
         SealTerminal abandonedSeal = null;
-        if (relocationStopped || relocationFailed) {
+        if (relocationStopped || !failedRelocations.isEmpty()) {
             throw new ZLinkConfigurationException(
                     "Session is closed while installing an Actor binding");
         }
@@ -1577,7 +1602,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
         StoredBindingRoute observed = bindingRoutes.get(actorId);
         IngressGate gate = ingressGates.get(actorId);
-        if (relocationStopped || relocationFailed || observed == null || gate == null) {
+        if (relocationStopped
+                || failedRelocations.contains(sealKey(command))
+                || observed == null
+                || gate == null) {
             return CompletableFuture.completedFuture(
                     ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                             command,
@@ -1798,6 +1826,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         private final long installedNanos;
         private final CompletableFuture<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
                 completion = new CompletableFuture<>();
+        private final CompletableFuture<Void> drained = new CompletableFuture<>();
         private boolean consumed;
         private CompletableFuture<Void> deadline;
 
@@ -1831,8 +1860,17 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
 
         private void consume() {
+            consume(List.of());
+        }
+
+        private void consume(List<HeldIngress> held) {
             consumed = true;
             cancelDeadline();
+            CompletableFuture.allOf(
+                            held.stream()
+                                    .map(HeldIngress::result)
+                                    .toArray(CompletableFuture[]::new))
+                    .whenComplete((ignored, failure) -> drained.complete(null));
         }
 
         private void completeSealed() {
@@ -1855,6 +1893,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
         private void fail(Throwable failure) {
             cancelDeadline();
+            drained.complete(null);
             completion.completeExceptionally(failure);
         }
     }
@@ -1947,7 +1986,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                     new ZLinkConfigurationException(
                             "Session relocation route command does not target this Session"));
         }
-        if (relocationFailed) {
+        if (failedRelocations.contains(sealKey(command))) {
             LOGGER.warning("late_session_route_update session=" + command.session().sessionRid());
             return CompletableFuture.completedFuture(null);
         }
@@ -2028,9 +2067,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 || !command.relocation().equals(gate.seal)) {
             return CompletableFuture.completedFuture(null);
         }
-        terminal.consume();
         gate.seal = null;
         held = gate.detachHeld();
+        terminal.consume(held);
         recordRouteTerminalLocked(command);
         resumeHeld(held);
         return CompletableFuture.completedFuture(null);
@@ -2094,7 +2133,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 .orElse(null);
                                 if (routeFlights.get(key) != flight
                                         || relocationStopped
-                                        || relocationFailed
                                         || current != flight.sourceRoute()
                                         || !current.matchesSource(flight.update())
                                         || liveActor != flight.actor()
@@ -2120,9 +2158,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                             current.toTarget(
                                                     flight.update(),
                                                     flight.command().targetOwnerLeaseGeneration()));
-                                    seal.consume();
                                     gate.seal = null;
                                     held = gate.detachHeld();
+                                    seal.consume(held);
                                     recordRouteTerminalLocked(flight.command());
                                     routeFlights.remove(key, flight);
                                 }

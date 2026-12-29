@@ -1738,6 +1738,70 @@ final class ZLinkSessionActorBindingContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void otherSealSurvivesRouteFailure(boolean alreadyApplying) throws Exception {
+        FakeStream stream = new FakeStream();
+        var runtime = runtime(stream, Duration.ofMinutes(1));
+        var other =
+                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_A)).toCompletableFuture().join();
+        var failed = new ZLinkServiceM6BWireCodec.RelocationIdentity(8, 11);
+        var first = seal(relocation(), 7, NODE_A, 9);
+        var second =
+                new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                        failed,
+                        first.coordinator(),
+                        first.senderRole(),
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                new ZLinkBackendActorRef(NODE_A, "actor-2", 8), 3, 9, 4),
+                        new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                NODE_A,
+                                3,
+                                "session-owner",
+                                4,
+                                SESSION,
+                                runtime.boundBindingGeneration("actor-2").orElseThrow()),
+                        first.targetNodeRid(),
+                        first.targetNodeGeneration());
+        assertTrue(runtime.applyRelocationSealCommand(first).toCompletableFuture().join().sealed());
+        assertTrue(
+                runtime.applyRelocationSealCommand(second).toCompletableFuture().join().sealed());
+        var held = relay(runtime, other, "held-other").toCompletableFuture();
+        assertFalse(held.isDone());
+        var release = new CompletableFuture<Void>();
+        stream.relocationPreparation = release;
+        var update = route(relocation());
+        var pending = alreadyApplying ? runtime.applyRelocationRouteCommand(update) : null;
+        var broken =
+                new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
+                        failed,
+                        update.coordinator(),
+                        update.senderRole(),
+                        new ZLinkServiceM6BWireCodec.ActorIdentity("actor-2", 8),
+                        second.session(),
+                        update.action(),
+                        9,
+                        10,
+                        NODE_B,
+                        4,
+                        5);
+        assertThrows(
+                CompletionException.class,
+                () -> runtime.applyRelocationRouteCommand(broken).toCompletableFuture().join());
+        runtime.applyRelocationRouteCommand(broken).toCompletableFuture().join();
+        if (!alreadyApplying) pending = runtime.applyRelocationRouteCommand(update);
+        release.complete(null);
+        pending.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        held.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
+        assertEquals(
+                List.of(
+                        NODE_B + ":held-other",
+                        NODE_B + ":" + ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME),
+                stream.otherEvents);
+    }
+
     @Test
     void nativePreparationFailureAfterCommand44CannotLeaveIngressPending() throws Exception {
         FakeStream stream = new FakeStream();
@@ -2546,6 +2610,7 @@ final class ZLinkSessionActorBindingContractTest {
         private boolean observeCommand36DuringBoundAdmission;
         private final Set<String> nativePublished = ConcurrentHashMap.newKeySet();
         private CompletableFuture<Command36Observation> command36Observation;
+        private final List<String> otherEvents = new java.util.concurrent.CopyOnWriteArrayList<>();
         private int disconnectNotifications;
         private RuntimeException disconnectSubmissionFailure;
         private RuntimeException unbindFailure;
@@ -2802,6 +2867,9 @@ final class ZLinkSessionActorBindingContractTest {
                 long bindingGeneration,
                 ZLinkBackendActorRef targetActor,
                 Duration timeout) {
+            if (actorId.equals("actor-2")) {
+                return CompletableFuture.failedFuture(new IllegalStateException("route failed"));
+            }
             preparedNodes.add(targetActor.nodeRid());
             if (relocationEntered != null) {
                 relocationEntered.run();
@@ -2861,6 +2929,12 @@ final class ZLinkSessionActorBindingContractTest {
                 List<Message> parts,
                 SendFlags flags) {
             relays.add(actorId + ":" + header.packetName());
+            if (actorId.equals("actor-1") && header.packetName().equals("held-other")) {
+                otherEvents.add(
+                        runtime.find(actorId).orElseThrow().ref().nodeRid()
+                                + ":"
+                                + header.packetName());
+            }
             relayHeaders.add(header);
             if (blockRelayEntered != null) {
                 blockRelayEntered.countDown();
@@ -2920,6 +2994,12 @@ final class ZLinkSessionActorBindingContractTest {
                 ZLinkStreamHeader header,
                 List<Message> parts,
                 Duration timeout) {
+            if (actorId.equals("actor-1") && header.packetName().equals("held-other")) {
+                otherEvents.add(
+                        runtime.find(actorId).orElseThrow().ref().nodeRid()
+                                + ":"
+                                + header.packetName());
+            }
             relayHeaders.add(header);
             if (ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
                     header.packetName())) {
@@ -2943,6 +3023,8 @@ final class ZLinkSessionActorBindingContractTest {
                 Duration timeout) {
             if (ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
                     header.packetName())) {
+                if (actor.actorId().equals("actor-1"))
+                    otherEvents.add(actor.nodeRid() + ":" + header.packetName());
                 disconnectPacketName = header.packetName();
                 disconnectCodec = header.codec();
                 disconnectBody = parts.getFirst().toByteArray();
