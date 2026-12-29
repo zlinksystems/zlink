@@ -362,6 +362,13 @@ RID가 더 작은 쪽만 connect를 시작하는 규칙도 그대로다. 이 요
   바뀌지 않았으면 그 peer의 admission 진행 상태를 그대로 유지하고, 그 route로 받는 record를 위 규칙대로 계속
   처리한다. Intent를 제거해 선택 route가 바뀌었으면 양쪽은 위의 선택 route 규칙에 따라 남은 route에서 admission을
   다시 끝낸다.
+- **Descriptor가 사라졌다는 이유만으로 admitted peer의 연결을 끊지 않는다.** 그 연결이 언제 끝나는지는 상대의
+  종료와 [Transport liveness](../02-channel-transport/05-transport-liveness.ko.md)가 정한다. Auto-connect 소유자는
+  reconcile마다 descriptor가 없는 peer를 보고, 그 peer가 admitted가 아닐 때만 intent를 제거한다. Admitted이면 다음
+  reconcile에서 다시 판정한다. Connect를 시작한 쪽과 시작하지 않은 쪽의 결과는 같다. 이를 위한 timer나 상태를 두지
+  않고, 남은 request도 세지 않는다.
+- **다음 때에는 admitted인지 보지 않고 바로 제거한다.** 같은 peer의 endpoint가 바뀌었을 때, 다른 RID의
+  새 descriptor가 같은 endpoint를 쓸 때, application이 연결을 제거할 때와 이 host가 종료할 때다.
 - **제거된 intent는 terminal이다.** 같은 endpoint·RID의 늦은 READY는 이전 attempt의 잔여
   관찰이지 새 연결 의도가 아니므로, 제거된 intent를 다시 활성화하지 않고 새 intent만 활성화한다.
   이를 위한 별도 generation이나 상태는 두지 않는다.
@@ -534,6 +541,12 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   바꾼 두 실행으로, 선택 route가 그대로인 경우와 바뀌는 경우를 모두 확인한다. 그대로인 경우에는 제거하는 동안 상대가
   이어서 보낸 request가 모두 handler에 한 번씩 전달되고 답을 받는다. 바뀌는 경우에는 남은 route에서 admission이
   다시 끝난 뒤 양쪽의 request가 성공한다.
+- Automatic RouteMesh에서 admitted peer의 descriptor가 사라진 뒤에도 그 peer가 살아 있으면 연결이 유지되고, 이미
+  보낸 request의 답을 받는다. Connect를 시작한 쪽과 시작하지 않은 쪽에서 모두 확인한다.
+- 그 peer의 연결이 끝나면 다음 reconcile에서 intent와 binding의 연결 등록이 함께 없어지고, 그 endpoint로 다시
+  연결을 시도하지 않는다. 상대가 정상 종료한 경우와 process가 갑자기 끝난 경우를 모두 확인한다.
+- Admitted peer의 descriptor가 사라진 뒤 다른 RID의 새 descriptor가 같은 endpoint로 게시되면, 앞 peer의 연결이
+  끝나기를 기다리지 않고 새 peer로 연결을 바꾼다.
 - Intent를 제거한 peer의 endpoint·RID로 늦은 READY가 도착해도 그 peer가 다시 admitted 상태로
   보고되지 않는다.
 - 수신 node가 상대의 HELLO를 admit했지만 자기 HELLO에 대한 상대의 ADMIT를 아직 받지 못한 동안, 상대가

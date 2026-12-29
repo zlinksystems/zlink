@@ -407,6 +407,16 @@ and [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.
   receives on that route under the rules above. If removing the intent changed the selected
   route, both sides complete admission again on the remaining route under the selected-route
   rules above.
+- **The disappearance of a descriptor alone doesn't close an admitted peer's connection.** The
+  peer's termination and [Transport liveness](../02-channel-transport/05-transport-liveness.en.md)
+  decide when that connection ends. At each reconcile, the auto-connect owner looks at each peer
+  that has no descriptor and removes its intent only if the peer isn't admitted. If the peer is
+  admitted, the owner decides again at the next reconcile. The result is the same on the side that
+  started the connect and on the side that didn't. No timer or state is added for this, and
+  outstanding requests aren't counted.
+- **In the following cases the intent is removed at once, whether or not the peer is admitted.**
+  The same peer has a different endpoint, a new descriptor with a different RID uses the same
+  endpoint, the application removes the connection, or this host terminates.
 - **A removed intent is terminal.** A late READY for the same endpoint and RID is a
   leftover observation of an earlier attempt, not a new intention to connect, so it doesn't
   reactivate the removed intent; only a new intent is activated. No separate generation or
@@ -618,6 +628,15 @@ runtime snapshot and event).
   request the peer sends during the removal reaches the handler once and gets its reply. When
   it changes, requests in both directions succeed after admission completes again on the
   remaining route.
+- In automatic RouteMesh, when the descriptor of an admitted peer disappears while the peer is
+  still running, the connection stays and requests already sent get their replies. This is
+  checked on the side that started the connect and on the side that didn't.
+- When that peer's connection ends, the next reconcile removes the intent and the binding's
+  connection registration together, and no further connect to that endpoint is attempted. This is
+  checked for a peer that shut down normally and for a peer whose process ended abruptly.
+- When the descriptor of an admitted peer disappears and a new descriptor with a different RID is
+  published for the same endpoint, the connection switches to the new peer without waiting for
+  the earlier peer's connection to end.
 - A late READY arriving for the endpoint and RID of a peer whose intent was removed
   doesn't report that peer as admitted again.
 - While the receiving node has admitted the peer's HELLO but hasn't yet received the peer's ADMIT for
