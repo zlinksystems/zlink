@@ -89,9 +89,13 @@ public sealed class ActorRelocationProtocolTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Target_inventory_follows_relocation_flow_section_nine(bool retained)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Target_inventory_follows_relocation_flow_section_nine(
+        bool retained,
+        bool failed
+    )
     {
         var gate = new ZLinkDrainAdmissionGate();
         var source = RoutingId.From("source");
@@ -148,18 +152,22 @@ public sealed class ActorRelocationProtocolTests
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => observer);
         Assert.False(cleanup.Task.IsCompleted);
-        if (!retained)
+        if (!retained && !failed)
         {
             Assert.Null(gate.ClaimPreparation(replacement));
             Assert.Same(replacement, gate.ClaimPreparation(b));
         }
-        cleanup.SetResult();
-        if (retained)
+        if (failed)
+            cleanup.SetException(new InvalidOperationException("Rollback failed."));
+        else
+            cleanup.SetResult();
+        if (retained || failed)
         {
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => wait);
             Assert.Contains(a.Prepare.RelocationId.ToString(), error.Message);
             Assert.Contains(b.Prepare.RelocationId.ToString(), error.Message);
             Assert.Contains(a.Keys[0].Value, error.Message);
+            Assert.Same(a, gate.ClaimPreparation(replacement));
             return;
         }
         await wait;

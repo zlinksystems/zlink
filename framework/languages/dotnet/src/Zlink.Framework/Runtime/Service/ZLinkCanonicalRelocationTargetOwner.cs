@@ -183,7 +183,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 var previous = drainAdmission.ClaimPreparation(claim);
                 if (previous is null)
                     return (context, claim);
-                if (previous.Prepare == prepare)
+                if (previous.Prepare == prepare && previous.HasStage)
                     return (context, null);
                 var remaining =
                     DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs))
