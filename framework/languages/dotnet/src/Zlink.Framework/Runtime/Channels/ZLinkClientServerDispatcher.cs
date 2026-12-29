@@ -686,6 +686,7 @@ internal sealed class ZLinkClientServerDispatcher(
     {
         if (received.ReplyToken is null)
             return null;
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         if (
             replyGate.TryInvoke(
                 static state =>
