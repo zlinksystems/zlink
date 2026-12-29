@@ -4456,9 +4456,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     request: ServiceMaintenanceRelocationPrepare,
     claim: () => void
   ): Promise<void> {
-    const before = stage.offer?.prepare;
+    const before = stage.offer.prepare;
     if (
-      before !== undefined &&
       before.relocation.high === request.relocation.high &&
       before.relocation.low === request.relocation.low
     ) {

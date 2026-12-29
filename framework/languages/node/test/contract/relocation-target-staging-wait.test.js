@@ -12,7 +12,10 @@ function overlappingPrepare() {
   const inventory = f.runtime.resolveTargetParticipantInventory.bind(f.runtime);
   const entered = deferred();
   const cleaned = deferred();
-  const stage = { lane: Promise.resolve(), phase: 'ready', cutoverReceived: false };
+  const stage = {
+    lane: Promise.resolve(), phase: 'ready', cutoverReceived: false,
+    offer: { prepare: { ...f.prepare, relocation: { high: 6n, low: 9n } } }
+  };
   f.runtime.resolveTargetParticipantInventory = async (...args) => {
     const result = await inventory(...args);
     if (!stage.staging) {
@@ -85,7 +88,7 @@ for (const [name, relocation, outcome] of [
       targetOwner: { ownerId: 'target', leaseGeneration: 2n }
     };
     const prepared = { plan, actor: { key: { value: 'actor:a' }, expected, targetAuthorityPayload: Buffer.from('published') } };
-    f.stage.offer = { reservation: { plan, prepared } };
+    f.stage.offer.reservation = { plan, prepared };
     f.runtime.options.locationStore = () => ({
       async readAuthority() {
         reading.resolve();
@@ -126,7 +129,7 @@ for (const [name, relocation, outcome] of [
 test('an indeterminate read keeps the prior target intact until the new deadline', async (t) => {
   const f = overlappingPrepare();
   const reading = deferred();
-  f.stage.offer = { reservation: { prepared: { actor: { expected: {} } } } };
+  f.stage.offer.reservation = { prepared: { actor: { expected: {} } } };
   f.runtime.options.locationStore = () => ({
     async readAuthority() {
       reading.resolve();
