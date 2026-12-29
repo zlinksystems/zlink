@@ -105,7 +105,7 @@ struct mesh_node_builder_state_t
     explicit mesh_node_builder_state_t (std::string name);
 
     runtime::state_lane_t lane;
-    std::string mesh_name;
+    const std::string mesh_name;
     std::string listen_endpoint;
     std::optional<std::uint16_t> listen_port;
     std::string bind_host = "127.0.0.1";

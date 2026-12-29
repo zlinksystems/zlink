@@ -153,6 +153,36 @@ void check_auto_raw (int operation)
     check_auto_owner_wait (auto_connect_owner_lane (raw),
                            [&] { return raw_auto_update (&raw, operation); });
 }
+TEST (LocationAutoConnect, MeshIdentity)
+{
+    auto state = test::runtime_failure_fixture<detail::mesh_node_builder_state_t> ("l4-mesh");
+    auto node = std::make_shared<detail::mesh_node_runtime_t> (state);
+    production_auto_fixture_t fixture ({node});
+    auto_connect_access_t::add_loop (fixture.service, {}, {}, {});
+    auto &loop = auto_connect_access_t::first_loop (fixture.service);
+    ASSERT_EQ (1u, loop.mesh_nodes.size ());
+    std::latch entered (1), release (1);
+    auto holding = std::async (std::launch::async, [&] {
+        state->lane.run_sync ([&] {
+            entered.count_down ();
+            release.wait ();
+        });
+    });
+    entered.wait ();
+    auto reading = std::async (std::launch::async, [&] {
+        return loop.retains_admission (zlink::routing_id_t::from ("peer"), 1);
+    });
+    const auto deadline = std::chrono::steady_clock::now () + auto_connect_wait;
+    while (reading.wait_for (std::chrono::seconds (0)) != std::future_status::ready
+           && !state_lane_test_access_t::pending_work (state->lane)
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    EXPECT_EQ (std::future_status::ready, reading.wait_for (std::chrono::seconds (0)));
+    release.count_down ();
+    holding.get ();
+    EXPECT_FALSE (reading.get ());
+}
+
 TEST (LocationAutoConnect, MeshRecoveryClock)
 {
     auto_connect_access_t::loop_t loop;
