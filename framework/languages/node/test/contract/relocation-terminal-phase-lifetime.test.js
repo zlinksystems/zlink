@@ -391,7 +391,7 @@ test('a consecutive Join resumes after the prior target reaches terminal', async
     finish = resolve;
   });
   const wireHalf = BigInt('0x2222222222222222');
-  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { finalize: terminal });
+  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
   const events = [];
   let resumed = false;
   const joining = runtime.awaitPreviousActorRelocation(actorId).then(() => {
@@ -464,7 +464,7 @@ test('a Join deadline bounds waiting for the prior target terminal phase', async
     finish = resolve;
   });
   const wireHalf = BigInt('0x2222222222222222');
-  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { finalize: terminal });
+  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
   await assert.rejects(
     runtime.awaitPreviousActorRelocation(actorId, undefined, performance.now() + 10),
     { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }

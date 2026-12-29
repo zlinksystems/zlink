@@ -450,6 +450,7 @@ interface LocalStage {
   ingress?: Promise<void>;
   fallback?: ReturnType<typeof scheduleDeadline>;
   finalize?: Promise<void>;
+  terminal?: Promise<void>;
   /** Tells the records that the source relayed under its own owner whether this stage committed. */
   outcome?: { readonly committed: Promise<boolean>; settle(committed: boolean): void };
   /** The Restore's activation admission (MeshNode §5.1); held until target commit or abort. */
@@ -935,7 +936,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (stage.phase === 'failed') return stage.finalize;
           if (this.targetStageSealed(stage)) {
             const terminal = this.discardTargetStage(stagingId, stage);
-            stage.finalize = terminal;
+            this.trackTargetFinalize(stage, terminal);
             return terminal;
           }
           return this.beginTargetFinalize(
@@ -3094,7 +3095,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             (stage) => stage.committedRows !== undefined && stage.staging.hidden.has(key.value)
           )
         : this.findTargetStage(previous.relocationId);
-    const terminal = targetStage?.finalize;
+    const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
     let deadlineTimer: ReturnType<typeof scheduleDeadline> | undefined;
     try {
@@ -4812,8 +4813,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const finalize = stage.lane.then(() =>
       this.finalizeTargetStage(meshName, stagingId, stage, signal)
     );
-    stage.finalize = finalize;
+    this.trackTargetFinalize(stage, finalize);
     return finalize;
+  }
+
+  private trackTargetFinalize(stage: LocalStage, finalize: Promise<void>): void {
+    stage.finalize = finalize;
+    // Pre-commit cleanup settles the terminal signal; post-commit publication
+    // failures must reach a successor Join.
+    const terminal = finalize.then(undefined, (error: unknown) => {
+      if (error instanceof ServiceRelocationPostCommitError) throw error;
+    });
+    stage.terminal = terminal;
+    void terminal.catch(() => undefined);
   }
 
   async finalizeTargetStage(
