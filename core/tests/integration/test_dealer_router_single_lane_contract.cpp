@@ -1059,6 +1059,21 @@ std::string format_probe_events (const char *label_, test_monitor_probe_t *probe
     return out;
 }
 
+int count_probe_lane_events (test_monitor_probe_t *probe_,
+                             uint64_t event_,
+                             uint32_t lane_)
+{
+    int matches = 0;
+    const int count = test_monitor_probe_count (probe_);
+    for (int i = 0; i < count; ++i) {
+        const zlink_monitor_event_t record =
+          test_monitor_probe_record_at (probe_, i);
+        if (record.event == event_ && record.transport_lane == lane_)
+            ++matches;
+    }
+    return matches;
+}
+
 void run_public_transport_pair (const char *scheme_, bool router_router_)
 {
     const int socket_type =
@@ -2427,29 +2442,31 @@ void receive_pending_records (
         TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, contract_wait_ms, &error));
         TEST_ASSERT_TRUE (send_wire_frame (lanes[0], test_zmp_wire::zmp_flag_more,
                                            test_zmp_wire::zmp_kind_data, 0, "partial", 7));
-        break_lane (lanes[failed_lane_], reset_);
         const auto failed_at = std::chrono::steady_clock::now ();
+        break_lane (lanes[failed_lane_], reset_);
+        lanes[failed_lane_] = retired_fd;
+        bool opposite_closed = lane_count_ != 2;
+        std::chrono::steady_clock::time_point opposite_closed_at = failed_at;
         zlink_pollitem_t route_event = {router, 0, ZLINK_POLLROUTE, 0};
         zlink_config_result_t route_error = ZLINK_CONFIG_INTERNAL_ERROR;
         TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
             TEST_ASSERT_TRUE (zlink_poll (&route_event, 1, 10, &route_error) >= 0);
-            return routes () == 0;
+            if (!opposite_closed && fd_readable (lanes[1 - failed_lane_], 0)) {
+                if (wait_for_raw_close (lanes[1 - failed_lane_], 10)) {
+                    opposite_closed = true;
+                    opposite_closed_at = std::chrono::steady_clock::now ();
+                }
+            }
+            return routes () == 0 && opposite_closed;
         }));
         if (lane_count_ == 2) {
-            const auto elapsed_ms =
-              std::chrono::duration_cast<std::chrono::milliseconds> (
-                std::chrono::steady_clock::now () - failed_at)
-                .count ();
-            const int remaining_ms =
-              elapsed_ms < 500 ? static_cast<int> (500 - elapsed_ms) : 1;
-            TEST_ASSERT_TRUE (
-              wait_for_raw_close (lanes[1 - failed_lane_], remaining_ms));
             const auto close_ms =
               std::chrono::duration_cast<std::chrono::milliseconds> (
-                std::chrono::steady_clock::now () - failed_at)
+                opposite_closed_at - failed_at)
                 .count ();
             TEST_ASSERT_LESS_THAN_INT64 (500, close_ms);
             close (lanes[1 - failed_lane_]);
+            lanes[1 - failed_lane_] = retired_fd;
         }
         if (!reconnect)
             break;
@@ -2462,7 +2479,8 @@ void receive_pending_records (
         const received_router_part_t fresh = receive_router_part (router);
         TEST_ASSERT_EQUAL_STRING ("fresh", fresh.payload.c_str ());
         assert_no_router_part (router);
-        const int expected_connected = lane_count_ * (generation + 2);
+        const int expected_per_lane = generation + 2;
+        const int expected_connected = lane_count_ * expected_per_lane;
         const int expected_retried = lane_count_ * (generation + 1);
         TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
             return count_probe_events (&probe, ZLINK_EVENT_CONNECTED)
@@ -2477,6 +2495,16 @@ void receive_pending_records (
         TEST_ASSERT_EQUAL_INT (
           expected_retried,
           count_probe_events (&probe, ZLINK_EVENT_CONNECT_RETRIED));
+        TEST_ASSERT_EQUAL_INT (
+          expected_per_lane,
+          count_probe_lane_events (&probe, ZLINK_EVENT_CONNECTED,
+                                   ZLINK_MONITOR_TRANSPORT_LANE_APPLICATION));
+        if (lane_count_ == 2) {
+            TEST_ASSERT_EQUAL_INT (
+              expected_per_lane,
+              count_probe_lane_events (&probe, ZLINK_EVENT_CONNECTED,
+                                       ZLINK_MONITOR_TRANSPORT_LANE_COMPLETION));
+        }
     }
     if (reconnect) {
         close (listener);
