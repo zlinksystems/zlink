@@ -513,6 +513,7 @@ Close 절차는 다음 순서로 진행한다.
    그 뒤에 이 node에 도착한 message는 Close 작업 뒤에 놓인다. 실행되지 않은 timer는 기존 incarnation과
    함께 정리된다.
 2. Close 작업이 시작되면 expected owner와 ObjectGeneration을 검증해 authority를 `Closing`으로 전이한다.
+   그 Spot의 worker 작업이 모두 끝나면([Spot 모델 §3.4](01-spot-model.ko.md#closing-waits-for-workers))
    `OnClosing`을 Close당 최대 한 번 호출한 뒤 handler scope, timer와 local activation resource를 한 번
    정리한다. `OnClosing` 호출이 실패하면 그 실패를 diagnostics에 기록하고 정리를 계속한다. Close를
    재개해도 이미 호출한 `OnClosing`은 다시 호출하지 않는다.
