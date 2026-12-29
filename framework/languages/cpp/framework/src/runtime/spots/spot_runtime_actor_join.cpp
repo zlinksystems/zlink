@@ -429,8 +429,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
             state->actor_transfer_coordinator->try_begin_local (key).value ();
         });
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<actor_join_reply_t> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<actor_join_reply_t> (std::current_exception ());
     }
     bool claimed_location = false;
     const auto location_claim = claim_pending_actor_location_before_activation (

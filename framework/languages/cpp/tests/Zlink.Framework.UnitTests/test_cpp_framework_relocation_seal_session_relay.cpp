@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "mailbox_claim_fixture.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -50,6 +52,376 @@ namespace protocol = zlink::framework::runtime::protocol;
 
 namespace stateful = zlink::framework::runtime::stateful;
 
+namespace
+{
+host::bound_session_operations_t session_test_operations ()
+{
+    host::bound_session_operations_t operations;
+    operations.bind = [] (const protocol::bound_session_bind_t &bind, const zlink::routing_id_t &,
+                          std::uint64_t, const location_owner_token_t &,
+                          std::function<bool (std::uint32_t, std::uint32_t,
+                                              std::optional<protocol::stream_bind_reply_tail_t>)>
+                            submit_terminal_reply) {
+        (void) submit_terminal_reply (
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
+          protocol::stream_bind_reply_tail_t{bind.binding.generation,
+                                             bind.actor.authority_owner_generation});
+        using bind_result_t = host::bound_session_bind_operation_result_t;
+        return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
+    };
+    operations.replaced = [] (const protocol::bound_session_replaced_t &) {};
+    operations.commit_relocation_route = [] (const protocol::session_relocation_route_t &,
+                                             const stateful::stream_binding_t &,
+                                             const stateful::stream_binding_t &) { return false; };
+    operations.prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
+                                                     std::uint64_t) { return true; };
+    return operations;
+}
+
+std::shared_ptr<host::public_host_runtime_t>
+make_session_test_owner (dispatch_options_t dispatch = {})
+{
+    auto owner = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = test_descriptor ("session-control-owner"),
+        .dispatch = std::move (dispatch),
+        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    owner->configure_session_route_owner (
+      [] { return std::make_optional (location_owner_token_t{"session-controller", 11}); });
+    return owner;
+}
+
+void check_close_during_ingress (bool stop_host)
+{
+    using namespace std::chrono_literals;
+    auto owner = make_session_test_owner ();
+    owner->start ();
+    const auto local = owner->status ();
+    const auto client = zlink::routing_id_t::from ("active-client");
+    auto close_calls = std::make_shared<std::atomic_uint> (0);
+    auto &sessions = owner->sessions ();
+    const auto connection = sessions.open (client.to_hex (), {}, local.routing_id (),
+                                           local.lifecycle_generation (), [close_calls] {
+                                               ++*close_calls;
+                                               return task_t<void> (result_t<void>::success ());
+                                           });
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, "active-player", 7, 11, "player", "actor-node"};
+    const auto [error, binding] = sessions.bind_remote (connection, actor, 1, 17);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    const auto [admitted, ingress] = sessions.admit_inbound (binding);
+    ASSERT_EQ (admitted, stateful::stateful_error_t::none);
+    ASSERT_TRUE (ingress);
+    const protocol::bound_session_close_t request{
+      0,
+      actor.key,
+      actor.object_generation,
+      {local.routing_id ().to_bytes (), local.lifecycle_generation (), "session-controller", 11,
+       client.to_bytes (), binding.binding_generation}};
+    auto terminal = owner->transport ().request_bound_session_close (request, 10s);
+    const auto discard = [] (const auto &, const auto &, auto, auto) {};
+    ASSERT_TRUE (owner->dispatch_ready (discard).result ());
+    ASSERT_FALSE (terminal.await_ready ());
+    ASSERT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 1u);
+    if (!stop_host)
+        EXPECT_TRUE (sessions.close (connection).closed);
+    auto ended = std::make_shared<std::promise<void>> ();
+    auto closed = ended->get_future ();
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    std::thread shutdown ([owner, ended, deadline] {
+        owner->close (deadline);
+        ended->set_value ();
+    });
+    const bool finished = closed.wait_until (deadline + 5s) == std::future_status::ready;
+    if (finished)
+        shutdown.join ();
+    else
+        shutdown.detach ();
+    ASSERT_TRUE (finished);
+    EXPECT_LT (std::chrono::steady_clock::now (), deadline);
+    const auto result = terminal.result_for (2s);
+    ASSERT_TRUE (result);
+    EXPECT_FALSE (*result);
+    EXPECT_TRUE (ingress->drain->active.empty ());
+    EXPECT_EQ (sessions.complete_inbound (*ingress), stateful::stateful_error_t::conflict);
+    EXPECT_EQ (close_calls->load (), 0u);
+    EXPECT_EQ (owner->pending_operation_count (), 0u);
+    EXPECT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 0u);
+}
+} // namespace
+
+TEST (FrameworkRelocationSealContract, owner_shutdown_retires_close_waiting_for_ingress)
+{
+    check_close_during_ingress (true);
+}
+
+TEST (FrameworkRelocationSealContract, client_disconnect_retires_close_waiting_for_ingress)
+{
+    check_close_during_ingress (false);
+}
+
+TEST (FrameworkRelocationSealContract, closing_host_limits_infrastructure_drain_to_deadline)
+{
+    using namespace std::chrono_literals;
+    auto owner = make_session_test_owner ();
+    owner->start ();
+    auto held = host::public_host_runtime_test_access_t::reserve_owned_infrastructure_task (*owner);
+    ASSERT_TRUE (held);
+    auto ended = std::make_shared<std::promise<void>> ();
+    auto closed = ended->get_future ();
+    std::thread closing ([owner, ended] {
+        owner->close (std::chrono::steady_clock::now () + 100ms);
+        ended->set_value ();
+    });
+    const auto finished = closed.wait_for (10s);
+    held.reset ();
+    if (finished == std::future_status::ready)
+        closing.join ();
+    else
+        closing.detach ();
+    EXPECT_EQ (finished, std::future_status::ready);
+}
+
+TEST (FrameworkRelocationSealContract, stale_session_seal_reports_dropped_control)
+{
+    auto events =
+      std::make_shared<zlink::framework::test::telemetry_observations_t<message_flow_event_t>> ();
+    dispatch_options_t dispatch;
+    dispatch.message_flow (message_flow_log_mode_t::errors);
+    detail::dispatch_options_access_t::set_observer_for_tests (
+      dispatch, [events] (const message_flow_event_t &event) {
+          if (event.outcome == message_flow_outcome_t::dropped)
+              events->record (event);
+      });
+    auto owner = make_session_test_owner (dispatch);
+    owner->start ();
+    const auto local = owner->status ();
+    const auto rid = local.routing_id ().to_bytes ();
+    const auto generation = local.lifecycle_generation ();
+    const protocol::session_relocation_seal_t seal{
+      {81, 82},
+      {"coordinator", 7, rid, generation, "store-v1"},
+      protocol::pb::RELOCATION_ROLE_SOURCE,
+      {"stale-player", 7, rid, generation, 11, 17},
+      rid,
+      generation,
+      "previous-owner",
+      9,
+      zlink::routing_id_t::from ("session").to_bytes (),
+      23,
+      rid,
+      generation};
+    ASSERT_TRUE (
+      owner->transport ().mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
+        "session-relocation-seal", mesh::service_mailbox_domain_t::infrastructure,
+        zlink::framework::detail::backend::materialize_binding_parts (
+          {protocol::encode_session_relocation_seal (seal)}),
+        rid, std::nullopt, generation)));
+    ASSERT_TRUE (owner->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}).result ());
+    host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
+    zlink::framework::test::acknowledge_delivery ();
+    const auto drops = events->snapshot ();
+    ASSERT_EQ (drops.size (), 1u);
+    EXPECT_EQ (drops.front ().reason, message_flow_reason_t::stale_target);
+    EXPECT_EQ (drops.front ().packet_name, "sessionRelocationSeal");
+    EXPECT_EQ (drops.front ().actor_id, seal.actor.actor_id);
+    owner->close ();
+}
+
+TEST (FrameworkRelocationSealContract, pending_push_releases_batch_for_another_session)
+{
+    using namespace std::chrono_literals;
+    constexpr std::uint32_t capacity = 4;
+    constexpr std::uint32_t count = 6;
+    runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{
+      application_job_queue_profile_t::balanced, capacity, 1, capacity, 80, 60, 10000});
+    auto events =
+      std::make_shared<zlink::framework::test::telemetry_observations_t<message_flow_event_t>> ();
+    dispatch_options_t options;
+    options.message_flow (message_flow_log_mode_t::errors);
+    detail::dispatch_options_access_t::set_observer_for_tests (
+      options, [events] (const message_flow_event_t &event) {
+          if (event.outcome == message_flow_outcome_t::dropped)
+              events->record (event);
+      });
+    auto owner = make_session_test_owner (options);
+    auto calls = std::make_shared<std::vector<std::string>> ();
+    auto operations = session_test_operations ();
+    operations.send = [calls] (const auto &, const auto &, auto frame, auto *) {
+        EXPECT_EQ (frame.first.kind (), stream_message_kind_t::send);
+        if (frame.first.packet_name () == "RejectedPush")
+            throw protocol::service_wire_error_t ("invalid push after binding");
+        calls->push_back (std::string (frame.first.packet_name ()));
+        return task_t<void> (result_t<void>::success ());
+    };
+    owner->configure_bound_session_operations (std::move (operations));
+    owner->start ();
+    const auto remote = zlink::routing_id_t::from ("push-source");
+    auto &sessions = owner->sessions ();
+    const auto local = owner->status ();
+    const auto client_a = zlink::routing_id_t::from ("session-a");
+    const auto client_b = zlink::routing_id_t::from ("session-b");
+    auto open = [&] (const auto &client) {
+        return sessions.open (client.to_hex (), {}, local.routing_id (),
+                              local.lifecycle_generation (), [calls, client] {
+                                  calls->push_back ("close-" + client.to_string ());
+                                  return task_t<void> (result_t<void>::success ());
+                              });
+    };
+    const auto a = open (client_a);
+    const auto b = open (client_b);
+    const stateful::object_ref_t actor_a{
+      stateful::object_kind_t::actor, "player-a", 7, 11, "player", remote.to_string ()};
+    const stateful::object_ref_t actor_b{
+      stateful::object_kind_t::actor, "player-b", 7, 11, "player", remote.to_string ()};
+    ASSERT_EQ (sessions.begin_bind (a, actor_a.key, actor_a.object_generation, 31),
+               stateful::stateful_error_t::none);
+    ASSERT_EQ (sessions.bind_remote (b, actor_b, 13, 17, {}, 32).first,
+               stateful::stateful_error_t::none);
+    auto &mailbox = owner->transport ().mailbox ();
+    const auto enqueue = [&] (const auto &actor, std::uint64_t binding,
+                              std::string packet = "SessionOrder") {
+        const stream_header_t header (stream_message_kind_t::send, stream_codec_t::raw,
+                                      stream_header_flags_t::none, std::nullopt, packet.c_str ());
+        auto encoded =
+          stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("{}"));
+        ASSERT_TRUE (encoded);
+        const protocol::bound_session_send_t send{
+          {actor.key, actor.object_generation, remote.to_bytes (), 13, 11, 17}, binding};
+        protocol::application_payload_t::multipart_t payload_parts;
+        payload_parts.push_back (encoded.value ().copy ());
+        auto item = mesh::service_mailbox_record_t::from_parts (
+          "one-receive-batch", mesh::service_mailbox_domain_t::application,
+          zlink::framework::test::stateful_route_frames (
+            send, protocol::application_payload_t::from_parts (std::move (payload_parts))),
+          remote.to_bytes (), std::nullopt, 13);
+        item.application_permit =
+          jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+        ASSERT_TRUE (item.application_permit);
+        item.application_permit->mark_queued (128);
+        ASSERT_TRUE (mailbox.try_enqueue (std::move (item)));
+    };
+    const auto close = [&] (const auto &actor, const auto &client, std::uint64_t generation,
+                            std::chrono::milliseconds timeout) {
+        const protocol::bound_session_close_t request{
+          0,
+          actor.key,
+          actor.object_generation,
+          {local.routing_id ().to_bytes (), local.lifecycle_generation (), "session-controller", 11,
+           client.to_bytes (), generation}};
+        auto task = owner->transport ().request_bound_session_close (request, timeout);
+        EXPECT_TRUE (
+          owner->dispatch_ready ([] (const auto &, const auto &, auto, auto) {}).result ());
+        return task;
+    };
+    std::vector<std::string> expected;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        expected.push_back ("Pending" + std::to_string (i));
+        enqueue (actor_a, 31, expected.back ());
+        auto first = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+        ASSERT_TRUE (first);
+        auto pending = host::public_host_runtime_test_access_t::dispatch_claim (*owner, first);
+        EXPECT_TRUE (pending.await_ready ());
+        EXPECT_EQ (first->outstanding (), 0u);
+        EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
+        EXPECT_EQ (jobs.memory_bytes_in_use (), 0u);
+        EXPECT_EQ (jobs.snapshot ().pressure_state,
+                   application_job_queue_pressure_state_t::running);
+        if (jobs.snapshot ().permits_in_use != 0) {
+            sessions.cancel_bind (a, actor_a.key, 31);
+            owner->close ();
+            return;
+        }
+    }
+    EXPECT_TRUE (calls->empty ());
+    {
+        enqueue (actor_b, 32);
+        protocol::application_payload_t::multipart_t payload_parts;
+        payload_parts.push_back (zlink::message_t::from ("ok"));
+        auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        auto frame = protocol::encode_service_payload_frame (payload);
+        std::vector<zlink::message_t> parts;
+        parts.push_back (protocol::encode_route_mesh_send (std::nullopt, payload, frame.size (),
+                                                           std::uint64_t{41}));
+        parts.push_back (std::move (frame));
+        auto request = mesh::service_mailbox_record_t::from_parts (
+          "one-receive-batch", mesh::service_mailbox_domain_t::application, std::move (parts),
+          remote.to_bytes (), std::uint64_t{41}, 13);
+        request.application_permit =
+          jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
+        ASSERT_TRUE (request.application_permit);
+        request.application_permit->mark_queued (2);
+        ASSERT_TRUE (mailbox.try_enqueue (std::move (request)));
+        auto claim = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 2, 65536);
+        ASSERT_TRUE (claim);
+        ASSERT_EQ (claim->claimed_messages, 2u);
+        bool received = false;
+        auto dispatch = host::public_host_runtime_test_access_t::dispatch_claim (
+          *owner, claim, [&] (const auto &, const auto &record, auto, auto permit) {
+              received = record.kind == host::record_kind_t::node_request;
+              runtime::handler_entry_t terminal (record.before_application_handler,
+                                                 std::move (permit));
+          });
+        EXPECT_TRUE (dispatch.await_ready ());
+        EXPECT_TRUE (received);
+        EXPECT_EQ (*calls, (std::vector<std::string>{"SessionOrder"}));
+        EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
+    }
+    auto other = close (actor_b, client_b, 32, 5s);
+    ASSERT_TRUE (other.result_for (2s).value ());
+    EXPECT_EQ (*calls, (std::vector<std::string>{"SessionOrder", "close-session-b"}));
+    calls->clear ();
+    auto expired = close (actor_a, client_a, 31, 1s);
+    ASSERT_FALSE (expired.await_ready ());
+    auto timed_out = expired.result_for (3s);
+    ASSERT_TRUE (timed_out);
+    ASSERT_FALSE (*timed_out);
+    EXPECT_EQ (timed_out->error_kind (), framework_error_kind_t::deadline_exceeded);
+    auto live = close (actor_a, client_a, 31, 10s);
+    ASSERT_FALSE (live.await_ready ());
+    EXPECT_TRUE (calls->empty ());
+    const auto error = sessions.bind_remote (a, actor_a, 13, 17, {}, 31).first;
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (live.result_for (2s).value ());
+    expected.push_back ("close-session-a");
+    EXPECT_EQ (*calls, expected);
+
+    const auto c = open (zlink::routing_id_t::from ("session-c"));
+    const stateful::object_ref_t actor_c{
+      stateful::object_kind_t::actor, "player-c", 7, 11, "player", remote.to_string ()};
+    ASSERT_EQ (sessions.begin_bind (c, actor_c.key, actor_c.object_generation, 33),
+               stateful::stateful_error_t::none);
+    enqueue (actor_c, 33, "RejectedPush");
+    auto rejected = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+    ASSERT_TRUE (rejected);
+    auto admitted = host::public_host_runtime_test_access_t::dispatch_claim (*owner, rejected);
+    ASSERT_TRUE (admitted.await_ready ());
+    ASSERT_TRUE (admitted.result ());
+    ASSERT_EQ (rejected->outstanding (), 0u);
+    ASSERT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 1u);
+    ASSERT_EQ (sessions.bind_remote (c, actor_c, 13, 17, {}, 33).first,
+               stateful::stateful_error_t::none);
+    // The bind returns before the deferred push finishes on its scheduler.
+    host::public_host_runtime_test_access_t::drain_owned_infrastructure_tasks (*owner);
+    EXPECT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 0u);
+    EXPECT_EQ (rejected->outstanding (), 0u);
+    EXPECT_EQ (*calls, expected);
+    enqueue (actor_b, 32);
+    auto closing = mailbox.try_claim (mesh::service_mailbox_domain_t::application, 1, 65536);
+    ASSERT_TRUE (closing);
+    ASSERT_TRUE (
+      host::public_host_runtime_test_access_t::dispatch_claim (*owner, closing).result ());
+    EXPECT_EQ (closing->outstanding (), 0u);
+    zlink::framework::test::acknowledge_delivery ();
+    const auto drops = events->snapshot ();
+    ASSERT_FALSE (drops.empty ());
+    EXPECT_EQ (drops.back ().reason, message_flow_reason_t::shutdown);
+    EXPECT_EQ (drops.back ().actor_id, actor_b.key);
+    EXPECT_EQ (jobs.snapshot ().permits_in_use, 0u);
+    owner->close ();
+}
+
 TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_route_is_sealed)
 {
     const auto actor_node = zlink::routing_id_t::from ("seal-actor-owner");
@@ -80,20 +452,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
       session_actor.object_generation, binding.owner_lease_generation);
     ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
 
-    host::bound_session_operations_t operations;
-    operations.bind = [] (const protocol::bound_session_bind_t &bind, const zlink::routing_id_t &,
-                          std::uint64_t, const location_owner_token_t &,
-                          std::function<bool (std::uint32_t, std::uint32_t,
-                                              std::optional<protocol::stream_bind_reply_tail_t>)>
-                            submit_terminal_reply) {
-        (void) submit_terminal_reply (
-          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
-          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
-          protocol::stream_bind_reply_tail_t{bind.binding.generation,
-                                             bind.actor.authority_owner_generation});
-        using bind_result_t = host::bound_session_bind_operation_result_t;
-        return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
-    };
+    auto operations = session_test_operations ();
     operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &, const auto &,
                                                auto frame, auto *) {
         if (frame.first.kind () != stream_message_kind_t::send)
@@ -103,12 +462,6 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
         delivered->set_value ();
         return task_t<void> (result_t<void>::success ());
     };
-    operations.replaced = [] (const protocol::bound_session_replaced_t &) {};
-    operations.commit_relocation_route = [] (const protocol::session_relocation_route_t &,
-                                             const stateful::stream_binding_t &,
-                                             const stateful::stream_binding_t &) { return false; };
-    operations.prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
-                                                     std::uint64_t) { return true; };
     session_owner->configure_bound_session_operations (std::move (operations));
 
     serializer_registry_t serializers;
@@ -811,11 +1164,11 @@ TEST (FrameworkRelocationSealContract, bound_session_close_compares_the_current_
     const location_owner_token_t descriptor_owner{"session-host-7f3a", 6};
     session_owner->configure_session_route_owner (
       [descriptor_owner] { return std::optional<location_owner_token_t> (descriptor_owner); });
-    int physical_closes = 0;
+    std::atomic_int physical_closes = 0;
     const auto session_rid = zlink::routing_id_t::from ("close-session-rid");
     const auto connection =
       session_owner->sessions ().open (session_rid.to_hex (), {}, {}, 0, [&] () -> task_t<void> {
-          ++physical_closes;
+          physical_closes.fetch_add (1, std::memory_order_relaxed);
           co_return;
       });
     const stateful::object_ref_t session_actor{
@@ -844,7 +1197,11 @@ TEST (FrameworkRelocationSealContract, bound_session_close_compares_the_current_
 
     close ("session-host-other", 6);
     close ("session-host-7f3a", local.lifecycle_generation ());
-    EXPECT_EQ (physical_closes, 0);
+    EXPECT_EQ (physical_closes.load (std::memory_order_relaxed), 0);
     close ("session-host-7f3a", 6);
-    EXPECT_EQ (physical_closes, 1);
+    const auto close_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    while (physical_closes.load (std::memory_order_relaxed) == 0
+           && std::chrono::steady_clock::now () < close_deadline)
+        std::this_thread::yield ();
+    EXPECT_EQ (physical_closes.load (std::memory_order_relaxed), 1);
 }

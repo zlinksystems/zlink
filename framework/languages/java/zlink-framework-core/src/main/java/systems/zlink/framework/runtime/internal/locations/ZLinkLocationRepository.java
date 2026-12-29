@@ -207,6 +207,21 @@ public interface ZLinkLocationRepository {
         return reserve(request, cancellation);
     }
 
+    default CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier stopRetry) {
+        return reserve(request, cancellation);
+    }
+
+    default CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationId,
+            java.util.function.BooleanSupplier stopRetry) {
+        return reserve(request, cancellation, reservationId);
+    }
+
     CompletionStage<ZLinkObjectCommitResult> commit(
             ZLinkObjectReservation reservation,
             byte[] readyPayload,

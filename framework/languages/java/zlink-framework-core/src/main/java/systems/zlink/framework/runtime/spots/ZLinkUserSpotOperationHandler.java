@@ -106,18 +106,42 @@ final class ZLinkUserSpotOperationHandler
         try {
             creation = lifecycle.startCreation();
         } catch (ZLinkFrameworkException closed) {
-            return create(request, operation, null, closed);
+            return create(request, operation, null, closed, () -> false);
         }
         // The operation can end before the factory does.
-        var created = create(request, operation, creation, null);
+        var created = create(request, operation, creation, null, () -> false);
         return creation == null ? created : creation.untilLost(created);
+    }
+
+    @Override
+    public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> create(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request, Creation acceptedCreation) {
+        return create(
+                request,
+                acceptedCreation,
+                () -> acceptedCreation != null && acceptedCreation.isEnded());
+    }
+
+    @Override
+    public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> create(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            Creation acceptedCreation,
+            java.util.function.BooleanSupplier stopRetry) {
+        if (acceptedCreation == null) return create(request);
+        var operation =
+                new ZLinkCreationOperationIdentity(
+                        request.sourceNodeRid(), request.sourceNodeGeneration(),
+                        request.operationHigh(), request.operationLow());
+        var created = create(request, operation, acceptedCreation, null, stopRetry);
+        return acceptedCreation.untilLost(created);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> create(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
             Creation creation,
-            ZLinkFrameworkException closed) {
+            ZLinkFrameworkException closed,
+            java.util.function.BooleanSupplier stopRetry) {
         return authorityStore
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
@@ -125,14 +149,15 @@ final class ZLinkUserSpotOperationHandler
                                 terminal instanceof ZLinkCreationTerminalFound found
                                         ? replayTerminal(request, found.terminalEnvelope())
                                         : createWithoutTerminal(
-                                                request, operation, creation, closed));
+                                                request, operation, creation, closed, stopRetry));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> createWithoutTerminal(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
             Creation creation,
-            ZLinkFrameworkException closed) {
+            ZLinkFrameworkException closed,
+            java.util.function.BooleanSupplier stopRetry) {
         var intent = request.intent();
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -166,7 +191,7 @@ final class ZLinkUserSpotOperationHandler
         }
         return activationAdmission.admit(
                 "User Spot '" + intent.spotId() + "'",
-                () -> reserveAndCreate(request, operation, creation, owner, factory),
+                () -> reserveAndCreate(request, operation, creation, owner, factory, stopRetry),
                 full ->
                         CompletableFuture.failedFuture(
                                 full.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN
@@ -180,7 +205,8 @@ final class ZLinkUserSpotOperationHandler
             ZLinkCreationOperationIdentity operation,
             Creation creation,
             ZLinkLocationOwnerToken owner,
-            RelocatableSpotFactory<?> factory) {
+            RelocatableSpotFactory<?> factory,
+            java.util.function.BooleanSupplier stopRetry) {
         var intent = request.intent();
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -222,7 +248,8 @@ final class ZLinkUserSpotOperationHandler
                                 node.status().lifecycleGeneration() == nodeGeneration
                                         && (creation == null
                                                 ? runtime.holdsLocationOwnerLease(owner)
-                                                : creation.isHeld(owner)))
+                                                : creation.isHeld(owner)),
+                        stopRetry)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectOperationCompleted completed) {
@@ -281,28 +308,29 @@ final class ZLinkUserSpotOperationHandler
         if (expired != null) {
             return expired;
         }
-        try {
-            runtime.ensureOwnerAdmissionOpen();
-        } catch (ZLinkFrameworkException failure) {
-            return abortCreation(
-                    admission.reservation(),
-                    creation,
-                    createMoving("User Spot owner admission closed after reserve"));
-        }
-        ZLinkMessage createRequest;
-        try {
-            var application = request.intent().payload();
-            createRequest =
-                    ZLinkReceivedPayload.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()),
-                            ZLinkCodecRegistration.serializerForReceivedContentType(
-                                    serializer, application.contentType()),
-                            application.contentType());
-        } catch (RuntimeException invalid) {
-            // §7: pre-callback failure cancels the reservation without storing Failed.
-            return abortCreation(admission.reservation(), creation, invalid);
-        }
-        return prepare(request, operation, creation, admission, createRequest);
+        return awaitOwnerAdmission(creation, request.intent().deadlineUnixMs())
+                .handle((ignored, failure) -> failure)
+                .thenCompose(
+                        failure -> {
+                            if (failure != null)
+                                return abortCreation(
+                                        admission.reservation(), creation, unwrap(failure));
+                            ZLinkMessage createRequest;
+                            try {
+                                var application = request.intent().payload();
+                                createRequest =
+                                        ZLinkReceivedPayload.fromEncoded(
+                                                ZLinkEncodedPayload.from(application.payload()),
+                                                ZLinkCodecRegistration
+                                                        .serializerForReceivedContentType(
+                                                                serializer,
+                                                                application.contentType()),
+                                                application.contentType());
+                            } catch (RuntimeException invalid) {
+                                return abortCreation(admission.reservation(), creation, invalid);
+                            }
+                            return prepare(request, operation, creation, admission, createRequest);
+                        });
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortIfExpired(
@@ -1169,6 +1197,25 @@ final class ZLinkUserSpotOperationHandler
             Creation creation,
             Admission admission,
             ZLinkSpotLifecycle.PreparedUserSpot prepared) {
+        return awaitOwnerAdmission(creation, request.intent().deadlineUnixMs())
+                .handle((ignored, failure) -> failure)
+                .thenCompose(
+                        failure ->
+                                failure == null
+                                        ? finishAfterOpen(
+                                                request, operation, creation, admission, prepared)
+                                        : SpotActivationBase.finishCleanup(
+                                                        unwrap(failure),
+                                                        lifecycle.discardReserved(prepared))
+                                                .thenApply(ignored -> null));
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> finishAfterOpen(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            Creation creation,
+            Admission admission,
+            ZLinkSpotLifecycle.PreparedUserSpot prepared) {
         ZLinkObjectReservation reservation = admission.reservation();
         try {
             // §5.1: a result under an ended lease is neither recorded nor used.
@@ -1467,6 +1514,16 @@ final class ZLinkUserSpotOperationHandler
             int terminalResult, int failureCode, String message) {
         return CompletableFuture.failedFuture(
                 new ZLinkUserSpotOperationException(terminalResult, failureCode, message));
+    }
+
+    private CompletionStage<Void> awaitOwnerAdmission(Creation creation, long deadlineUnixMs) {
+        if (creation != null) return creation.awaitOpen(deadlineUnixMs);
+        try {
+            runtime.ensureOwnerAdmissionOpen();
+            return CompletableFuture.completedFuture(null);
+        } catch (ZLinkFrameworkException closed) {
+            return CompletableFuture.failedFuture(closed);
+        }
     }
 
     private static Throwable unwrap(Throwable failure) {

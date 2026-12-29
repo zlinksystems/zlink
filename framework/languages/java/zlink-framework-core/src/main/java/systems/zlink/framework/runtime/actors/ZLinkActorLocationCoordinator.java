@@ -83,9 +83,12 @@ final class ZLinkActorLocationCoordinator {
         return lifecycle == null ? null : lifecycle.currentOwnerToken();
     }
 
-    /** Creation runs only with a Location Store, so the lifecycle is present. */
+    /** Uses the configured location timeout when this host has no lifecycle. */
     java.time.Duration ownerLeaseRenewTimeout() {
-        return lifecycle.ownerLeaseRenewTimeout();
+        return lifecycle == null
+                ? new systems.zlink.framework.locations.ZLinkLocationOptions()
+                        .ownerLeaseRenewTimeout()
+                : lifecycle.ownerLeaseRenewTimeout();
     }
 
     boolean holdsOwnerLease(

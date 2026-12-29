@@ -141,6 +141,11 @@ class framework_exception_t : public std::exception
     friend framework_exception_t detail_with_message (framework_exception_t error,
                                                       std::string message);
 
+    friend framework_exception_t detail_with_cause (framework_exception_t,
+                                                    std::exception_ptr) noexcept;
+    friend std::exception_ptr detail_cause (const framework_exception_t &) noexcept;
+
+    std::exception_ptr _cause;
     framework_error_kind_t _kind;
     std::string _message;
     detail::boundary_error_t _boundary = detail::boundary_error_t::none;
@@ -148,6 +153,33 @@ class framework_exception_t : public std::exception
     detail::error_origin_t _error_origin = detail::error_origin_t::unspecified;
     std::uint32_t _failure_code = 0;
 };
+
+inline framework_exception_t detail_with_cause (framework_exception_t error,
+                                                std::exception_ptr cause) noexcept
+{
+    error._cause = std::move (cause);
+    return error;
+}
+
+inline std::exception_ptr detail_cause (const framework_exception_t &error) noexcept
+{
+    return error._cause;
+}
+
+namespace detail
+{
+inline framework_exception_t
+with_cause (framework_exception_t error,
+            std::exception_ptr cause = std::current_exception ()) noexcept
+{
+    return detail_with_cause (std::move (error), std::move (cause));
+}
+
+inline std::exception_ptr cause (const framework_exception_t &error) noexcept
+{
+    return detail_cause (error);
+}
+} // namespace detail
 
 inline framework_exception_t detail_with_message (framework_exception_t error, std::string message)
 {

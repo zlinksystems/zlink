@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
 import java.io.IOException;
 import java.util.Map;
@@ -26,10 +27,7 @@ public final class ZLinkStreamErrorPayload {
                         ? ZLinkChannelEnvelope.errorCodeName(frameworkError.kind())
                         : ZLinkChannelEnvelope.errorCodeName(
                                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE);
-        String message = error.getMessage();
-        if (message == null) {
-            message = error.getClass().getSimpleName();
-        }
+        String message = ZLinkFrameworkErrorReply.remoteErrorMessage(error);
         try {
             return MAPPER.writeValueAsBytes(
                     Map.of(

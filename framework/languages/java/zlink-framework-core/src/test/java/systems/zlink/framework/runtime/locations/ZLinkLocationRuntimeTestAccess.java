@@ -33,6 +33,23 @@ public final class ZLinkLocationRuntimeTestAccess {
         }
     }
 
+    public static void replaceStore(ZLinkLocationRuntime runtime) {
+        runOnStateLane(runtime, runtime.executionRight()::storeReplaced);
+    }
+
+    public static int pendingAdmissions(ZLinkLocationRuntime runtime) {
+        return systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRightTestAccess
+                .pendingAdmissions(runtime.executionRight());
+    }
+
+    public static int pendingCreations(ZLinkLocationRuntime runtime) {
+        return runtime.pendingCreations();
+    }
+
+    public static boolean hasCleanupRetry(ZLinkLocationRuntime runtime) {
+        return runtime.hasCleanupRetry();
+    }
+
     /** The product resolver using confirmed Store time (§5.1) for owner lease expiry. */
     public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
             ZLinkLocationRepository store, Predicate<Instant> storeTimeReached) {

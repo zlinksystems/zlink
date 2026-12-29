@@ -193,7 +193,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 String actorType,
                 ZLinkMessage createRequest,
                 boolean getOrCreate,
-                Duration timeout);
+                Duration timeout,
+                Creation acceptedCreation);
     }
 
     @FunctionalInterface
@@ -1048,9 +1049,27 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkMessage createRequest,
             boolean getOrCreate,
             Duration timeout) {
+        final Creation acceptedCreation;
+        try {
+            acceptedCreation = locations.startCreation();
+        } catch (ZLinkFrameworkException closed) {
+            return CompletableFuture.failedFuture(closed);
+        }
         CreationSubmitter submitter = creationSubmitter;
         if (submitter != null) {
-            return submitter.submit(actorId, actorType, createRequest, getOrCreate, timeout);
+            var submission =
+                    ZLinkHandlerStages.fromStageSupplier(
+                            () ->
+                                    submitter.submit(
+                                            actorId,
+                                            actorType,
+                                            createRequest,
+                                            getOrCreate,
+                                            timeout,
+                                            acceptedCreation));
+            return acceptedCreation == null
+                    ? submission
+                    : acceptedCreation.untilDispatch(submission);
         }
         long deadline = System.nanoTime() + timeout.toNanos();
         CompletionStage<ZLinkActorCreateResult> operation =
@@ -1061,6 +1080,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         ? getOrCreateActorOperation(
                                                 actorId, actorType, createRequest, deadline)
                                         : createActorOperation(actorId, actorType, createRequest));
+        if (acceptedCreation != null) operation = acceptedCreation.untilLost(operation);
         return ZLinkExecutionSubmission.orTimeout(
                 operation.toCompletableFuture(), timeout.toNanos(), TimeUnit.NANOSECONDS);
     }

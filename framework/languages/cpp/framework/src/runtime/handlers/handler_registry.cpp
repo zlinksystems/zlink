@@ -9,6 +9,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/messaging/application_failure.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -471,16 +472,9 @@ handler_registry_t::invoke (std::string_view channel_name,
             if (!result)
                 result.value ();
         }
-        catch (const framework_exception_t &) {
-            result = detail::current_exception_result<zlink::message_t> ();
-        }
-        catch (const std::exception &error) {
-            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                          error.what ());
-        }
         catch (...) {
-            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                          "handler threw an exception");
+            result = detail::result_access_t::failure<zlink::message_t> (
+              runtime::messaging::handler_failure (std::current_exception ()));
         }
         if (!result && result.error () != nullptr) {
             emit_failure (entry->descriptor, *result.error ());
@@ -546,16 +540,8 @@ result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t>
 {
     if (outcome)
         return outcome;
-    try {
-        std::rethrow_exception (outcome.exception ());
-    }
-    catch (const framework_exception_t &) {
-        return detail::current_exception_result<zlink::message_t> ();
-    }
-    catch (...) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                    "handler threw an exception");
-    }
+    return detail::result_access_t::failure<zlink::message_t> (
+      runtime::messaging::handler_failure (outcome.exception ()));
 }
 
 // Everything a filtered dispatch still needs while a filter is suspended. A filter may return while
@@ -598,12 +584,9 @@ task_t<zlink::message_t> await_handler_outcome (
     try {
         outcome.emplace (result_t<zlink::message_t>::success (co_await pending));
     }
-    catch (const framework_exception_t &) {
-        outcome.emplace (detail::current_exception_result<zlink::message_t> ());
-    }
     catch (...) {
-        outcome.emplace (result_t<zlink::message_t>::failure (
-          framework_error_kind_t::internal_failure, "handler threw an exception"));
+        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::handler_failure (std::current_exception ())));
     }
     // The frame outlives the published result, so an entry that never happened is settled here.
     if (filtered)
@@ -673,12 +656,9 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
         }
         outcome.emplace (normalize_handler_outcome (std::move (pending).result ()));
     }
-    catch (const framework_exception_t &) {
-        outcome.emplace (detail::current_exception_result<zlink::message_t> ());
-    }
     catch (...) {
-        outcome.emplace (result_t<zlink::message_t>::failure (
-          framework_error_kind_t::internal_failure, "handler threw an exception"));
+        outcome.emplace (detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::handler_failure (std::current_exception ())));
     }
     if (!*outcome && outcome->error () != nullptr)
         emit_failure (entry->descriptor, *outcome->error ());
@@ -729,7 +709,19 @@ void handler_registry_t::emit_failure (const handler_descriptor_t &descriptor,
     if (!_state->failure_observer) {
         return;
     }
-    _state->failure_observer (handler_failure_event_t{descriptor, error.kind (), error.what ()});
+    auto message = std::string (error.what ());
+    if (auto cause = detail::cause (error)) {
+        try {
+            std::rethrow_exception (cause);
+        }
+        catch (const std::exception &original) {
+            message = original.what ();
+        }
+        catch (...) {
+            // Non-standard exceptions have no diagnostic message.
+        }
+    }
+    _state->failure_observer (handler_failure_event_t{descriptor, error.kind (), message});
 }
 
 } // namespace zlink::framework

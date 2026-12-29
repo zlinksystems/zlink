@@ -133,7 +133,9 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           path: zlink
-          sparse-checkout: framework/languages/cpp/tests/Zlink.Framework.PackageTests/package_managers
+          sparse-checkout: |
+            core/tools
+            framework/languages/cpp/tests/Zlink.Framework.PackageTests/package_managers
 
       - uses: actions/setup-python@v6
         with:
@@ -170,6 +172,10 @@ jobs:
             echo "CHECKS=$workspace/zlink/framework/languages/cpp/tests/Zlink.Framework.PackageTests/package_managers"
             echo "QUICKSTART=$workspace/zlink-cpp-examples/quickstart"
           } >> "$GITHUB_ENV"
+
+      - name: Check Apple awk public symbol glob parsing
+        if: matrix.platform == 'macos-arm64' && matrix.manager == 'vcpkg'
+        run: bash zlink/core/tools/tests/static_archive_public_symbols_test.sh
 
       - name: Get vcpkg
         if: matrix.manager == 'vcpkg'

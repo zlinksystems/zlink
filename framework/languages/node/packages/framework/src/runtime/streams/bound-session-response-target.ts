@@ -1,6 +1,7 @@
 import type { Message } from '../../contracts/Common/Message';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { channelErrorCodeName } from '../channels/channel-envelope';
+import { remoteErrorMessage } from '../remote-error';
 import { ZLinkRouteDisconnectedError } from '../channels/route-disconnected-error';
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import { ZLinkStreamMessageKind } from './protocol';
@@ -171,16 +172,6 @@ export function boundSessionErrorPayload(error: unknown): {
           ? ZLinkFrameworkErrorKind.Unavailable
           : ZLinkFrameworkErrorKind.InternalFailure
     ),
-    message: errorMessage(error)
+    message: remoteErrorMessage(error)
   };
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'object' && error !== null) {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === 'string') return message;
-    if (message !== undefined) return errorMessage(message);
-  }
-  return String(error);
 }

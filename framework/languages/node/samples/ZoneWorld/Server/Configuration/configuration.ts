@@ -98,7 +98,13 @@ function validateConfiguration(
   const root = requireRecord(value, 'ZoneWorld configuration');
   const document = requireRecord(root.sample, 'sample');
   const shared = requireRecord(document.shared, 'shared');
-  for (const key of ['locationEndpoint', 'locationNamespace', 'redisEndpoint', 'redisKeyPrefix', 'logDirectory'])
+  for (const key of [
+    'locationEndpoint',
+    'locationNamespace',
+    'redisEndpoint',
+    'redisKeyPrefix',
+    'logDirectory'
+  ])
     requireString(shared, key, 'shared');
 
   const roles = ['zoneNode', 'gateway', 'ops', 'client'] as const;

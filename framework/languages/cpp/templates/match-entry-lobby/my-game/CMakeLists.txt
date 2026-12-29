@@ -23,11 +23,6 @@ foreach(target my-game-session my-game-match my-game-e2e)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
-  if(WIN32)
-    add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${target}> $<TARGET_FILE_DIR:${target}>
-      COMMAND_EXPAND_LISTS)
-  endif()
 endforeach()
 
 include(CTest)
@@ -38,4 +33,18 @@ if(BUILD_TESTING)
   add_executable(my-game-domain-test e2e/domain_test.cpp)
   target_link_libraries(my-game-domain-test PRIVATE MyGame.Shared zlink::framework)
   add_test(NAME domain COMMAND my-game-domain-test)
+endif()
+if(WIN32)
+  add_custom_target(MyGame_runtime_dlls
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+      "$<TARGET_FILE_DIR:my-game-session>"
+    COMMAND "${CMAKE_COMMAND}" -E
+      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:my-game-session>$<TARGET_RUNTIME_DLLS:my-game-match>$<TARGET_RUNTIME_DLLS:my-game-e2e>>,copy_if_different,true>"
+      $<TARGET_RUNTIME_DLLS:my-game-session>
+      $<TARGET_RUNTIME_DLLS:my-game-match>
+      $<TARGET_RUNTIME_DLLS:my-game-e2e> "$<TARGET_FILE_DIR:my-game-session>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  add_dependencies(my-game-session MyGame_runtime_dlls)
+  add_dependencies(my-game-match MyGame_runtime_dlls)
+  add_dependencies(my-game-e2e MyGame_runtime_dlls)
 endif()

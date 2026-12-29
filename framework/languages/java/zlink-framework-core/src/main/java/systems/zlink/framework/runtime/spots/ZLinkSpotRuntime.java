@@ -1551,6 +1551,37 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkMessage request,
             Duration timeout,
             boolean getOrCreate) {
+        final ZLinkLocationRuntime.Creation acceptedCreation;
+        try {
+            acceptedCreation =
+                    userSpotLocationRuntime == null
+                            ? null
+                            : userSpotLocationRuntime.startCreation();
+        } catch (ZLinkFrameworkException admissionClosed) {
+            return CompletableFuture.failedFuture(admissionClosed);
+        }
+        var submission =
+                ZLinkHandlerStages.fromStageSupplier(
+                        () ->
+                                submitAcceptedUserSpot(
+                                        requestedId,
+                                        stableType,
+                                        selectedMesh,
+                                        request,
+                                        timeout,
+                                        getOrCreate,
+                                        acceptedCreation));
+        return acceptedCreation == null ? submission : acceptedCreation.untilDispatch(submission);
+    }
+
+    private CompletionStage<ZLinkSpotCreateResult> submitAcceptedUserSpot(
+            String requestedId,
+            String stableType,
+            String selectedMesh,
+            ZLinkMessage request,
+            Duration timeout,
+            boolean getOrCreate,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
         ZLinkFrameworkException closed = closedForNewState();
         if (closed != null) {
             return CompletableFuture.failedFuture(closed);
@@ -1619,7 +1650,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 getOrCreate,
                                                 Set.of(),
                                                 false,
-                                                caller),
+                                                caller,
+                                                acceptedCreation),
                                         deadline),
                         ignored -> {});
     }
@@ -1643,18 +1675,23 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean getOrCreate,
             Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
-            ZLinkServiceOperationRegistry.Operation<?> terminal) {
-        return observeUserSpotAuthority(
-                        locations,
-                        meshName,
-                        spotId,
-                        stableType,
-                        operation,
-                        deadline,
-                        getOrCreate,
-                        excludedTargets,
-                        refreshCapacity,
-                        terminal)
+            ZLinkServiceOperationRegistry.Operation<?> terminal,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
+        if (acceptedCreation != null) acceptedCreation.resumeSelection(terminal);
+        return ZLinkLocationRuntime.Creation.beforePlacement(acceptedCreation, terminal, deadline)
+                .thenCompose(
+                        ignored ->
+                                observeUserSpotAuthority(
+                                        locations,
+                                        meshName,
+                                        spotId,
+                                        stableType,
+                                        operation,
+                                        deadline,
+                                        getOrCreate,
+                                        excludedTargets,
+                                        refreshCapacity,
+                                        terminal))
                 .thenCompose(
                         existing -> {
                             if (existing.isPresent()) {
@@ -1680,7 +1717,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             deadline,
                                                             getOrCreate,
                                                             excludedTargets,
-                                                            terminal);
+                                                            terminal,
+                                                            acceptedCreation);
                                                 }
                                                 Throwable cause = unwrapCompletion(failure);
                                                 if (!(cause
@@ -1720,7 +1758,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 getOrCreate,
                                                                                 excludedTargets,
                                                                                 false,
-                                                                                terminal);
+                                                                                terminal,
+                                                                                acceptedCreation);
                                                                     }
                                                                     return CompletableFuture
                                                                             .failedFuture(cause);
@@ -1934,7 +1973,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long deadline,
             boolean getOrCreate,
             Set<ZLinkPlacementTarget> excludedTargets,
-            ZLinkServiceOperationRegistry.Operation<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal,
+            ZLinkLocationRuntime.Creation acceptedCreation) {
         ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
         if (source == null) {
             return CompletableFuture.failedFuture(
@@ -1950,16 +1990,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         target.lifecycleGeneration(),
                         payload,
                         deadline);
-        return ensureManualObjectPeer(meshName, source, target)
+        return (acceptedCreation == null
+                        ? CompletableFuture.<Void>completedFuture(null)
+                        : acceptedCreation.awaitDispatch(
+                                target.rid().equals(source.status().routingId()), deadline))
+                .thenCompose(ignored -> ensureManualObjectPeer(meshName, source, target))
                 .thenCompose(
-                        ignored ->
-                                source.requestUserSpotCreate(
-                                        target.rid(),
-                                        intent,
-                                        remainingTimeout(deadline),
-                                        operation.operationIdHigh(),
-                                        operation.operationIdLow(),
-                                        terminal))
+                        ignored -> {
+                            if (ZLinkObjectCreationDeadline.isEnded(terminal, deadline)) {
+                                return ZLinkObjectCreationDeadline.ended(terminal, deadline);
+                            }
+                            return source.requestAcceptedUserSpotCreate(
+                                    target.rid(),
+                                    intent,
+                                    remainingTimeout(deadline),
+                                    operation.operationIdHigh(),
+                                    operation.operationIdLow(),
+                                    terminal,
+                                    acceptedCreation);
+                        })
                 .thenApply(response -> toSpotCreateResult(meshName, target, response))
                 .exceptionallyCompose(
                         error -> {
@@ -1984,7 +2033,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         getOrCreate,
                                         excluding(excludedTargets, target),
                                         false,
-                                        terminal);
+                                        terminal,
+                                        acceptedCreation);
                             }
                             if (isSpotMoving(cause)) {
                                 return delayForAuthorityPoll(OptionalLong.of(deadline), terminal)
@@ -2001,7 +2051,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 getOrCreate,
                                                                 excludedTargets,
                                                                 false,
-                                                                terminal));
+                                                                terminal,
+                                                                acceptedCreation));
                             }
                             if (cause instanceof ZLinkFrameworkException framework
                                     && ZLinkRequestFailureMapping.causeCode(framework)
@@ -8515,8 +8566,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private static String errorText(
             ZLinkDispatchErrorReason reason, String packetName, Throwable error) {
-        if (error != null && error.getMessage() != null) {
-            return error.getMessage();
+        if (error != null) {
+            return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply
+                    .remoteErrorMessage(error);
         }
         return reason + " for packet '" + packetName + "'";
     }

@@ -123,10 +123,20 @@ class WorkflowTest(unittest.TestCase):
         for saver in ("framework-cpp.yml", "framework-java.yml", "pr-verify.yml"):
             text = (WORKFLOWS / saver).read_text(encoding="utf-8")
             for family in set(re.findall(r"restore-keys: (.+?)\s*$", text, re.M)):
-                # The toolchain in an sccache key belongs to one system.
-                systems = ("Linux",) if "gcc" in family else ("Windows",) if "msvc" in family else ("Linux", "Windows")
-                expected += [family.replace("${{ runner.os }}", system).replace("${{ runner.arch }}", "X64")
-                             for system in systems]
+                # Cache restore keys use each runner's actual OS and architecture.
+                if "gcc" in family:
+                    systems, architectures = ("Linux",), ("X64",)
+                elif "msvc" in family:
+                    systems, architectures = ("Windows",), ("X64",)
+                elif "framework-cpp-conan-" in family:
+                    systems, architectures = ("macOS",), ("ARM64",)
+                else:
+                    systems, architectures = ("Linux", "Windows"), ("X64",)
+                expected += [
+                    family.replace("${{ runner.os }}", system).replace("${{ runner.arch }}", architecture)
+                    for system in systems
+                    for architecture in architectures
+                ]
         pruned = [prefix for pruner in ("framework-cpp.yml", "actions-cache-prune.yml")
                   for prefix in re.findall(r"--prefix (\S+)", (WORKFLOWS / pruner).read_text(encoding="utf-8"))]
         self.assertEqual(sorted(expected), sorted(pruned))

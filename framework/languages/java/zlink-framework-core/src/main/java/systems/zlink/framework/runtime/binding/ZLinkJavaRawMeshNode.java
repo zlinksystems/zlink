@@ -100,6 +100,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -5510,6 +5511,36 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> requestAcceptedActorCreate(
+            RoutingId targetNodeRid,
+            ZLinkInternalMeshNode.ActorCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application,
+            ZLinkLocationRuntime.Creation creation) {
+        if (creation == null || !targetNodeRid.equals(routingId))
+            return requestActorCreate(targetNodeRid, intent, timeout, application);
+        long localGeneration = lifecycleGeneration();
+        if (intent.targetNodeGeneration() != localGeneration
+                || actorCreateOperationHandler == null) {
+            return CompletableFuture.failedFuture(
+                    ZLinkRequestFailureMapping.receivedFailure(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "local Actor create handler or lifecycle is unavailable",
+                            FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                            Map.of()));
+        }
+        return actorCreateOperationHandler.create(
+                new ZLinkInternalMeshNode.ActorCreateRequest(
+                        routingId,
+                        localGeneration,
+                        intent.operationHigh(),
+                        intent.operationLow(),
+                        intent),
+                creation,
+                () -> application != null && application.isEnded());
+    }
+
+    @Override
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> requestUserSpotCreate(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.UserSpotCreateIntent intent,
@@ -5517,6 +5548,47 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             ZLinkServiceOperationRegistry.Operation<?> application) {
         return requestUserSpotCreate(
                 targetNodeRid, intent, timeout, 0, allocateCorrelation(), application);
+    }
+
+    @Override
+    public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse>
+            requestAcceptedUserSpotCreate(
+                    RoutingId targetNodeRid,
+                    ZLinkInternalMeshNode.UserSpotCreateIntent intent,
+                    Duration timeout,
+                    ZLinkServiceOperationRegistry.Operation<?> application,
+                    ZLinkLocationRuntime.Creation creation) {
+        return requestAcceptedUserSpotCreate(
+                targetNodeRid, intent, timeout, 0, allocateCorrelation(), application, creation);
+    }
+
+    @Override
+    public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse>
+            requestAcceptedUserSpotCreate(
+                    RoutingId targetNodeRid,
+                    ZLinkInternalMeshNode.UserSpotCreateIntent intent,
+                    Duration timeout,
+                    long operationHigh,
+                    long operationLow,
+                    ZLinkServiceOperationRegistry.Operation<?> application,
+                    ZLinkLocationRuntime.Creation creation) {
+        if (creation == null || !targetNodeRid.equals(routingId))
+            return requestUserSpotCreate(
+                    targetNodeRid, intent, timeout, operationHigh, operationLow, application);
+        long localGeneration = lifecycleGeneration();
+        if (intent.targetNodeGeneration() != localGeneration || userSpotOperationHandler == null) {
+            return CompletableFuture.failedFuture(
+                    ZLinkRequestFailureMapping.receivedFailure(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "local User Spot create handler or lifecycle is unavailable",
+                            FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                            Map.of()));
+        }
+        return userSpotOperationHandler.create(
+                new ZLinkInternalMeshNode.UserSpotCreateRequest(
+                        routingId, localGeneration, operationHigh, operationLow, intent),
+                creation,
+                () -> application != null && application.isEnded());
     }
 
     @Override

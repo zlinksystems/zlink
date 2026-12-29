@@ -29,6 +29,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFail
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimConflict;
@@ -137,6 +138,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     // Changed on the state lane only. settleEndedCreation looks up one key from any thread.
     private final Map<Object, Execution> executions = new ConcurrentHashMap<>();
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
+
     // Reservations of ended creations, until a renewal has removed them from the Store.
     private final Set<ZLinkObjectReservation> endedReservations = ConcurrentHashMap.newKeySet();
     private final Set<UnconfirmedReservation> unconfirmedReservations =
@@ -441,23 +443,126 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // Guarded by this creation.
         private boolean finalWriteEntered;
         private volatile ZLinkObjectReservation reservation;
+        private volatile boolean dispatched;
         private volatile boolean ended;
 
         private Creation(long term) {
             this.term = term;
         }
 
+        /** Only a local target creates the object under this host's term (section 5.1). */
+        public CompletionStage<Void> awaitDispatch(boolean local, long deadline) {
+            if (!local) {
+                return creations.remove(this)
+                        ? CompletableFuture.completedFuture(null)
+                        : CompletableFuture.failedFuture(rightLost());
+            }
+            return awaitOpen(deadline).thenRun(() -> dispatched = true);
+        }
+
+        /** A placement exclusion returns the choice to the original host. */
+        public synchronized void resumeSelection(CompletableFuture<?> caller) {
+            requireLiveCaller(caller);
+            dispatched = false;
+            creations.add(this);
+            endIfLost();
+            if (ended) throw rightLost();
+        }
+
+        private void requireLiveCaller(CompletableFuture<?> caller) {
+            if (ended) throw rightLost();
+            if (caller.isDone() || lost.isDone())
+                throw new CancellationException("Creation has ended");
+        }
+
+        /** Placement starts new work on this host even when the next target is remote (§5). */
+        public static CompletionStage<Void> beforePlacement(
+                Creation creation, CompletableFuture<?> caller, long deadline) {
+            var open =
+                    creation == null
+                            ? CompletableFuture.<Void>completedFuture(null)
+                            : creation.awaitOpen(deadline);
+            return open.thenRun(
+                    () -> {
+                        if (creation != null) creation.requireLiveCaller(caller);
+                        if (System.currentTimeMillis() >= deadline)
+                            throw ZLinkObjectCreationDeadline.exceeded(null);
+                    });
+        }
+
+        /**
+         * The requester observes term loss while selecting a target and waiting for admission. Once
+         * dispatched, the target observes the term and the requester settles its reply (section 7).
+         */
+        public <T> CompletionStage<T> untilDispatch(CompletionStage<T> submission) {
+            return track(submission, true);
+        }
+
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
+            return track(creation, false);
+        }
+
+        private <T> CompletionStage<T> track(CompletionStage<T> creation, boolean requester) {
             // The object, if there is one, is tracked as an execution once its creation ended.
-            return stepUntilLost(
-                    creation.whenComplete((ignored, failure) -> creations.remove(this)));
+            var step = stepUntilLost(creation, requester).toCompletableFuture();
+            var result = step.whenComplete((value, failure) -> tracked());
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        if (result.isCancelled()) {
+                            if (requester && dispatched) {
+                                tracked();
+                                return;
+                            }
+                            lost.cancel(false);
+                            tracked();
+                            creation.toCompletableFuture().cancel(false);
+                        }
+                    });
+            return result;
+        }
+
+        /** Holds this accepted creation until its owner term opens or its operation ends. */
+        public CompletionStage<Void> awaitOpen(long deadlineUnixMs) {
+            var waiting = right.waitForOpen(term, deadlineUnixMs);
+            var result = new CompletableFuture<Void>();
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        if (result.isCancelled()) waiting.cancel(false);
+                    });
+            waiting.whenComplete(
+                    (status, failure) -> {
+                        if (failure != null) {
+                            result.completeExceptionally(unwrap(failure));
+                        } else if (status == ZLinkExecutionRight.WaitResult.OPEN) {
+                            result.complete(null);
+                        } else if (status == ZLinkExecutionRight.WaitResult.STOPPED) {
+                            result.completeExceptionally(
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                            "Owner admission is closed"));
+                        } else {
+                            result.completeExceptionally(rightLost());
+                        }
+                    });
+            return stepUntilLost(result);
         }
 
         /** One step of the creation, which it does not wait for either once the right ended. */
         public <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step) {
+            return stepUntilLost(step, false);
+        }
+
+        private <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step, boolean requester) {
             var result = new CompletableFuture<T>();
-            lost.whenComplete((ignored, failure) -> result.completeExceptionally(failure));
+            result.whenComplete(
+                    (ignored, failure) -> {
+                        if (result.isCancelled()) step.toCompletableFuture().cancel(false);
+                    });
+            lost.whenComplete(
+                    (ignored, failure) -> {
+                        if (!requester || !dispatched) result.completeExceptionally(failure);
+                    });
             step.whenComplete(
                     (value, failure) -> {
                         if (failure == null) result.complete(value);
@@ -475,7 +580,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         /** The object is tracked as an execution from here on, so a loss discards it instead. */
-        public void tracked() {
+        public synchronized void tracked() {
             creations.remove(this);
         }
 
@@ -484,6 +589,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
          */
         public boolean isHeld(ZLinkLocationOwnerToken reservedFor) {
             return right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor);
+        }
+
+        /** True after the accepted creation's caller or target execution right has ended. */
+        public boolean isEnded() {
+            return ended || lost.isDone();
         }
 
         /** Asked before Ready is written and before the queue opens. */
@@ -542,6 +652,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 finalWriteLost.complete(null);
                             });
         }
+    }
+
+    int pendingCreations() {
+        return creations.size();
+    }
+
+    ZLinkExecutionRight executionRight() {
+        return right;
     }
 
     /** Admission is checked here as well: a closed host starts no creation (§5). */
@@ -1309,6 +1427,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (started) {
                                 return new StartState(startupLifecycle, false, storeJoinEpoch);
                             }
+                            right.startWaiters();
                             started = true;
                             storeId = null;
                             long epoch = ++storeJoinEpoch;
@@ -1500,6 +1619,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> stopAt(long deadlineNanos) {
+        right.stopWaiters();
         StopState state =
                 inStateLane(
                         () -> {
@@ -1850,7 +1970,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return () -> {
             scan.run();
             var work = new ArrayList<CompletableFuture<Void>>();
-            for (ZLinkObjectReservation reservation : reservations)
+            for (var reservation : reservations)
                 work.add(cleanupReservation(reservation, owner).toCompletableFuture());
             for (UnconfirmedReservation entry : unconfirmed)
                 work.add(cleanupUnconfirmedReservation(entry, owner).toCompletableFuture());
@@ -2408,7 +2528,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         ZLinkLocationOwnerToken owner = ownerToken;
         if (owner == null) return CompletableFuture.failedFuture(ownerLeaseAdmissionClosed());
         var cleanups = new ArrayList<CompletableFuture<?>>();
-        for (ZLinkObjectReservation reservation : left)
+        for (var reservation : left)
             cleanups.add(cleanupReservation(reservation, owner).toCompletableFuture());
         if (discarded != null && discarded.localCompletion.get().isDone())
             cleanups.add(
@@ -2997,6 +3117,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     @Override
     public void close() {
+        right.stopWaiters();
         StopState state =
                 inStateLane(
                         () -> {
