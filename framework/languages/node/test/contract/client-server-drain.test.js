@@ -26,8 +26,14 @@ function deferred() {
 }
 
 // `npm test` bounds each test file, so a condition that never holds ends there.
-async function waitUntil(predicate) {
-  while (!(await predicate())) await new Promise((resolve) => setTimeout(resolve, 10));
+async function waitUntil(predicate, timeoutMs) {
+  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (deadline !== undefined && Date.now() >= deadline) {
+      assert.fail(`condition was not met within ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 // Bounds that these tests end before by reply, abort or completed drain. A shorter bound
@@ -293,9 +299,27 @@ test('Automatic Client receives the accepted final reply after it reconciles a m
     },
     locations: { storeInstance: providerStore }
   });
+  let observeEmptyScans = false;
+  let emptyClientScans = 0;
+  const clientProviderStore = {
+    read: (key, signal) => providerStore.read(key, signal),
+    write: (request, signal) => providerStore.write(request, signal),
+    async scan(request, signal) {
+      const result = await providerStore.scan(request, signal);
+      if (
+        observeEmptyScans &&
+        request.prefix.startsWith('client-server\0orders\0') &&
+        result.kind === 'page' &&
+        result.value.items.length === 0
+      ) {
+        emptyClientScans += 1;
+      }
+      return result;
+    }
+  };
   const clientRegistration = framework.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { storeInstance: providerStore }
+    locations: { storeInstance: clientProviderStore, options: { pollingIntervalMs: 10 } }
   });
   const serverHost = new framework.ZLinkFrameworkRuntimeHost({ registration: serverRegistration });
   const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
@@ -341,10 +365,12 @@ test('Automatic Client receives the accepted final reply after it reconciles a m
       framework.ZLinkLocationWriteStatus.Stored
     );
     assert.equal((await serverStores.clientServerStore.listClientServers('orders')).items.length, 0);
+    observeEmptyScans = true;
+    await waitUntil(() => emptyClientScans >= 2, 5_000);
     assert.equal(
       clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight,
       0,
-      'the live zero-weight connection remains for the final reply'
+      'the live zero-weight connection remains after empty automatic reconcile'
     );
 
     release.resolve();
