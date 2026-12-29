@@ -967,6 +967,158 @@ final class HttpClientContractTest {
         }
     }
 
+    // One attempt must end by its own timeout in every stage, and the elapsed
+    // time must show the deadline was the attempt budget rather than a hang.
+    private static void assertDeadlineExceededWithinBudget(
+            CompletionException failure, long startedNanos, long timeoutMillis) {
+        ZLinkFrameworkException error = (ZLinkFrameworkException) failure.getCause();
+        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, error.kind());
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+        assertTrue(
+                elapsedMillis >= timeoutMillis - 25,
+                "elapsed=" + elapsedMillis + "ms is below timeout " + timeoutMillis + "ms");
+        assertTrue(
+                elapsedMillis < timeoutMillis + 2000,
+                "elapsed=" + elapsedMillis + "ms exceeds timeout " + timeoutMillis + "ms");
+    }
+
+    /** Raw socket server that accepts and then holds the connection without answering. */
+    private static final class StalledSocketServer implements AutoCloseable {
+        private final ServerSocket listener;
+        private final Thread thread;
+
+        StalledSocketServer() throws Exception {
+            listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            thread =
+                    new Thread(
+                            () -> {
+                                try (Socket socket = listener.accept()) {
+                                    // Hold the accepted socket open until close() interrupts the
+                                    // thread.
+                                    while (!Thread.currentThread().isInterrupted()) {
+                                        Thread.sleep(50);
+                                    }
+                                } catch (Exception ignored) {
+                                    // Listener closed or thread interrupted: the hold ends.
+                                }
+                            },
+                            "zlink-http-stalled-socket-test");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        int port() {
+            return listener.getLocalPort();
+        }
+
+        @Override
+        public void close() throws Exception {
+            listener.close();
+            thread.interrupt();
+            thread.join(1_000);
+        }
+    }
+
+    @Test
+    void requestTimeoutCoversConnectionSetup() throws Exception {
+        try (StalledSocketServer server = new StalledSocketServer();
+                ZLinkHttpClient client =
+                        ZLinkHttpClient.create("https://127.0.0.1:" + server.port())
+                                .timeout(Duration.ofMillis(150))
+                                .trustCertificateFile(
+                                        TestSupport.resourcePath("/tls/server-cert.pem"))
+                                .build()) {
+            long startedNanos = System.nanoTime();
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    client.get("/secure")
+                                            .submitRaw()
+                                            .toCompletableFuture()
+                                            .orTimeout(5, TimeUnit.SECONDS)
+                                            .join());
+            assertDeadlineExceededWithinBudget(failure, startedNanos, 150);
+        }
+    }
+
+    @Test
+    void requestTimeoutCoversProxiedConnectionSetup() throws Exception {
+        TestSupport.Server target =
+                TestSupport.httpsServer(
+                        exchange -> TestSupport.respond(exchange, 200, "{}"), false);
+        try (StalledSocketServer proxy = new StalledSocketServer();
+                ZLinkHttpClient client =
+                        ZLinkHttpClient.create(target.baseUrl())
+                                .timeout(Duration.ofMillis(150))
+                                .trustCertificateFile(
+                                        TestSupport.resourcePath("/tls/server-cert.pem"))
+                                .proxy("http://127.0.0.1:" + proxy.port())
+                                .build()) {
+            long startedNanos = System.nanoTime();
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    client.get("/secure")
+                                            .submitRaw()
+                                            .toCompletableFuture()
+                                            .orTimeout(5, TimeUnit.SECONDS)
+                                            .join());
+            assertDeadlineExceededWithinBudget(failure, startedNanos, 150);
+        } finally {
+            target.closeable().close();
+        }
+    }
+
+    @Test
+    void perRequestTimeoutBudgetIsHonored() throws Exception {
+        try (StalledSocketServer server = new StalledSocketServer();
+                ZLinkHttpClient client =
+                        ZLinkHttpClient.create("https://127.0.0.1:" + server.port())
+                                .timeout(Duration.ofMillis(120))
+                                .trustCertificateFile(
+                                        TestSupport.resourcePath("/tls/server-cert.pem"))
+                                .build()) {
+            long startedNanos = System.nanoTime();
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    client.get("/secure")
+                                            .timeout(Duration.ofMillis(1500))
+                                            .submitRaw()
+                                            .toCompletableFuture()
+                                            .orTimeout(10, TimeUnit.SECONDS)
+                                            .join());
+            assertDeadlineExceededWithinBudget(failure, startedNanos, 1500);
+        }
+    }
+
+    @Test
+    void requestTimeoutBoundsConnectionSetup() throws Exception {
+        try (StalledSocketServer server = new StalledSocketServer();
+                ZLinkHttpClient client =
+                        ZLinkHttpClient.create("https://127.0.0.1:" + server.port())
+                                .timeout(Duration.ofSeconds(5))
+                                .trustCertificateFile(
+                                        TestSupport.resourcePath("/tls/server-cert.pem"))
+                                .build()) {
+            long startedNanos = System.nanoTime();
+            CompletionException failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    client.get("/secure")
+                                            .timeout(Duration.ofMillis(120))
+                                            .submitRaw()
+                                            .toCompletableFuture()
+                                            .orTimeout(5, TimeUnit.SECONDS)
+                                            .join());
+            assertDeadlineExceededWithinBudget(failure, startedNanos, 120);
+        }
+    }
+
     @Test
     void maxResponseBodySizeEnforced() throws Exception {
         TestSupport.Server server =
