@@ -284,7 +284,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         });
                         std::rethrow_exception (failure);
                     }
-                    if (created->accepted && owns_creation) {
+                    const bool accepted = created->state != spot_create_state_t::rejected;
+                    if (accepted && owns_creation) {
                         struct settle_retirement_t
                         {
                             static task_t<void>
@@ -327,10 +328,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
                     }
                     host::user_spot_materialize_result_t result{
-                      created->state == spot_create_state_t::created
-                        || created->state == spot_create_state_t::existing,
-                      std::move (application_reply), std::move (preparation_terminal)};
-                    if (created->accepted)
+                      accepted, std::move (application_reply), std::move (preparation_terminal)};
+                    if (accepted)
                         cleanup_guard.active = false;
                     co_return result;
                 }
