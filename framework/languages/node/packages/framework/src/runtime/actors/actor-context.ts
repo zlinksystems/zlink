@@ -240,7 +240,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
     const { actor, state, coordinator, spotId, messageSerializers } = this;
     const sourceNodeRid = state.nativeActorRef?.nodeRid;
     const operationId = createJoinOperationId();
-    const deadline = createDeferredJoinDeadline(this.timeoutMs);
+    const deadline = createJoinDeadline(this.timeoutMs);
     let request: Message | undefined;
     try {
       request = encodeJoinRequest(state, coordinator, this.request, messageSerializers, spotId);
@@ -414,7 +414,7 @@ function remainingJoinTimeout(deadline: number): number {
   return Math.ceil(remaining);
 }
 
-function createDeferredJoinDeadline(timeoutMs: number): {
+export function createJoinDeadline(timeoutMs: number): {
   readonly atMs: number;
   readonly signal: AbortSignal;
   close(): void;
@@ -426,7 +426,7 @@ function createDeferredJoinDeadline(timeoutMs: number): {
       controller.abort(
         createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          'Deferred Actor join exceeded its absolute deadline.',
+          'Actor join exceeded its absolute deadline.',
           true
         )
       ),

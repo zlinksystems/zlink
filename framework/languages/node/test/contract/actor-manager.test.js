@@ -3850,6 +3850,7 @@ test('public cross-node Entry Join reuses the Host relocation owner after admiss
     actorFactories: new Map([['player', PlayerFactory]]),
     joinCoordinator: new framework.ZLinkActorNativeJoinCoordinator({
       node,
+      actorTransferTimeoutMs: 5000,
       entrySpotIdProvider: () => 'node-entry',
       completionTableProvider: () => node.completionTable,
       spotRouteResolver: {
@@ -3874,6 +3875,10 @@ test('public cross-node Entry Join reuses the Host relocation owner after admiss
         async relocateActorJoin(input) {
           assert.ok(input.operationId.high !== 0n || input.operationId.low !== 0n);
           assert.equal(input.completionRequested, false);
+          assert.ok(input.signal instanceof AbortSignal);
+          assert.equal(input.signal.aborted, false);
+          assert.ok(input.deadlineAtMs > performance.now());
+          assert.ok(input.deadlineAtMs <= performance.now() + 5000);
           assert.notEqual(
             input.relocationId.replaceAll('-', ''),
             input.operationId.high.toString(16).padStart(16, '0') +
