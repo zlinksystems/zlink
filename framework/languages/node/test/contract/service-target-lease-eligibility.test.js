@@ -3,11 +3,29 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ServiceTopologyRegistry } = require('../../packages/framework/dist/runtime/foundation/service-topology-registry');
-const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { ZLinkAutoConnectReconciler } = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
-const { ZLinkLocationAutoConnectType, ZLinkLocationRole } = require('../../packages/framework/dist/contracts/Locations/Values');
-const { ZLinkRequestSourceResolver } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
+const {
+  ServiceTopologyRegistry
+} = require('../../packages/framework/dist/runtime/foundation/service-topology-registry');
+const {
+  SERVICE_WIRE_REQUIRED_CAPABILITY,
+  ServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  ZLinkAutoConnectReconciler
+} = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
+const {
+  ZLinkLocationAutoConnectType,
+  ZLinkLocationRole
+} = require('../../packages/framework/dist/contracts/Locations/Values');
+const {
+  ZLinkRequestSourceResolver
+} = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
+const {
+  spotNodeAutoConnectCapability
+} = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
+const {
+  MeshPeerRuntimeState
+} = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 
 function descriptor(nodeRoutingId, options = {}) {
   return {
@@ -22,7 +40,9 @@ function descriptor(nodeRoutingId, options = {}) {
     applicationVersion: 1n,
     protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
-    statefulCapabilities: [{ objectKind: 'actor', stableType: 'example.actor', policy: 'recreate' }],
+    statefulCapabilities: [
+      { objectKind: 'actor', stableType: 'example.actor', policy: 'recreate' }
+    ],
     placementWeight: 100,
     activeCapacityLimit: 10,
     pendingCapacityLimit: 10,
@@ -37,10 +57,13 @@ test('verified owner candidate eligibility gates select-one, multicast selection
     descriptor('local', { objectRole: 'client', statefulCapabilities: [] })
   );
   const peer = descriptor('peer');
-  assert.equal(registry.admit(peer, 'peer-route', undefined, undefined, ServiceWireCommand.admit), 'admitted');
+  assert.equal(
+    registry.admit(peer, 'peer-route', undefined, undefined, ServiceWireCommand.admit),
+    'admitted'
+  );
   let eligible = true;
-  registry.setTargetCandidateEligibility((rid, generation) =>
-    rid !== 'peer' || (generation === 1n && eligible)
+  registry.setTargetCandidateEligibility(
+    (rid, generation) => rid !== 'peer' || (generation === 1n && eligible)
   );
 
   assert.equal(registry.selectChannel('work')?.descriptor.nodeRoutingId, 'peer');
@@ -114,12 +137,99 @@ test('descriptor disappearance keeps an admitted outbound peer until admission e
   assert.equal(expected.length, 0);
 });
 
+test('a transient peer disconnect preserves its desired target intent until descriptor removal', async () => {
+  let rows = [autoPeerLocation()];
+  let onDisconnected;
+  let admitted = true;
+  let hasIntent = false;
+  let disconnects = 0;
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local: {
+      autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
+      meshName: 'mesh',
+      role: ZLinkLocationRole.Router,
+      nodeRid: 'a-local',
+      endpoint: 'tcp://local:9000'
+    },
+    runtime: {},
+    peerResolver: { listLivePeers: async () => rows },
+    executor: {
+      connect: async () => {
+        hasIntent = true;
+        return true;
+      },
+      disconnect: () => {
+        disconnects++;
+        hasIntent = false;
+      },
+      isAdmitted: () => admitted,
+      isDisconnected: () => !hasIntent,
+      onDisconnected: (handler) => {
+        onDisconnected = handler;
+      }
+    },
+    errorSink: {}
+  });
+
+  await reconciler.tick();
+  assert.equal(reconciler.activeTargets.length, 1);
+  admitted = false;
+  onDisconnected('tcp://peer:9000');
+  await reconciler.tick();
+  assert.equal(reconciler.activeTargets.length, 1);
+  assert.equal(disconnects, 0);
+  assert.equal(hasIntent, true);
+
+  rows = [];
+  await reconciler.tick();
+  assert.equal(reconciler.activeTargets.length, 0);
+  assert.equal(disconnects, 1);
+  assert.equal(hasIntent, false);
+});
+
+test('Draining RouteMesh peers remain admitted while Retiring projects as Serving', () => {
+  let state = MeshPeerRuntimeState.Serving;
+  const peer = {
+    routingId: 'peer',
+    lifecycleGeneration: 1n,
+    endpoint: 'tcp://peer:9000',
+    state
+  };
+  const node = {
+    status: () => ({ routingId: 'local', localEndpoint: 'tcp://local:9000' }),
+    peers: () => [{ ...peer, state }]
+  };
+  const capability = spotNodeAutoConnectCapability(
+    'mesh',
+    { router: true, meshChannels: {} },
+    node
+  );
+  assert.ok(capability);
+  const target = {
+    targetKey: 'peer\0generation-1\0tcp://peer:9000',
+    nodeRid: 'peer',
+    lifecycleGeneration: 1n,
+    role: ZLinkLocationRole.Router,
+    endpoint: 'tcp://peer:9000'
+  };
+  assert.equal(capability.executor.isAdmitted(target), true);
+  state = MeshPeerRuntimeState.Draining;
+  assert.equal(capability.executor.isAdmitted(target), true);
+});
+
 test('same endpoint replacement removes the admitted old peer immediately', async () => {
   const peer = {
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
-    meshName: 'mesh', nodeRid: 'z-old', role: ZLinkLocationRole.Router,
-    endpoint: 'tcp://peer:9000', weight: 100, draining: false, value: 1n,
-    ownerId: 'owner', generation: 1n, updatedAt: new Date(1)
+    meshName: 'mesh',
+    nodeRid: 'z-old',
+    role: ZLinkLocationRole.Router,
+    endpoint: 'tcp://peer:9000',
+    weight: 100,
+    draining: false,
+    value: 1n,
+    ownerId: 'owner',
+    generation: 1n,
+    updatedAt: new Date(1)
   };
   let rows = [peer];
   const disconnected = [];
@@ -127,13 +237,18 @@ test('same endpoint replacement removes the admitted old peer immediately', asyn
   const reconciler = new ZLinkAutoConnectReconciler({
     local: {
       autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
-      meshName: 'mesh', role: ZLinkLocationRole.Router, nodeRid: 'a-local',
+      meshName: 'mesh',
+      role: ZLinkLocationRole.Router,
+      nodeRid: 'a-local',
       endpoint: 'tcp://local:9000'
     },
     runtime: {},
     peerResolver: { listLivePeers: async () => rows },
     executor: {
-      connect: async (target) => { connected.push(target); return true; },
+      connect: async (target) => {
+        connected.push(target);
+        return true;
+      },
       disconnect: (target) => disconnected.push(target),
       isAdmitted: (target) => target.nodeRid === 'z-old',
       isDisconnected: () => false
@@ -189,8 +304,17 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
 
   rows = [];
+  let descriptorNotifications = 0;
+  const stopDescriptorListener = sources.onPlacementChanged('mesh', () => {
+    descriptorNotifications++;
+    sources.isTargetCandidateEligible('mesh', 'peer', 1n);
+  });
   await sources.observeLiveDescriptors('mesh', rows);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
+  assert.ok(descriptorNotifications > 0);
+  sources.forgetTargetCandidate('mesh', 'peer', 1n, 'tcp://peer:9000');
+  assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), true);
+  stopDescriptorListener();
 
   assert.equal(sources.isTargetCandidateEligible('mesh', 'manual-peer', 7n), true);
   sources.dispose();
@@ -203,6 +327,7 @@ function locationDescriptor(overrides = {}) {
     lifecycleGeneration: 1n,
     ownerId: 'owner',
     leaseGeneration: 1n,
+    endpoint: 'tcp://peer:9000',
     state: 1,
     objectRole: 'server',
     placementWeight: 100,
@@ -217,5 +342,21 @@ function liveLease(ownerId, leaseGeneration) {
     token: { ownerId, leaseGeneration },
     leaseExpiresAt: new Date(10_000),
     storeNow: new Date(2_000)
+  };
+}
+
+function autoPeerLocation() {
+  return {
+    autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
+    meshName: 'mesh',
+    nodeRid: 'z-peer',
+    role: ZLinkLocationRole.Router,
+    endpoint: 'tcp://peer:9000',
+    weight: 100,
+    draining: false,
+    value: 1n,
+    ownerId: 'owner',
+    generation: 1n,
+    updatedAt: new Date(1)
   };
 }

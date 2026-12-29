@@ -210,6 +210,7 @@ export class ZLinkSpotNodeRuntimeManager {
   >();
   private readonly disposal = new RuntimeDisposal();
   private readonly autoConnectLoops: ZLinkAutoConnectLoop[] = [];
+  private readonly unsubscribeTargetCandidateChanges: (() => void)[] = [];
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
   private unsubscribeStallConfirmation?: () => void;
   private unsubscribeStoreReplaced?: () => void;
@@ -322,7 +323,14 @@ export class ZLinkSpotNodeRuntimeManager {
         if (node === undefined) {
           continue;
         }
-        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node);
+        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node, (target) =>
+          location.requestSources.forgetTargetCandidate(
+            spotNodeName,
+            target.nodeRid,
+            target.lifecycleGeneration,
+            target.endpoint
+          )
+        );
         if (capability === undefined) continue;
         node.setRequestSourceAcceptance?.(
           (nodeRid, nodeGeneration, nodeRidStorageHex, sourceSignal) =>
@@ -352,8 +360,10 @@ export class ZLinkSpotNodeRuntimeManager {
               nodeGeneration
             ) || reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
         );
-        location.requestSources.onPlacementChanged(capability.local.meshName, () =>
-          node.refreshTargetCandidates?.()
+        this.unsubscribeTargetCandidateChanges.push(
+          location.requestSources.onPlacementChanged(capability.local.meshName, () =>
+            node.refreshTargetCandidates?.()
+          )
         );
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
@@ -361,6 +371,7 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
+          onReconciled: () => node.refreshTargetCandidates?.(),
           shutdownSignal: this.options.shutdownSignal
         });
         this.autoConnectLoops.push(loop);
@@ -369,6 +380,7 @@ export class ZLinkSpotNodeRuntimeManager {
     } catch (error) {
       await Promise.allSettled(this.autoConnectLoops.map((loop) => loop.stop(signal)));
       this.autoConnectLoops.length = 0;
+      this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
       throw error;
     }
   }
@@ -1167,6 +1179,7 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   private releaseLocationAutoConnectBindings(): void {
+    this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
     this.unsubscribeStallConfirmation?.();
     this.unsubscribeStallConfirmation = undefined;
     this.unsubscribeStoreReplaced?.();

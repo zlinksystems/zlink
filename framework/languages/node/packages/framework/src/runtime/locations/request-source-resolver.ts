@@ -88,6 +88,7 @@ interface PeerEntry {
   verified?: VerifiedOwner;
   appliedLeaseSeq: number;
   inFlight?: InFlightVerification;
+  retainInvalidCandidate: boolean;
   removed: boolean;
 }
 
@@ -195,13 +196,62 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           candidate.nodeGeneration === nodeGeneration
       );
       if (entry === undefined) continue;
-      if (entry.appliedDescriptorSeq < observation.read) return false;
+      if (entry.appliedDescriptorSeq < observation.read) {
+        entry.retainInvalidCandidate = true;
+        return false;
+      }
       if (this.usableVerified(entry) !== undefined) return true;
       // New peers and Store failures remain candidates until an exact read confirms
       // Missing, a token mismatch, or expiry.
-      return entry.appliedLeaseSeq < observation.read;
+      if (entry.appliedLeaseSeq > 0 && entry.appliedLeaseSeq >= observation.read) {
+        entry.retainInvalidCandidate = true;
+        return false;
+      }
+      return true;
     }
     return true;
+  }
+
+  /** Drops a remembered invalid target after its admitted MeshNode route has ended. */
+  forgetTargetCandidate(
+    meshName: string,
+    nodeRid: RoutingId | undefined,
+    nodeGeneration: bigint,
+    endpoint: string
+  ): void {
+    if (nodeRid === undefined) return;
+    const current = this.state;
+    const observation = current.meshes.get(meshName);
+    if (observation === undefined) return;
+    const ridHex = encodeRoutingIdStorageHex(nodeRid);
+    const slot = observation.entries.get(ridHex);
+    if (slot === undefined) return;
+    const entries = Array.isArray(slot) ? slot : [slot];
+    let removed = false;
+    for (const entry of entries) {
+      const descriptor = entry.descriptor;
+      if (
+        entry.nodeGeneration !== nodeGeneration ||
+        descriptor === undefined ||
+        descriptor.endpoint !== endpoint
+      ) {
+        continue;
+      }
+      const descriptorMissing = entry.appliedDescriptorSeq < observation.read;
+      const leaseInvalid =
+        entry.appliedLeaseSeq > 0 &&
+        entry.appliedLeaseSeq >= observation.read &&
+        this.usableVerified(entry) === undefined;
+      if (!descriptorMissing && !leaseInvalid) continue;
+      this.removeEntry(current, entry);
+      removed = true;
+    }
+    if (!removed) return;
+    const kept = entries.filter((entry) => !entry.removed);
+    if (kept.length === 0) observation.entries.delete(ridHex);
+    else observation.entries.set(ridHex, kept.length === 1 ? kept[0]! : kept);
+    observation.liveEntries = observation.liveEntries.filter((live) => !live.entry.removed);
+    this.notifyTargetCandidateChange(meshName);
   }
 
   /** Captures the current Store epoch and monotonic start order before a Store read. */
@@ -366,6 +416,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       // the replacement candidates finish exact lease verification (avoids spurious rescans).
       observation.liveEntries = retained;
     }
+    this.notifyTargetCandidateChange(meshName);
 
     const controller = new AbortController();
     const combined = combineSignals(current.controller.signal, controller.signal);
@@ -451,6 +502,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           }
         }
         observation.liveEntries = liveEntries;
+        this.notifyTargetCandidateChange(meshName);
         publication.error = firstRejected?.reason;
         publication.settled = true;
         this.notifyPlacementChange(meshName);
@@ -1005,8 +1057,13 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private canPrune(entry: PeerEntry, sequence: number): boolean {
     if (entry.appliedDescriptorSeq > sequence || entry.appliedLeaseSeq > sequence) return false;
     if (entry.inFlight !== undefined) return false;
-    // Keep a confirmed invalidation as the candidate-selection verdict for an admitted peer.
-    if (entry.appliedLeaseSeq > 0 && this.usableVerified(entry) === undefined) return false;
+    if (
+      entry.retainInvalidCandidate &&
+      entry.appliedLeaseSeq > 0 &&
+      this.usableVerified(entry) === undefined
+    ) {
+      return false;
+    }
     return this.usableVerified(entry) === undefined;
   }
 
@@ -1131,6 +1188,7 @@ function createPeerEntry(meshName: string, ridHex: string, nodeGeneration: bigin
     appliedDescriptorSeq: 0,
     tokenChangedSeq: 0,
     appliedLeaseSeq: 0,
+    retainInvalidCandidate: false,
     removed: false
   };
 }

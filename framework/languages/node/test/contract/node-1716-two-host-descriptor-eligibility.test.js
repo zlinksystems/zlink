@@ -44,15 +44,20 @@ test(
       for (const app of apps.reverse()) await app.close();
     });
 
-    async function start(rid, role, endpoint = 'tcp://127.0.0.1:0') {
+    async function start(
+      rid,
+      role,
+      endpoint = 'tcp://127.0.0.1:0',
+      lease = { renewIntervalMs: 100, ttlMs: 5_000, fencingMarginMs: 1_100, renewTimeoutMs: 500 }
+    ) {
       const builder = nest.zlinkFramework().addLocationStore(provider);
       builder
         .configureLocations()
         .pollingIntervalMs(20)
-        .ownerLeaseRenewIntervalMs(100)
-        .ownerLeaseTtlMs(5_000)
-        .ownerLeaseFencingMarginMs(1_100)
-        .ownerLeaseRenewTimeoutMs(500);
+        .ownerLeaseRenewIntervalMs(lease.renewIntervalMs)
+        .ownerLeaseTtlMs(lease.ttlMs)
+        .ownerLeaseFencingMarginMs(lease.fencingMarginMs)
+        .ownerLeaseRenewTimeoutMs(lease.renewTimeoutMs);
       const route = builder.addRouteMesh(mesh).listen(endpoint).routingId(rid);
       const channel = route.channel('work').server();
       channel.addRequestHandler('Ask', AskHandler);
@@ -77,6 +82,7 @@ test(
     const client = await start('node-1716-client', 'client');
     const serverNode = server.host.spotNodeRuntime.meshNode(mesh);
     const clientNode = client.host.spotNodeRuntime.meshNode(mesh);
+    const serverSpotNodeRuntime = server.host.spotNodeRuntime;
     await until(
       () =>
         serverNode
@@ -248,18 +254,10 @@ test(
       manualConnection
     );
     visibility[1].setFailing(false);
-    visibility.forEach((item) => item.setHidden(true));
-    await until(
-      () => clientNode.runtime.topology.selectChannel('work') === undefined,
-      'manual peer target removal before shutdown'
-    );
     clientNode.removePeerConnection(manualConnection);
-    await until(
-      () => clientNode.hasPeerRouteOrConnectionIntent('node-1716-server', serverEndpoint) === false,
-      'manual peer intent cleanup before host shutdown'
-    );
     await server.app.close();
     apps.splice(apps.indexOf(server.app), 1);
+    assert.equal(serverSpotNodeRuntime.unsubscribeTargetCandidateChanges.length, 0);
     await until(
       () =>
         clientNode.hasPeerRouteOrConnectionIntent('node-1716-server', serverEndpoint) === false &&
@@ -304,7 +302,12 @@ test(
       'outbound intent removal after same-endpoint replacement shutdown'
     );
 
-    const moved = await start('node-1716-server-replacement', 'server');
+    const moved = await start('node-1716-server-replacement', 'server', undefined, {
+      renewIntervalMs: 100,
+      ttlMs: 3_500,
+      fencingMarginMs: 1_200,
+      renewTimeoutMs: 100
+    });
     const movedNode = moved.host.spotNodeRuntime.meshNode(mesh);
     await until(
       () =>
@@ -318,6 +321,37 @@ test(
       'same-RID endpoint replacement'
     );
     assert.notEqual(movedNode.status().localEndpoint, serverEndpoint);
+    const movedEndpoint = movedNode.status().localEndpoint;
+    const ownerLeaseStore = moved.host.locationOwner.currentRuntime.stores.ownerLeaseStore;
+    ownerLeaseStore.renewOwnerLease = async (_token, leaseTtlMs) => ({
+      kind: 'renewed',
+      leaseExpiresAt: new Date(Date.now() + leaseTtlMs),
+      storeNow: new Date()
+    });
+    const movedIntent = clientNode
+      .peers()
+      .find((peer) => String(peer.routingId) === 'node-1716-server-replacement').connectionIntentId;
+    await until(
+      () => clientNode.runtime.topology.selectChannel('work') === undefined,
+      'candidate exclusion after owner lease expiry'
+    );
+    const storedMovedDescriptor = (
+      await moved.host.locationOwner.currentRuntime.stores.locationStore.listMeshNodes(mesh)
+    ).items.find((row) => String(row.rid) === 'node-1716-server-replacement');
+    assert.ok(storedMovedDescriptor, 'expired lease must not unregister the descriptor row');
+    await movedNode.close();
+    await until(
+      () =>
+        clientNode.hasPeerRouteOrConnectionIntent('node-1716-server-replacement', movedEndpoint) ===
+        false,
+      'intent cleanup after expired-lease peer transport termination'
+    );
+    await wait(250);
+    assert.equal(
+      clientNode.hasPeerRouteOrConnectionIntent('node-1716-server-replacement', movedEndpoint),
+      false
+    );
+    assert.notEqual(movedIntent, undefined);
   }
 );
 

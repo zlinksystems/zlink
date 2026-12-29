@@ -526,15 +526,10 @@ export class ZLinkAutoConnectReconciler {
   }
 
   private recordDisconnectedEndpoint(endpoint: string): void {
-    let removed = false;
-    for (const [key, target] of this.active) {
+    for (const target of this.active.values()) {
       if (target.endpoint === endpoint) {
-        this.active.delete(key);
-        removed = true;
+        this.failedEndpoints.add(endpoint);
       }
-    }
-    if (removed) {
-      this.failedEndpoints.add(endpoint);
     }
   }
 
