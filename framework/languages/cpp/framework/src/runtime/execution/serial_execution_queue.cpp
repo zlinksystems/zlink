@@ -2201,6 +2201,29 @@ bool serial_execution_queue_t::try_post_deferred_task (std::string name,
       turn->register_deferred (std::move (name), std::move (work), {}, true));
 }
 
+task_t<void>
+serial_execution_queue_t::run_drained_lifecycle (std::function<task_t<void> ()> callback)
+{
+    auto turn = std::make_shared<serial_turn_handle_impl_t> (
+      *this, "spot-closing", serial_work_lane_t::lifecycle, item_origin_t{}, true);
+    turn->set_completion ([] (auto finish) { finish (); });
+    auto terminal = std::make_shared<task_completion_source_t<void>> ();
+    detail::serial_turn_scope_t scope (turn);
+    try {
+        auto pending = callback ();
+        detail::observe_task_terminal (pending, [turn, terminal, callback = std::move (callback)] (
+                                                  const result_t<void> &result) {
+            turn->finish_handler ({}, static_cast<bool> (result));
+            terminal->complete (result);
+        });
+    }
+    catch (...) {
+        turn->finish_handler ({}, false);
+        throw;
+    }
+    return terminal->task ();
+}
+
 void serial_execution_queue_t::run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,
                                                std::function<void ()> work)
 {

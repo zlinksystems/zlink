@@ -253,6 +253,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void post_async (std::string name, async_work_t work, serial_work_options_t options);
     void run (std::string name, std::function<void ()> work);
     void drain ();
+    // The owner has sealed and drained this queue. Its final callback still
+    // owns a turn, even when no new work can be submitted to the executor.
+    task_t<void> run_drained_lifecycle (std::function<task_t<void> ()> callback);
     void close ();
     void cancel_waits () noexcept;
     enum class execution_status_t
