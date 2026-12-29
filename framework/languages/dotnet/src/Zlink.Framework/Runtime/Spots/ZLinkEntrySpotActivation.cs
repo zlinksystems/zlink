@@ -67,6 +67,7 @@ internal sealed partial class ZLinkEntrySpotActivation
         );
         _nativeSpot = nativeSpot;
         SpotId = ZLinkSpotId.Require(spotId, nameof(spotId));
+        _workers = new(SpotId);
         NodeRid = nodeRid;
         SpotNodeName = spotNodeName;
         ChannelName = channelName;
@@ -283,6 +284,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     // Entry Spots are node-scoped and never cross an owner cutover.
     void IZLinkCurrentSpotActivation.EnsureOperationAllowed() { }
 
+    private readonly ZLinkSpotWorkers _workers;
     public string SpotId { get; }
 
     public ulong ObjectGeneration => _nativeSpot.LifecycleGeneration;
@@ -325,7 +327,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     public IZLinkWorkerCall<TResult> RunCpuWorker<TResult>(Func<CancellationToken, TResult> work)
     {
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work);
+        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     public IZLinkWorkerCall<TResult> RunIoWorker<TResult>(
@@ -333,7 +335,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool.ShutdownToken, work);
+        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     public void Configure()
@@ -384,15 +386,13 @@ internal sealed partial class ZLinkEntrySpotActivation
         await ExecuteLifecycleAsync(
                 async (activation, ct) =>
                 {
-                    // The force-stop signal can expire while this lifecycle turn is queued.
-                    if (forceStopToken.IsCancellationRequested)
-                        return;
                     using var flow = ZLinkFlowContext.Enter(
                         null,
                         null,
                         activation._runtime.Flow.CaptureEnabled,
                         ZLinkFlowOrigin.Lifecycle
                     );
+                    await activation._workers.DrainAsync().ConfigureAwait(false);
                     await deadline
                         .RunAsync(
                             activation._runtime.Registration.TimeProvider,

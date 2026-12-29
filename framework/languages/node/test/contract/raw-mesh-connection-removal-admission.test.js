@@ -28,8 +28,7 @@ const {
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 
-// MeshNode §7.1: a node that removes its own connection starts admission again on the
-// selected route the peer keeps, and every other removal follows the existing cadence.
+// MeshNode §7.1: admission belongs to the selected route generation.
 
 const PROBE_INTERVAL_MS = 100;
 const ROUTE = 11n;
@@ -75,7 +74,9 @@ function fakeCore(options = {}) {
     connect() {},
     connectToRoutingId() {},
     disconnect() {
+      options.disconnect?.();
       if (options.keepsRoute === false) routes.delete('peer');
+      if (options.promote) routes.set('peer', ROUTE + 1n);
     },
     disconnectRid(rid) {
       disconnectedRids.push(rid);
@@ -122,7 +123,7 @@ function fakeCore(options = {}) {
       records.push({
         sourceRid: 'peer',
         sourceRoute: Buffer.from('peer'),
-        routeGeneration: ROUTE,
+        routeGeneration: routes.get('peer'),
         parts,
         close() {},
         ...extra
@@ -138,6 +139,7 @@ function fixture(options = {}) {
     descriptor: descriptor('local'),
     probeIntervalMs: PROBE_INTERVAL_MS,
     peerAdmissionSealed: options.peerAdmissionSealed,
+    onPeerDisconnected: options.onPeerDisconnected,
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
     bindingPort: core.bindingPort
   });
@@ -145,8 +147,8 @@ function fixture(options = {}) {
   return {
     ...core,
     runtime,
-    receive: (command) =>
-      core.deliver(runtime, serviceRecord([encodeRouteMeshAdmission(command, peer)])),
+    receive: (command, remote = peer) =>
+      core.deliver(runtime, serviceRecord([encodeRouteMeshAdmission(command, remote)])),
     receiveReject: () =>
       core.deliver(runtime, serviceRecord([encodeServiceRecord('reject', { reason: 2 })])),
     receiveRequest: () =>
@@ -171,10 +173,39 @@ function fixture(options = {}) {
 }
 
 for (const deferred of [false, true]) {
-  test(`removing this node's connection sends HELLO on the route the peer keeps (deferred=${deferred})`, async (t) => {
+  test(`MeshNode preserves admission on the selected route (deferred=${deferred})`, async () => {
+    const ended = [];
+    const f = fixture({ deferred, onPeerDisconnected: (...args) => ended.push(args) });
+    let dispatched = 0;
+    f.runtime.setServiceIngress(() => {
+      dispatched++;
+      return 'infrastructure';
+    });
+    try {
+      await f.becomeReady();
+      const admitted = f.runtime.topology.peer('peer');
+      assert.notEqual(await f.receiveRequest(), 'dropped');
+      f.removeConnection();
+      assert.equal(f.runtime.isPeerRouteReady('peer'), true);
+      assert.equal(f.runtime.topology.peer('peer')?.connectionId, admitted.connectionId);
+      assert.notEqual(await f.receiveRequest(), 'dropped');
+      assert.equal(dispatched, 2);
+      assert.equal(f.hellos(), 1);
+      assert.deepEqual(ended, []);
+    } finally {
+      f.runtime.close();
+    }
+  });
+
+  test(`MeshNode follows the promoted route (deferred=${deferred})`, async (t) => {
     let now = 1000;
     t.mock.method(performance, 'now', () => now);
-    const f = fixture({ deferred });
+    const ended = [];
+    const f = fixture({
+      deferred,
+      promote: true,
+      onPeerDisconnected: (...args) => ended.push(args)
+    });
     let dispatched = 0;
     f.runtime.setServiceIngress(() => {
       dispatched++;
@@ -187,10 +218,14 @@ for (const deferred of [false, true]) {
       now = 1040;
 
       f.removeConnection();
+      await f.runtime.observeSelectedRoutes();
       assert.equal(f.runtime.isPeerRouteReady('peer'), false);
-      assert.deepEqual([...f.routes], [['peer', ROUTE]], 'the selected route is unchanged');
-      assert.equal(f.hellos(), 2, 'HELLO leaves in the removing turn, before any management tick');
+      assert.deepEqual(ended, [['peer', peer.advertisedEndpoint, peer.lifecycleGeneration]]);
+      assert.equal(f.hellos(), 2, 'the new generation starts its own HELLO');
       await f.completeHello();
+      await f.receive(ServiceWireCommand.hello, { ...peer, meshName: 'other' });
+      assert.equal(f.rejects(), 1);
+      await f.receiveReject();
       now = 1040 + PROBE_INTERVAL_MS - 1;
       f.runtime.tickLiveness(now);
       assert.equal(f.hellos(), 2);
@@ -205,7 +240,7 @@ for (const deferred of [false, true]) {
 
       await f.receive(ServiceWireCommand.admit);
       assert.equal(f.runtime.isPeerRouteReady('peer'), true);
-      assert.equal(f.runtime.topology.peer('peer')?.connectionId, `route:${ROUTE}`);
+      assert.equal(f.runtime.topology.peer('peer')?.connectionId, `route:${ROUTE + 1n}`);
       assert.notEqual(await f.receiveRequest(), 'dropped');
       assert.equal(dispatched, 1);
 
@@ -232,7 +267,7 @@ test('a removal while HELLO awaits ADMIT keeps the one exchange and its cadence'
     now = 1040;
 
     f.removeConnection();
-    assert.equal(f.runtime.topology.peer('peer'), undefined);
+    assert.ok(f.runtime.topology.peer('peer'));
     now = 1000 + PROBE_INTERVAL_MS - 1;
     f.runtime.tickLiveness(now);
     assert.equal(f.hellos(), 1, 'the HELLO already sent still owns this management period');
@@ -265,7 +300,7 @@ test('a removal after the peer sent REJECT waits for the management cadence', as
     now = 1040;
 
     f.removeConnection();
-    assert.equal(f.runtime.topology.peer('peer'), undefined);
+    assert.ok(f.runtime.topology.peer('peer'));
     now = 1000 + PROBE_INTERVAL_MS - 1;
     f.runtime.tickLiveness(now);
     assert.equal(f.hellos(), 1, 'REJECT leaves retransmission to the management cadence');
@@ -312,7 +347,7 @@ test('a removal under the shutdown admission seal sends no HELLO', async (t) => 
     now = 1040;
 
     f.removeConnection();
-    assert.equal(f.runtime.isPeerRouteReady('peer'), false);
+    assert.equal(f.runtime.isPeerRouteReady('peer'), true);
     assert.equal(f.hellos(), 1);
     for (let period = 1; period <= 2; period++) {
       now = 1000 + period * PROBE_INTERVAL_MS;
@@ -341,8 +376,7 @@ for (const observedFirst of [true, false]) {
 
       f.removeConnection();
       assert.equal(f.hellos(), 1, 'no HELLO reaches the ended route');
-      // Core refuses a HELLO offered before this node observes the route end.
-      if (observedFirst) assert.equal(f.refusedHellos(), 0);
+      assert.equal(f.refusedHellos(), 0);
       await f.runtime.observeSelectedRoutes();
       assert.equal(f.runtime.controlSends.size, 0, 'no HELLO exchange outlives the route');
       f.runtime.tickLiveness(now);
@@ -387,8 +421,8 @@ const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 
-async function backendFixture(connects) {
-  const core = fakeCore();
+async function backendFixture(connects, options) {
+  const core = fakeCore(options);
   const node = new ZLinkNodeRawMeshBackend(
     'connection-removal',
     'local',
@@ -416,14 +450,14 @@ async function backendFixture(connects) {
 }
 
 for (const entry of ['removePeerConnection', 'disconnectPeer']) {
-  test(`MeshNode ${entry} of a connected peer sends HELLO on the route the peer keeps`, async () => {
+  test(`MeshNode ${entry} preserves the selected peer route`, async () => {
     const f = await backendFixture(true);
     try {
       if (entry === 'removePeerConnection') f.node.removePeerConnection(f.intent);
       else f.node.disconnectPeer('peer', f.lifecycle);
-      assert.equal(f.node.isPeerRouteReady('peer'), false);
+      assert.equal(f.node.isPeerRouteReady('peer'), true);
       assert.deepEqual(f.disconnectedRids, [], 'the intent owner disconnects its endpoint only');
-      assert.equal(f.hellos(), 2);
+      assert.equal(f.hellos(), 1);
     } finally {
       await f.node.close();
     }
@@ -444,6 +478,9 @@ test('MeshNode disconnectPeer of a peer without an intent ends its route by rout
 
 // Two nodes on real sockets. When both connect, Core selects the outbound connection of the
 // smaller routing id, so the keeper's connection is the selected route throughout.
+const {
+  admitServiceRequest
+} = require('../../packages/framework/dist/runtime/foundation/durable-service-request');
 const { ConnectionAttemptState } = require('@zlink-systems/zlink');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
@@ -475,9 +512,13 @@ function nativeNode(binding, nodeRoutingId, failures) {
   });
   runtime.start();
   let pumping = Promise.resolve();
+  let beforeRoute;
   const pump = (receive, route, connect) => {
+    const observation = route ? beforeRoute : undefined;
+    if (observation) beforeRoute = undefined;
     pumping = pumping
       .then(async () => {
+        observation?.before?.();
         // Retain receive readiness across the runtime's bounded batches, as the backend does.
         for (
           let more = await runtime.pumpBatch(receive, route, connect);
@@ -487,7 +528,8 @@ function nativeNode(binding, nodeRoutingId, failures) {
           await turn();
         }
       })
-      .catch((error) => failures.push(error));
+      .catch((error) => failures.push(error))
+      .finally(() => observation?.resolve());
   };
   runtime.setReadableHandler(pump);
   const local = runtime.topology.localDescriptor();
@@ -517,6 +559,11 @@ function nativeNode(binding, nodeRoutingId, failures) {
       }).finally(() => {
         clearTimeout(timer);
         stop();
+      });
+    },
+    beforeNextRoute(observe) {
+      return new Promise((resolve) => {
+        beforeRoute = { before: observe, resolve };
       });
     },
     idle: () => pumping,
@@ -556,12 +603,57 @@ function nativePair(t, keeperRid, removerRid) {
     keeper,
     remover,
     failures,
-    async request() {
-      const result = await keeper.runtime.requestToNode(remover.rid, requestPayload, 5000).promise;
+    async request(timeout = 5000) {
+      const result = await keeper.runtime.requestToNode(remover.rid, requestPayload, timeout)
+        .promise;
       return { terminalResult: result.terminalResult, answered };
     }
   };
 }
+
+test('MeshNode request results follow route observation', { timeout: 15000 }, async (t) => {
+  const mesh = nativePair(t, 'results-a', 'results-b');
+  const { keeper, remover } = mesh;
+  keeper.connect(remover);
+  await keeper.route(remover, ready, 'first admission');
+  await remover.route(keeper, ready, 'first admission');
+  await keeper.idle();
+  let first;
+  const ended = keeper.beforeNextRoute(() => {
+    assert.equal(keeper.runtime.isPeerRouteReady(remover.rid), true);
+    first = mesh.request();
+    first.catch(() => {});
+  });
+  const peerEnded = remover.beforeNextRoute();
+  keeper.runtime.disconnectPeerEndpoint(remover.endpoint, remover.rid, LIFECYCLE);
+  await Promise.all([ended, peerEnded]);
+  assert.equal(keeper.runtime.observePeerRoute(remover.rid).ready, false);
+  assert.ok(first);
+  await assert.rejects(first, { operation: 'submit', result: SubmitResult.NotConnected });
+  await remover.route(keeper, (route) => !route.ready, 'peer route end');
+  const second = keeper.runtime.beginInfrastructureRequest(5000);
+  let submitted = false;
+  admitServiceRequest(
+    keeper.runtime,
+    remover.rid,
+    second,
+    (remaining, finished) => {
+      submitted = true;
+      void mesh
+        .request(remaining)
+        .finally(finished)
+        .then(
+          (result) => second.complete(result),
+          (error) => second.fail(error)
+        );
+    },
+    (error) => second.fail(error)
+  );
+  assert.equal(submitted, false);
+  keeper.connect(remover);
+  assert.deepEqual(await second.promise, { terminalResult: RequestResult.Ok, answered: 1 });
+  assert.deepEqual(mesh.failures, []);
+});
 
 test(
   'a peer that keeps its connection is answered after this node removes its own',
@@ -585,21 +677,14 @@ test(
       'second connection'
     );
     assert.equal(remover.runtime.observePeerRoute(keeper.rid).generation, first.remover.generation);
-    const startedMs = performance.now();
-
+    assert.deepEqual(await mesh.request(), { terminalResult: RequestResult.Ok, answered: 1 });
     remover.runtime.disconnectPeerEndpoint(keeper.endpoint, keeper.rid, LIFECYCLE);
-    assert.equal(remover.runtime.isPeerRouteReady(keeper.rid), false);
-    const readmitted = await remover.route(keeper, ready, 'admission after the removal');
-    t.diagnostic(`readmitted in ${(performance.now() - startedMs).toFixed(1)} ms`);
-    assert.equal(
-      readmitted.generation,
-      first.remover.generation,
-      'the selected route is unchanged'
-    );
+    assert.equal(remover.runtime.isPeerRouteReady(keeper.rid), true);
+    assert.equal(remover.runtime.observePeerRoute(keeper.rid).generation, first.remover.generation);
     assert.equal(keeper.runtime.observePeerRoute(remover.rid).generation, first.keeper.generation);
     assert.equal(keeper.runtime.isPeerRouteReady(remover.rid), true);
 
-    assert.deepEqual(await mesh.request(), { terminalResult: RequestResult.Ok, answered: 1 });
+    assert.deepEqual(await mesh.request(), { terminalResult: RequestResult.Ok, answered: 2 });
     assert.deepEqual(mesh.failures, []);
   }
 );
@@ -626,3 +711,45 @@ test(
     assert.deepEqual(mesh.failures, []);
   }
 );
+
+test('MeshNode endpoint registration follows §7.1', async () => {
+  let attempts = 0;
+  const f = await backendFixture(true, {
+    disconnect() {
+      if (++attempts === 1) throw new Error('disconnect failed');
+    }
+  });
+  try {
+    const expected = f.node.runtime.expectedPeers.get('peer');
+    assert.ok(expected);
+    assert.throws(() => f.node.removePeerConnection(f.intent), /disconnect failed/);
+    assert.equal(f.node.runtime.expectedPeers.get('peer'), expected);
+    f.node.removePeerConnection(f.intent);
+    assert.equal(attempts, 2);
+    assert.equal(f.node.runtime.expectedPeers.has('peer'), false);
+    assert.equal(f.node.isPeerRouteReady('peer'), true);
+  } finally {
+    await f.node.close();
+  }
+});
+
+test('MeshNode endpoint removal is idempotent', async () => {
+  let attempts = 0;
+  const f = await backendFixture(true, {
+    disconnect() {
+      attempts++;
+      throw Object.assign(new Error('absent'), {
+        nativeErrno: require('node:os').constants.errno.ENOENT
+      });
+    }
+  });
+  try {
+    f.node.removePeerConnection(f.intent);
+    f.node.removePeerConnection(f.intent);
+    assert.equal(attempts, 1);
+    assert.equal(f.node.runtime.expectedPeers.has('peer'), false);
+    assert.equal(f.node.isPeerRouteReady('peer'), true);
+  } finally {
+    await f.node.close();
+  }
+});

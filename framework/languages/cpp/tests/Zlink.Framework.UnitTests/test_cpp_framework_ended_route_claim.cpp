@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -482,7 +483,27 @@ TEST_F (EndedRouteClaim, EveryAcknowledgmentReachesTheLocationRuntimeWithItsConf
     ASSERT_EQ (tick.value ().probes.size (), 1u);
     const auto before_stall = tick.value ().probes.front ().probe_id;
 
-    node.confirm_peer (remote.node_routing_id, connection_id, 3, now ());
+    // Keep the transport busy until the caller has submitted its confirmation.
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto gate = release.get_future ();
+    auto held = std::async (std::launch::async, [&] {
+        auto_connect_owner_lane (node).run_sync ([&] {
+            entered.set_value ();
+            gate.wait ();
+        });
+    });
+    entered.get_future ().wait ();
+    framework::runtime::state_lane_t caller;
+    auto submitted = std::async (std::launch::async, [&] {
+        caller.run_sync (
+          [&] { node.confirm_peer (remote.node_routing_id, connection_id, 3, now ()); });
+    });
+    const auto status = submitted.wait_for (std::chrono::seconds (5));
+    release.set_value ();
+    held.get ();
+    submitted.get ();
+    ASSERT_EQ (status, std::future_status::ready);
     ASSERT_EQ (receive_liveness (source).value ().probe_id, before_stall);
     const auto confirming = receive_liveness (source);
     ASSERT_TRUE (confirming);

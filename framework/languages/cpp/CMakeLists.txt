@@ -1433,7 +1433,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation" TIMEOUT 30)
 
   get_target_property(_typed_json_include nlohmann_json::nlohmann_json INTERFACE_INCLUDE_DIRECTORIES)
-  foreach(_case RANGE 0 17)
+  foreach(_case RANGE 0 18)
     add_test(NAME test_cpp_framework_typed_json_compile_fail_${_case}
       COMMAND ${CMAKE_COMMAND}
         -DCOMPILER=${CMAKE_CXX_COMPILER} -DMSVC=${MSVC} -DCASE=${_case}
@@ -1476,7 +1476,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   add_executable(test_cpp_framework_typed_json_message_pack
     tests/Zlink.Framework.UnitTests/test_cpp_framework_typed_json_message_pack.cpp)
   zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_typed_json_message_pack)
-  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE zlink::stream_connector)
+  target_link_libraries(test_cpp_framework_typed_json_message_pack PRIVATE
+    zlink::stream_connector zlink::framework_codec_messagepack zlink::framework_codec_protobuf)
+  target_compile_definitions(test_cpp_framework_typed_json_message_pack PRIVATE
+    ZLINK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../test/fixtures")
   target_include_directories(test_cpp_framework_typed_json_message_pack PRIVATE framework/include)
   if(MSVC)
     target_compile_options(test_cpp_framework_typed_json_message_pack PRIVATE /UNDEBUG)
@@ -1927,6 +1930,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_m6a_runtime --only standby 1
     LABELS "framework-unit;topology;raw-binding"
     TIMEOUT 30)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_m6a_admit_hello
+      COMMAND test_cpp_framework_m6a_runtime --only admit-hello 1
+      LABELS "framework-unit;topology;raw-binding"
+      TIMEOUT 30)
+  endif()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_owner_rejection_observability
     COMMAND test_cpp_framework_m6a_runtime
@@ -2548,6 +2558,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_actor_protobuf_content_type PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   set_tests_properties(test_cpp_framework_actor_protobuf_content_type PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_messagepack_host
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_messagepack_host.cpp
+    "framework-unit;framework-contract;serializer" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_messagepack_host)
+  target_link_libraries(test_cpp_framework_messagepack_host PRIVATE
+    zlink::framework_codec_messagepack)
+  target_include_directories(test_cpp_framework_messagepack_host PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_messagepack_host PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   add_zlink_framework_test(test_cpp_framework_empty_protobuf_payload
     tests/Zlink.Framework.UnitTests/test_cpp_framework_empty_protobuf_payload.cpp
@@ -4591,7 +4611,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_ws_shutdown
     tests/Zlink.Framework.UnitTests/test_cpp_framework_ws_shutdown.cpp)
   target_link_libraries(test_cpp_framework_ws_shutdown PRIVATE zlink::framework zlink::stream_connector)
-  foreach(shutdown_case IN ITEMS force drain)
+  set(ws_shutdown_cases force drain)
+  if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    list(APPEND ws_shutdown_cases order)
+  endif()
+  foreach(shutdown_case IN LISTS ws_shutdown_cases)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_ws_shutdown_${shutdown_case}
       COMMAND test_cpp_framework_ws_shutdown --ws-shutdown-${shutdown_case}
@@ -5529,7 +5553,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_no_exceptions.cpp)
   target_compile_features(test_cpp_stream_connector_no_exceptions PRIVATE cxx_std_20)
   target_link_libraries(test_cpp_stream_connector_no_exceptions PRIVATE
-    zlink::stream_connector_codecs)
+    zlink::stream_connector_codecs protobuf::libprotobuf)
   if(MSVC)
     target_compile_options(test_cpp_stream_connector_no_exceptions PRIVATE /EHs-c- /D_HAS_EXCEPTIONS=0)
   else()

@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailabi
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
@@ -53,6 +54,7 @@ import java.util.function.Supplier;
 
 final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispatchLine {
     private final ZLinkSpotContextHost host;
+    final ZLinkWorkerShutdown.Owner workers;
     private final ZLinkWorkerPool workerPool;
     private final ZLinkSpotHandlerLoader handlerLoader;
     private final RoutingId nodeRid;
@@ -79,6 +81,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot) {
         this.host = host;
+        this.workers = new ZLinkWorkerShutdown.Owner(backendSpot.spotId());
         this.workerPool = workerPool;
         this.handlerLoader = handlerLoader;
         this.nodeRid = nodeRid;
@@ -253,6 +256,10 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         actorTimers.values().forEach(ZLinkSpotTimerRegistry::freeze);
     }
 
+    void collectRunning(java.util.List<String> items) {
+        serials.collectRunning(items, spotId());
+    }
+
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {
         return serials.awaitAllLanes(spotScope);
     }
@@ -334,13 +341,13 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     @Override
     public <T> ZLinkWorkerCall<T> runCpuWorker(ZLinkWorkerTask<T> work) {
         Objects.requireNonNull(work, "work");
-        return new DefaultZLinkWorkerCall<>(workerPool, work);
+        return new DefaultZLinkWorkerCall<>(workerPool, work, workers);
     }
 
     @Override
     public <T> ZLinkWorkerCall<T> runIoWorker(ZLinkIoWorkerTask<T> work) {
         Objects.requireNonNull(work, "work");
-        return new DefaultZLinkIoWorkerCall<>(workerPool, work);
+        return new DefaultZLinkIoWorkerCall<>(workerPool, work, workers);
     }
 
     private CompletionStage<Void> runApplicationExecution(
@@ -457,6 +464,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
 
     private final ZLinkSpotContextHost host;
+    final ZLinkWorkerShutdown.Owner workers;
     private final ZLinkWorkerPool workerPool;
     private final ZLinkSpotHandlerLoader handlerLoader;
     private final RoutingId nodeRid;
@@ -466,6 +474,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     final ZLinkSpotTimerRegistry timers;
     private final ZLinkHandlerInstanceOwner handlerInstances;
     final ZLinkSpotSerialExecutor serials;
+    private volatile ZLinkActor joiningActor;
+
     private final AtomicReference<CompletableFuture<Boolean>> closeRegistration =
             new AtomicReference<>();
     private java.util.function.BooleanSupplier closeCommitted = () -> false;
@@ -559,6 +569,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             boolean instanceSpot,
             ZLinkSpotRelocationCoordinationMode relocationCoordinationMode) {
         this.host = host;
+        this.workers = new ZLinkWorkerShutdown.Owner(backendSpot.spotId());
         this.workerPool = workerPool;
         this.handlerLoader = handlerLoader;
         this.nodeRid = nodeRid;
@@ -663,10 +674,17 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return handlerCatalog;
     }
 
+    CompletionStage<Void> runJoined(ZLinkActor actor, Supplier<CompletionStage<Void>> callback) {
+        joiningActor = actor;
+        return ZLinkHandlerStages.fromStageSupplier(callback)
+                .whenComplete((ignored, failure) -> joiningActor = null);
+    }
+
     @Override
     public CompletionStage<Void> leaveActor(ZLinkActor actor) {
         rejectAfterRelocationReady("leaveActor");
-        return host.leaveActor(actor);
+        return host.leaveActor(
+                actor, spotId(), actor == joiningActor && serials.spotQueue.isCurrent());
     }
 
     @Override
@@ -1038,6 +1056,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.usesSharedExecutionGate();
     }
 
+    void collectRunning(java.util.List<String> items) {
+        serials.collectRunning(items, spotId());
+    }
+
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {
         return serials.awaitAllLanes(spotScope);
     }
@@ -1143,14 +1165,14 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     public <T> ZLinkWorkerCall<T> runCpuWorker(ZLinkWorkerTask<T> work) {
         rejectAfterRelocationReady("runCpuWorker");
         Objects.requireNonNull(work, "work");
-        return new DefaultZLinkWorkerCall<>(workerPool, work);
+        return new DefaultZLinkWorkerCall<>(workerPool, work, workers);
     }
 
     @Override
     public <T> ZLinkWorkerCall<T> runIoWorker(ZLinkIoWorkerTask<T> work) {
         rejectAfterRelocationReady("runIoWorker");
         Objects.requireNonNull(work, "work");
-        return new DefaultZLinkIoWorkerCall<>(workerPool, work);
+        return new DefaultZLinkIoWorkerCall<>(workerPool, work, workers);
     }
 
     ZLinkUserSpotExecutionMode executionMode() {

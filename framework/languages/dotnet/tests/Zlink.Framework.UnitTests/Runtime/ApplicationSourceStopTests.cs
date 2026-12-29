@@ -13,9 +13,7 @@ public sealed class ApplicationSourceStopTests
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reported = new TaskCompletionSource<Exception>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failure = new InvalidOperationException("late release failed");
         var steps = new ConcurrentQueue<string>();
         using var deadline = new CancellationTokenSource();
@@ -38,6 +36,7 @@ public sealed class ApplicationSourceStopTests
                     () =>
                     {
                         steps.Enqueue("refused");
+                        expired.SetResult();
                         return ValueTask.CompletedTask;
                     },
                     async disposal =>
@@ -45,19 +44,22 @@ public sealed class ApplicationSourceStopTests
                         await disposal;
                         steps.Enqueue("completed");
                         throw failure;
-                    },
-                    error => reported.TrySetResult(error)
+                    }
                 )
                 .AsTask();
             Assert.False(stop.IsCompleted);
             Assert.Empty(steps);
 
             deadline.Cancel();
-            await stop.WaitAsync(Limit);
+            await expired.Task.WaitAsync(Limit);
+            Assert.False(stop.IsCompleted);
             Assert.Equal(["refused"], steps);
 
             release.TrySetResult();
-            Assert.Same(failure, await reported.Task.WaitAsync(Limit));
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(() => stop.WaitAsync(Limit))
+            );
             Assert.Equal(["refused", "completed"], steps);
         }
         finally
@@ -87,8 +89,7 @@ public sealed class ApplicationSourceStopTests
                     {
                         await disposal;
                         throw failure;
-                    },
-                    static _ => Assert.Fail("the caller owns this failure")
+                    }
                 )
                 .AsTask()
                 .WaitAsync(Limit)

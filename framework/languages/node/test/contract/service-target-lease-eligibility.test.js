@@ -218,7 +218,7 @@ test('only a scan started after the recovery TTL ends deferral of an omitted pee
     executor: {
       connect: async () => true,
       disconnect: () => assert.fail(),
-      isAdmitted: () => true
+      admissionSnapshot: () => () => true
     },
     errorSink: {}
   });
@@ -296,7 +296,7 @@ test('descriptor disappearance keeps an admitted outbound peer until admission e
     executor: {
       connect: async () => true,
       disconnect: (target) => disconnected.push(target),
-      isAdmitted: () => admitted,
+      admissionSnapshot: () => () => admitted,
       isDisconnected: () => false,
       expectPeers: (targets) => {
         expected = targets;
@@ -346,7 +346,7 @@ test('a transient peer disconnect preserves its desired target intent until desc
         disconnects++;
         hasIntent = false;
       },
-      isAdmitted: () => admitted,
+      admissionSnapshot: () => () => admitted,
       isDisconnected: () => !hasIntent,
       onDisconnected: (handler) => {
         onDisconnected = handler;
@@ -444,9 +444,9 @@ test('Draining RouteMesh peers remain admitted while Retiring projects as Servin
     role: ZLinkLocationRole.Router,
     endpoint: 'tcp://peer:9000'
   };
-  assert.equal(capability.executor.isAdmitted(target), true);
+  assert.equal(capability.executor.admissionSnapshot()(target), true);
   state = MeshPeerRuntimeState.Draining;
-  assert.equal(capability.executor.isAdmitted(target), true);
+  assert.equal(capability.executor.admissionSnapshot()(target), true);
 });
 
 test('peer disconnect endpoint prevents a retry during Store failure', async () => {
@@ -535,7 +535,7 @@ test('a new RID at the reused endpoint replaces the admitted old lifecycle immed
         return true;
       },
       disconnect: (target) => disconnected.push(target),
-      isAdmitted: (target) => target.nodeRid === 'z-old',
+      admissionSnapshot: () => (target) => target.nodeRid === 'z-old',
       isDisconnected: () => false
     },
     errorSink: {}
@@ -784,5 +784,116 @@ test('1000 unchanged owner reads do not rebuild target candidates; one eligibili
   sources.onOwnerLeaseRead(changedOwnerId, sources.beginRead(), liveLease(changedOwnerId, 1n));
   assert.equal(notifications, 2);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer-500', 1n), true);
+  sources.dispose();
+});
+
+test('automatic connection intent lifetime follows MeshNode §7.1', async () => {
+  const attempts = [];
+  const { executor } = spotNodeAutoConnectCapability(
+    'mesh',
+    { router: true },
+    {
+      status: () => ({ routingId: 'local', localEndpoint: 'tcp://local:9000' }),
+      peers: () => [],
+      connectPeer: async () => 42n,
+      removePeerConnection(id) {
+        attempts.push(id);
+        if (attempts.length === 1) throw new Error('disconnect failed');
+      }
+    }
+  );
+  const target = { ...autoPeerLocation(), targetKey: 'peer', lifecycleGeneration: 1n };
+  await executor.connect(target);
+  assert.throws(() => executor.disconnect(target), /disconnect failed/);
+  executor.disconnect(target);
+  assert.deepEqual(attempts, [42n, 42n]);
+});
+
+test('RouteMesh uses one admission snapshot per scan', async () => {
+  let rows = Array.from({ length: 100 }, (_, i) => ({
+    ...autoPeerLocation(),
+    nodeRid: 'z-peer-' + i,
+    endpoint: 'tcp://peer:' + (9000 + i)
+  }));
+  const peers = rows.map((row) => ({
+    routingId: row.nodeRid,
+    endpoint: row.endpoint,
+    lifecycleGeneration: 1n,
+    state: MeshPeerRuntimeState.Serving
+  }));
+  let reads = 0;
+  const { local, executor } = spotNodeAutoConnectCapability(
+    'mesh',
+    { router: true },
+    {
+      status: () => ({ routingId: 'a-local', localEndpoint: 'tcp://local:9000' }),
+      peers: () => {
+        reads++;
+        return peers;
+      },
+      hasPeerRouteOrConnectionIntent: () => true
+    }
+  );
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local,
+    runtime: {},
+    peerResolver: { listLivePeers: async () => rows },
+    executor,
+    errorSink: {}
+  });
+  await reconciler.tick();
+  rows = [];
+  for (let i = 0; i < 3; i++) {
+    reads = 0;
+    await reconciler.tick();
+    assert.equal(reads, 1);
+  }
+});
+
+test('weighted target plans follow Location runtime §4.1 and §10', async (t) => {
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [],
+    readOwnerLease: async () => liveLease('owner', 1n)
+  });
+  let defer = false;
+  const registry = selectedPeerRegistry(sources);
+  registry.setTargetCandidateEligibility((rid, generation) =>
+    sources.isTargetCandidateEligible('mesh', rid, generation, defer)
+  );
+  assert.ok(registry.selectChannel('work'));
+  const {
+    SmoothWeightedSelection
+  } = require('../../packages/framework/dist/runtime/foundation/service-weighted-selection');
+  const rebuild = t.mock.method(SmoothWeightedSelection.prototype, 'rebuild');
+  const expectBuilds = (count) => {
+    const plans = new Map();
+    for (const call of rebuild.mock.calls) plans.set(call.this, (plans.get(call.this) ?? 0) + 1);
+    if (count === 0) assert.equal(plans.size, 0);
+    else assert.ok(plans.size > 0);
+    for (const builds of plans.values()) assert.equal(builds, count);
+  };
+  sources.onPlacementChanged('mesh', () => registry.refreshTargetCandidates());
+  async function scan(rows) {
+    await sources.observeLiveDescriptors('mesh', rows);
+    registry.replaceDiscoveredNotRequired([]);
+    registry.refreshTargetCandidates();
+  }
+  for (let i = 0; i < 10; i++) await scan([locationDescriptor()]);
+  expectBuilds(0);
+  await scan([]);
+  assert.equal(registry.selectChannel('work'), undefined);
+  expectBuilds(1);
+  defer = true;
+  await scan([]);
+  assert.ok(registry.selectChannel('work'));
+  expectBuilds(2);
+  defer = false;
+  await scan([]);
+  assert.equal(registry.selectChannel('work'), undefined);
+  await scan([]);
+  expectBuilds(3);
+  await scan([locationDescriptor()]);
+  assert.ok(registry.selectChannel('work'));
+  expectBuilds(4);
   sources.dispose();
 });

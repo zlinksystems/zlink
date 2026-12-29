@@ -22,7 +22,7 @@ namespace Zlink.Framework.UnitTests;
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
     [Fact]
-    public async Task Expired_host_deadline_does_not_start_the_spot_closing_callback()
+    public async Task Host_relocation_section_14_closing_context()
     {
         var clock = new ControllableTimeProvider();
         var budget = TimeSpan.FromSeconds(5);
@@ -30,25 +30,21 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         using var deadline = new ZLinkDeadlineDelay.Cancellation(budget, clock);
         clock.AdjustUtc(-budget);
         clock.AdvanceMonotonic(budget);
-        var called = false;
-
-        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            ZLinkSpotClosingInvocation
-                .InvokeAsync(
-                    (_, _) =>
-                    {
-                        called = true;
-                        return ValueTask.CompletedTask;
-                    },
-                    ZLinkSpotCloseReason.HostShutdown,
-                    wallDeadline,
-                    deadline.Token
-                )
-                .AsTask()
+        var calls = 0;
+        await ZLinkSpotClosingInvocation.InvokeAsync(
+            (context, signal) =>
+            {
+                Assert.Equal(wallDeadline, context.Deadline);
+                Assert.True(signal.IsCancellationRequested);
+                calls++;
+                return ValueTask.CompletedTask;
+            },
+            ZLinkSpotCloseReason.HostShutdown,
+            wallDeadline,
+            deadline.Token
         );
 
-        Assert.True(ZLinkSpotClosingInvocation.IsDeadlineExceeded(failure));
-        Assert.False(called);
+        Assert.Equal(1, calls);
     }
 
     [Theory]

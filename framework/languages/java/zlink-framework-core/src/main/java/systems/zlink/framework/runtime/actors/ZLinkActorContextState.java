@@ -162,8 +162,18 @@ final class ZLinkActorContextState {
         }
     }
 
+    private volatile CompletionStage<?> joinedLeave;
+
+    void retainJoinedLeave(CompletionStage<?> leave) {
+        joinedLeave = leave;
+    }
+
     void endMove() {
-        moveCompletion.get().complete(null);
+        var completion = moveCompletion.get();
+        var leave = joinedLeave;
+        joinedLeave = null;
+        if (leave == null) completion.complete(null);
+        else leave.whenComplete((ignored, failure) -> completion.complete(null));
     }
 
     void failMove(Throwable error) {

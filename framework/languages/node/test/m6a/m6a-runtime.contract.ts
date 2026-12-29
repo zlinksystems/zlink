@@ -2189,7 +2189,20 @@ async function verifyBilateralEndpointRequests(
     }
 
     left.disconnectPeerEndpoint(rightEndpoint);
-    assert.equal(left.topology.peer(rightDescriptor.nodeRoutingId), undefined);
+    await pollUntil(async () => {
+      await progress();
+      return (
+        !left
+          .observePeerRoute(rightDescriptor.nodeRoutingId)
+          .connectionAttempts?.some((attempt) => attempt.endpoint === rightEndpoint) &&
+        left.isPeerRouteReady(rightDescriptor.nodeRoutingId) &&
+        right.isPeerRouteReady(leftDescriptor.nodeRoutingId)
+      );
+    });
+    assert.equal(
+      left.topology.peer(rightDescriptor.nodeRoutingId)?.connectionId,
+      observedRouteConnection(left, rightDescriptor.nodeRoutingId)
+    );
   } finally {
     left.close();
     right.close();

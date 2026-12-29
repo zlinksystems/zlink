@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -192,7 +193,56 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
-    public async Task Dispose_returns_when_host_deadline_expires_while_handler_ignores_cancellation()
+    public void Host_relocation_section_14_mesh_observation()
+    {
+        using var first = new ZLinkBackendRouteReceived([], null, null, null, null);
+        using var second = new ZLinkBackendRouteReceived([], null, null, null, null);
+        var claim = new ZLinkProcessExecutionPool.MeshPending
+        {
+            Routes = new ZLinkProcessExecutionPool.RouteBatch(2) { first, second },
+        };
+        first.StartHandler("Alpha");
+        second.StartHandler("Beta");
+        var calls = new ZLinkProcessExecutionPool.RunningCalls();
+        var ticket = calls.Start(Environment.TickCount64, "mesh", claim);
+        var items = new List<string>();
+        calls.Collect(items, null);
+        Assert.Collection(
+            items,
+            item => Assert.Contains("Alpha", item),
+            item => Assert.Contains("Beta", item)
+        );
+        first.Dispose();
+        items.Clear();
+        calls.Collect(items, null);
+        Assert.Contains("Beta", Assert.Single(items));
+        second.Dispose();
+        calls.Finish(ticket);
+        items.Clear();
+        calls.Collect(items, null);
+        Assert.Empty(items);
+    }
+
+    [Fact]
+    public void Host_relocation_section_14_observation_order()
+    {
+        var calls = new ZLinkProcessExecutionPool.RunningCalls();
+        var first = calls.Start(Environment.TickCount64);
+        calls.Finish(first);
+        var next = calls.Start(Environment.TickCount64);
+        Assert.Equal(first.Index, next.Index);
+        calls.Finish(first);
+        var running = new List<string>();
+        calls.Collect(running, "channel");
+        Assert.Single(running);
+        calls.Finish(next);
+        running.Clear();
+        calls.Collect(running, "channel");
+        Assert.Empty(running);
+    }
+
+    [Fact]
+    public async Task Host_relocation_section_14_dispatch_order()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -200,9 +250,10 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         using var deadline = new CancellationTokenSource();
         var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var replyGate = new ZLinkChannelReplyGate();
+        var reporter = new AuditRuntimeFailureReporter();
         var queue = new ZLinkChannelApplicationDispatchQueue<int>(
             "deadline-test",
-            new AuditRuntimeFailureReporter(),
+            reporter,
             CancellationToken.None,
             deadline.Token,
             async (_, _) =>
@@ -219,13 +270,21 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var dispose = queue.DisposeAsync().AsTask();
         Assert.False(queue.TryEnqueue(2, CancellationToken.None));
-        await Task.Delay(100);
-        Assert.False(dispose.IsCompleted);
         deadline.Cancel();
+        try
+        {
+            var items = new List<string>();
+            ZLinkProcessExecutionPool.CollectRunning(reporter, items);
+            Assert.Contains(items, item => item.Contains("deadline-test"));
+            Assert.False(dispose.IsCompleted);
+            Assert.True(replyGate.TryInvoke(static () => { }));
+        }
+        finally
+        {
+            release.SetResult();
+        }
         await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        // The handler still runs. Its reply must not use the router that closes next.
         Assert.False(replyGate.TryInvoke(static () => Assert.Fail("Reply gate stayed open")));
-        release.SetResult();
         await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }

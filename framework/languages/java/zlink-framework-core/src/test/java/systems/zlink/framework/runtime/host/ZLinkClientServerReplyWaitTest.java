@@ -353,8 +353,10 @@ final class ZLinkClientServerReplyWaitTest {
 
             server.skippedNanos.addAndGet(TimeUnit.SECONDS.toNanos(30));
             await(() -> server.jobs().jobMemoryBytes() == 0L, "the connection did not end");
+            await(() -> ends().size() >= BURST + 1, "a reply was neither sent nor dropped");
+            assertEveryRequestEndedOnce(BURST + 1);
             List<String> drops = recorded();
-            assertFalse(drops.isEmpty());
+            assertEquals(45, drops.size());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
             assertEquals(1, stalledEvents.size(), stalledEvents.toString());
             assertTrue(stalledEvents.getFirst().contains("stuck"), stalledEvents.getFirst());
@@ -425,7 +427,7 @@ final class ZLinkClientServerReplyWaitTest {
             // Only the replacement returns this memory, because the Client never reads.
             other.request("during", null).get(20, TimeUnit.SECONDS);
             await(() -> server.handled.get() == BURST + 1, "a request was not received");
-            assertFalse(recorded().isEmpty());
+            await(() -> !dropped.isEmpty(), "the replacement did not record a drop");
             for (int index = 0; index < 32; index++) {
                 other.request("after-" + index, null).get(10, TimeUnit.SECONDS);
             }
@@ -529,9 +531,12 @@ final class ZLinkClientServerReplyWaitTest {
     }
 
     @Test
-    void aHandlerThatEndsAfterTheStopDeadlineDoesNotSubmitItsReply() throws Exception {
+    void hostRelocationSection14Reply() throws Exception {
         try (var server = new Server(0, 0, 0, true);
                 var client = new Client(server.endpoint(), "client")) {
+            // Keep the reply below the 64 KiB send budget. This exercises immediate submission,
+            // not waiting for more send space after the shutdown deadline.
+            server.replyBytes = 1024;
             client.read();
             client.request("held", null);
             await(() -> server.handled.get() == 1, "the handler did not start");
@@ -540,11 +545,10 @@ final class ZLinkClientServerReplyWaitTest {
                     .markClientServerDraining(System.nanoTime());
             server.held.complete(null);
 
-            await(() -> dropped.size() == 1, "the reply after the deadline was not dropped");
-            assertTrue(recorded().getFirst().contains("reason=shutdown"), recorded().toString());
-            assertTrue(recorded().getFirst().contains("action=drop"), recorded().toString());
+            client.awaitReplies(1);
+            assertEquals(List.of("held"), client.replies);
+            assertEquals(List.of(), recorded());
             assertEquals(0L, server.jobs().jobMemoryBytes());
-            assertEquals(List.of(), client.replies);
         }
     }
 
@@ -659,6 +663,7 @@ final class ZLinkClientServerReplyWaitTest {
         final List<String> handledNames = new CopyOnWriteArrayList<>();
         final DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         final AtomicInteger handled = new AtomicInteger();
+        volatile int replyBytes = REPLY_BYTES;
         // Time that the monotonic clock of the channels passed without waiting.
         final AtomicLong skippedNanos = new AtomicLong();
         final CompletableFuture<Void> gate = new CompletableFuture<>();
@@ -751,7 +756,7 @@ final class ZLinkClientServerReplyWaitTest {
         public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
             server.handledNames.add(request.value());
             server.handled.incrementAndGet();
-            var reply = new Pong(request.value() + "|" + "x".repeat(REPLY_BYTES));
+            var reply = new Pong(request.value() + "|" + "x".repeat(server.replyBytes));
             var end = request.value().equals("held") ? server.held : server.gate;
             return end.thenApply(ignored -> reply);
         }

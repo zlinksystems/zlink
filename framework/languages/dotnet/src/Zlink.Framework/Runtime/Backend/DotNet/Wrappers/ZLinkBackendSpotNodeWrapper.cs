@@ -822,17 +822,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 || peer.State == MeshPeerState.Closed
             )
                 continue;
-            try
-            {
-                // Release the endpoint registration with its intent so the
-                // next connection cannot inherit a stale native transport.
-                _node.RemovePeerConnection(peer.ConnectionIntentId);
-            }
-            catch (ZlinkException)
-            {
-                // Core may have retired the lifetime while this snapshot was
-                // being walked.
-            }
+            _node.RemovePeerConnection(peer.ConnectionIntentId);
         }
     }
 
@@ -875,18 +865,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId peerRid,
         string endpoint,
         ulong lifecycleGeneration
-    )
-    {
-        try
-        {
-            _node.DisconnectPeer(peerRid, lifecycleGeneration, endpoint);
-        }
-        catch (ZlinkException)
-        {
-            // The lifetime may already be gone (never admitted, or Core
-            // retired it with the transport); retirement is idempotent.
-        }
-    }
+    ) => _node.DisconnectPeer(peerRid, lifecycleGeneration, endpoint);
 
     public IZLinkBackendSpot CreateSpot()
     {
@@ -1572,6 +1551,13 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 () => DisposeCoreAsync(false, CancellationToken.None, getRemainingShutdownLinger)
             )
         );
+
+    public void CancelApplicationWork()
+    {
+        _node.CloseOperations();
+        _completions.FailAll(RequestResult.Terminated);
+        _pump.CancelApplicationWork();
+    }
 
     public void DisableShutdownLinger() => _node.DisableShutdownLinger();
 

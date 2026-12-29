@@ -19,7 +19,7 @@ namespace Zlink.Framework.UnitTests.Runtime
             RunForceStopAsync(SpotStopHold.Replay);
 
         [Fact]
-        public Task Spot_force_stop_is_bounded_with_uncooperative_replay_handler() =>
+        public Task Spot_force_stop_waits_for_uncooperative_replay_handler() =>
             RunForceStopAsync(SpotStopHold.UncooperativeReplay);
 
         [Fact]
@@ -27,7 +27,7 @@ namespace Zlink.Framework.UnitTests.Runtime
             RunShutdownAsync(SpotStopHold.Replay);
 
         [Fact]
-        public Task Shutdown_completes_with_uncooperative_spot_handler() =>
+        public Task Shutdown_waits_for_uncooperative_spot_handler() =>
             RunShutdownAsync(SpotStopHold.UncooperativeReplay);
 
         private async Task RunShutdownAsync(SpotStopHold hold)
@@ -74,105 +74,33 @@ namespace Zlink.Framework.UnitTests.Runtime
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                     .ShutdownAsync(TimeSpan.FromSeconds(1))
                     .AsTask();
-                ZLinkFrameworkTerminationResult stopped;
-                try
+                if (hold == SpotStopHold.UncooperativeReplay)
                 {
-                    stopped = await shutdown.WaitAsync(ObservationLimit);
+                    await handler.Canceled.Task.WaitAsync(ObservationLimit);
+                    Assert.False(shutdown.IsCompleted);
+                    Assert.False(handler.Exited.Task.IsCompleted);
+                    Assert.Contains(activation, node.Spots);
+                    handler.Release.TrySetResult();
                 }
-                catch (TimeoutException)
-                {
-                    output.WriteLine(
-                        $"{hold}: ShutdownAsync pending after {ObservationLimit.TotalMilliseconds} ms. "
-                            + $"handlerCanceled={handler.Canceled.Task.IsCompletedSuccessfully}, "
-                            + $"handlerExited={handler.Exited.Task.IsCompletedSuccessfully}, "
-                            + $"spotTracked={node.Spots.Contains(activation)}, "
-                            + $"storeCallsAfterArm={store.CallsAfterArmed}"
-                    );
-                    throw;
-                }
-                output.WriteLine(
-                    $"{hold}: {stopped.Outcome}/{stopped.Reason}, "
-                        + $"storeCallsAfterArm={store.CallsAfterArmed}"
-                );
-
+                var stopped = await shutdown.WaitAsync(ObservationLimit);
+                Assert.True(host.Runtime.ForceStopToken.IsCancellationRequested);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
                 Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
-                Assert.True(host.Runtime.ForceStopToken.IsCancellationRequested);
-                Assert.False(handler.Release.Task.IsCompleted);
+                Assert.True(handler.Exited.Task.IsCompletedSuccessfully);
                 if (hold == SpotStopHold.Replay)
-                {
-                    // Forced teardown is bounded, so its cleanup can still be
-                    // settling after ShutdownAsync returns. The cooperative
-                    // handler waits on its cancellation token, so it can only
-                    // exit before Release is set by receiving that cancellation.
-                    await handler.Exited.Task.WaitAsync(ObservationLimit);
                     Assert.False(handler.Release.Task.IsCompleted);
-                    var cleanupWait = Stopwatch.StartNew();
-                    while (
-                        node.Spots.Contains(activation)
-                        || await host
-                            .Services.GetRequiredService<ZLinkLocationLifecycle>()
-                            .SpotLocations.GetTrackedGenerationAsync(
-                                ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
-                            )
-                            is not null
-                    )
-                    {
-                        Assert.True(
-                            cleanupWait.Elapsed < ObservationLimit,
-                            "spot cleanup did not settle"
-                        );
-                        await Task.Delay(10);
-                    }
-                    // Keep the Store counter armed from before shutdown so work
-                    // started during forced cleanup cannot be hidden.
-                    await Task.Delay(200);
-                    Assert.Equal(0, store.CallsAfterArmed);
-                }
-                else
-                {
-                    // The uncooperative handler observes the same cancellation
-                    // through its registration but keeps running until Release.
-                    try
-                    {
-                        await handler.Canceled.Task.WaitAsync(ObservationLimit);
-                    }
-                    catch (TimeoutException)
-                    {
-                        output.WriteLine(
-                            $"{hold}: handler cancellation pending after stopped. "
-                                + $"handlerExited={handler.Exited.Task.IsCompletedSuccessfully}, "
-                                + $"spotTracked={node.Spots.Contains(activation)}, "
-                                + $"storeWritesAfterArm={store.CallsAfterArmed}: "
-                                + string.Join(" | ", store.RecordsAfterArmed)
-                        );
-                        throw;
-                    }
-                    Assert.False(handler.Exited.Task.IsCompleted);
-                    Assert.Equal(0, store.CallsAfterArmed);
-
-                    handler.Release.TrySetResult();
-                    await handler.Exited.Task.WaitAsync(ObservationLimit);
-                    var cleanupWait = Stopwatch.StartNew();
-                    while (
-                        node.Spots.Contains(activation)
-                        || await host
-                            .Services.GetRequiredService<ZLinkLocationLifecycle>()
-                            .SpotLocations.GetTrackedGenerationAsync(
-                                ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
-                            )
-                            is not null
-                    )
-                    {
-                        Assert.True(
-                            cleanupWait.Elapsed < ObservationLimit,
-                            "spot cleanup did not settle after release"
-                        );
-                        await Task.Delay(10);
-                    }
-                    await Task.Delay(200);
-                    Assert.Equal(0, store.CallsAfterArmed);
-                }
+                Assert.DoesNotContain(activation, node.Spots);
+                Assert.Null(
+                    await host
+                        .Services.GetRequiredService<ZLinkLocationLifecycle>()
+                        .SpotLocations.GetTrackedGenerationAsync(
+                            ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
+                        )
+                );
+                Assert.True(
+                    store.CallsAfterArmed == 0,
+                    string.Join(" | ", store.RecordsAfterArmed)
+                );
             }
             finally
             {
@@ -391,16 +319,12 @@ namespace Zlink.Framework.UnitTests.Runtime
                 ZLinkFrameworkTerminationResult stopped;
                 try
                 {
-                    // Only the uncooperative handler needs the bounded teardown to elapse.
-                    var bounded = Stopwatch.StartNew();
-                    while (
-                        hold == SpotStopHold.UncooperativeReplay
-                        && !termination.IsCompleted
-                        && bounded.Elapsed < ObservationLimit
-                    )
+                    if (hold == SpotStopHold.UncooperativeReplay)
                     {
-                        await Task.WhenAny(termination, Task.Delay(10));
-                        targetClock.AdvanceMonotonic(shutdownTimeout);
+                        await handler.Canceled.Task.WaitAsync(ObservationLimit);
+                        Assert.False(termination.IsCompleted);
+                        Assert.False(handler.Exited.Task.IsCompleted);
+                        handler.Release.TrySetResult();
                     }
                     stopped = await termination.WaitAsync(ObservationLimit);
                 }
@@ -423,14 +347,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                 Assert.Equal(0, repository.ActiveCallbacks);
                 Assert.Equal(0, retire.ActiveStageCount);
                 Assert.Equal(0, admission.Active);
-                if (hold == SpotStopHold.UncooperativeReplay)
-                {
-                    // Under submit and completion §9, an already-running handler can outlive a canceled wait.
-                    Assert.True(handler.Canceled.Task.IsCompletedSuccessfully);
-                    Assert.False(handler.Release.Task.IsCompleted);
-                    Assert.False(handler.Exited.Task.IsCompleted);
-                }
-                if (hold == SpotStopHold.Replay)
+                if (hold is SpotStopHold.Replay or SpotStopHold.UncooperativeReplay)
                     Assert.True(handler.Exited.Task.IsCompletedSuccessfully);
             }
             catch (Exception error)

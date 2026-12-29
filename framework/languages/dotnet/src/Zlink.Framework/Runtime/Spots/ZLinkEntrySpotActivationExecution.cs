@@ -153,7 +153,8 @@ internal sealed partial class ZLinkEntrySpotActivation
         {
             using var _ = ZLinkSpotAmbientContext.Push(this);
             using var turn = ZLinkSerialTurn.Suppress();
-            await operation(this, state, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            await operation(this, state, _stopSource.Token).ConfigureAwait(false);
         }
         finally
         {

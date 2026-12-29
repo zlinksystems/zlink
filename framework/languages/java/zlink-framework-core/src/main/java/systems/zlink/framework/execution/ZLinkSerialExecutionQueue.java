@@ -52,6 +52,27 @@ public final class ZLinkSerialExecutionQueue {
     static {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
+                    @Override
+                    public CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+                        return pool.awaitWorkers();
+                    }
+
+                    @Override
+                    public void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+                        pool.collectRunning(items);
+                    }
+
+                    @Override
+                    public void collectRunning(
+                            ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+                        var active = queue.active;
+                        var lifecycle = queue.suspendedLifecycle;
+                        if (active != null) active.turnOrigin().describe(items, owner);
+                        if (lifecycle != null
+                                && (active == null || active.turnOrigin() != lifecycle))
+                            lifecycle.describe(items, owner);
+                    }
+
                     public CompletionStage<Void> enqueueMessage(
                             ZLinkSerialExecutionQueue queue,
                             Object message,
@@ -2638,6 +2659,7 @@ public final class ZLinkSerialExecutionQueue {
         if (entry == null) {
             return null;
         }
+        if (!entry.continuation) entry.started = System.nanoTime();
         active = entry;
         if (turnClaimedAtNanos == 0) {
             turnClaimedAtNanos = System.nanoTime();
@@ -3944,6 +3966,30 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     static final class Entry implements ZLinkHandlerTurn {
+        private long started;
+
+        private void describe(List<String> items, String owner) {
+            if (result.isDone() || started == 0) return;
+            var payload = message;
+            var callback = operation;
+            String name =
+                    payload != null
+                            ? payload.getClass().getSimpleName()
+                            : callback != null
+                                    ? callback.getClass().getName()
+                                    : Long.toString(sequence);
+            items.add(
+                    owner
+                            + " "
+                            + lane
+                            + " "
+                            + name
+                            + " "
+                            + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                    System.nanoTime() - started)
+                            + "ms");
+        }
+
         private final long sequence;
         private volatile boolean yieldAdmitted;
         private WireRecord record;

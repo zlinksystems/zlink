@@ -795,12 +795,12 @@ final class ZLinkClientServerReplyQueueTest {
                     List.of("sent-before-stop:sent", "dropped:shutdown:drop"), fixture.outcomes());
             assertEquals(0L, fixture.jobs.jobMemoryBytes());
 
-            // A handler that ends after the stop does not submit its reply.
+            // A running handler may still submit an immediate reply (Host relocation §14).
             blocked.blocked = false;
-            assertFalse(fixture.submit(blocked, "late"));
+            assertTrue(fixture.submit(blocked, "late"));
             assertFalse(fixture.queue.hasWaiting());
-            assertEquals(List.of(), blocked.delivered);
-            assertEquals("late:shutdown:drop", fixture.outcomes().getLast());
+            assertEquals(List.of("late"), blocked.delivered);
+            assertEquals(2, fixture.outcomes().size());
             assertEquals(0L, fixture.jobs.jobMemoryBytes());
             assertEquals(0, fixture.openMessages());
         }
@@ -970,15 +970,17 @@ final class ZLinkClientServerReplyQueueTest {
     }
 
     @Test
-    void stopDeadlineBeforeFinishByBlocksNewSubmits() {
+    void hostRelocationSection14ReplyOrder() {
         try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
             var client = fixture.client("client");
             fixture.queue.stopBy(System.nanoTime());
 
-            assertFalse(fixture.submit(client, "after"));
-
-            assertEquals(List.of(), client.delivered);
-            assertEquals(List.of("after:shutdown:drop"), fixture.outcomes());
+            assertTrue(fixture.submit(client, "after"));
+            client.blocked = true;
+            assertFalse(fixture.submit(client, "blocked"));
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(List.of("after"), client.delivered);
+            assertEquals(List.of("blocked:shutdown:drop"), fixture.outcomes());
             assertEquals(0L, fixture.jobs.jobMemoryBytes());
             assertEquals(0, fixture.openMessages());
         }

@@ -456,68 +456,53 @@ void raw_mesh_node_owner_t::connect_peer_intent (const mesh_peer_connection_t &c
 
 void raw_mesh_node_owner_t::disconnect_peer_intent (const std::string &endpoint)
 {
-    std::vector<std::function<void ()>> notifications;
-    try {
-        _lane.run_sync ([this, endpoint, &notifications] {
-            const auto found = _peer_connection_intents.find (endpoint);
-            disconnect_peer_endpoint_owned (endpoint, notifications);
-            if (found != _peer_connection_intents.end ())
-                _peer_connection_intents.erase (found);
-        });
-    }
-    catch (...) {
-        std::rethrow_exception (
-          deliver_topology_notifications (notifications, std::current_exception ()));
-    }
-    (void) deliver_topology_notifications (notifications);
+    _lane.run_sync ([&] { disconnect_peer_intent_owned (endpoint, nullptr, false); });
 }
 
 void raw_mesh_node_owner_t::disconnect_peer_intent (const zlink::routing_id_t &expected_routing_id,
                                                     const std::string &endpoint,
                                                     bool automatic)
 {
-    std::vector<std::function<void ()>> notifications;
-    try {
-        _lane.run_sync ([this, expected_routing_id, endpoint, automatic, &notifications] {
-            disconnect_peer_intent_owned (expected_routing_id, endpoint, automatic, notifications);
-        });
-    }
-    catch (...) {
-        std::rethrow_exception (
-          deliver_topology_notifications (notifications, std::current_exception ()));
-    }
-    (void) deliver_topology_notifications (notifications);
+    _lane.run_sync (
+      [&] { disconnect_peer_intent_owned (endpoint, &expected_routing_id, automatic); });
 }
 
 task_t<void> raw_mesh_node_owner_t::disconnect_peer_intent_async (
   zlink::routing_id_t expected_routing_id, std::string endpoint, bool automatic)
 {
-    std::vector<std::function<void ()>> notifications;
-    try {
-        co_await _lane.run_task ([this, expected_routing_id, endpoint, automatic, &notifications] {
-            disconnect_peer_intent_owned (expected_routing_id, endpoint, automatic, notifications);
-        });
-    }
-    catch (...) {
-        std::rethrow_exception (
-          deliver_topology_notifications (notifications, std::current_exception ()));
-    }
-    (void) deliver_topology_notifications (notifications);
+    co_await _lane.run_task ([this, expected_routing_id, endpoint, automatic] {
+        disconnect_peer_intent_owned (endpoint, &expected_routing_id, automatic);
+    });
 }
 
 void raw_mesh_node_owner_t::disconnect_peer_intent_owned (
-  const zlink::routing_id_t &expected_routing_id,
-  const std::string &endpoint,
-  bool automatic,
-  std::vector<std::function<void ()>> &notifications)
+  const std::string &endpoint, const zlink::routing_id_t *expected_routing_id, bool automatic)
 {
     if (automatic && !_peer_connection_intents.contains (endpoint))
         return;
-    const auto endpoint_retained =
-      disconnect_peer_endpoint_owned (expected_routing_id.to_bytes (), endpoint, notifications);
-    // Core may retain the endpoint for a replacement admitted RID.
-    if (!endpoint_retained)
-        _peer_connection_intents.erase (endpoint);
+    const auto registration = _outbound_endpoints.find (endpoint);
+    if (registration != _outbound_endpoints.end () && registration->second && expected_routing_id
+        && std::get<0> (*registration->second) != expected_routing_id->to_bytes ())
+        return;
+
+    // MeshNode §7.1: the intent owns only the outbound registration. The
+    // selected-route observer ends admission if Core promotes or loses a route.
+    if (_router && registration != _outbound_endpoints.end ()) {
+        std::lock_guard socket_lock (*_socket_mutex);
+        try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            _peer_disconnect_calls.fetch_add (1, std::memory_order_relaxed);
+#endif
+            _router->disconnect (endpoint);
+        }
+        catch (const zlink::connect_error_t &error) {
+            if (error.result () != zlink::connect_result_t::not_found)
+                throw;
+        }
+    }
+    _outbound_endpoints.erase (endpoint);
+    _peer_endpoints.erase (endpoint);
+    _peer_connection_intents.erase (endpoint);
 }
 
 void raw_mesh_node_owner_t::clear_peer_connection_intents ()

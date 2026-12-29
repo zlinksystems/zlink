@@ -136,6 +136,7 @@
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
         <Compile Include="Runtime/ShutdownHeldHandlerTests.cs"/>
+        <Compile Include="Runtime/ShutdownObservationTests.cs"/>
         <Compile Include="Runtime/ApplicationSourceStopTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
@@ -262,6 +263,7 @@
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
         <Compile Include="Runtime/MessagePackCodecReentrancyTests.cs"/>
+        <Compile Include="Runtime/MessagePackPayloadContractTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/DrainCoordinatorTests.cs"/>
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>

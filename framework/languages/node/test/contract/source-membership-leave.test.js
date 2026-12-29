@@ -39,11 +39,7 @@ function fixture({ sourceLeave = async () => {}, storeFailure = false } = {}) {
   };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => source,
-    entryNodeRid: 'node-a',
-    actorTransferRuntime: {
-      actorEntryNodeRid: () => 'node-a',
-      clearRoutedActor() { events.push('source-clear'); state.clearJoinedSpot(); }
-    }
+    entryNodeRid: 'node-a'
   });
   const node = {
     status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n }),

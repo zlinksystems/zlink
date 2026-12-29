@@ -35,11 +35,28 @@ internal abstract partial class ZLinkSpotActivation
         try
         {
             var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-            var ownsTransition =
-                !ReferenceEquals(state.LiveActivation, this)
-                || state.CurrentDispatch?.TryUseJoinedTurn() != true;
+            cancellationToken.ThrowIfCancellationRequested();
+            var dispatch = state.CurrentDispatch;
+            var ownsTransition = dispatch?.TryUseJoinedTurn() != true;
             if (ownsTransition)
                 state.ReserveMembershipTransition();
+
+            // Read the source only while holding this Actor's transition.
+            var source = state.LiveActivation;
+            if (!ReferenceEquals(source, this))
+            {
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
+                else
+                    dispatch!.BeginJoined();
+                if (source is not null)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.NotFound,
+                        "Actor is not a member of this Spot."
+                    );
+                leaveLease.Dispose();
+                return ValueTask.CompletedTask;
+            }
 
             void Release()
             {
@@ -48,25 +65,20 @@ internal abstract partial class ZLinkSpotActivation
                 leaveLease.Dispose();
             }
 
-            try
+            // Cancellation ends the caller's wait. The admitted move retains its
+            // transition and drain lease until the Store has decided.
+            ValueTask Submit(CancellationToken _)
             {
-                if (
-                    ZLinkBoundSessionDispatchScope.TryDefer(
-                        actor.Context.ActorId,
-                        ct => LeaveActorCoreAsync(actor, ct),
-                        Release
-                    )
-                )
-                    return ValueTask.CompletedTask;
-            }
-            catch
-            {
-                if (ownsTransition)
-                    state.ReleaseMembershipTransition();
-                throw;
+                using var suppressed = ZLinkSerialTurn.Suppress();
+                var pending = RunLeaveWithLeaseAsync(actor, Release);
+                return cancellationToken.CanBeCanceled && !pending.IsCompleted
+                    ? new ValueTask(pending.AsTask().WaitAsync(cancellationToken))
+                    : pending;
             }
 
-            return RunLeaveWithLeaseAsync(actor, Release, cancellationToken);
+            return ZLinkSerialTurn.Current is { } turn
+                ? turn.YieldFrameworkCallAsync(Submit, CancellationToken.None)
+                : Submit(default);
         }
         catch
         {
@@ -75,14 +87,15 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    private async ValueTask RunLeaveWithLeaseAsync(
-        IZLinkActor actor,
-        Action release,
-        CancellationToken cancellationToken
-    )
+    private async ValueTask RunLeaveWithLeaseAsync(IZLinkActor actor, Action release)
     {
         try
         {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+                _runtime.ShutdownToken,
+                _runtime.ForceStopToken
+            );
+            var cancellationToken = lifetime.Token;
             if (ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this))
                 await LeaveActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
             else
@@ -593,15 +606,30 @@ internal abstract partial class ZLinkSpotActivation
     internal void RemoveDepartedActor(IZLinkActor actor) => _actors.RemoveIfCurrent(actor);
 
     /// <summary>
-    /// Submits OnLeaveActor for a committed move, after the target's OnJoinedActor. One-way: its
-    /// admission and its result do not change the move.
+    /// Reserves OnLeaveActor ahead of Close. The source callback runs after
+    /// the target's OnJoinedActor and cannot change the committed move.
     /// </summary>
-    internal void SubmitActorLeft(IZLinkActor actor)
+    internal void SubmitActorLeft(IZLinkActor actor, Task? joined = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
         _serial.QueueLifecycle(
-            (activation, ct) =>
-                activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(actor, ct)
+            async (activation, ct) =>
+            {
+                if (joined is { IsCompleted: false })
+                {
+                    if (ZLinkSerialTurn.Current is { } turn)
+                        await turn.YieldFrameworkCallAsync(
+                                _ => new ValueTask(joined),
+                                CancellationToken.None
+                            )
+                            .ConfigureAwait(false);
+                    else
+                        await joined.ConfigureAwait(false);
+                }
+                await activation
+                    .CompleteActorLeftAfterCommittedMembershipCoreAsync(actor, ct)
+                    .ConfigureAwait(false);
+            }
         );
         SignalPerActorMembersDrainedIfNeeded();
     }
@@ -841,15 +869,10 @@ internal abstract partial class ZLinkSpotActivation
         AwaitStateLane(_lane.RunAsync(() => _actorsLeavingForEntrySpot.Add(RuntimeActorId(actor))));
         try
         {
-            ValueTask<ZLinkActorJoinResult> JoinEntryAsync(CancellationToken ct)
+            ValueTask JoinEntryAsync(CancellationToken ct)
             {
                 using var suppressed = ZLinkSerialTurn.Suppress();
-                return _runtime.JoinActorEntrySpotFromLeaveAsync(
-                    NodeRid,
-                    actor,
-                    ZLinkMessage.Empty,
-                    ct
-                );
+                return _runtime.JoinActorEntrySpotFromLeaveAsync(NodeRid, actor, ct);
             }
 
             // Actor ingress uses this same gate. Keep the lifecycle record

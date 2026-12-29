@@ -15,7 +15,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     private readonly ZLinkProcessExecutionPool.ApplicationSource _applicationSource;
     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
     private readonly Action<TWork> _reject;
-    private readonly CancellationToken _disposeDeadline;
     private readonly ZLinkChannelReplyGate? _replyGate;
     private int _stopped;
 
@@ -34,7 +33,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentTurns);
         _name = name;
-        _disposeDeadline = disposeDeadline;
         _replyGate = replyGate;
         _errorSink = errorSink;
         _dispatch = dispatch ?? throw new ArgumentNullException(nameof(dispatch));
@@ -47,15 +45,20 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 AllowSynchronousContinuations = false,
             }
         );
-        _stop = CancellationTokenSource.CreateLinkedTokenSource(laneCancellationToken);
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(
+            laneCancellationToken,
+            disposeDeadline
+        );
         // The queue is built inside state-lane turns (fanout subscriber registration). Its worker
         // runs application handlers, so it must not inherit that turn's lane ownership
         // (06-state-ownership-and-lanes §6 type 2).
         _applicationSource = ZLinkProcessExecutionPool.CreateApplicationSource(
-            _ => RunTurnAsync(_stop.Token),
+            worker => RunTurnAsync(worker, _stop.Token),
             Report,
             maximumConcurrentTurns: maximumConcurrentTurns,
-            hasMoreWork: () => _queue.Reader.TryPeek(out _)
+            hasMoreWork: () => _queue.Reader.TryPeek(out _),
+            owner: errorSink,
+            name: name
         );
     }
 
@@ -90,20 +93,13 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         _queue.Writer.TryComplete();
         await _stop.CancelAsync().ConfigureAwait(false);
 
-        // Accepted handlers deliver their replies until the host deadline; the reply path
-        // closes after them (client-server channel section 6, steps 3 and 4).
-        await ZLinkApplicationSourceStop
-            .StopAsync(
-                _applicationSource,
-                _disposeDeadline,
-                CloseReplyGateAsync,
-                CompleteStopAsync,
-                Report
-            )
-            .ConfigureAwait(false);
+        await CompleteStopAsync(_applicationSource.DisposeAsync().AsTask()).ConfigureAwait(false);
     }
 
-    private ValueTask RunTurnAsync(CancellationToken cancellationToken)
+    private ValueTask RunTurnAsync(
+        ZLinkProcessExecutionPool.ApplicationTurn worker,
+        CancellationToken cancellationToken
+    )
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -111,9 +107,11 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 Reject(pending);
             return ValueTask.CompletedTask;
         }
+        var reader = _queue.Reader;
+        var dispatch = _dispatch;
         for (
             var count = 0;
-            count < ZLinkReceiveBatchBudget.MaximumRecords && _queue.Reader.TryRead(out var work);
+            count < ZLinkReceiveBatchBudget.MaximumRecords && reader.TryRead(out var work);
             count++
         )
         {
@@ -126,9 +124,13 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             }
             try
             {
-                var result = _dispatch(work, cancellationToken);
+                worker.Handler = null;
+                worker.Started = Environment.TickCount64;
+                var result = dispatch(work, cancellationToken);
+                if (result == default)
+                    continue;
                 if (!result.IsCompleted)
-                    _applicationSource.Retain(CompleteDispatchAsync(result, cancellationToken));
+                    _applicationSource.Retain(result, worker);
                 else
                     result.GetAwaiter().GetResult();
             }
@@ -139,22 +141,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             }
         }
         return ValueTask.CompletedTask;
-    }
-
-    private async ValueTask CompleteDispatchAsync(
-        ValueTask dispatch,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await dispatch.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception exception)
-        {
-            Report(exception);
-        }
     }
 
     private async Task CompleteStopAsync(Task disposal)
@@ -184,6 +170,8 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
 
     private void Report(Exception exception)
     {
+        if (exception is OperationCanceledException && _stop.IsCancellationRequested)
+            return;
         try
         {
             _errorSink.ReportRuntimeTaskException(_name, exception);

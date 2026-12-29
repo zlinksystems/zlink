@@ -856,6 +856,24 @@ void fanout_location_runtime_t::seal_application_dispatch () noexcept
         subscriber.dispatch_queue->close ();
 }
 
+void fanout_location_runtime_t::expire_application () noexcept
+{
+    const auto resources = std::atomic_load_explicit (&_resources, std::memory_order_acquire);
+    for (const auto &subscriber : resources->subscribers)
+        subscriber.dispatch_queue->cancel_pending ();
+}
+
+std::string fanout_location_runtime_t::running_application ()
+{
+    std::string record;
+    const auto resources = std::atomic_load_explicit (&_resources, std::memory_order_acquire);
+    for (const auto &subscriber : resources->subscribers) {
+        record +=
+          subscriber.dispatch_queue->running_application ("host " + subscriber.channel_name);
+    }
+    return record;
+}
+
 bool fanout_location_runtime_t::wait_for_accepted_callbacks_until (
   std::chrono::steady_clock::time_point deadline) noexcept
 {

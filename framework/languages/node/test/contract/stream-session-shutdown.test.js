@@ -101,15 +101,7 @@ test(
         monitorCount++;
         t.mock.method(monitor, 'recv', function (...recvArgs) {
           if (monitorPaused) return null;
-          const event = recv.apply(this, recvArgs);
-          if (
-            event?.event === binding.MonitorEventType.ConnectionReady &&
-            (event.flags & binding.MonitorEventFlag.ConnectionReadyEdge) !== 0 &&
-            event.routingId?.toHex() === factoryAttempts[1]
-          ) {
-            telemetry.emit('failedPeerReady');
-          }
-          return event;
+          return recv.apply(this, recvArgs);
         });
         return monitor;
       });
@@ -183,6 +175,12 @@ test(
           error.error.cause?.code === 'internal_failure'
       )
     ]);
+    while (host.status.capacity.applicationJobQueue.queuedApplicationJobs === 0n) {
+      deadline.throwIfAborted();
+      await nextTurn();
+    }
+    assert.equal(factoryAttempts.length, 1);
+    monitorPaused = false;
     const outcomes = await observedFailure;
     const failures = [];
     for (const [index, step] of ['disconnect', 'flow outcome', 'InternalFailure reply'].entries()) {
@@ -192,9 +190,6 @@ test(
     assert.deepEqual(failures, [], JSON.stringify(flowEvents));
     assert.equal(failing.closeReason, 'TransportError');
     assert.equal(failing.isConnected, false);
-    const lateReady = once(telemetry, 'failedPeerReady', { signal: deadline });
-    monitorPaused = false;
-    await lateReady;
     assert.deepEqual(
       flowEvents
         .filter((event) => event.outcome === 'failed')
@@ -294,37 +289,30 @@ async function connectSession(t) {
   return { host, context, release, finished, disconnected, callbacks, startupCallbacks };
 }
 
-test('STREAM-only host shuts down while onConnected is pending', { timeout: 15000 }, async (t) => {
+test('STREAM Host relocation section 14', { timeout: 15000 }, async (t) => {
   const { host, context, release, finished, disconnected, callbacks, startupCallbacks } =
     await connectSession(t);
-  const deadlineMs = 2000;
-  const startedAt = performance.now();
-  let watchdog;
+  let settled = false;
+  const shutdown = host.shutdown({ deadlineMs: 2000 }).then(result => {
+    settled = true;
+    return result;
+  });
+  const signal = host.shutdownDeadline.controller.signal;
+  await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
   try {
-    const shutdown = host.shutdown({ deadlineMs });
-    const result = await Promise.race([
-      shutdown,
-      new Promise((_, reject) => {
-        watchdog = setTimeout(() => {
-          const elapsedMs = Math.round(performance.now() - startedAt);
-          reject(
-            new Error(`Shutdown still pending after ${elapsedMs}ms with deadlineMs=${deadlineMs}`)
-          );
-        }, deadlineMs + 500);
-      })
-    ]);
-    assert.deepEqual(result, {
-      outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-      reason: ZLinkFrameworkTerminationReason.DeadlineExceeded
-    });
+    await nextTurn();
+    assert.equal(settled, false);
+    assert.ok(host.runningApplication().some(item => item.kind === "session" && item.name === "onConnected"));
     assert.deepEqual(callbacks, startupCallbacks);
   } finally {
-    clearTimeout(watchdog);
+    release.resolve();
   }
-
-  await disconnected.promise;
-  release.resolve();
   await finished.promise;
+  assert.deepEqual(await shutdown, {
+    outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: ZLinkFrameworkTerminationReason.DeadlineExceeded
+  });
+  await disconnected.promise;
   class AfterShutdown {}
   await assert.rejects(context.client.send(new AfterShutdown()).submit(), {
     kind: ZLinkFrameworkErrorKind.ShuttingDown

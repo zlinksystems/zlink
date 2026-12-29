@@ -21,9 +21,20 @@ template <typename Provider> class store_call_boundary_t
 
     store_call_boundary_t (std::shared_ptr<Provider> provider,
                            std::stop_token shutdown,
-                           std::shared_ptr<std::atomic_bool> handed_off) :
-        _provider (std::move (provider)), _shutdown (shutdown), _handed_off (std::move (handed_off))
+                           std::shared_ptr<std::atomic_bool> handed_off,
+                           std::stop_token renewal = {}) :
+        _provider (std::move (provider)),
+        _shutdown (shutdown),
+        _renewal (renewal),
+        _handed_off (std::move (handed_off))
     {
+    }
+
+    store_call_boundary_t for_renewal () const
+    {
+        auto result = *this;
+        result._shutdown = _renewal;
+        return result;
     }
 
     template <typename T, typename Start> task_t<T> invoke (Start start)
@@ -136,6 +147,7 @@ template <typename Provider> class store_call_boundary_t
     std::weak_ptr<Provider> _provider;
     Provider *_borrowed = nullptr;
     std::stop_token _shutdown;
+    std::stop_token _renewal;
     std::shared_ptr<std::atomic_bool> _handed_off;
 };
 

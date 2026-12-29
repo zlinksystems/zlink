@@ -119,25 +119,6 @@ struct host_lifecycle_snapshot_t
     std::stop_token cleanup_cancellation;
 };
 
-// Retain the context until the callback itself completes, even if its caller stops waiting.
-inline task_t<void> invoke_spot_closing (
-  std::function<task_t<void> (void *, const spot_closing_context_t &, std::stop_token)> callback,
-  void *instance,
-  spot_closing_context_t context,
-  std::stop_token cleanup_cancellation)
-{
-    // Host relocation §14 delivers HostShutdown even after the deadline.
-    // The callback still observes the original deadline and cancellation.
-    if (cleanup_cancellation.stop_requested ()
-        && context.reason != spot_close_reason_t::host_shutdown)
-        std::rethrow_exception (make_cancellation_exception (
-          "The SPOT closing cleanup was cancelled before the lifecycle callback started."));
-    auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
-    auto closing = callback (instance, *closing_context, cleanup_cancellation);
-    observe_task_terminal (closing, [closing_context] (const result_t<void> &) {});
-    return closing;
-}
-
 enum class handler_invocation_phase_t
 {
     before_admission,
@@ -744,6 +725,8 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     void replace_actor_queue (std::string actor_id, queue_ptr_t queue);
 
     std::vector<queue_ptr_t> actor_queues () const;
+    void collect_callback_queues (const std::string &owner,
+                                  std::vector<std::pair<std::string, queue_ptr_t>> &queues) const;
 
     queue_ptr_t timer_queue (const std::string &timer_name)
     {
@@ -914,6 +897,12 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     }
 
   public:
+    task_t<void> invoke_spot_closing (
+      std::function<task_t<void> (void *, const spot_closing_context_t &, std::stop_token)>
+        callback,
+      void *instance,
+      spot_closing_context_t context,
+      std::stop_token cleanup_cancellation);
     task_t<void> admitted_callbacks_terminal ();
 
     task_t<void> complete_preparation (bool ready);
@@ -1061,6 +1050,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     std::map<std::type_index, std::shared_ptr<void>> timer_handler_instances;
     std::shared_ptr<void> spot_instance;
     std::shared_ptr<runtime::offload_executor_t> serial_executor;
+    std::atomic<std::chrono::steady_clock::time_point> closing_started{};
     std::shared_ptr<runtime::serial_execution_queue_t> serial_queue;
     std::shared_ptr<spot_serial_executor_t> spot_serial_executor;
     std::shared_ptr<worker_scheduler_t> worker_scheduler;
@@ -1415,6 +1405,14 @@ class spot_node_runtime_t
                                 std::chrono::system_clock::time_point deadline,
                                 service::spot_close_begin_t begin,
                                 service::spot_close_done_t done);
+    void cancel_application_waits ();
+    std::string running_application ();
+    bool wait_for_workers_until (std::chrono::steady_clock::time_point deadline);
+    std::function<bool ()>
+    begin_close_all_spots (std::chrono::steady_clock::time_point deadline_at,
+                           std::chrono::system_clock::time_point closing_deadline,
+                           std::stop_source &cleanup_cancellation,
+                           const std::function<void ()> &force_shutdown);
     bool close_all_spots (std::chrono::steady_clock::time_point deadline_at,
                           std::chrono::system_clock::time_point closing_deadline,
                           std::stop_source &cleanup_cancellation,
@@ -2180,7 +2178,8 @@ class spot_node_runtime_t
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
       std::optional<spot_id_t> source = std::nullopt,
       std::optional<std::uint64_t> expected_source_membership_epoch = std::nullopt,
-      std::string_view create_content_type = {});
+      std::string_view create_content_type = {},
+      std::function<void ()> on_leave_commit = {});
     /* Commits the membership in this node's Entry Spot, runs its joined callback and submits
      * the leave callback of the source Spot. Completes before the leave callback runs. */
     task_t<actor_ref_t> return_actor_to_entry_spot (
