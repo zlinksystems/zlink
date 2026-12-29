@@ -122,7 +122,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
                 telemetrySubmission: _telemetrySubmission,
                 getOutboundDrainingToken: _drainAdmission is null
                     ? null
-                    : () => _drainAdmission.OutboundDrainingToken
+                    : () => _drainAdmission.OutboundDrainingToken,
+                drainAdmission: _drainAdmission
             ),
             _applicationJobQueue
         );

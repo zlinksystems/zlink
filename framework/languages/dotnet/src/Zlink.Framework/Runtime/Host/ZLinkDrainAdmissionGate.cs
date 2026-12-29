@@ -558,10 +558,62 @@ internal sealed class ZLinkDrainAdmissionGate
 
     private void RunState(Action operation) => AwaitStateLane(_lane.RunAsync(operation));
 
-    public sealed class ActorAdmissionLease(ZLinkDrainAdmissionGate? owner) : IDisposable
+    public sealed class ActorAdmissionLease : IDisposable
     {
-        private ZLinkDrainAdmissionGate? _owner = owner;
+        private readonly SharedAdmission _shared;
+        private int _disposed;
 
-        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ExitActorAdmission();
+        internal ActorAdmissionLease(ZLinkDrainAdmissionGate? owner) =>
+            _shared = new SharedAdmission(owner);
+
+        private ActorAdmissionLease(SharedAdmission shared) => _shared = shared;
+
+        internal ActorAdmissionLease Retain()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                throw new ObjectDisposedException(nameof(ActorAdmissionLease));
+            _shared.Retain();
+            return new ActorAdmissionLease(_shared);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                _shared.Release();
+        }
+
+        private sealed class SharedAdmission(ZLinkDrainAdmissionGate? owner)
+        {
+            private readonly object _gate = new();
+            private ZLinkDrainAdmissionGate? _owner = owner;
+            private int _references = 1;
+
+            internal void Retain()
+            {
+                lock (_gate)
+                {
+                    if (_owner is null || _references == 0)
+                        throw new ObjectDisposedException(nameof(ActorAdmissionLease));
+                    _references++;
+                }
+            }
+
+            internal void Release()
+            {
+                ZLinkDrainAdmissionGate? releaseOwner = null;
+                lock (_gate)
+                {
+                    if (_references == 0)
+                        return;
+                    _references--;
+                    if (_references == 0)
+                    {
+                        releaseOwner = _owner;
+                        _owner = null;
+                    }
+                }
+                releaseOwner?.ExitActorAdmission();
+            }
+        }
     }
 }
