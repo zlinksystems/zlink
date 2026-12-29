@@ -52,6 +52,17 @@ function descriptor(nodeRoutingId, options = {}) {
   };
 }
 
+function selectedPeerRegistry(sources) {
+  const registry = new ServiceTopologyRegistry(
+    descriptor('local', { objectRole: 'client', statefulCapabilities: [] })
+  );
+  registry.admit(descriptor('peer'), 'peer-route', undefined, undefined, ServiceWireCommand.admit);
+  registry.setTargetCandidateEligibility((rid, generation) =>
+    sources.isTargetCandidateEligible('mesh', rid, generation)
+  );
+  return registry;
+}
+
 test('verified owner candidate eligibility gates select-one, multicast selection, and object placement', () => {
   const registry = new ServiceTopologyRegistry(
     descriptor('local', { objectRole: 'client', statefulCapabilities: [] })
@@ -79,6 +90,91 @@ test('verified owner candidate eligibility gates select-one, multicast selection
   eligible = true;
   assert.equal(registry.selectChannel('work')?.descriptor.nodeRoutingId, 'peer');
   assert.equal(registry.selectObjectPlacement('example.actor')?.nodeRoutingId, 'peer');
+});
+
+test('confirmed lease loss stays excluded through a pending and failed next read', async () => {
+  let rows = [locationDescriptor()];
+  let lease = liveLease('owner', 1n);
+  let failNextRead = false;
+  let finishRead;
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => rows,
+    readOwnerLease: async () => {
+      if (failNextRead) {
+        return await new Promise((resolve, reject) => {
+          finishRead = () => reject(new Error('Store unavailable'));
+        });
+      }
+      return lease;
+    }
+  });
+  await sources.observeLiveDescriptors('mesh', rows);
+  const registry = selectedPeerRegistry(sources);
+  lease = { kind: 'missing', storeNow: new Date(2_000) };
+  await sources.observeLiveDescriptors('mesh', rows);
+  assert.equal(registry.selectChannel('work'), undefined);
+
+  failNextRead = true;
+  const nextRead = sources.observeLiveDescriptors('mesh', rows);
+  assert.equal(registry.selectChannel('work'), undefined, 'pending read cannot revive the target');
+  finishRead();
+  await assert.rejects(nextRead, /Store unavailable/);
+  assert.equal(registry.selectChannel('work'), undefined, 'failed read cannot revive the target');
+  sources.dispose();
+});
+
+test('first selection after an unqueried descriptor expiry excludes a connected lifecycle', async () => {
+  const rows = [locationDescriptor()];
+  let expired = false;
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => rows,
+    readOwnerLease: async () => liveLease('owner', 1n),
+    hasStoreTimeReached: () => expired
+  });
+  await sources.observeLiveDescriptors('mesh', rows);
+  const registry = selectedPeerRegistry(sources);
+  rows.splice(0);
+  await sources.observeLiveDescriptors('mesh', rows);
+  expired = true;
+  await sources.observeLiveDescriptors('mesh', rows);
+  assert.equal(registry.selectChannel('work'), undefined);
+  sources.dispose();
+});
+
+test('the first recovery scan keeps a verified target while its lease read is pending', async () => {
+  const peer = locationDescriptor();
+  let rows = [peer, locationDescriptor({ rid: 'other', ownerId: 'other-owner' })];
+  let mode = 'live';
+  let finishRead;
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => rows,
+    readOwnerLease: async (ownerId) => {
+      if (mode === 'failed') throw new Error('Store unavailable');
+      if (mode === 'pending' && ownerId === 'other-owner') {
+        return await new Promise((resolve) => {
+          finishRead = () => resolve(liveLease('owner', 1n));
+        });
+      }
+      return liveLease(ownerId, 1n);
+    }
+  });
+  await sources.observeLiveDescriptors('mesh', rows);
+  const registry = selectedPeerRegistry(sources);
+  assert.equal(registry.selectChannel('work')?.descriptor.nodeRoutingId, 'peer');
+
+  mode = 'failed';
+  await assert.rejects(sources.observeLiveDescriptors('mesh', rows), /Store unavailable/);
+  mode = 'pending';
+  rows = [locationDescriptor({ rid: 'other', ownerId: 'other-owner' })];
+  const recovery = sources.observeLiveDescriptors('mesh', rows);
+  assert.equal(
+    registry.selectChannel('work')?.descriptor.nodeRoutingId,
+    'peer',
+    'the prior verified lease remains eligible before the recovery read completes'
+  );
+  finishRead();
+  await recovery;
+  sources.dispose();
 });
 
 test('descriptor disappearance keeps an admitted outbound peer until admission ends', async () => {
@@ -187,6 +283,54 @@ test('a transient peer disconnect preserves its desired target intent until desc
   assert.equal(hasIntent, false);
 });
 
+test('a non-initiating side keeps only the admitted generation through two missing scans', async () => {
+  let rows = [autoPeerLocation()];
+  let admitted = true;
+  const expected = new Map();
+  const forgotten = [];
+  const node = {
+    status: () => ({ routingId: 'a-local', localEndpoint: 'tcp://local:9000' }),
+    peers: () =>
+      admitted
+        ? [
+            {
+              routingId: 'z-peer',
+              lifecycleGeneration: 1n,
+              endpoint: 'tcp://peer:9000',
+              state: MeshPeerRuntimeState.Serving
+            }
+          ]
+        : [],
+    hasPeerRouteOrConnectionIntent: () => true,
+    expectPeer: (target) => expected.set(target.nodeRoutingId, target),
+    forgetPeer: (rid, generation) => {
+      forgotten.push([rid, generation]);
+      if (expected.get(rid)?.lifecycleGeneration === generation) expected.delete(rid);
+    }
+  };
+  const capability = spotNodeAutoConnectCapability('mesh', { router: true }, node);
+  assert.ok(capability);
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local: capability.local,
+    runtime: {},
+    peerResolver: { listLivePeers: async () => rows },
+    executor: capability.executor,
+    errorSink: {}
+  });
+
+  await reconciler.tick();
+  assert.equal(reconciler.activeTargets.length, 0, 'this side did not initiate the connection');
+  rows = [];
+  await reconciler.tick();
+  await reconciler.tick();
+  assert.equal(expected.size, 1, 'the connected generation remains expected while admitted');
+
+  admitted = false;
+  await reconciler.tick();
+  assert.equal(expected.size, 0);
+  assert.deepEqual(forgotten, [['z-peer', 1n]]);
+});
+
 test('Draining RouteMesh peers remain admitted while Retiring projects as Serving', () => {
   let state = MeshPeerRuntimeState.Serving;
   const peer = {
@@ -270,7 +414,7 @@ test('peer disconnect endpoint prevents a retry during Store failure', async () 
   );
 });
 
-test('same endpoint replacement removes the admitted old peer immediately', async () => {
+test('a new RID at the reused endpoint replaces the admitted old lifecycle immediately', async () => {
   const peer = {
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
     meshName: 'mesh',
@@ -337,7 +481,18 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   const unsubscribe = sources.onPlacementChanged('mesh', () => ownerChangeNotifications++);
   const ownerRead = sources.beginRead();
   sources.onOwnerLeaseRead('owner', ownerRead, liveLease('owner', 1n));
-  assert.equal(ownerChangeNotifications, 1);
+  assert.equal(ownerChangeNotifications, 0, 'valid-to-valid owner evidence does not rebuild candidates');
+  sources.onOwnerLeaseRead('owner', sources.beginRead(), {
+    kind: 'found',
+    token: { ownerId: 'owner', leaseGeneration: 1n },
+    leaseExpiresAt: new Date(1_000),
+    storeNow: new Date(2_000)
+  });
+  assert.equal(ownerChangeNotifications, 1, 'valid-to-expired is one candidate transition');
+  assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
+  sources.onOwnerLeaseRead('owner', sources.beginRead(), liveLease('owner', 1n));
+  assert.equal(ownerChangeNotifications, 2, 'expired-to-valid is one candidate transition');
+  assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), true);
   unsubscribe();
 
   storeTimeReached = true;
@@ -355,10 +510,12 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   lease = { kind: 'missing', storeNow: new Date(2_000) };
   await sources.observeLiveDescriptors('mesh', rows);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
+  rows = [];
+  await sources.observeLiveDescriptors('mesh', rows);
   assert.equal(
     sources.isTargetCandidateEligible('mesh', 'peer', 1n, true),
     false,
-    'confirmed lease loss remains ineligible during the recovery defer window'
+    'a later descriptor read and recovery defer do not revive a confirmed invalid lease'
   );
   for (const invalidLease of [
     liveLease('owner', 2n),
@@ -392,11 +549,17 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
   assert.equal(
     sources.isTargetCandidateEligible('mesh', 'peer', 1n, true),
-    true,
-    'a descriptor omitted from a recovery scan may be deferred'
+    false,
+    'recovery deferral does not revive a confirmed invalid lease'
   );
   assert.ok(descriptorNotifications > 0);
-  sources.forgetTargetCandidate('mesh', 'peer', 1n, 'tcp://peer:9000');
+  sources.pruneDisconnectedTargetCandidates('mesh', () => true);
+  assert.equal(
+    sources.isTargetCandidateEligible('mesh', 'peer', 1n),
+    false,
+    'an invalid candidate stays excluded while its exact lifecycle is connected'
+  );
+  sources.pruneDisconnectedTargetCandidates('mesh', () => false);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), true);
   stopDescriptorListener();
 
@@ -444,3 +607,84 @@ function autoPeerLocation() {
     updatedAt: new Date(1)
   };
 }
+
+test('a confirmed owner lease loss excludes the admitted peer from selectChannel after a pending read', async () => {
+  let nextLease;
+  let deferNextRead = false;
+  let resolveNextLease;
+  let leaseReadStarted;
+  const entered = new Promise((resolve) => {
+    leaseReadStarted = resolve;
+  });
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [locationDescriptor()],
+    readOwnerLease: async () => {
+      if (!deferNextRead) return nextLease ?? liveLease('owner', 1n);
+      leaseReadStarted();
+      return await new Promise((resolve) => {
+        resolveNextLease = resolve;
+      });
+    }
+  });
+  const topology = new ServiceTopologyRegistry(
+    descriptor('local', { objectRole: 'client', statefulCapabilities: [] })
+  );
+  assert.equal(
+    topology.admit(descriptor('peer'), 'peer-route', undefined, undefined, ServiceWireCommand.admit),
+    'admitted'
+  );
+  topology.setTargetCandidateEligibility((rid, generation) =>
+    sources.isTargetCandidateEligible('mesh', rid, generation)
+  );
+
+  await sources.observeLiveDescriptors('mesh', [locationDescriptor()]);
+  assert.equal(topology.selectChannel('work')?.descriptor.nodeRoutingId, 'peer');
+
+  nextLease = { kind: 'missing', storeNow: new Date(2_000) };
+  deferNextRead = true;
+  const refresh = sources.observeLiveDescriptors('mesh', [locationDescriptor()]);
+  await entered;
+  assert.equal(
+    topology.selectChannel('work')?.descriptor.nodeRoutingId,
+    'peer',
+    'the existing valid lease remains selectable while its refresh is pending'
+  );
+  resolveNextLease(nextLease);
+  await refresh;
+  assert.equal(topology.selectChannel('work'), undefined);
+  deferNextRead = false;
+  nextLease = liveLease('owner', 1n);
+  await sources.observeLiveDescriptors('mesh', [locationDescriptor()]);
+  assert.equal(topology.selectChannel('work')?.descriptor.nodeRoutingId, 'peer');
+  sources.dispose();
+});
+
+test('1000 unchanged owner reads do not rebuild target candidates; one eligibility change notifies once', async () => {
+  const rows = Array.from({ length: 1_000 }, (_, index) =>
+    locationDescriptor({ rid: `peer-${index}`, ownerId: `owner-${index}` })
+  );
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => rows,
+    readOwnerLease: async (ownerId) => liveLease(ownerId, 1n)
+  });
+  await sources.observeLiveDescriptors('mesh', rows);
+  let notifications = 0;
+  sources.onPlacementChanged('mesh', () => notifications++);
+
+  for (let index = 0; index < rows.length; index++) {
+    const ownerId = `owner-${index}`;
+    sources.onOwnerLeaseRead(ownerId, sources.beginRead(), liveLease(ownerId, 1n));
+  }
+  assert.equal(notifications, 0);
+
+  const changedOwnerId = 'owner-500';
+  sources.onOwnerLeaseRead(changedOwnerId, sources.beginRead(), {
+    kind: 'missing',
+    storeNow: new Date(2_000)
+  });
+  assert.equal(notifications, 1);
+  sources.onOwnerLeaseRead(changedOwnerId, sources.beginRead(), liveLease(changedOwnerId, 1n));
+  assert.equal(notifications, 2);
+  assert.equal(sources.isTargetCandidateEligible('mesh', 'peer-500', 1n), true);
+  sources.dispose();
+});

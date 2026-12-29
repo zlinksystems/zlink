@@ -217,7 +217,22 @@ export class ZLinkAutoConnectReconciler {
       }
     }
     this.executor.expectPeers?.([...expected.values()], [...previous.values()]);
-    this.lastPeers = [...rows];
+    const reportedKeys = new Set(candidateTargets.map((target) => target.targetKey));
+    const previousPeersByKey = new Map(
+      this.lastPeers.map((peer) => [ZLinkAutoConnectPlanner.targetKeyOf(peer), peer])
+    );
+    const retainedAdmitted = [...previous]
+      .filter(
+        ([key, target]) =>
+          !reportedKeys.has(key) &&
+          !hasReplacement(target, candidateTargets) &&
+          this.executor.isAdmitted?.(target) === true
+      )
+      .flatMap(([key]) => {
+        const peer = previousPeersByKey.get(key);
+        return peer === undefined ? [] : [peer];
+      });
+    this.lastPeers = [...rows, ...retainedAdmitted];
     this.executor.replaceNotRequired?.(
       ZLinkAutoConnectPlanner.computeNotRequired(this.local, rows)
     );

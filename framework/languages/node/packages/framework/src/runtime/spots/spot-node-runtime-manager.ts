@@ -327,8 +327,7 @@ export class ZLinkSpotNodeRuntimeManager {
           location.requestSources.forgetTargetCandidate(
             spotNodeName,
             target.nodeRid,
-            target.lifecycleGeneration,
-            target.endpoint
+            target.lifecycleGeneration
           )
         );
         if (capability === undefined) continue;
@@ -360,13 +359,11 @@ export class ZLinkSpotNodeRuntimeManager {
             reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
           )
         );
-        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) => {
-          if (endpoint === undefined) return;
+        node.onPeerDisconnected?.((nodeRoutingId, _endpoint, nodeGeneration) => {
           location.requestSources.forgetTargetCandidate(
             capability.local.meshName,
             nodeRoutingId,
-            nodeGeneration,
-            endpoint
+            nodeGeneration
           );
         });
         this.unsubscribeTargetCandidateChanges.push(
@@ -380,7 +377,14 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
-          onReconciled: () => node.refreshTargetCandidates?.(),
+          onReconciled: () => {
+            location.requestSources.pruneDisconnectedTargetCandidates(
+              capability.local.meshName,
+              (nodeRoutingId, nodeGeneration) =>
+                node.isPeerRouteReady?.(nodeRoutingId, nodeGeneration) === true
+            );
+            node.refreshTargetCandidates?.();
+          },
           shutdownSignal: this.options.shutdownSignal
         });
         this.autoConnectLoops.push(loop);
