@@ -2590,7 +2590,12 @@ export class ZLinkStreamSessionNodeRuntime {
       this.retiredAdmissions.delete(sessionId);
     }
     const session = this.sessions.get(sessionId);
-    if (session?.isDisconnected === true) this.sessions.delete(sessionId);
+    if (session?.isDisconnected === true) {
+      this.sessions.delete(sessionId);
+      if (session.admissionQueueConnection !== undefined) {
+        this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
+      }
+    }
   }
 }
 

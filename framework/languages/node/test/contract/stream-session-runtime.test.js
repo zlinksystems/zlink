@@ -344,6 +344,52 @@ test('STREAM monitor ready snapshots do not create phantom sessions', async (t) 
   assert.deepEqual(sessions, ['edge-session', 'replacement-edge']);
 });
 
+test('ConnectionReady ends detached session admission exactly once and preserves its replacement', async (t) => {
+  const disconnectStarted = deferred();
+  const finishDisconnect = deferred();
+  const connection = { nodeName: 'node', sessionRid: 'session-rid' };
+  const endedConnections = [];
+  const createdSessions = [];
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    admissionQueue: {
+      sessionEnded(ended) { endedConnections.push(ended); }
+    },
+    sessionFactory(context) {
+      const session = {
+        context,
+        async onDisconnected() {
+          if (createdSessions.length === 1) {
+            disconnectStarted.resolve();
+            await finishDisconnect.promise;
+          }
+        }
+      };
+      createdSessions.push(session);
+      return session;
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('ready-replacement', 'tcp://local', 'tcp://old');
+  const oldSession = runtime.findSession('ready-replacement');
+  oldSession.admissionQueueConnection = connection;
+  runtime.markDisconnected('ready-replacement');
+  await disconnectStarted.promise;
+
+  runtime.markConnected('ready-replacement', 'tcp://local', 'tcp://new');
+  const replacement = runtime.findSession('ready-replacement');
+  assert.notEqual(replacement, oldSession);
+  assert.deepEqual(endedConnections, [connection]);
+
+  finishDisconnect.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(runtime.findSession('ready-replacement'), replacement);
+  assert.deepEqual(endedConnections, [connection]);
+});
+
 test('STREAM runtime registers its monitor handler once across repeated starts', async () => {
   let monitorRegistrations = 0;
   const runtime = createStreamRuntime({
