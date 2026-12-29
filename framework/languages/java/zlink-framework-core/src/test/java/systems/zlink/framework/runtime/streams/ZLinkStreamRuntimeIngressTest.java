@@ -1589,7 +1589,7 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ready", "empty", "failure"})
+    @ValueSource(strings = {"ready", "empty", "failure", "turn"})
     void streamAdmissionDeadline(String result) throws Exception {
         boolean ready = result.equals("ready");
         var stream = new FakeStream();
@@ -1617,6 +1617,8 @@ final class ZLinkStreamRuntimeIngressTest {
                     () ->
                             stream.errorHandler.handle(
                                     PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        if (result.equals("turn"))
+            stream.monitorTurn = () -> clock.addAndGet(Duration.ofSeconds(3).toNanos());
         if (result.equals("failure"))
             stream.monitorDrain =
                     () -> {
@@ -6803,12 +6805,19 @@ final class ZLinkStreamRuntimeIngressTest {
         ZLinkBackendStreamErrorHandler errorHandler;
         boolean manualReady;
         Runnable monitorDrain = () -> {};
+        Runnable monitorTurn;
         final java.util.Set<RoutingId> announced =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         @Override
         public CompletionStage<Void> drainMonitor(
                 RoutingId rid, java.util.function.BooleanSupplier waiting) {
+            if (monitorTurn != null) {
+                assertTrue(waiting.getAsBoolean());
+                monitorTurn.run();
+                if (waiting.getAsBoolean())
+                    errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            }
             monitorDrain.run();
             return CompletableFuture.completedFuture(null);
         }

@@ -626,11 +626,15 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         // A deadline must neither occupy the heartbeat scheduler nor wait for other peers.
         // Share one read at a time with the normal reader and stop at this peer's delivery.
         CompletionStage<Void> drain(RoutingId rid, java.util.function.BooleanSupplier waiting) {
+            boolean first = true;
             while (!closed.get()) {
                 synchronized (this) {
                     var tail = deliveries.get(rid);
                     if (tail != null) return tail;
-                    if (!waiting.getAsBoolean() || eventMonitor.isClosed() || !readOne()) break;
+                    if ((!first && !waiting.getAsBoolean())
+                            || eventMonitor.isClosed()
+                            || !readOne()) break;
+                    first = false;
                 }
             }
             return CompletableFuture.completedFuture(null);

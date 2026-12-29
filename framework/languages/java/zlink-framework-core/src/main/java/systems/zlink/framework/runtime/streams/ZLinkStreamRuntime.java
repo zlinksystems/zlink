@@ -2730,11 +2730,17 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkBackendStreamSocket stream,
             RoutingId rid,
             SessionAdmission admission) {
+        long started = nanoTime.getAsLong();
+        long limit = TimeUnit.NANOSECONDS.convert(node.heartbeatTimeout());
         CompletionStage<Void> confirmation;
         try {
             confirmation =
                     stream.drainMonitor(
-                            rid, () -> !draining && admission.state == AdmissionState.WAITING);
+                            rid,
+                            () ->
+                                    !draining
+                                            && admission.state == AdmissionState.WAITING
+                                            && nanoTime.getAsLong() - started < limit);
         } catch (RuntimeException failure) {
             confirmation = CompletableFuture.failedFuture(failure);
         }
