@@ -265,7 +265,7 @@ fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)
 {
     const auto observation = observations->ordinary_spot;
     if (observation) {
-        if (request.value == 1) {
+        if (request.value == observation->held_value) {
             observation->entered.complete (fw::result_t<void>::success ());
             co_await observation->release.task ();
         }
@@ -276,6 +276,11 @@ fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)
 
 fw::task_t<void> room_t::ready (const ready_t &)
 {
+    const auto observation = observations->ordinary_spot;
+    if (observation) {
+        observation->entered.complete (fw::result_t<void>::success ());
+        co_await observation->release.task ();
+    }
     _context.relocation_ready ().defer ();
     co_return;
 }

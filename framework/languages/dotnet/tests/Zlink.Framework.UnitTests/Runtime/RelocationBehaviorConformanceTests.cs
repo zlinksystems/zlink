@@ -4425,6 +4425,9 @@ internal sealed class RelocationBehaviorTrace
     internal TaskCompletionSource ReleaseJoinHandler { get; } = Signal();
     internal TaskCompletionSource ReleaseTargetLifecycle { get; } = Signal();
     internal TaskCompletionSource ReleaseSourceLeave { get; } = Signal();
+    internal bool HoldShutdownSaved { get; set; }
+    internal TaskCompletionSource ShutdownSavedStarted { get; } = Signal();
+    internal TaskCompletionSource ReleaseShutdownSaved { get; } = Signal();
     internal Func<BehaviorActor, CancellationToken, ValueTask>? ObserveSourceLeave { get; set; }
     internal TaskCompletionSource ReleaseSealStageWork { get; } = Signal();
     private TaskCompletionSource TargetAuthorityObserved { get; } = Signal();

@@ -60,7 +60,10 @@ void test_source_relocation_settles_by_authority (test_context_t &test,
                                                   bool cancel_management_delay = false,
                                                   bool cancel_cutover_submit = false,
                                                   bool cancel_pending_wait = false,
-                                                  bool expired_teardown = false);
+                                                  bool expired_teardown = false,
+                                                  bool wait_owner_probe = false,
+                                                  bool turn_wait_probe = false);
+void test_source_relocation_wait_survives_closed_serial_queue (test_context_t &test);
 void test_delay_owner_final_join_closes_accepted_registration (test_context_t &test);
 void test_source_settlement_stop_deadline (test_context_t &test);
 void test_source_settlement_after_subsequent_moves (test_context_t &test);

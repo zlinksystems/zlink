@@ -1,9 +1,12 @@
 package systems.zlink.framework.codecs.msgpack;
 
+import com.fasterxml.jackson.core.Base64Variant;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.util.JsonParserDelegate;
+import com.fasterxml.jackson.databind.BeanDescription;
+import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -14,14 +17,19 @@ import com.fasterxml.jackson.databind.Module;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.deser.BeanDeserializerModifier;
+import com.fasterxml.jackson.databind.deser.std.DelegatingDeserializer;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
+import com.fasterxml.jackson.databind.deser.std.StdScalarDeserializer;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import org.msgpack.core.MessageFormat;
 import org.msgpack.core.MessagePack;
 import org.msgpack.core.MessageUnpacker;
 import org.msgpack.jackson.dataformat.MessagePackFactory;
+import org.msgpack.value.ValueType;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
@@ -57,7 +65,7 @@ final class ZLinkMessagePackPayloads {
             if (unpacker.hasNext()) {
                 throw new IllegalArgumentException("MessagePack payload contains trailing bytes");
             }
-            try (JsonParser parser = new CheckedParser(MAPPER.createParser(bytes))) {
+            try (JsonParser parser = new CheckedParser(MAPPER.createParser(bytes), bytes)) {
                 return MAPPER.readValue(parser, type);
             }
         } catch (IOException ex) {
@@ -98,6 +106,32 @@ final class ZLinkMessagePackPayloads {
 
     private static Module messagePackValueModule() {
         SimpleModule module = new SimpleModule("zlink-msgpack-typed-values");
+        module.setDeserializerModifier(
+                new BeanDeserializerModifier() {
+                    @Override
+                    public JsonDeserializer<?> modifyDeserializer(
+                            DeserializationConfig config,
+                            BeanDescription description,
+                            JsonDeserializer<?> deserializer) {
+                        Class<?> type = description.getBeanClass();
+                        return deserializer instanceof StdScalarDeserializer<?>
+                                        && type != byte[].class
+                                        && type != java.nio.ByteBuffer.class
+                                ? new CheckedEmbeddedValueDeserializer(deserializer)
+                                : deserializer;
+                    }
+
+                    @Override
+                    public JsonDeserializer<?> modifyArrayDeserializer(
+                            DeserializationConfig config,
+                            com.fasterxml.jackson.databind.type.ArrayType type,
+                            BeanDescription description,
+                            JsonDeserializer<?> deserializer) {
+                        return type.getRawClass() == char[].class
+                                ? new CheckedEmbeddedValueDeserializer(deserializer)
+                                : deserializer;
+                    }
+                });
         module.addDeserializer(byte.class, new CheckedByteDeserializer(byte.class));
         module.addDeserializer(Byte.class, new CheckedByteDeserializer(Byte.class));
         module.addDeserializer(
@@ -210,9 +244,121 @@ final class ZLinkMessagePackPayloads {
         }
     }
 
+    private static final class CheckedEmbeddedValueDeserializer extends DelegatingDeserializer {
+        private CheckedEmbeddedValueDeserializer(JsonDeserializer<?> delegate) {
+            super(delegate);
+        }
+
+        @Override
+        protected JsonDeserializer<?> newDelegatingInstance(JsonDeserializer<?> delegate) {
+            return new CheckedEmbeddedValueDeserializer(delegate);
+        }
+
+        @Override
+        public Object deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            rejectEmbeddedValue(parser);
+            return super.deserialize(parser, context);
+        }
+
+        @Override
+        public Object deserializeWithType(
+                JsonParser parser,
+                DeserializationContext context,
+                com.fasterxml.jackson.databind.jsontype.TypeDeserializer typeDeserializer)
+                throws IOException {
+            rejectEmbeddedValue(parser);
+            return super.deserializeWithType(parser, context, typeDeserializer);
+        }
+
+        private static void rejectEmbeddedValue(JsonParser parser) throws JsonMappingException {
+            if (parser.currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT) {
+                throw JsonMappingException.from(
+                        parser, "scalar values do not accept MessagePack bin or ext");
+            }
+        }
+    }
+
     private static final class CheckedParser extends JsonParserDelegate {
-        private CheckedParser(JsonParser parser) {
+        private final byte[] bytes;
+
+        private CheckedParser(JsonParser parser, byte[] bytes) {
             super(parser);
+            this.bytes = bytes;
+        }
+
+        @Override
+        public JsonToken nextToken() throws IOException {
+            JsonToken token = super.nextToken();
+            // MessagePackParser exposes keys as field names after converting them to text.
+            if (token == JsonToken.FIELD_NAME) {
+                ValueType keyType =
+                        MessageFormat.valueOf(bytes[(int) currentTokenLocation().getByteOffset()])
+                                .getValueType();
+                if (keyType == ValueType.BINARY || keyType == ValueType.EXTENSION) {
+                    throw JsonMappingException.from(
+                            this, "binary and extension values cannot be map keys");
+                }
+            }
+            return token;
+        }
+
+        @Override
+        public byte[] getBinaryValue() throws IOException {
+            requireByteSequence();
+            return super.getBinaryValue();
+        }
+
+        @Override
+        public byte[] getBinaryValue(Base64Variant variant) throws IOException {
+            requireByteSequence();
+            return super.getBinaryValue(variant);
+        }
+
+        private void requireByteSequence() throws IOException {
+            if (currentToken() == JsonToken.VALUE_EMBEDDED_OBJECT
+                    && getEmbeddedObject() instanceof byte[]) return;
+            throw JsonMappingException.from(this, "byte sequences require MessagePack bin");
+        }
+
+        @Override
+        public JsonParser skipChildren() throws IOException {
+            if (currentToken() == JsonToken.START_OBJECT
+                    || currentToken() == JsonToken.START_ARRAY) {
+                int open = 1;
+                while (open > 0) {
+                    JsonToken token = nextToken();
+                    if (token == null) return this;
+                    if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+                        open++;
+                    } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
+                        open--;
+                    }
+                }
+            }
+            return this;
+        }
+
+        @Override
+        public JsonToken nextValue() throws IOException {
+            JsonToken token = nextToken();
+            return token == JsonToken.FIELD_NAME ? nextToken() : token;
+        }
+
+        @Override
+        public String nextFieldName() throws IOException {
+            return nextToken() == JsonToken.FIELD_NAME ? currentName() : null;
+        }
+
+        @Override
+        public boolean nextFieldName(com.fasterxml.jackson.core.SerializableString expected)
+                throws IOException {
+            return expected.getValue().equals(nextFieldName());
+        }
+
+        @Override
+        public String nextTextValue() throws IOException {
+            return nextToken() == JsonToken.VALUE_STRING ? getText() : null;
         }
 
         @Override
