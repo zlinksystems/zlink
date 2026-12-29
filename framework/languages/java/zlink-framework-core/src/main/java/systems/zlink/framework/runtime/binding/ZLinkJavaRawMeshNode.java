@@ -5573,7 +5573,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     ZLinkServiceOperationRegistry.Operation<?> application,
                     ZLinkLocationRuntime.Creation creation) {
         if (creation == null || !targetNodeRid.equals(routingId))
-            return requestUserSpotCreate(targetNodeRid, intent, timeout, application);
+            return requestUserSpotCreate(
+                    targetNodeRid, intent, timeout, operationHigh, operationLow, application);
         long localGeneration = lifecycleGeneration();
         if (intent.targetNodeGeneration() != localGeneration || userSpotOperationHandler == null) {
             return CompletableFuture.failedFuture(

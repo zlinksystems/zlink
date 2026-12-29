@@ -395,6 +395,89 @@ final class ZLinkTargetCreationSettlementTest {
         }
     }
 
+    @Test
+    void remoteUserSpotCreationKeepsOperationIdAcrossLostReply() throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var observedOperation = new AtomicReference<ZLinkCreationOperationIdentity>();
+        var commitApplied = new CompletableFuture<Void>();
+        var releaseCommitReply = new CompletableFuture<Void>();
+        try (var target = new FixtureHost("spot-operation-target", null, backing);
+                var source = new FixtureHost("spot-operation-source", target.endpoint(), backing)) {
+            var targetMesh = target.node();
+            var sourceMesh = source.node();
+            target.awaitPeer();
+            source.awaitPeer();
+            var operation =
+                    new ZLinkCreationOperationIdentity(
+                            sourceMesh.status().routingId(),
+                            sourceMesh.status().lifecycleGeneration(),
+                            701L,
+                            702L);
+            target.calls =
+                    (method, args, call) -> {
+                        if (method.equals("reserve")) {
+                            observedOperation.set(
+                                    ((ZLinkObjectReservationRequest) args[0]).creationOperation());
+                        }
+                        if (method.equals("commit")) {
+                            return call.get()
+                                    .thenCompose(
+                                            result -> {
+                                                commitApplied.complete(null);
+                                                return releaseCommitReply.thenApply(
+                                                        ignored -> result);
+                                            });
+                        }
+                        return call.get();
+                    };
+            var payload =
+                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
+                            "application/json",
+                            "{}".getBytes());
+            var intent =
+                    new ZLinkInternalMeshNode.UserSpotCreateIntent(
+                            "operation-id-spot",
+                            SPOT_TYPE,
+                            targetMesh.status().routingId(),
+                            targetMesh.status().lifecycleGeneration(),
+                            payload,
+                            System.currentTimeMillis() + WAIT.toMillis());
+
+            var first =
+                    sourceMesh
+                            .requestAcceptedUserSpotCreate(
+                                    targetMesh.status().routingId(),
+                                    intent,
+                                    Duration.ofMillis(600),
+                                    operation.operationIdHigh(),
+                                    operation.operationIdLow(),
+                                    newAppOp(),
+                                    null)
+                            .toCompletableFuture();
+            commitApplied.get(5, TimeUnit.SECONDS);
+            assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
+            assertEquals(operation, observedOperation.get());
+            releaseCommitReply.complete(null);
+
+            target.calls = (method, args, call) -> call.get();
+            var replay =
+                    sourceMesh
+                            .requestAcceptedUserSpotCreate(
+                                    targetMesh.status().routingId(),
+                                    intent,
+                                    WAIT,
+                                    operation.operationIdHigh(),
+                                    operation.operationIdLow(),
+                                    newAppOp(),
+                                    null)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            assertEquals(ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, replay.result());
+            assertEquals(1, target.state.spotCreates.get());
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"actor", "spot"})
     void aRenewalKeepsAConfirmedObject(String kind) throws Exception {

@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -102,17 +103,17 @@ final class ZLinkJavaDurableRequestTest {
     @Test
     void submissionDispositionUsesStartAndAdmissionFacts() {
         var waiting = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+        assertTrue(wasDefinitelyNotSubmitted(waiting));
 
         assertTrue(waiting.tryMarkSubmissionStarted());
-        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+        assertFalse(wasDefinitelyNotSubmitted(waiting));
         waiting.markSubmissionRejected();
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+        assertTrue(wasDefinitelyNotSubmitted(waiting));
 
         var accepted = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
         assertTrue(accepted.tryMarkSubmissionStarted());
         accepted.markSubmissionAccepted();
-        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(accepted));
+        assertFalse(wasDefinitelyNotSubmitted(accepted));
     }
 
     @ParameterizedTest
@@ -140,10 +141,10 @@ final class ZLinkJavaDurableRequestTest {
                             caller,
                             null,
                             () -> false);
-            assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request));
+            assertFalse(wasDefinitelyNotSubmitted(request));
             if (admitted) admission.complete(null);
             caller.completeExceptionally(new TimeoutException("request ended"));
-            assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request));
+            assertFalse(wasDefinitelyNotSubmitted(request));
             pending.completeExceptionally(new TimeoutException("late binding completion"));
         }
     }
@@ -239,11 +240,11 @@ final class ZLinkJavaDurableRequestTest {
                         .toCompletableFuture();
         assertEquals(0, attempts.get());
         assertFalse(result.isDone());
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(result));
+        assertTrue(wasDefinitelyNotSubmitted(result));
         source.route = new PeerRouteObservation(1, true);
         source.signal();
         assertSame(terminal, result.join());
-        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(result));
+        assertFalse(wasDefinitelyNotSubmitted(result));
         assertEquals(1, attempts.get());
     }
 
@@ -408,7 +409,7 @@ final class ZLinkJavaDurableRequestTest {
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
         assertEquals(1, attempts.get(), "removed target must not be resubmitted");
-        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+        assertFalse(wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -426,7 +427,7 @@ final class ZLinkJavaDurableRequestTest {
                                 Duration.ofSeconds(5));
         assertFailure(completion.toCompletableFuture(), ZLinkFrameworkErrorKind.UNAVAILABLE, null);
         assertEquals(0, attempts.get());
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+        assertTrue(wasDefinitelyNotSubmitted(completion));
     }
 
     @ParameterizedTest
@@ -528,7 +529,7 @@ final class ZLinkJavaDurableRequestTest {
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, null);
         assertEquals(0, submits.get());
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+        assertTrue(wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -553,7 +554,7 @@ final class ZLinkJavaDurableRequestTest {
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, null);
         assertEquals(0, attempts.get());
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+        assertTrue(wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -594,7 +595,7 @@ final class ZLinkJavaDurableRequestTest {
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.UNAVAILABLE, failure);
         assertEquals(1, attempts.get(), "tokenless capacity rejection must not replay");
-        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+        assertTrue(wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -1095,7 +1096,7 @@ final class ZLinkJavaDurableRequestTest {
             assertFalse(submitted.get());
             assertFalse(observed.get());
             assertTrue(abandoned.get());
-            assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(caller));
+            assertTrue(wasDefinitelyNotSubmitted(caller));
         }
     }
 
@@ -1311,7 +1312,7 @@ final class ZLinkJavaDurableRequestTest {
                         () -> entry.getKey() + " should stay pending before draining");
             }
 
-            assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(spotCreate));
+            assertTrue(wasDefinitelyNotSubmitted(spotCreate));
             node.markServiceDraining();
 
             for (var entry : named) {
@@ -1477,5 +1478,10 @@ final class ZLinkJavaDurableRequestTest {
                                             true,
                                             11)));
         };
+    }
+
+    private static boolean wasDefinitelyNotSubmitted(CompletionStage<?> request) {
+        return request instanceof ZLinkServiceOperationRegistry.Operation<?> operation
+                && operation.wasDefinitelyNotSubmitted();
     }
 }

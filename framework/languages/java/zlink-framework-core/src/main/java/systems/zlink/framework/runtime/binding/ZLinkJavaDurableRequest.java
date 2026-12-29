@@ -36,10 +36,6 @@ public final class ZLinkJavaDurableRequest<P, T> {
         return ZLinkJavaRawMeshNode.requestFailure(failure);
     }
 
-    public static boolean wasDefinitelyNotSubmitted(CompletionStage<?> request) {
-        return request instanceof Operation<?> operation && operation.wasDefinitelyNotSubmitted();
-    }
-
     @FunctionalInterface
     public interface Submit<T> {
         CompletionStage<?> apply(

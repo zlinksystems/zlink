@@ -625,12 +625,6 @@ final class ZLinkAcceptedCreationWaitTest {
         }
     }
 
-    // Removed: the target-owned abort retry and owner-renewal recovery contract is covered by
-    // ZLinkTargetCreationSettlementTest; this combined requester-cancellation test depended on the
-    // removed requester reservation lifecycle.
-    // Removed: #624 target-owned reservation no longer uses the requester conflict/re-reserve loop;
-    // target conflict and stored-terminal recovery are covered in
-    // ZLinkTargetOwnedCreationContractTest.
     @Test
     void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
         try (var fixture = startRuntime("unsubmitted-spot-owner")) {

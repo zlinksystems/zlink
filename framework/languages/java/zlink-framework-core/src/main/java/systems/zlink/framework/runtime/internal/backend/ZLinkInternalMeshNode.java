@@ -783,7 +783,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             long operationLow,
             ZLinkServiceOperationRegistry.Operation<?> application,
             ZLinkLocationRuntime.Creation creation) {
-        return requestAcceptedUserSpotCreate(targetNodeRid, intent, timeout, application, creation);
+        return requestUserSpotCreate(
+                targetNodeRid, intent, timeout, operationHigh, operationLow, application);
     }
 
     default CompletionStage<Void> sendActorDestroy(ZLinkServiceM6BWireCodec.ActorRouteFence actor) {

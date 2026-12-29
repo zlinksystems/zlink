@@ -6,7 +6,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
-import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDiscardedExecutionException;
@@ -141,14 +140,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
 
     // Reservations of ended creations, until a renewal has removed them from the Store.
-    private enum Cleanup {
-        DISCARD,
-        ABORT
-    }
-
-    private record EndedReservation(ZLinkObjectReservation reservation, Cleanup cleanup) {}
-
-    private final Set<EndedReservation> endedReservations = ConcurrentHashMap.newKeySet();
+    private final Set<ZLinkObjectReservation> endedReservations = ConcurrentHashMap.newKeySet();
     private final Set<UnconfirmedReservation> unconfirmedReservations =
             ConcurrentHashMap.newKeySet();
     private final List<ZLinkStoreNewsMesh> meshes = new CopyOnWriteArrayList<>();
@@ -445,41 +437,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      * neither write Ready nor open the queue, and a later lease does not continue it.
      */
     public final class Creation {
-        /** Only the requester knows that it never handed this reservation to its target. */
-        public static <T> CompletionStage<T> abortBeforeSubmission(
-                Creation creation,
-                ZLinkLocationRepository store,
-                ZLinkObjectReservation held,
-                Throwable cause) {
-            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
-                            () -> store.abort(held, () -> false))
-                    .handle(
-                            (ignored, unanswered) -> {
-                                if (unanswered != null && creation != null)
-                                    creation.retryAbort(held);
-                                return cause;
-                            })
-                    .thenCompose(CompletableFuture::failedFuture);
-        }
-
-        /** Only a refusal before submission leaves the caller responsible for the reservation. */
-        public static <T> CompletionStage<T> failAfterSubmission(
-                Creation creation,
-                ZLinkLocationRepository store,
-                ZLinkObjectReservation held,
-                CompletionStage<?> request,
-                Throwable failure) {
-            Throwable cause = unwrap(failure);
-            if (ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request)) {
-                return abortBeforeSubmission(creation, store, held, cause);
-            }
-            return CompletableFuture.failedFuture(cause);
-        }
-
-        private void retryAbort(ZLinkObjectReservation held) {
-            endedReservations.add(new EndedReservation(held, Cleanup.ABORT));
-        }
-
         private final long term;
         private final CompletableFuture<Void> lost = new CompletableFuture<>();
         private final CompletableFuture<Void> finalWriteLost = new CompletableFuture<>();
@@ -500,18 +457,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         ? CompletableFuture.completedFuture(null)
                         : CompletableFuture.failedFuture(rightLost());
             }
-            return awaitOpen(deadline).thenRun(() -> dispatched = true);
-        }
-
-        /** Only a local target creates the object under this host's term (section 5.1). */
-        public CompletionStage<Void> awaitDispatch(
-                boolean local, ZLinkObjectReservation held, long deadline) {
-            if (!local) {
-                return creations.remove(this)
-                        ? CompletableFuture.completedFuture(null)
-                        : CompletableFuture.failedFuture(rightLost());
-            }
-            reservedAs(held);
             return awaitOpen(deadline).thenRun(() -> dispatched = true);
         }
 
@@ -630,7 +575,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public void reservedAs(ZLinkObjectReservation value) {
             synchronized (this) {
                 reservation = Objects.requireNonNull(value, "reservation");
-                if (ended) endedReservations.add(new EndedReservation(value, Cleanup.DISCARD));
+                if (ended) endedReservations.add(value);
             }
         }
 
@@ -688,8 +633,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
          */
         public void abandonUnconfirmedReady() {
             ZLinkObjectReservation reserved = reservation;
-            if (reserved != null)
-                endedReservations.add(new EndedReservation(reserved, Cleanup.DISCARD));
+            if (reserved != null) endedReservations.add(reserved);
         }
 
         private void endIfLost() {
@@ -698,8 +642,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 if (right.check(term) != Admission.DISCARDED || !creations.remove(this)) return;
                 ended = true;
                 ZLinkObjectReservation reserved = reservation;
-                if (reserved != null)
-                    endedReservations.add(new EndedReservation(reserved, Cleanup.DISCARD));
+                if (reserved != null) endedReservations.add(reserved);
                 notifyLost = !finalWriteEntered;
             }
             ZLinkExecutionSubmission.infrastructureExecutor()
@@ -2006,7 +1949,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         .filter(execution -> execution.operation == null)
                         .distinct()
                         .toList();
-        List<EndedReservation> reservations =
+        List<ZLinkObjectReservation> reservations =
                 owner == null ? List.of() : List.copyOf(endedReservations);
         List<UnconfirmedReservation> unconfirmed =
                 owner == null ? List.of() : List.copyOf(unconfirmedReservations);
@@ -2524,13 +2467,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      * it was applied the object is cleaned up like any discarded Ready object (§10).
      */
     private CompletionStage<Void> cleanupReservation(
-            EndedReservation ended, ZLinkLocationOwnerToken owner) {
+            ZLinkObjectReservation reservation, ZLinkLocationOwnerToken owner) {
         ZLinkLocationRepository store = locationStore();
-        var reservation = ended.reservation();
-        if (ended.cleanup() == Cleanup.ABORT) {
-            return store.abort(reservation, () -> false)
-                    .thenAccept(ignored -> endedReservations.remove(ended));
-        }
         String key = reservation.authorityKey();
         return store.read(key, () -> false)
                 .thenCompose(
@@ -2550,7 +2488,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         })
                 .thenAccept(
                         done -> {
-                            if (done) endedReservations.remove(ended);
+                            if (done) endedReservations.remove(reservation);
                         });
     }
 
@@ -2567,14 +2505,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         Execution discarded = listed != null && listed.discarded() ? listed : null;
         var left =
                 endedReservations.isEmpty()
-                        ? List.<EndedReservation>of()
+                        ? List.<ZLinkObjectReservation>of()
                         : endedReservations.stream()
                                 .filter(
                                         reservation ->
-                                                reservation
-                                                        .reservation()
-                                                        .authorityKey()
-                                                        .equals(authorityKey))
+                                                reservation.authorityKey().equals(authorityKey))
                                 .toList();
         if (left.isEmpty() && discarded == null) return CompletableFuture.completedFuture(null);
         ZLinkLocationOwnerToken owner = ownerToken;

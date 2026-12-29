@@ -19,7 +19,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
-import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateCall;
@@ -46,9 +45,6 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
-import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
-import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
-import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderDescriptorRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -58,7 +54,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -592,74 +587,6 @@ final class ZLinkCreationAdmissionErrorKindTest {
         }
     }
 
-    // Removed: #624 stores the reservation at the target, so there is no requester reservation to
-    // abort before dispatch; target-side refusal remains covered by
-    // bindingRefusalReleasesTheReservation.
-    @ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({
-        "true,true",
-        "true,false",
-        "false,true",
-        "false,false"
-    })
-    void bindingRefusalReleasesTheReservation(boolean actor, boolean delayed) throws Exception {
-        try (var hosts = new Fixture(true, true)) {
-            String id = "unsent-object";
-            var key = actor ? ZLinkAuthorityKeyCodec.actor(id) : ZLinkAuthorityKeyCodec.spot(id);
-            hosts.refuseSubmission = delayed;
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    awaitFailedStage(() -> hosts.submitRemote(actor, id)).kind());
-            assertMissingInStore(hosts, key);
-            hosts.refuseSubmission = null;
-            await(hosts.submitRemote(actor, id));
-        }
-    }
-
-    // Removed: #624 removed the requester-side reservation/conflict loop; target-owned
-    // accepted-creation pause and resume are covered in ZLinkAcceptedCreationWaitTest.
-    @Test
-    void remoteActorOutlivesRequesterTerm() throws Exception {
-        try (var hosts = new Fixture(true, true)) {
-            String id = "remote-term-actor";
-            var gate = hosts.targetStore.holdReadyWrite(ZLinkAuthorityKeyCodec.actor(id));
-            var call = hosts.source.actorManager().create(id, "actor").timeout(WAIT).submit();
-            await(gate.entered);
-            try {
-                endRequesterTerm(hosts);
-            } finally {
-                gate.release.complete(null);
-            }
-            assertInstanceOf(ZLinkActorCreateResult.Created.class, await(call));
-        }
-    }
-
-    @Test
-    void remoteUserSpotOutlivesRequesterTerm() throws Exception {
-        try (var hosts = new Fixture(true, true)) {
-            String id = "remote-term-spot";
-            var gate = hosts.targetStore.holdReadyWrite(ZLinkAuthorityKeyCodec.spot(id));
-            var call =
-                    hosts.source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
-            await(gate.entered);
-            try {
-                endRequesterTerm(hosts);
-            } finally {
-                gate.release.complete(null);
-            }
-            assertEquals(TARGET, await(call).spot().nodeRid());
-        }
-    }
-
-    private static void endRequesterTerm(Fixture hosts) throws Exception {
-        var lost =
-                hosts.sourceLocationRuntime
-                        .startCreation()
-                        .untilLost(new CompletableFuture<Void>());
-        ZLinkLocationRuntimeTestAccess.replaceStore(hosts.sourceLocationRuntime);
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, awaitFailedStage(() -> lost).kind());
-    }
-
     @Test
     void remoteUserSpotCreationContinuesAfterRequesterDeadline() throws Exception {
         try (var hosts = new Fixture(false, true)) {
@@ -690,68 +617,6 @@ final class ZLinkCreationAdmissionErrorKindTest {
             assertEquals(spotId, completed.spot().spotId());
             assertEquals(TARGET, completed.spot().nodeRid());
             assertEquals(before + 1, spotFactoryCalls(TARGET));
-        }
-    }
-
-    // Removed: #624 removed requester-owned reservations; target reservation and stored-terminal
-    // recovery are covered in ZLinkTargetOwnedCreationContractTest.
-    @Test
-    void remoteActorCreationReleasesRequesterTracking() throws Exception {
-        try (var hosts = new Fixture(false, true)) {
-            var result =
-                    await(hosts.source.actorManager().create("remote-tracked", "actor").submit());
-            var created =
-                    org.junit.jupiter.api.Assertions.assertInstanceOf(
-                            ZLinkActorCreateResult.Created.class, result);
-            assertEquals(TARGET, created.actor().nodeRid());
-            assertEquals(0, pendingRequests(hosts));
-        }
-    }
-
-    private static int pendingRequests(Fixture hosts) {
-        return ZLinkLocationRuntimeTestAccess.pendingCreations(
-                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source));
-    }
-
-    @Test
-    void remoteActorCreationContinuesAfterRequesterDeadline() throws Exception {
-        try (var hosts = new Fixture(false, true)) {
-            int targetFactoryCallsBefore = actorFactoryCalls(TARGET);
-            String actorId = "remote-deadline-actor";
-            var gate = hosts.targetStore.holdReadyWrite(ZLinkAuthorityKeyCodec.actor(actorId));
-            var creation =
-                    hosts.source
-                            .actorManager()
-                            .create(actorId, "actor")
-                            .timeout(Duration.ofSeconds(2))
-                            .submit();
-            var unexpectedAbort =
-                    hosts.sourceStore.holdFirstAbort(ZLinkAuthorityKeyCodec.actor(actorId));
-            gate.entered.get(5, TimeUnit.SECONDS);
-            try {
-                assertEquals(
-                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                        awaitFailedStage(() -> creation).kind());
-            } finally {
-                gate.release.complete(null);
-            }
-
-            var completed =
-                    await(
-                            hosts.source
-                                    .actorManager()
-                                    .getOrCreate(actorId, "actor")
-                                    .timeout(WAIT)
-                                    .submit());
-            ActorRef actor =
-                    switch (completed) {
-                        case ZLinkActorCreateResult.Created created -> created.actor();
-                        case ZLinkActorCreateResult.Existing existing -> existing.actor();
-                        default -> throw new AssertionError("the remote Actor was not created");
-                    };
-            assertEquals(TARGET, actor.nodeRid());
-            assertEquals(targetFactoryCallsBefore + 1, actorFactoryCalls(TARGET));
-            assertFalse(unexpectedAbort.entered.isDone());
         }
     }
 
@@ -932,72 +797,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
         private final ZLinkInMemoryLocationStore delegate;
         final ConcurrentHashMap<String, AtomicInteger> reads = new ConcurrentHashMap<>();
         final Set<String> objects = ConcurrentHashMap.newKeySet();
-        final AtomicInteger reservationWrites = new AtomicInteger();
-        final Gate firstConflict = new Gate();
-        volatile String conflictKey;
         final ConcurrentHashMap<String, Gate> heldReadyWrites = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<String, Gate> rejectedAborts = new ConcurrentHashMap<>();
-
-        ZLinkLocationRepository withReservationConflict() {
-            var delegate = new ZLinkProviderLocationRepository(this);
-            var api = ZLinkLocationRepository.class;
-            return api.cast(
-                    java.lang.reflect.Proxy.newProxyInstance(
-                            api.getClassLoader(),
-                            new Class<?>[] {api},
-                            (proxy, method, args) -> {
-                                if (method.getName().equals("reserve")
-                                        && args[0] instanceof ZLinkObjectReservationRequest held
-                                        && held.authorityKey().equals(conflictKey)
-                                        && reservationWrites.incrementAndGet() == 1) {
-                                    // The winner leaves before the requester reads the authority
-                                    // again.
-                                    return delegate.reserve(held, () -> false)
-                                            .thenCompose(
-                                                    won -> {
-                                                        var row =
-                                                                assertInstanceOf(
-                                                                                ZLinkObjectReserved
-                                                                                        .class,
-                                                                                won)
-                                                                        .reservation();
-                                                        return delegate.read(
-                                                                        held.authorityKey(),
-                                                                        () -> false)
-                                                                .thenCompose(
-                                                                        current ->
-                                                                                delegate.abort(
-                                                                                                row,
-                                                                                                () ->
-                                                                                                        false)
-                                                                                        .thenCompose(
-                                                                                                ignored -> {
-                                                                                                    firstConflict
-                                                                                                            .entered
-                                                                                                            .complete(
-                                                                                                                    null);
-                                                                                                    return firstConflict
-                                                                                                            .release
-                                                                                                            .thenApply(
-                                                                                                                    released ->
-                                                                                                                            new ZLinkObjectConflict(
-                                                                                                                                    current));
-                                                                                                }));
-                                                    });
-                                }
-                                try {
-                                    return method.invoke(delegate, args);
-                                } catch (java.lang.reflect.InvocationTargetException failure) {
-                                    throw failure.getCause();
-                                }
-                            }));
-        }
-
-        Gate holdFirstAbort(String key) {
-            var gate = new Gate();
-            rejectedAborts.put(ZLinkAuthorityKeyCodec.storeKey(key).value(), gate);
-            return gate;
-        }
 
         final AtomicReference<Gate> heldRelocatingPublish = new AtomicReference<>();
         private volatile Gate takenRelocatingPublish;
@@ -1066,16 +866,6 @@ final class ZLinkCreationAdmissionErrorKindTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
-                if (mutation
-                        instanceof
-                        systems.zlink.framework.locationprovider.ZLinkStoreDelete delete) {
-                    var rejected = rejectedAborts.remove(delete.key().value());
-                    if (rejected != null) {
-                        rejected.entered.complete(null);
-                        return CompletableFuture.failedFuture(
-                                new IllegalStateException("Abort had no reply"));
-                    }
-                }
                 if (mutation instanceof ZLinkStorePut put) recordObject(put.key());
             }
             CompletionStage<Void> start = CompletableFuture.completedFuture(null);
@@ -1123,13 +913,6 @@ final class ZLinkCreationAdmissionErrorKindTest {
         final CountingStore sourceStore = new CountingStore(locations);
         final CountingStore targetStore = new CountingStore(locations);
         volatile boolean rejectSpotSubmission;
-        volatile Boolean refuseSubmission;
-
-        CompletionStage<?> submitRemote(boolean actor, String id) {
-            return actor
-                    ? source.actorManager().create(id, "actor").timeout(WAIT).submit()
-                    : source.spotManager().getOrCreate(id, "spot-wide").timeout(WAIT).submit();
-        }
 
         volatile Gate peerAdmission;
         final CompletableFuture<Void> spotSubmitted = new CompletableFuture<>();
@@ -1162,14 +945,6 @@ final class ZLinkCreationAdmissionErrorKindTest {
                                                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                     "no connection"));
                                     return request;
-                                }
-                                if (refuseSubmission != null
-                                        && (method.getName().equals("requestAcceptedUserSpotCreate")
-                                                || method.getName()
-                                                        .equals("requestAcceptedActorCreate"))) {
-                                    return systems.zlink.framework.runtime.binding
-                                            .ZLinkJavaRawServicePortContractTest.refuseCreate(
-                                            refuseSubmission);
                                 }
                                 try {
                                     return method.invoke(node, args);
@@ -1230,7 +1005,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
             if (manualHeartbeatOnSource) {
                 var locationStores =
                         ZLinkRegisteredLocationStores.fromUnified(
-                                sourceStore.withReservationConflict());
+                                new ZLinkProviderLocationRepository(sourceStore));
                 sourceLocationRuntime =
                         ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
                                 locationStores,

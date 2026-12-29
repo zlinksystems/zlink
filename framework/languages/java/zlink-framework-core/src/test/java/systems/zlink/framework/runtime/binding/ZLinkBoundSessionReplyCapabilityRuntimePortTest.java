@@ -432,7 +432,8 @@ final class ZLinkBoundSessionReplyCapabilityRuntimePortTest {
                 assertEquals(1, streamReplies.get(), "request error must be submitted once");
                 var error = ZLinkStreamErrorPayload.decode(decoded.body());
                 assertTrue(
-                        error.message().contains(failing == null ? "Missing" : "Fail from handler"),
+                        error.message()
+                                .contains(failing == null ? "Missing" : "The request failed."),
                         error::message);
                 assertEquals(List.of("STREAM", "push", "close"), order);
                 assertTrue(observed.isDone(), "exactly one STREAM error must be submitted");

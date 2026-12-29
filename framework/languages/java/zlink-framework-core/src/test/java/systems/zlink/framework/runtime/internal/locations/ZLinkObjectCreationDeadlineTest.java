@@ -9,7 +9,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -61,72 +60,6 @@ final class ZLinkObjectCreationDeadlineTest {
     private static final RoutingId REMOTE = RoutingId.from("remote-node");
     private static final String ACTOR = "late-actor";
 
-    @Test
-    void rejectedRemoteSubmissionReleasesReservationForTheSameActorId() throws Exception {
-        var store = new DelayedCommitStore();
-        var repository = new ZLinkProviderLocationRepository(store);
-        await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
-        await(
-                repository.updateMeshNode(
-                        ActorPlacementFixture.descriptor(REMOTE, 100),
-                        ZLinkLocationWriteIntent.NEW_CLAIM));
-        var mesh = new LocalActorCreateTransport();
-        mesh.targetRid = REMOTE;
-        mesh.requestFailure = new ZlinkSubmitException(SubmitResult.NOT_ADMITTED);
-        var serializer = new ZLinkJsonMessageSerializer();
-        var actors =
-                new ZLinkActorRuntime(
-                        spotNode(),
-                        Map.of("player", PlayerFactory.class),
-                        Duration.ofSeconds(5),
-                        serializer);
-        actors.setMeshName("mesh");
-        try (var registry = new ZLinkServiceOperationRegistry();
-                var discovery =
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(repository),
-                                new ZLinkLocationOptions())) {
-            var coordinator =
-                    new ZLinkActorCreationCoordinator(
-                            "mesh",
-                            mesh.node,
-                            registry,
-                            repository,
-                            discovery,
-                            actors,
-                            serializer,
-                            new ZLinkActivationAdmission(1),
-                            stableType -> true);
-            await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
-
-            for (int attempt = 1; attempt <= 2; attempt++) {
-                var failed =
-                        coordinator
-                                .submit(
-                                        "retryable-actor",
-                                        "player",
-                                        ZLinkMessage.of("create"),
-                                        false,
-                                        Duration.ofSeconds(5),
-                                        null)
-                                .toCompletableFuture();
-                assertThrows(ExecutionException.class, () -> await(failed));
-                assertEquals(attempt, mesh.submissionCount.get());
-                assertInstanceOf(
-                        ZLinkAuthorityMissing.class,
-                        await(
-                                repository.read(
-                                        ZLinkAuthorityKeyCodec.actor("retryable-actor"),
-                                        () -> false)));
-            }
-        } finally {
-            await(actors.closeAsync());
-        }
-    }
-
-    // Removed: #624 reserves at the target after dispatch, so an unknown requester submission
-    // cannot prove a requester reservation was retained; target-owned reservation recovery is
-    // covered in ZLinkTargetOwnedCreationContractTest.
     @Test
     void callbackResultAfterDeadlineIsDiscardedWhenFutureHandoffIsDelayed() throws Exception {
         var accepted = new Object();

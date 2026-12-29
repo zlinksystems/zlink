@@ -391,11 +391,17 @@ public final class ZLinkActorCreationCoordinator
                                             cancellation ->
                                                     locations.readCreationTerminal(
                                                             operation, cancellation),
-                                            envelope ->
-                                                    completedResult(
-                                                            envelope,
-                                                            target.meshName(),
-                                                            target.rid()));
+                                            envelope -> {
+                                                if (!excludedTargets.isEmpty()) {
+                                                    return CompletableFuture.failedFuture(cause);
+                                                }
+                                                return completedResult(
+                                                        envelope,
+                                                        target.meshName(),
+                                                        target.rid(),
+                                                        excludeAndRetry,
+                                                        rereadAndRetry);
+                                            });
                         })
                 .thenCompose(result -> result);
     }

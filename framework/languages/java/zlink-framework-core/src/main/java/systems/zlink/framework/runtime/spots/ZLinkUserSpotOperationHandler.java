@@ -127,6 +127,7 @@ final class ZLinkUserSpotOperationHandler
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             Creation acceptedCreation,
             java.util.function.BooleanSupplier stopRetry) {
+        if (acceptedCreation == null) return create(request);
         var operation =
                 new ZLinkCreationOperationIdentity(
                         request.sourceNodeRid(), request.sourceNodeGeneration(),

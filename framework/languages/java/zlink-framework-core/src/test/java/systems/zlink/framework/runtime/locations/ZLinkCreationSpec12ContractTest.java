@@ -1091,7 +1091,13 @@ final class ZLinkCreationSpec12ContractTest {
                                             (self, call, values) -> {
                                                 if (call.getName().equals("requestActorCreate")
                                                         || call.getName()
-                                                                .equals("requestUserSpotCreate"))
+                                                                .equals("requestUserSpotCreate")
+                                                        || call.getName()
+                                                                .equals(
+                                                                        "requestAcceptedActorCreate")
+                                                        || call.getName()
+                                                                .equals(
+                                                                        "requestAcceptedUserSpotCreate"))
                                                     creationRequests.incrementAndGet();
                                                 return forward(call, node, values);
                                             });
