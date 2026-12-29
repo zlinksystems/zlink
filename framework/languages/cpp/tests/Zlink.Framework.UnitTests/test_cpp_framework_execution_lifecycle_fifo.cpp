@@ -1608,9 +1608,66 @@ bool verify_deferred_settlement_terminal (bool fail_work,
     return passed;
 }
 
+// Handler turn and execution gate §3–4. A resume finishes one segment.
+// Only the callback terminal gives the next lifecycle operation its turn.
+bool verify_lifecycle_resumes ()
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    fw::test::manual_internal_scheduler_t worker;
+    auto spot = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                           queue_t::error_handler_t{},
+                                           rt::serial_lane_policy_t::spot_wide ());
+    auto queue = std::make_shared<queue_t> (worker, rt::serial_execution_queue_options_t{},
+                                            queue_t::error_handler_t{},
+                                            rt::serial_lane_policy_t::actor_delivery ());
+    queue->attach_spot_gate (spot);
+    const rt::serial_work_options_t lifecycle{rt::serial_work_lane_t::lifecycle};
+    std::vector<int> order;
+    queue_t::async_completion_t terminal;
+    fw::detail::task_scheduler_t resume;
+    const auto release = [&] {
+        auto turn = fw::detail::capture_current_serial_turn ();
+        resume = fw::detail::release_serial_turn_for_resume (*turn);
+    };
+    queue->post_async (
+      "lifecycle",
+      [&] (auto complete) {
+          terminal = std::move (complete);
+          release ();
+      },
+      lifecycle);
+    queue->post ("next-join", [&] { order.push_back (4); }, lifecycle);
+    worker.run_all ();
+    for (int step = 1; step <= 3; ++step) {
+        if (auto next = std::exchange (resume, {}))
+            next ([&, step] {
+                order.push_back (step);
+                if (step < 3)
+                    release ();
+                else
+                    terminal ([] {});
+            });
+        worker.run_all ();
+    }
+    const bool passed = order == std::vector<int>{1, 2, 3, 4} && queue->pending_count () == 0;
+    if (!passed) {
+        std::cerr << "lifecycle resume order=";
+        for (auto step : order)
+            std::cerr << step;
+        std::cerr << " pending=" << queue->pending_count () << '\n';
+    }
+    queue->close ();
+    spot->close ();
+    worker.run_all ();
+    return passed;
+}
+
 bool verify_deferred_extra_boundaries ()
 {
     bool passed = verify_generic_defer_registered_after_yield ();
+    passed = verify_lifecycle_resumes () && passed;
     for (const bool fail_work : {false, true})
         for (const bool fail_settlement : {false, true})
             passed = verify_deferred_settlement_terminal (fail_work, fail_settlement) && passed;
