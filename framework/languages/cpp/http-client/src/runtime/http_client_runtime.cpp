@@ -59,6 +59,15 @@ http_client_runtime_t::execute_with_deadline (http_request_t request,
         auto attempt_request = request;
         attempt_request.timeout = remaining;
         auto result = perform_once (_options, _cookie_jar, *_connection_pool, attempt_request);
+        //  The attempt timeout above is the remaining total budget, so a timed_out attempt has
+        //  spent that budget. The millisecond floor and an early timer wake can still leave a
+        //  nominal 1ms, and a 0ms jitter would then open one more exchange on it; return the
+        //  timed_out result instead. Non-timeout transient failures still retry below.
+        if (!result.has_value () && result.error () != nullptr
+            && zlink::framework::detail::boundary_state (*result.error ())
+                 == zlink::framework::detail::boundary_error_t::timed_out) {
+            return result;
+        }
         if (!retry_policy.should_retry (attempt, result)) {
             return result;
         }
