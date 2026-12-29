@@ -1419,6 +1419,95 @@ public sealed class RealHostCreationStoredResultTests
     }
 
     [Fact]
+    public async Task LocalActorCreationDoesNotHoldShutdownDrainAfterCommit()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var harness = await TwoNodeHarness.StartAsync(store, store);
+        LookupEntrySpot.Reset(true);
+        var runtimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
+        var status = runtimeNode.Node.MeshStatus();
+        var request = ZLinkMessage
+            .From(new LookupRequest("local-shutdown-actor"))
+            .Encode(harness.TargetRuntime.Registration.Codecs);
+        var operation = new ZLinkCreationOperationId(
+            runtimeNode.Node.RoutingId,
+            status.LifecycleGeneration,
+            9821,
+            9822
+        );
+        try
+        {
+            var created = await runtimeNode.CreateActorLocalAsync(
+                $"actor-local-shutdown-{Guid.NewGuid():N}",
+                ActorType,
+                status.LifecycleGeneration,
+                operation,
+                request.ContentType,
+                request.Payload.Bytes,
+                checked((ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()),
+                CancellationToken.None
+            );
+            Assert.Equal(ActorCreateResult.Created, created.Completion!.Result);
+
+            var stopped = await harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromSeconds(3))
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, stopped.Outcome);
+        }
+        finally
+        {
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalUserSpotCreationDoesNotHoldShutdownDrainAfterCommit()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var harness = await TwoNodeHarness.StartAsync(store, store);
+        LookupUserSpot.Reset(true);
+        var runtimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
+        var status = runtimeNode.Node.MeshStatus();
+        var request = ZLinkMessage
+            .From(new LookupRequest("local-shutdown-spot"))
+            .Encode(harness.TargetRuntime.Registration.Codecs);
+        var operation = new ZLinkCreationOperationId(
+            runtimeNode.Node.RoutingId,
+            status.LifecycleGeneration,
+            9823,
+            9824
+        );
+        try
+        {
+            var created = await runtimeNode.CreateUserSpotLocalAsync(
+                $"spot-local-shutdown-{Guid.NewGuid():N}",
+                SpotType,
+                status.LifecycleGeneration,
+                operation,
+                request.ContentType,
+                request.Payload.Bytes,
+                checked((ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()),
+                CancellationToken.None
+            );
+            Assert.Equal(UserSpotCreateResult.Created, created.Completion!.Result);
+            ZLinkMessageParts.DisposeAll(created.Reply);
+
+            var stopped = await harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromSeconds(3))
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, stopped.Outcome);
+        }
+        finally
+        {
+            LookupUserSpot.Reset(true);
+        }
+    }
+
+    [Fact]
     public async Task RelocationWaitsForDetachedUserSpotCreatedCommitAfterCallerDeadline()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
@@ -1635,6 +1724,155 @@ public sealed class RealHostCreationStoredResultTests
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default
                 );
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Fact]
+    public async Task ShutdownWaitsForActorCommitAfterCallerDeadlineExpires()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        LookupEntrySpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetRuntimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
+        var targetStatus = targetRuntimeNode.Node.MeshStatus();
+        var request = ZLinkMessage
+            .From(new LookupRequest("shutdown-after-deadline"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var actorId = $"actor-shutdown-deadline-{Guid.NewGuid():N}";
+        var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var readyEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldWriteNumberFor(metaKey, 2, readyEntered, releaseReady.Task);
+        try
+        {
+            var operation = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                9831,
+                9832
+            );
+            using var callerCancellation = new CancellationTokenSource(
+                TimeSpan.FromMilliseconds(500)
+            );
+            var create = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    operation,
+                    request.ContentType,
+                    request.Payload.Bytes,
+                    checked(
+                        (ulong)DateTimeOffset.UtcNow.AddMilliseconds(500).ToUnixTimeMilliseconds()
+                    ),
+                    TimeSpan.FromMilliseconds(500),
+                    callerCancellation.Token
+                )
+                .AsTask();
+
+            await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAnyAsync<Exception>(() => create.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            var shutdown = harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromSeconds(5))
+                .AsTask();
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(
+                1,
+                harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount
+            );
+
+            releaseReady.TrySetResult();
+            var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+        }
+        finally
+        {
+            releaseReady.TrySetResult();
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Fact]
+    public async Task ForceStopCancelsAnInFlightActorCreation()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        LookupEntrySpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var request = ZLinkMessage
+            .From(new LookupRequest("force-stop-create"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var actorId = $"actor-force-stop-{Guid.NewGuid():N}";
+        var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var readyEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldWriteNumberFor(metaKey, 2, readyEntered, releaseReady.Task);
+        try
+        {
+            var operation = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                9841,
+                9842
+            );
+            var create = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    operation,
+                    request.ContentType,
+                    request.Payload.Bytes,
+                    checked((ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()),
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopped = await harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync(TimeSpan.FromMilliseconds(100))
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
+            await Assert.ThrowsAnyAsync<Exception>(() => create.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            releaseReady.TrySetResult();
             LookupEntrySpot.Reset(true);
         }
     }

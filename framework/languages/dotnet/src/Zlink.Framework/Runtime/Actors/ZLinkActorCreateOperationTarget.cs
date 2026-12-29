@@ -41,9 +41,15 @@ internal sealed class ZLinkActorOperationTarget(
         );
     }
 
-    public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
+    public ValueTask<ActorCreateOperationTerminal> CreateAsync(
         ActorCreateOperation operation,
         CancellationToken cancellationToken
+    ) => CreateAsync(operation, cancellationToken, replyAdmissionLease: null);
+
+    public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
+        ActorCreateOperation operation,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -71,7 +77,11 @@ internal sealed class ZLinkActorOperationTarget(
                 $"Host cannot create Actor '{operation.ActorId}' of type '{operation.StableType}'."
             );
 
-        if (!runtime.DrainAdmission.TryEnterActorAdmission(out var drainAdmission))
+        var drainAdmission = replyAdmissionLease?.Retain();
+        if (
+            drainAdmission is null
+            && !runtime.DrainAdmission.TryEnterActorAdmission(out drainAdmission)
+        )
             throw RouteNotConnected(
                 operation.ActorId,
                 $"Host is closing admission and cannot create Actor '{operation.ActorId}'."
@@ -391,7 +401,7 @@ internal sealed class ZLinkActorOperationTarget(
                 published,
                 admission!
             );
-            // The outcome of the commit ends the activation and drain admission, not this call.
+            // The outcome of the commit ends the activation and drain admission.
             admission = null;
             clearDrainLease();
             return await CommitReadyAsync(

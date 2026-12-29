@@ -98,12 +98,25 @@ internal sealed class ZLinkUserSpotOperationTarget(
     public ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken
-    ) => CreateAsync(operation, cancellationToken, preserveApplicationException: false);
+    ) => CreateAsync(operation, cancellationToken, replyAdmissionLease: null);
+
+    public ValueTask<UserSpotOperationTerminal> CreateAsync(
+        UserSpotCreateOperation operation,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
+    ) =>
+        CreateAsync(
+            operation,
+            cancellationToken,
+            preserveApplicationException: false,
+            replyAdmissionLease: replyAdmissionLease
+        );
 
     internal async ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken,
-        bool preserveApplicationException
+        bool preserveApplicationException,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease = null
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -129,7 +142,11 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 $"Host cannot create User Spot '{operation.SpotId}' of type '{operation.StableType}'."
             );
 
-        if (!catalog.Runtime.DrainAdmission.TryEnterActorAdmission(out var drainAdmission))
+        var drainAdmission = replyAdmissionLease?.Retain();
+        if (
+            drainAdmission is null
+            && !catalog.Runtime.DrainAdmission.TryEnterActorAdmission(out drainAdmission)
+        )
             throw RouteNotConnected(
                 operation.SpotId,
                 $"Host is closing admission and cannot create User Spot '{operation.SpotId}'."
@@ -466,7 +483,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
             }
         }
         var concluded = 0;
-        // The outcome of the Ready commit ends drain admission, not this call.
+        // The outcome of the Ready commit ends drain admission.
         clearDrainLease();
         ZLinkTargetReservation.SettleOutcome settled;
         try
