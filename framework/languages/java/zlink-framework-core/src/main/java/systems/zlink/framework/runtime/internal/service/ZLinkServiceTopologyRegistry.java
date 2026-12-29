@@ -31,6 +31,16 @@ public final class ZLinkServiceTopologyRegistry {
     private final Map<String, Map<String, Long>> dynamicSelectionCurrents = new HashMap<>();
     private final Map<String, Long> placementSelectionCursors = new HashMap<>();
     private ZLinkServiceNodeDescriptor local;
+    private Predicate<Peer> channelEligibility = ignored -> true;
+
+    public void channelEligibility(Predicate<Peer> eligible) {
+        inStateLane(
+                () -> {
+                    channelEligibility = Objects.requireNonNull(eligible);
+                    return null;
+                });
+    }
+
     private Runnable observationPublisher = () -> {};
 
     public ZLinkServiceTopologyRegistry(ZLinkServiceNodeDescriptor local) {
@@ -312,7 +322,7 @@ public final class ZLinkServiceTopologyRegistry {
             BiConsumer<String, ChannelSelectionFailure> onUnavailable,
             ChannelSelectionFailure[] failure) {
         ChannelSelectionPlan plan = readyChannelPlans.get(channelName);
-        Peer peer = plan == null ? null : plan.next();
+        Peer peer = plan == null ? null : plan.next(channelEligibility);
         if (peer == null && onUnavailable != null)
             failure[0] = plan == null ? ChannelSelectionFailure.NO_MEMBER : plan.unavailableReason;
         return peer;
@@ -371,7 +381,10 @@ public final class ZLinkServiceTopologyRegistry {
 
     private boolean hasSelectableChannelOnLane(String channelName) {
         ChannelSelectionPlan plan = channelPlans.get(channelName);
-        return plan != null && !plan.isEmpty();
+        if (plan == null) return false;
+        for (var candidate : plan.candidates)
+            if (channelEligibility.test(candidate.peer())) return true;
+        return false;
     }
 
     public boolean hasReadyChannel(String channelName) {
@@ -390,7 +403,11 @@ public final class ZLinkServiceTopologyRegistry {
 
     private long readyChannelMemberCountOnLane(String channelName) {
         ChannelSelectionPlan plan = readyChannelPlans.get(channelName);
-        return plan == null ? 0L : (long) plan.candidates.size();
+        if (plan == null) return 0L;
+        long count = 0;
+        for (var candidate : plan.candidates)
+            if (channelEligibility.test(candidate.peer())) count++;
+        return count;
     }
 
     public boolean hasSelectableChannel(String channelName, Predicate<Peer> isReady) {
@@ -509,7 +526,7 @@ public final class ZLinkServiceTopologyRegistry {
     private Optional<Peer> selectPreparedOnLane(
             Map<String, ChannelSelectionPlan> plans, String channelName) {
         ChannelSelectionPlan plan = plans.get(channelName);
-        return Optional.ofNullable(plan == null ? null : plan.next());
+        return Optional.ofNullable(plan == null ? null : plan.next(channelEligibility));
     }
 
     private void rebuildChannelPlansOnLane() {
@@ -529,8 +546,7 @@ public final class ZLinkServiceTopologyRegistry {
         plans.keySet().removeIf(channel -> !channelNames.contains(channel));
         List<Peer> snapshot = peersOnLane();
         for (String channelName : channelNames) {
-            List<WeightedPeer> eligible =
-                    eligibleChannelTargets(channelName, eligiblePeer, snapshot);
+            List<WeightedPeer> eligible = channelTargets(channelName, eligiblePeer, snapshot);
             ChannelSelectionPlan previous = plans.get(channelName);
             Map<String, Long> currents = previous == null ? Map.of() : previous.currentSnapshot();
             plans.put(
@@ -560,6 +576,11 @@ public final class ZLinkServiceTopologyRegistry {
     }
 
     private List<WeightedPeer> eligibleChannelTargets(
+            String channelName, Predicate<Peer> isReady, List<Peer> candidates) {
+        return channelTargets(channelName, isReady.and(channelEligibility), candidates);
+    }
+
+    private List<WeightedPeer> channelTargets(
             String channelName, Predicate<Peer> isReady, List<Peer> candidates) {
         String requiredChannelName = requireChannelName(channelName);
         Objects.requireNonNull(isReady, "isReady");
@@ -689,7 +710,7 @@ public final class ZLinkServiceTopologyRegistry {
                             ChannelSelectionFailure.NOT_READY);
                 }
                 preparedStates.add(currents.clone());
-                preparedWinners.add(selectAndAdvance(ordered, currents));
+                preparedWinners.add(selectAndAdvance(ordered, currents, ignored -> true));
                 if (System.nanoTime() - startedAt >= PRECOMPUTE_TIME_LIMIT_NANOS) {
                     break;
                 }
@@ -703,23 +724,18 @@ public final class ZLinkServiceTopologyRegistry {
                     ChannelSelectionFailure.NOT_READY);
         }
 
-        Peer next() {
-            if (candidates.isEmpty()) {
-                return null;
-            }
+        Peer next(Predicate<Peer> eligible) {
             if (fallbackCurrents != null) {
-                return candidates.get(selectAndAdvance(candidates, fallbackCurrents)).peer();
+                int selected = selectAndAdvance(candidates, fallbackCurrents, eligible);
+                return selected < 0 ? null : candidates.get(selected).peer();
             }
-            int selected = winners[cursor];
-            cursor++;
-            if (cursor == winners.length) {
-                cursor = cycleStart;
+            // One complete schedule covers all weights, including any initial prefix.
+            for (int remaining = winners.length; remaining > 0; remaining--) {
+                Peer peer = candidates.get(winners[cursor++]).peer();
+                if (cursor == winners.length) cursor = cycleStart;
+                if (eligible.test(peer)) return peer;
             }
-            return candidates.get(selected).peer();
-        }
-
-        boolean isEmpty() {
-            return candidates.isEmpty();
+            return null;
         }
 
         Map<String, Long> currentSnapshot() {
@@ -734,12 +750,14 @@ public final class ZLinkServiceTopologyRegistry {
             return snapshot;
         }
 
-        private static int selectAndAdvance(List<WeightedPeer> candidates, long[] currents) {
+        private static int selectAndAdvance(
+                List<WeightedPeer> candidates, long[] currents, Predicate<Peer> eligible) {
             long total = 0;
             int selected = -1;
             long selectedCurrent = Long.MIN_VALUE;
             for (int index = 0; index < candidates.size(); index++) {
                 WeightedPeer candidate = candidates.get(index);
+                if (!eligible.test(candidate.peer())) continue;
                 total = Math.addExact(total, candidate.weight());
                 long current = Math.addExact(currents[index], candidate.weight());
                 currents[index] = current;
@@ -748,6 +766,7 @@ public final class ZLinkServiceTopologyRegistry {
                     selectedCurrent = current;
                 }
             }
+            if (selected < 0) return -1;
             currents[selected] = Math.subtractExact(currents[selected], total);
             return selected;
         }

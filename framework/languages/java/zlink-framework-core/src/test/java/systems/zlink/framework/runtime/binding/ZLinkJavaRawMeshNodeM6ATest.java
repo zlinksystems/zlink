@@ -495,7 +495,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         new ZLinkDispatchErrorReporter(
                                 options, ZLinkHandlerActivator.reflection(), Runnable::run));
                 node.setSessionRelocationSealHandler(
-                        (source, seal) -> {
+                        (receivingNode, source, seal) -> {
                             throw new AssertionError("malformed seal must be dropped at ingress");
                         });
                 peerPort.send(peer, localRid, List.of(ZLinkWireFiles.serviceRecord(invalidSeal)))
@@ -2019,7 +2019,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         record.close();
                     });
             sessionOwner.setSessionRelocationSealHandler(
-                    (actualSource, encoded) -> {
+                    (receivingNode, actualSource, encoded) -> {
+                        assertEquals(sessionOwnerRid, receivingNode);
                         assertEquals(sourceRid, actualSource);
                         assertEquals(seal, encoded);
                         return CompletableFuture.completedFuture(

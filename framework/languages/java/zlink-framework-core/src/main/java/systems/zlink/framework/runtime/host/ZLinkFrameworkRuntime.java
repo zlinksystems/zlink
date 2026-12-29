@@ -13,6 +13,8 @@ import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowControl;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationReadiness;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
@@ -126,9 +128,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return value;
     }
 
-    private ZLinkActorRuntime callActors() {
+    private ZLinkActorRuntime callActors(String selectedMesh) {
         var value = admitCall().actors();
-        if (value == null) throw new ZLinkConfigurationException("Actor runtime is not configured");
+        if (value == null) {
+            throw new ZLinkFrameworkException(
+                    selectedMesh == null
+                            ? ZLinkFrameworkErrorKind.NOT_CONFIGURED
+                            : ZLinkFrameworkErrorKind.NOT_FOUND,
+                    selectedMesh == null
+                            ? "Actor runtime is not configured"
+                            : "Actor Mesh was not found: " + selectedMesh);
+        }
         return value;
     }
 
@@ -508,6 +518,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
 
                             @Override
+                            public void onFullScan(
+                                    String meshName,
+                                    systems.zlink.framework.runtime.locations
+                                                    .ZLinkOwnerLeaseReadOrder.ReadIdentity
+                                            readIdentity) {
+                                if (meshPeerAuthorityResolver != null)
+                                    meshPeerAuthorityResolver.completeScan(meshName, readIdentity);
+                            }
+
+                            @Override
                             public void onListed(
                                     String meshName,
                                     systems.zlink.framework.runtime.locations
@@ -688,30 +708,54 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             // Spot·Actor service 등록을 마친 catalog로 STREAM 시작 전에 생성 절차를 준비한다.
             prepareConstruction(runtimeHandlers);
             this.streams = streamSubsystem.streams();
+            if (actors != null && this.streams != null) {
+                actors.setLocalSessionBindingDestroyer(this.streams::unbindActorForDestroy);
+            }
             if (this.streams != null) {
                 this.streams.attachAdmissionQueue(channelCalls, this.locationRuntime);
 
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setSessionRelocationRouteHandler(
-                                                this.streams::handleSessionRelocationRoute));
+                                                (transportSource, command) ->
+                                                        this.streams.handleSessionRelocationRoute(
+                                                                meshName,
+                                                                transportSource,
+                                                                command)));
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setSessionActorFenceHandler(
-                                                this.streams::refreshSessionActorFence));
+                                                (ownerNodeRid,
+                                                        stream,
+                                                        sessionRid,
+                                                        actor,
+                                                        bindingGeneration,
+                                                        leaseGeneration,
+                                                        publishBinding) ->
+                                                        this.streams.refreshSessionActorFence(
+                                                                meshName,
+                                                                ownerNodeRid,
+                                                                stream,
+                                                                sessionRid,
+                                                                actor,
+                                                                bindingGeneration,
+                                                                leaseGeneration,
+                                                                publishBinding)));
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setSessionRelocationSealHandler(
-                                                this.streams::handleSessionRelocationSeal));
+                                                (receivingNodeRid, transportSource, command) ->
+                                                        this.streams.handleSessionRelocationSeal(
+                                                                meshName,
+                                                                receivingNodeRid,
+                                                                transportSource,
+                                                                command)));
                 this.meshNodes
                         .nodesByName()
                         .values()
@@ -721,22 +765,25 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                 this.streams::handleBoundSessionSend));
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setBoundSessionCloseHandler(
                                                 (request, requestPending) ->
                                                         this.streams.handleBoundSessionClose(
+                                                                meshName,
                                                                 node.routingId(),
                                                                 request,
                                                                 requestPending)));
                 this.meshNodes
                         .nodesByName()
-                        .values()
                         .forEach(
-                                node ->
+                                (meshName, node) ->
                                         node.setBoundSessionReplacedHandler(
-                                                this.streams::handleBoundSessionReplaced));
+                                                (transportSource, replacement) ->
+                                                        this.streams.handleBoundSessionReplaced(
+                                                                meshName,
+                                                                transportSource,
+                                                                replacement)));
             }
             this.spotRetire =
                     spots != null

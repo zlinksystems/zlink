@@ -1643,7 +1643,10 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
                         .toCompletableFuture()
                         .get();
-                var sourceNode = runtime.nodeByRid(prepared.stageRequest().sourceNodeRid());
+                var sourceNode =
+                        runtime.nodeByRid(
+                                prepared.stageRequest().meshName(),
+                                prepared.stageRequest().sourceNodeRid());
                 var spotFence =
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6BWireCodec.SpotRouteFence(
@@ -1980,7 +1983,10 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
                 .toCompletableFuture()
                 .get(5, TimeUnit.SECONDS);
-        var sourceNode = runtime.nodeByRid(prepared.stageRequest().sourceNodeRid());
+        var sourceNode =
+                runtime.nodeByRid(
+                        prepared.stageRequest().meshName(),
+                        prepared.stageRequest().sourceNodeRid());
         var spotParticipant =
                 prepared.stageRequest().participants().stream()
                         .filter(

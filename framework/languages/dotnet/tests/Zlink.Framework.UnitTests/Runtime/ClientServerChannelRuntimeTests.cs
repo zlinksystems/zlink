@@ -2873,6 +2873,116 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task AutomaticClient_LocalAliasDoesNotDisconnectRemoteZeroWeightFinalReply()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        var probe = new BlockingRequestProbe();
+        await using var local = CreateAutomaticClientAndServer(store, "local", weight: 0);
+        await using var remote = CreateAutomaticBlockingServer(store, probe, "remote");
+        var providers = new[] { local, remote };
+        var runtimes = providers
+            .Select(provider => provider.GetRequiredService<ZLinkFrameworkRuntime>())
+            .ToArray();
+        var locations = providers
+            .Select(provider => provider.GetRequiredService<ZLinkLocationRuntime>())
+            .ToArray();
+        var discoveries = providers
+            .Select(provider => provider.GetRequiredService<ZLinkLocationAutoConnectHost>())
+            .ToArray();
+        foreach (var location in locations)
+            await location.StartAsync(RoutingId.From(Guid.NewGuid().ToString("N")));
+        foreach (var runtime in runtimes)
+            await runtime.StartAsync(CancellationToken.None);
+        try
+        {
+            for (var index = 0; index < providers.Length; index++)
+                await discoveries[index]
+                    .StartAsync(
+                        await runtimes[index].EnsureStartedStateAsync(CancellationToken.None)
+                    );
+
+            var remoteDescriptor = Assert.Single(
+                (
+                    await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))
+                ).Items.Where(row => row.OwnerId == locations[1].OwnerId)
+            );
+            var localRuntime = runtimes[0];
+            var localEndpoint = localRuntime
+                .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+                .Endpoint!;
+            var manualLocalAlias = $"tcp://localhost:{new Uri(localEndpoint).Port}";
+            var transport = localRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 2 && HasAppliedPeerWeights(transport, 0, 100),
+                TimeSpan.FromSeconds(5)
+            );
+
+            var request = local
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new BlockingRequest("remote-final-reply"))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async<EchoReply>()
+                .AsTask();
+            await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            remote.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 0;
+            await WaitUntilAsync(
+                transport,
+                () => HasAppliedPeerWeights(transport, 0, 0),
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await repository.RemoveClientServerAsync(
+                    new ZLinkClientServerServerDescriptorKey("work", remoteDescriptor.ServerRid),
+                    locations[1].OwnerToken
+                )
+            );
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport
+                        .SnapshotConnections()
+                        .Any(row =>
+                            row.Endpoint == remoteDescriptor.Endpoint && row.DescriptorRevision == 0
+                        ),
+                TimeSpan.FromSeconds(5)
+            );
+
+            transport.AddManual(manualLocalAlias);
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport.ConnectedEndpointCount == 2
+                    && transport
+                        .SnapshotConnections()
+                        .Any(row => row.Endpoint == manualLocalAlias && row.Ready)
+                    && transport
+                        .SnapshotConnections()
+                        .Any(row => row.Endpoint == remoteDescriptor.Endpoint && row.Ready),
+                TimeSpan.FromSeconds(5)
+            );
+            probe.Release.TrySetResult();
+            Assert.Equal(
+                "remote-final-reply",
+                (await request.WaitAsync(TimeSpan.FromSeconds(5))).Value
+            );
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            foreach (var discovery in discoveries.Reverse())
+                await discovery.StopAsync();
+            foreach (var runtime in runtimes.Reverse())
+                await runtime.StopAsync(CancellationToken.None);
+            foreach (var location in locations.Reverse())
+                await location.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task AutomaticClient_RemovingManualEndpointDoesNotDisconnectDrainingAutomaticEndpoint()
     {
         var automaticStore = new ZLinkInMemoryProviderLocationStore();

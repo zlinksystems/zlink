@@ -250,9 +250,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             detail::channel_runtime_t::from (_bus).mark_auto_connect_active ();
         for (auto &loop : _loops) {
             co_await _runtime->register_metric_scope ("mesh", loop.mesh_name);
-            for (const auto &mesh_node : _mesh_nodes)
-                if (mesh_node && mesh_node->mesh_name () == loop.mesh_name)
-                    mesh_node->configure_peer_reconcile (_runtime->peer_reconcile_requester ());
+            for (const auto &mesh_node : loop.mesh_nodes) {
+                mesh_node->configure_peer_reconcile (_runtime->peer_reconcile_requester ());
+                mesh_node->bind_channel_owners (_live_store->peer_owner_tracker ());
+            }
             loop.recovering_from_store_failure = !_runtime->descriptor_publication_owner ();
         }
         const auto observed = _runtime->owner_lease_observation ();
@@ -340,6 +341,22 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         bool recovering_from_store_failure = false;
         std::optional<std::chrono::steady_clock::time_point> failure_started_at;
         std::optional<std::chrono::steady_clock::time_point> recovery_started_at;
+
+        std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes;
+
+        bool retains_admission (const zlink::routing_id_t &rid, std::uint64_t generation) const
+        {
+            return std::any_of (mesh_nodes.begin (), mesh_nodes.end (), [&] (const auto &node) {
+                return node->retains_admission (rid, generation);
+            });
+        }
+
+        bool defer_missing_at (std::chrono::steady_clock::time_point scan_start,
+                               std::chrono::steady_clock::duration ttl) const
+        {
+            return recovering_from_store_failure
+                   || (recovery_started_at && scan_start - *recovery_started_at < ttl);
+        }
     };
 
     void set_shutdown_deadline (std::chrono::steady_clock::time_point deadline) noexcept
@@ -453,6 +470,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     {
         loop_t loop;
         loop.mesh_name = std::move (mesh_name);
+        // Mesh names are immutable. Match once at startup, outside the polling loop.
+        for (const auto &node : _mesh_nodes)
+            if (node && node->mesh_name () == loop.mesh_name)
+                loop.mesh_nodes.push_back (node);
         loop.local_rid = std::move (local_rid);
         loop.local_endpoint = std::move (local_endpoint);
         loop.local_object_role = std::move (local_object_role);
@@ -611,9 +632,13 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
           _shutdown_delays ? _shutdown_delays->relocation_stop_token () : std::stop_token{};
         std::stop_callback stop_at_deadline (shutdown_deadline,
                                              [this] { _stop_requested.request_stop (); });
-        std::vector<
-          std::pair<loop_t *, std::shared_ptr<const live_location_reader_t::mesh_sources_t>>>
-          snapshots;
+        struct scan_t
+        {
+            loop_t *loop;
+            std::shared_ptr<const live_location_reader_t::mesh_sources_t> sources;
+            bool defer_missing;
+        };
+        std::vector<scan_t> snapshots;
         snapshots.reserve (_loops.size ());
         while (!stopped.stop_requested ()) {
             for (auto &loop : _loops) {
@@ -623,28 +648,29 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                         co_return;
                     const auto deadline = std::chrono::steady_clock::now ()
                                           + _runtime->options ().owner_lease_renew_timeout;
-                    const auto is_connected =
-                      [mesh_nodes = _mesh_nodes, mesh_name = loop.mesh_name] (
-                        const zlink::routing_id_t &rid, std::uint64_t generation) {
-                          for (const auto &node : mesh_nodes) {
-                              if (node && node->mesh_name () == mesh_name
-                                  && node->has_admitted_peer (rid, generation))
-                                  return true;
-                          }
-                          return false;
-                      };
-                    auto descriptors = co_await _live_store->poll_mesh_sources (
+                    const auto is_connected = [&loop] (const zlink::routing_id_t &rid,
+                                                       std::uint64_t generation) {
+                        return loop.retains_admission (rid, generation);
+                    };
+                    const bool defer_missing = loop.defer_missing_at (
+                      std::chrono::steady_clock::now (), _runtime->options ().owner_lease_ttl);
+                    const auto scan = co_await _live_store->observe_mesh_sources (
                       loop.mesh_name, deadline, stopped, is_connected);
                     if (stopped.stop_requested ()
                         || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
                         co_return;
+                    if (!defer_missing)
+                        _live_store->peer_owner_tracker ()->confirm_absence (loop.mesh_name,
+                                                                             scan->read_identity);
+                    std::shared_ptr<const live_location_reader_t::mesh_sources_t> descriptors{
+                      scan, &scan->sources};
                     std::vector<std::string> object_hosts;
                     for (const auto &source : *descriptors)
                         if (source.descriptor.object_role == object_role_t::server)
                             object_hosts.push_back (source.descriptor.owner_id);
                     co_await _runtime->object_hosts_listed (loop.mesh_name,
                                                             std::move (object_hosts));
-                    snapshots.emplace_back (&loop, std::move (descriptors));
+                    snapshots.push_back ({&loop, std::move (descriptors), defer_missing});
                     if (loop.local_rid) {
                         const auto refreshed = co_await observe_until (
                           _store->refresh_capacity_metrics (loop.mesh_name, *loop.local_rid),
@@ -668,10 +694,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             const bool published = co_await republish_after_store_recovery (intent);
             if (stopped.stop_requested ())
                 co_return;
-            for (auto &[loop, descriptors] : snapshots) {
+            for (auto &[loop, descriptors, defer_missing] : snapshots) {
                 std::exception_ptr failure;
                 try {
-                    co_await reconcile (loop, std::move (descriptors), published);
+                    co_await reconcile (loop, std::move (descriptors), published, defer_missing);
                 }
                 catch (...) {
                     failure = std::current_exception ();
@@ -864,7 +890,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     task_t<void>
     reconcile (loop_t *state,
                std::shared_ptr<const live_location_reader_t::mesh_sources_t> descriptors,
-               bool published)
+               bool published,
+               bool defer_missing = false)
     {
         auto &loop = *state;
         const bool was_recovering = loop.recovering_from_store_failure;
@@ -889,16 +916,20 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             if (target.accepting_work)
                 loop.last_desired.emplace (key, target);
         }
-        const bool defer_missing_target_removal =
-          loop.recovery_started_at
-          && std::chrono::steady_clock::now () - *loop.recovery_started_at
-               < _runtime->options ().owner_lease_ttl;
+        std::set<std::string> claimed;
+        for (const auto &[_, target] : desired)
+            claimed.insert (target.endpoint);
         std::set<std::string> released_endpoints;
         for (auto it = loop.active.begin (); it != loop.active.end ();) {
             if (_stop_requested.stop_requested ())
                 co_return;
             if (!desired.contains (it->first)) {
-                if (defer_missing_target_removal) {
+                const auto &previous = it->second;
+                // MeshNode §7.1: replacement takes precedence over retention, on either side.
+                if (!claimed.contains (previous.endpoint)
+                    && (defer_missing || was_recovering
+                        || loop.retains_admission (previous.node_rid,
+                                                   previous.lifecycle_generation))) {
                     ++it;
                     continue;
                 }

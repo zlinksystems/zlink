@@ -69,6 +69,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   ) => ZLinkRemoteBoundSessionTarget | undefined;
   readonly meshCompletions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly notifyEntrySpotActorCreated: (
+    meshName: string,
     nodeRid: RoutingId,
     actor: ZLinkActor,
     createRequest: ZLinkMessage,
@@ -332,7 +333,13 @@ export class ZLinkActorRuntimeOptionsFactory {
       },
       actorCreatedNotifier: (nodeRid, actor, createRequest, signal) => {
         this.options.forgetDestroyedActorRef(actor.context.actorId);
-        return this.options.notifyEntrySpotActorCreated(nodeRid, actor, createRequest, signal);
+        return this.options.notifyEntrySpotActorCreated(
+          actor.context.meshName,
+          nodeRid,
+          actor,
+          createRequest,
+          signal
+        );
       },
       discardActorActivation: this.options.discardActorActivation,
       actorDestroyedCleanup: async (actorId) => {

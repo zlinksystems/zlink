@@ -15,6 +15,7 @@ export interface ZLinkAutoConnectLoopOptions {
   readonly options?: ZLinkLocationOptionOverrides;
   readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
   readonly leaseTracker?: ZLinkOwnerLeaseTracker;
+  readonly onReconciled?: () => void;
   readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly setTimer?: (callback: () => void, delayMs: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
@@ -26,6 +27,7 @@ export class ZLinkAutoConnectLoop {
   private readonly meshName: string;
   private readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
   private readonly leaseTracker?: ZLinkOwnerLeaseTracker;
+  private readonly onReconciled?: () => void;
   private readonly shutdownSignal?: () => AbortSignal | undefined;
   private readonly setTimer: (callback: () => void, delayMs: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -43,6 +45,7 @@ export class ZLinkAutoConnectLoop {
     this.meshName = options.local.meshName;
     this.changeStampStore = options.changeStampStore;
     this.leaseTracker = options.leaseTracker;
+    this.onReconciled = options.onReconciled;
     this.shutdownSignal = options.shutdownSignal;
     if (options.setTimer === undefined && options.clearTimer === undefined) {
       this.setTimer = scheduleDeadline;
@@ -192,9 +195,13 @@ export class ZLinkAutoConnectLoop {
     canStartDiscovery: () => boolean,
     signal?: AbortSignal
   ): Promise<boolean> {
-    await this.reconciler.tick(signal, canStartDiscovery);
-    this.lastTickFailed = this.reconciler.storeFailed;
-    return this.lastTickFailed;
+    try {
+      await this.reconciler.tick(signal, canStartDiscovery);
+      this.lastTickFailed = this.reconciler.storeFailed;
+      return this.lastTickFailed;
+    } finally {
+      this.onReconciled?.();
+    }
   }
 
   private scheduleNext(controller: AbortController): void {

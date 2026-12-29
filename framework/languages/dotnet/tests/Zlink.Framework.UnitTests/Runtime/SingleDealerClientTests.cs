@@ -372,6 +372,69 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Theory]
+    [InlineData(100)]
+    [InlineData(0)]
+    public async Task SameProcessLocalManualAlias_ReplacesAutomaticEndpoint(int weight)
+    {
+        var (port, provider, runtime) = await StartOnAvailablePortAsync(
+            IPAddress.Loopback,
+            (candidatePort, services) =>
+            {
+                services.AddSingleton(new NamedTag("local-alias"));
+                services.AddZLinkFramework(options =>
+                {
+                    options.DisableImplicitHandlerAutoRegistration();
+                    var channel = options.AddClientServerChannel("work");
+                    channel
+                        .Server()
+                        .Listen(candidatePort)
+                        .SetBindHost("127.0.0.1")
+                        .SetWeight(weight)
+                        .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+                    channel.Client();
+                });
+            }
+        );
+        var manualAlias = $"tcp://localhost:{port}";
+        await using var _ = provider;
+        try
+        {
+            var transport = runtime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                () =>
+                    transport.ReadyCount == 1
+                    && transport.SnapshotConnections().Single().Weight == weight,
+                TimeSpan.FromSeconds(5)
+            );
+
+            transport.AddManual(manualAlias);
+            await WaitUntilAsync(
+                () =>
+                    transport.ConnectedEndpointCount == 1
+                    && transport.SnapshotConnections().Count == 1
+                    && transport.SnapshotConnections()[0].Endpoint == manualAlias,
+                TimeSpan.FromSeconds(5)
+            );
+
+            Assert.Equal(1, transport.ConnectedEndpointCount);
+            Assert.Equal(manualAlias, Assert.Single(transport.SnapshotConnections()).Endpoint);
+            if (weight > 0)
+            {
+                var reply = await provider
+                    .GetRequiredService<IZLinkRouteClient>()
+                    .RequestToChannel("work", new EchoReq("alias"))
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<EchoRep>();
+                Assert.Equal("local-alias:alias", reply.Value);
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task ZeroWeightAllServers_WaitsUntilPositiveWeightOrDeadline()
     {

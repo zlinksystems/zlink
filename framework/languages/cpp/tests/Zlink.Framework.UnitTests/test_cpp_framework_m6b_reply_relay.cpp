@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/service_control_fixture.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include <zlink/framework.hpp>
+#include <stdexcept>
 
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -453,11 +456,54 @@ void verify_durable_reply_relay_single_winner ()
                                                 bytes ("completed")};
 
     stateful::raw_relocation_replay_coordinator_t source_coordinator (source, 1ms);
-    stateful::raw_relocation_replay_coordinator_t target_coordinator (target, 1ms);
+    auto coordinator_owner =
+      std::make_shared<stateful::raw_relocation_replay_coordinator_t> (target, 1ms);
+    auto &target_coordinator = *coordinator_owner;
     assert (!source_coordinator.next_activity ());
     assert (!target_coordinator.next_activity ());
     std::atomic_int completion_count{0};
     std::atomic_bool published{false};
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
+                                                         "player", "replay-player", 7);
+    auto pushes = std::make_shared<std::atomic_uint> (0);
+    auto preceding = std::make_shared<task_completion_source_t<void>> ();
+    std::promise<void> submitting;
+    auto started = submitting.get_future ();
+    assert (gateway.bind_session_sink (
+      actor,
+      [preceding, &submitting, pushes] (std::string, stream_codec_t, const zlink::message_t &) {
+          if (++*pushes == 1) {
+              submitting.set_value ();
+              return preceding->task ();
+          }
+          return task_t<void> (result_t<void>::success ());
+      }));
+    const auto client = zlink::routing_id_t::from ("client");
+    assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                client, 11, 13, 17, 19, 0, 0));
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto first_push = session.send (std::string ("before-reply")).async ();
+    assert (started.wait_for (2s) == std::future_status::ready);
+
+    std::promise<void> admitted;
+    auto notified = admitted.get_future ();
+    auto binding = gateway.reserve_relocation_reply (
+      "replay-player", 7, client, 19,
+      [weak = std::weak_ptr (coordinator_owner), relay, request_source, &admitted] {
+          if (auto coordinator = weak.lock ()) {
+              coordinator->resume_terminal_relay (relay.relocation, relay.operation,
+                                                  request_source);
+              admitted.set_value ();
+          }
+      });
+    assert (binding && !binding ());
+    std::promise<void> writing;
+    auto entered = writing.get_future ();
+    std::promise<void> publish;
+    auto allowed = publish.get_future ().share ();
     std::promise<void> completion;
     auto completed = completion.get_future ();
     const foundation::call_id_t slot{source_descriptor.lifecycle_generation, relay.reply_route_id};
@@ -485,10 +531,15 @@ void verify_durable_reply_relay_single_winner ()
            return true;
        },
        [] { return true; },
-       [&] (const auto &, const auto &, auto &) {
-           published = true;
+       [&] (const auto &, const auto &, auto &, bool) {
+           if (!published) {
+               writing.set_value ();
+               allowed.wait ();
+               published = true;
+           }
            return stateful::raw_relocation_delivery_t::ready;
-       }}));
+       },
+       std::move (binding)}));
     assert (target_coordinator.pending_terminal_relays () == 1);
     assert (target_coordinator.next_activity ()
             == stateful::raw_relocation_replay_coordinator_t::clock_t::time_point::min ());
@@ -530,7 +581,23 @@ void verify_durable_reply_relay_single_winner ()
     };
 
     const auto first_send_time = stateful::raw_relocation_replay_coordinator_t::clock_t::now ();
+    auto submit = std::async (std::launch::async, [&] {
+        return await_task (target_coordinator.retry_terminal_relays (first_send_time));
+    });
+    assert (entered.wait_for (2s) == std::future_status::ready);
+    auto push = session.send (std::string ("after-reply")).async ();
+    assert (!push.await_ready () && pushes->load () == 1);
+    publish.set_value ();
+    assert (submit.get () == 0);
+    preceding->complete (result_t<void>::success ());
+    const auto submitted = first_push.result_for (2s);
+    assert (submitted && *submitted);
+    assert (notified.wait_for (2s) == std::future_status::ready);
+    assert (target_coordinator.due (first_send_time));
     assert (await_task (target_coordinator.retry_terminal_relays (first_send_time)) == 1);
+    const auto delivered_push = push.result_for (2s);
+    assert (delivered_push && *delivered_push);
+    assert (pushes->load () == 2);
     assert (target_coordinator.next_activity () == first_send_time + 1ms);
     assert (receive (source, source_coordinator)
             == stateful::raw_relocation_replay_result_t::terminal_received);
@@ -596,7 +663,7 @@ void verify_durable_reply_relay_single_winner ()
            ++expiry_persisted;
            return true;
        },
-       [] (const auto &, const auto &, auto &) {
+       [] (const auto &, const auto &, auto &, bool) {
            return stateful::raw_relocation_delivery_t::source_lease_expired;
        }}));
     auto wrong_source = request_source;
@@ -616,6 +683,24 @@ void verify_durable_reply_relay_single_winner ()
     assert (receive (source, source_coordinator)
             == stateful::raw_relocation_replay_result_t::terminal_duplicate);
 
+    auto failed_binding = gateway.reserve_relocation_reply ("replay-player", 7, client, 19);
+    assert (failed_binding);
+    assert (target_coordinator.register_terminal_target (
+      {relay, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
+       [] { return true; },
+       [] (const auto &, const auto &, auto &, bool) -> stateful::raw_relocation_delivery_t {
+           throw std::runtime_error ("permanent Store failure");
+       },
+       std::move (failed_binding)}));
+    auto following = session.send (std::string ("after-failure")).async ();
+    assert (!following.await_ready ());
+    auto failed_write = target_coordinator.retry_terminal_relays (first_send_time + 4ms).result ();
+    assert (!failed_write);
+    const auto unblocked = following.result_for (2s);
+    assert (unblocked && *unblocked);
+    assert (pushes->load () == 3);
+    assert (target_coordinator.pending_terminal_relays () == 0);
+
     stateful::raw_relocation_replay_coordinator_t unbounded_target (target, 1ms);
     assert (unbounded_target.register_terminal_target (
       {relay, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
@@ -626,6 +711,81 @@ void verify_durable_reply_relay_single_winner ()
     assert (!target_coordinator.register_terminal_target (
       {non_ok, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
+    // A and B are different bindings on the same due scan. Command 46
+    // retires A while B runs first in the second case.
+    const auto other_actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
+                                                               "player", "other-player", 8);
+    const auto other_client = zlink::routing_id_t::from ("other-client");
+    assert (gateway.record_bound_session_route (other_actor,
+                                                zlink::routing_id_t::from ("session-owner"),
+                                                other_client, 11, 13, 17, 23, 0, 0));
+    for (const bool acknowledged : {false, true}) {
+        stateful::raw_relocation_replay_coordinator_t batch (target, 1ms);
+        auto a = relay;
+        auto b = relay;
+        a.operation.low = acknowledged ? 412 : 410;
+        b.operation.low = 411;
+        std::promise<void> ready_a;
+        std::promise<void> ready_b;
+        auto a_admitted = ready_a.get_future ();
+        auto b_admitted = ready_b.get_future ();
+        auto turn_a = gateway.reserve_relocation_reply ("replay-player", 7, client, 19,
+                                                        [&] { ready_a.set_value (); });
+        auto turn_b = gateway.reserve_relocation_reply ("other-player", 8, other_client, 23,
+                                                        [&] { ready_b.set_value (); });
+        assert (turn_a && turn_b);
+        assert (a_admitted.wait_for (2s) == std::future_status::ready);
+        assert (b_admitted.wait_for (2s) == std::future_status::ready);
+        std::promise<void> entered_b;
+        auto preparing_b = entered_b.get_future ();
+        std::promise<void> submit_b;
+        auto permitted = submit_b.get_future ().share ();
+        std::atomic_uint prepared_a{0};
+        assert (batch.register_terminal_target (
+          {a, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
+           [] { return true; },
+           [&] (const auto &, const auto &, auto &, bool holds_binding_turn) {
+               assert (holds_binding_turn);
+               ++prepared_a;
+               return acknowledged ? stateful::raw_relocation_delivery_t::ready
+                                   : stateful::raw_relocation_delivery_t::already_confirmed;
+           },
+           std::move (turn_a)}));
+        assert (batch.register_terminal_target (
+          {b, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
+           [] { return true; },
+           [&] (const auto &, const auto &, auto &, bool holds_binding_turn) {
+               assert (holds_binding_turn);
+               entered_b.set_value ();
+               permitted.wait ();
+               return stateful::raw_relocation_delivery_t::ready;
+           },
+           std::move (turn_b)}));
+        auto behind_a = session.send (std::string ("push-after-A")).async ();
+        assert (!behind_a.await_ready ());
+        auto sending = std::async (std::launch::async, [&] {
+            return await_task (batch.retry_terminal_relays (first_send_time));
+        });
+        assert (preparing_b.wait_for (2s) == std::future_status::ready);
+        if (acknowledged) {
+            auto ack = stale_ack;
+            ack.operation = a.operation;
+            auto record = mesh::service_mailbox_record_t::from_parts (
+              "target", mesh::service_mailbox_domain_t::infrastructure,
+              zlink::framework::detail::backend::materialize_binding_parts (
+                {protocol::encode_reply_relay_ack (ack)}),
+              source_descriptor.node_routing_id, std::nullopt,
+              source_descriptor.lifecycle_generation);
+            assert (await_task (batch.process (record))
+                    == stateful::raw_relocation_replay_result_t::relay_acknowledged);
+        }
+        assert (batch.pending_terminal_relays () == 1);
+        const auto submitted_a = behind_a.result_for (2s);
+        submit_b.set_value ();
+        const auto sent = sending.get ();
+        assert (submitted_a && *submitted_a);
+        assert (sent == 1 && prepared_a.load () == (acknowledged ? 0u : 1u));
+    }
     source.close ();
     target.close ();
 }
@@ -1011,8 +1171,129 @@ void verify_public_host_dispatches_durable_reply_relay ()
     target->close ();
 }
 
+static void verify_unsent_reply_releases_expired_writer ()
+{
+    class writer_probe_t final : public location_store_t
+    {
+      public:
+        runtime::in_memory_location_store_t store;
+        std::string fail_once;
+
+        task_t<store_read_result_t> read (store_key_t key) override
+        {
+            if (!fail_once.empty () && key.value == fail_once) {
+                fail_once.clear ();
+                return task_t<store_read_result_t> (result_t<store_read_result_t>::failure (
+                  framework_error_kind_t::unavailable, "writer lease read failed"));
+            }
+            return store.read (std::move (key));
+        }
+        task_t<store_write_result_t> write (store_write_request_t request) override
+        {
+            return store.write (std::move (request));
+        }
+        task_t<store_scan_result_t> scan (store_scan_request_t request) override
+        {
+            return store.scan (std::move (request));
+        }
+    } provider;
+    auto locations = std::make_shared<runtime::provider_location_repository_t> (provider);
+    runtime::in_memory_relocation_store_t blobs;
+    auto relocations = std::make_shared<runtime::provider_relocation_repository_t> (blobs);
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("writer-lease-retry-target"),
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
+    target->configure_relocation (
+      std::make_shared<stateful::public_authority_store_adapter_t> (*locations),
+      std::make_shared<stateful::public_relocation_store_adapter_t> (relocations));
+    const auto claim = [&] (std::string id) {
+        return std::get<owner_lease_claimed_t> (
+                 locations->claim_owner_lease (std::move (id), 15s).result ().value ())
+          .token;
+    };
+    const auto source_owner = claim ("reply-requester");
+    const auto target_owner = claim ("reply-writer");
+    target->start ();
+    const auto target_status = target->status ();
+    const auto offline = zlink::routing_id_t::from ("unreachable-source");
+    const protocol::request_source_fence_t source{
+      source_owner.owner_id, static_cast<std::uint64_t> (source_owner.lease_generation),
+      offline.to_bytes (), 1};
+    const protocol::relocation_coordinator_fence_t coordinator{
+      target_owner.owner_id, static_cast<std::uint64_t> (target_owner.lease_generation),
+      target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
+      "writer-lease-retry-store"};
+    protocol::reply_relay_t relay{{701, 702},
+                                  703,
+                                  {704, 705},
+                                  1,
+                                  coordinator,
+                                  706,
+                                  707,
+                                  wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+    relocation_completion::row_t identity{
+      "00000000-0000-02c0-0000-0000000002c1",
+      runtime::actor_authority_key ("replay-player").value,
+      {source.owner_id, static_cast<std::uint64_t> (source.lease_generation), offline.to_hex (), 1},
+      "00000000000002bd00000000000002be",
+      703,
+      target_owner};
+    auto accepted = relocation_completion::accepted (identity);
+    assert (std::holds_alternative<store_write_applied_t> (
+      provider.write ({{}, {accepted}}).result ().value ()));
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
+                                                         "player", "replay-player", 7);
+    auto pushes = std::make_shared<std::atomic_uint> (0);
+    assert (gateway.bind_session_sink (
+      actor, [pushes] (std::string, stream_codec_t, const zlink::message_t &) {
+          ++*pushes;
+          return task_t<void> (result_t<void>::success ());
+      }));
+    const auto client = zlink::routing_id_t::from ("client");
+    assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                client, 11, 13, 17, 19, 0, 0));
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto turn = gateway.reserve_relocation_reply ("replay-player", 7, client, 19);
+    assert (turn);
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    while (!turn () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    assert (turn ());
+    assert (host::public_host_runtime_test_access_t::register_relocation_completion (
+      *target, identity, source, relay,
+      protocol::application_payload_t{"Reply", "application/json", bytes ("saved-result")},
+      std::move (turn)));
+    auto &wire = target->relocation_wire ();
+    const auto first = stateful::raw_relocation_replay_coordinator_t::clock_t::now ();
+    assert (wire.retry_terminal_relays (first).result ().value () == 0u);
+    const auto stored = provider.read (relocation_completion::key (identity)).result ().value ();
+    const auto &data = std::get<store_found_t> (stored).value.bytes;
+    const auto row = nlohmann::json::parse (
+      std::string_view{reinterpret_cast<const char *> (data.data ()), data.size ()});
+    assert (row.at ("state") == "pending");
+    auto push = session.send (std::string ("after-saved-reply")).async ();
+    assert (!push.await_ready () && pushes->load () == 0);
+    locations->release_owner_lease (target_owner).result ().value ();
+    provider.fail_once = std::string ("owner-lease") + '\0' + target_owner.owner_id;
+    assert (wire.retry_terminal_relays (first + 2s).result ().value () == 0u);
+    assert (wire.pending_terminal_relays () == 1 && !push.await_ready () && pushes->load () == 0);
+    assert (provider.fail_once.empty ());
+    assert (wire.retry_terminal_relays (first + 4s).result ().value () == 0u);
+    assert (wire.pending_terminal_relays () == 0);
+    const auto result = push.result_for (2s);
+    assert (result && *result && pushes->load () == 1);
+    target->close ();
+}
+
 void verify_reply_relay_rechecks_source_lease_on_retry ()
 {
+    verify_unsent_reply_releases_expired_writer ();
     reply_locations_t stores;
     auto source_host = std::make_shared<host::public_host_runtime_t> (
       host::host_options_t{mesh::raw_mesh_node_options_t{

@@ -79,6 +79,161 @@ TEST (ClientServerSingleDealer, DeduplicatesManualAndAutomaticEndpointSoWeightDo
     EXPECT_EQ (2u, cs_runtime.snapshot ("dedup-ep").targets.size ());
 }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (ClientServerSingleDealer, AutomaticPublicationLifecycle)
+{
+    using access = cs::client_server_location_runtime_test_access_t;
+    auto store = std::make_shared<fault_injectable_store_t> ();
+    auto state = std::make_shared<tagged_server_state_t> ();
+    std::atomic<std::shared_ptr<cs::raw_client_server_server_t>> owner;
+    std::atomic_bool observed{false};
+    store->removing_server = [&] {
+        auto server = owner.load ();
+        ASSERT_TRUE (server);
+        EXPECT_TRUE (access::replies_finished (*server));
+        EXPECT_TRUE (server->router ().valid ());
+        observed = true;
+    };
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("publication")
+          .server ()
+          .listen ()
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+    });
+    auto services = app.advanced ().services ().build_provider ();
+    running_app_t running (app);
+    ASSERT_TRUE (running.wait_ready ());
+    auto &runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      services.get_required<fw::client_server_runtime_t> ());
+    owner.store (access::server_owner (runtime, "publication"));
+    ASSERT_TRUE (owner.load ());
+    EXPECT_FALSE (access::replies_finished (*owner.load ()));
+    auto shutdown = app.shutdown ();
+    EXPECT_TRUE (shutdown.result_for (5s).has_value ());
+    running.join ();
+    EXPECT_TRUE (observed.load ());
+}
+#endif
+
+TEST (ClientServerSingleDealer, AutomaticChannelLifecycle)
+{
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "automatic";
+    state->block_requests = true;
+    auto server = fw::app_t::create ();
+    server.add_zlink_framework ([state] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("automatic")
+          .server ()
+          .listen ()
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+    });
+    auto servers = server.advanced ().services ().build_provider ();
+    running_app_t serving (server);
+    ASSERT_TRUE (serving.wait_ready ());
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+        options.add_client_server_channel ("automatic").client ();
+    });
+    auto clients = client.advanced ().services ().build_provider ();
+    auto &repo = clients.get_required<fw::location_repository_t> ();
+    auto claim = repo.claim_owner_lease ("automatic-owner", 60s).result ().value ();
+    auto token = std::get<fw::owner_lease_claimed_t> (claim).token;
+    fw::client_server_server_descriptor_t row;
+    row.channel_name = "automatic";
+    row.server_rid = zlink::routing_id_t::from ("automatic");
+    row.lifecycle_generation = row.descriptor_revision = 1;
+    row.endpoint = servers.get_required<fw::framework_runtime_t> ()
+                     .listener_status (fw::listener_kind_t::client_server, "automatic")
+                     .endpoint;
+    row.weight = 100;
+    row.state = fw::framework_runtime_state_t::serving;
+    row.owner_id = token.owner_id;
+    row.lease_generation = token.lease_generation;
+    auto publish = [&] {
+        return repo.update_client_server (row, fw::location_write_intent_t::new_claim)
+          .result ()
+          .value ()
+          .status;
+    };
+    ASSERT_EQ (fw::location_write_status_t::stored, publish ());
+    running_app_t consuming (client);
+    ASSERT_TRUE (consuming.wait_ready ());
+    auto &runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      clients.get_required<fw::client_server_runtime_t> ());
+    auto reconcile = [&] { cs::client_server_location_runtime_test_access_t::reconcile (runtime); };
+    auto remove = [&] {
+        repo.remove_client_server ({row.channel_name, row.server_rid}, token).result ().value ();
+        EXPECT_TRUE (repo.list_client_servers ("automatic").result ().value ().items.empty ());
+        reconcile ();
+    };
+    ASSERT_TRUE (wait_until ([&] { return runtime.is_ready ("automatic"); }));
+    remove ();
+    EXPECT_TRUE (runtime.snapshot ("automatic").targets.empty ());
+    ASSERT_EQ (fw::location_write_status_t::stored, publish ());
+    reconcile ();
+    ASSERT_TRUE (wait_until ([&] { return runtime.is_ready ("automatic"); }));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    using access = cs::client_server_location_runtime_test_access_t;
+    auto dealer = access::client_owner (runtime, "automatic");
+    auto &publisher = dynamic_cast<cs::client_server_location_runtime_t &> (
+      servers.get_required<fw::client_server_runtime_t> ());
+    auto router = access::server_owner (publisher, "automatic");
+    ASSERT_TRUE (dealer);
+    ASSERT_TRUE (router);
+    auto registered = [&] { return dealer->connected_endpoints_task ().result ().value (); };
+    router->set_descriptor_weight (0);
+    ASSERT_TRUE (wait_until ([&] {
+        const auto snapshot = runtime.snapshot ("automatic");
+        return snapshot.targets.size () == 1 && snapshot.targets.front ().weight == 0;
+    }));
+    remove ();
+    EXPECT_EQ (1u, registered ().size ());
+    router->set_descriptor_weight (100);
+    ASSERT_TRUE (wait_until ([&] {
+        reconcile ();
+        return registered ().empty ();
+    }));
+    ASSERT_EQ (fw::location_write_status_t::stored, publish ());
+    reconcile ();
+    ASSERT_TRUE (wait_until ([&] { return runtime.is_ready ("automatic"); }));
+#endif
+    auto pending = clients.get_required<fw::channel_client_t> ()
+                     .request ("automatic", cs_echo_request_t{1, "hold"})
+                     .timeout (5s)
+                     .async<cs_echo_reply_t> ();
+    state->wait_entered (3s);
+    auto shutdown = server.shutdown ();
+    EXPECT_TRUE (wait_until ([&] {
+        const auto snapshot = runtime.snapshot ("automatic");
+        return snapshot.targets.size () == 1 && snapshot.targets.front ().weight == 0;
+    }));
+    remove ();
+    EXPECT_EQ (1u, runtime.snapshot ("automatic").targets.size ());
+    state->release ();
+    const auto result = pending.result_for (5s);
+    EXPECT_TRUE (result && *result);
+    EXPECT_TRUE (shutdown.result_for (5s).has_value ());
+    serving.join ();
+    EXPECT_TRUE (wait_until ([&] {
+        reconcile ();
+        return runtime.snapshot ("automatic").targets.empty ();
+    }));
+    reconcile ();
+    EXPECT_TRUE (runtime.snapshot ("automatic").targets.empty ());
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_TRUE (registered ().empty ());
+#endif
+}
+
 // Spec 06-observability/01-runtime-monitoring.ko.md:255-256 (Follow-up 2 item 2):
 // Target weight defaults to 100 until Core notifies a change via ZLINK_EVENT_PEER_WEIGHT_CHANGED.
 TEST (ClientServerSingleDealer, UnconnectedTargetDefaultsWeightTo100UntilCoreNotifies)
@@ -536,7 +691,9 @@ TEST (ClientServerSingleDealer, RemovedDescriptorDisconnectsAndStoreOutagePreser
     // already-ready connection must remain ready!
     store->fail_reads.store (true, std::memory_order_release);
     store->fail_writes.store (true, std::memory_order_release);
-    std::this_thread::sleep_for (200ms);
+    auto &discovery = dynamic_cast<cs::client_server_location_runtime_t &> (cs_runtime);
+    using access = cs::client_server_location_runtime_test_access_t;
+    access::reconcile (discovery);
     EXPECT_TRUE (cs_runtime.is_ready ("s9-lifecycle"));
     store->fail_reads.store (false, std::memory_order_release);
     store->fail_writes.store (false, std::memory_order_release);
@@ -550,8 +707,12 @@ TEST (ClientServerSingleDealer, RemovedDescriptorDisconnectsAndStoreOutagePreser
     state->wait_entered (3s);
 
     auto shutdown = srv.shutdown ();
-    std::this_thread::sleep_for (100ms);
     auto &repo = prov_s.get_required<fw::location_repository_t> ();
+    EXPECT_TRUE (wait_until ([&] {
+        auto listed = repo.list_client_servers ("s9-lifecycle").result ().value ();
+        return listed.items.size () == 1
+               && listed.items.front ().state == fw::framework_runtime_state_t::draining;
+    }));
     const auto during_drain = repo.list_client_servers ("s9-lifecycle").result ().value ();
     EXPECT_EQ (1u, during_drain.items.size ())
       << "Store server must not remove descriptor before in-flight handler completes";
@@ -566,7 +727,11 @@ TEST (ClientServerSingleDealer, RemovedDescriptorDisconnectsAndStoreOutagePreser
     ASSERT_TRUE (shutdown.result_for (5s).has_value ());
     run_s.join ();
 
-    // After descriptor removal, client disconnects that endpoint and targets becomes empty.
+    access::reconcile (discovery);
+    EXPECT_TRUE (repo.list_client_servers ("s9-lifecycle").result ().value ().items.empty ());
+    EXPECT_EQ (1u, cs_runtime.snapshot ("s9-lifecycle").targets.size ());
+    EXPECT_TRUE (access::expire_recovery (discovery, "s9-lifecycle"));
+    access::reconcile (discovery);
     ASSERT_TRUE (wait_until (
       [&] {
           const auto s = cs_runtime.snapshot ("s9-lifecycle");

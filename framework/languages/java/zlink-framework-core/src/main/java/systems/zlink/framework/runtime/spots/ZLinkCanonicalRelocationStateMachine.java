@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRelocation;
@@ -115,6 +116,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final ZLinkStateLane stateLane;
     private final Map<Fence, SourceAttempt> sources = new HashMap<>();
     final Map<Fence, TargetAttempt> targets = new HashMap<>();
+    private final Map<String, TargetAttempt> targetByAuthority = new HashMap<>();
     private final Map<UUID, ReplyRetention> replyRetention = new HashMap<>();
     private final Map<Fence, TerminalTarget> terminalTargets = new HashMap<>();
     private final AtomicInteger openSourceQuiescenceWindows = new AtomicInteger();
@@ -1006,10 +1008,16 @@ final class ZLinkCanonicalRelocationStateMachine
     /** Classifies owner changes, including later owners of the same object (§10). */
     private static Optional<AuthoritySettlement> ownerSettlementOf(
             ZLinkAuthorityReadResult read, ZLinkSpotRetireControl.StageRequest request) {
+        return ownerSettlementOf(read, request, primary(request.participants()));
+    }
+
+    private static Optional<AuthoritySettlement> ownerSettlementOf(
+            ZLinkAuthorityReadResult read,
+            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkSpotRetireControl.ParticipantFence source) {
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
             return Optional.of(new AuthoritySettlement(Settlement.SOURCE_LEASE_EXPIRED, null));
         }
-        var source = primary(request.participants());
         boolean sourceOwner =
                 snapshot.ownerId().equals(request.sourceOwnerId())
                         && snapshot.ownerLeaseGeneration() == request.sourceOwnerLeaseGeneration();
@@ -1360,10 +1368,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 ? awaitTargetAssembly(attempt, securedRoutes)
                                 : attempt.assembler().assembled(),
                         "assembly")
-                .thenCompose(
-                        payload ->
-                                withTargetPreparationStage(
-                                        reconstruct(prepare, payload), "reconstruct"))
+                .thenCompose(payload -> resolveAndClaim(attempt, payload))
                 .thenCompose(
                         restore -> {
                             return withTargetPreparationStage(
@@ -1400,6 +1405,171 @@ final class ZLinkCanonicalRelocationStateMachine
                                                 }
                                             });
                         });
+    }
+
+    private CompletionStage<TargetRestore> resolveAndClaim(
+            TargetAttempt attempt, StreamPayload payload) {
+        return withTargetPreparationStage(reconstruct(attempt.prepare(), payload), "reconstruct")
+                .thenCompose(
+                        restore -> {
+                            var claim =
+                                    stateLane.runAsync(
+                                            () -> claimInventory(attempt, restore.request()));
+                            return claim.thenCompose(
+                                    previous -> {
+                                        if (previous == null)
+                                            return CompletableFuture.completedFuture(restore);
+                                        return awaitPrevious(attempt, previous)
+                                                .thenCompose(
+                                                        ignored ->
+                                                                resolveAndClaim(attempt, payload));
+                                    });
+                        });
+    }
+
+    // Only the state lane reads or writes inventory ownership. A waiter holds no keys.
+    private TargetAttempt claimInventory(
+            TargetAttempt attempt, ZLinkSpotRetireControl.StageRequest request) {
+        if (attempt.publication() != null && attempt.receivedCutover() == null)
+            throw targetShuttingDown();
+        Set<String> keys = new HashSet<>();
+        for (var participant : request.participants()) keys.add(participant.authorityKey());
+        // A replacement inherited the previous keys. Revalidate them in this same turn.
+        if (!attempt.keys.isEmpty()) releaseInventory(attempt);
+        for (String conflict : keys) {
+            var other = targetByAuthority.get(conflict);
+            if (other == null) continue;
+            if (other.terminal().isDone()) {
+                String detail =
+                        "Relocation staging retained "
+                                + conflict
+                                + " after "
+                                + other.fence()
+                                + " before "
+                                + attempt.fence();
+                ZLinkTelemetryOwner.log(telemetryHost, LOGGER, Level.WARNING, () -> detail, null);
+                throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.UNAVAILABLE, detail);
+            }
+            var incoming = attempt.prepare();
+            var prior = other.prepare();
+            if (incoming.id().equals(prior.id())) {
+                if (incoming.targetAttemptGeneration() != prior.targetAttemptGeneration() + 1
+                        || !incoming.coordinator().equals(prior.coordinator())
+                        || !incoming.target().equals(prior.target())
+                        || !incoming.object().equals(prior.object())
+                        || !keys.equals(other.keys))
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.ALREADY_EXISTS,
+                            "Relocation target attempt conflicts with its predecessor");
+                if (other.publication() != null)
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "Relocation target attempt is closing");
+            }
+            return other;
+        }
+        assignInventory(attempt, keys);
+        return null;
+    }
+
+    private void assignInventory(TargetAttempt attempt, Set<String> keys) {
+        attempt.keys = keys;
+        for (String key : keys) targetByAuthority.put(key, attempt);
+    }
+
+    private void releaseInventory(TargetAttempt attempt) {
+        for (String key : attempt.keys) targetByAuthority.remove(key, attempt);
+        attempt.keys = Set.of();
+    }
+
+    private void releaseTarget(Fence fence, TargetAttempt attempt) {
+        var request = completedValue(attempt.request());
+        if (request != null && target.hasHiddenStage(request.fence())) return;
+        if (!targets.remove(fence, attempt)) return;
+        var next = attempt.replacement;
+        if (next != null && targets.get(next.fence()) == next && !next.waiting.isDone())
+            assignInventory(next, attempt.keys);
+        releaseInventory(attempt);
+    }
+
+    private CompletionStage<Void> awaitPrevious(TargetAttempt attempt, TargetAttempt previous) {
+        var wait = new CompletableFuture<Void>();
+        attempt.waiting = wait;
+        if (attempt.publication() != null && attempt.receivedCutover() == null) {
+            wait.completeExceptionally(targetShuttingDown());
+        } else if (scheduleSourceDeadline(attempt, wait)) {
+            previous.terminal().whenComplete((ignored, failure) -> wait.complete(null));
+            previous.prepared()
+                    .whenComplete(
+                            (prepared, failure) -> {
+                                // Failed Restore owns rollback through the same terminal.
+                                if (failure != null || wait.isDone()) return;
+                                if (attempt.prepare().id().equals(previous.prepare().id())) {
+                                    replaceTarget(attempt, previous, wait);
+                                } else if (previous.publication() == null) {
+                                    observeParticipants(prepared, previous.request().getNow(null))
+                                            .whenComplete(
+                                                    (changed, readFailure) -> {
+                                                        // An inconclusive read leaves the previous
+                                                        // owner and its watcher intact.
+                                                        if (readFailure == null
+                                                                && changed
+                                                                && !wait.isDone()) {
+                                                            discardTarget(
+                                                                    previous.fence(),
+                                                                    previous,
+                                                                    new TargetSettlementEnded(
+                                                                            TargetAuthority
+                                                                                    .SOURCE_PRESERVED));
+                                                        }
+                                                    });
+                                }
+                            });
+        }
+        return wait;
+    }
+
+    private void replaceTarget(
+            TargetAttempt attempt, TargetAttempt previous, CompletableFuture<Void> wait) {
+        // The next generation reuses the prepared Store fence. Only release local staging.
+        if (!discardTarget(
+                previous.fence(),
+                previous,
+                new TargetSettlementEnded(TargetAuthority.SUPERSEDED),
+                attempt)) {
+            wait.completeExceptionally(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "Relocation target attempt is closing"));
+        }
+    }
+
+    private CompletionStage<Boolean> observeParticipants(
+            ZLinkAggregateRelocationCoordinator.Prepared prepared,
+            ZLinkSpotRetireControl.StageRequest request) {
+        CompletionStage<Boolean> changed = CompletableFuture.completedFuture(false);
+        for (var participant : request.participants()) {
+            String key = participant.authorityKey();
+            changed =
+                    changed.thenCompose(
+                            settled -> {
+                                if (settled) return CompletableFuture.completedFuture(true);
+                                var read = locations.read(key, targetStoreSignal);
+                                return read.thenApply(
+                                        row -> {
+                                            if (row instanceof ZLinkAuthorityMissing) return true;
+                                            if (!(row instanceof ZLinkAuthoritySnapshot snapshot)
+                                                    || snapshot.storeVersion()
+                                                            .equals(
+                                                                    prepared.expectedStoreVersion(
+                                                                            key))) return false;
+                                            return ownerSettlementOf(snapshot, request, participant)
+                                                    .map(settlement -> settlement.target() == null)
+                                                    .orElse(true);
+                                        });
+                            });
+        }
+        return changed;
     }
 
     private CompletionStage<StreamPayload> awaitTargetAssembly(
@@ -1761,13 +1931,24 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private void discardTarget(Fence fence, TargetAttempt attempt, Throwable cause) {
+        discardTarget(fence, attempt, cause, null);
+    }
+
+    private boolean discardTarget(
+            Fence fence, TargetAttempt attempt, Throwable cause, TargetAttempt replacement) {
         CompletableFuture<Void> created = new CompletableFuture<>();
-        if (!attempt.claimPublication(created, null, null).owner()) {
-            return;
-        }
+        if (!attempt.claimPublication(created, null, null).owner()) return false;
+        if (replacement != null)
+            inStateLane(
+                    () -> {
+                        attempt.replacement = replacement;
+                        return null;
+                    });
         settleTargetTerminal(fence, attempt, created, failed(cause));
         // End an incomplete payload at the same terminal claim. An accepted restore
         // already running still owns installation and must settle before cleanup.
+        var waiting = attempt.waiting;
+        if (waiting != null) waiting.completeExceptionally(cause);
         attempt.securedRoutes.completeExceptionally(cause);
         attempt.assembler().assembled().toCompletableFuture().completeExceptionally(cause);
         attempt.terminal()
@@ -1788,6 +1969,7 @@ final class ZLinkCanonicalRelocationStateMachine
                             }
                             attempt.ready().completeExceptionally(cause);
                         });
+        return true;
     }
 
     private CompletionStage<Void> settleTargetTerminal(
@@ -2274,7 +2456,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         cause ->
                                 stateLane.runAsync(
                                         () -> {
-                                            targets.remove(fence, attempt);
+                                            releaseTarget(fence, attempt);
                                             return cause;
                                         }))
                 .whenComplete(
@@ -2403,7 +2585,8 @@ final class ZLinkCanonicalRelocationStateMachine
         /** Submit the original CAS again: no definitive outcome and the target lease is valid. */
         SUBMIT,
         SOURCE_PRESERVED,
-        TARGET_LEASE_LOST
+        TARGET_LEASE_LOST,
+        SUPERSEDED
     }
 
     private static final class TargetSettlementEnded extends IllegalStateException {
@@ -3381,6 +3564,14 @@ final class ZLinkCanonicalRelocationStateMachine
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         private final ZLinkCanonicalRelocationProtocol.Prepare prepare;
         private final ZLinkRelocationPayloadTransfer.Assembler assembler;
+        private Set<String> keys = Set.of();
+        private TargetAttempt replacement;
+        private volatile CompletableFuture<Void> waiting;
+
+        private Fence fence() {
+            return new Fence(prepare.id(), prepare.targetAttemptGeneration());
+        }
+
         private final RelayBoundary boundary = new RelayBoundary();
         // Completes with the request only after endpoint stage installation succeeds.
         // An exceptional completion means that this attempt installed no endpoint stage.

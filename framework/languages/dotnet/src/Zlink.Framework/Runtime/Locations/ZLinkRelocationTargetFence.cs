@@ -53,6 +53,8 @@ internal static class ZLinkRelocationTargetFence
         {
             return ZLinkRelocationTargetFenceReading.Pending;
         }
+        if (read is ZLinkAuthorityReadResult.Missing)
+            return ZLinkRelocationTargetFenceReading.FenceChanged;
         if (read is not ZLinkAuthorityReadResult.Found found)
             throw new ZLinkRelocationDataLostException(
                 "The relocation target lost the source authority it expects."

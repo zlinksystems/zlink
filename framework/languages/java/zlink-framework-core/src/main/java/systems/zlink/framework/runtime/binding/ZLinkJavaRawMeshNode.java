@@ -1372,6 +1372,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             topology = topologyFactory.apply(localDescriptor, transportStateLane);
             port.inStateLane(
                     () -> {
+                        topology.channelEligibility(this::eligibleChannelTarget);
                         topology.observeChanges(this::publishPeerObservation);
                         return null;
                     });
@@ -2002,6 +2003,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     ZLinkStateLane descriptorStateLaneForTest() {
         return descriptorStateLane;
+    }
+
+    boolean observesPeerForTest(RoutingId target) {
+        return stateListeners.stream().anyMatch(observer -> target.equals(observer.target()));
     }
 
     private void signalLifecycleEnded() {
@@ -2954,7 +2959,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private boolean isReadyLogicalMulticastTarget(
             ZLinkServiceTopologyRegistry.Peer peer, String channelName) {
-        return peer.descriptor().serves(channelName) && isReadyPeer(peer);
+        return peer.descriptor().serves(channelName)
+                && isReadyPeer(peer)
+                && eligibleChannelTarget(peer);
+    }
+
+    private boolean eligibleChannelTarget(ZLinkServiceTopologyRegistry.Peer peer) {
+        var resolver = peerAuthorityResolver;
+        var descriptor = peer.descriptor();
+        return resolver == null
+                || !peerAdmissionExpectations.containsKey(descriptor.nodeRoutingId())
+                || !resolver.excludesChannelTarget(
+                        meshName, descriptor.nodeRoutingId(), descriptor.lifecycleGeneration());
     }
 
     private CompletableFuture<Void> submitLogicalMulticastTarget(
@@ -4408,6 +4424,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             Consumer<T> discardReply,
             Function<Throwable, Throwable> mapFailure,
             ZLinkServiceOperationRegistry.Operation<T> completion) {
+        var operationOwner = completion.registeredOwner();
+        if (operationOwner == null) return;
         ZLinkBackendActorRef actor = target.actor();
         long correlation = allocateCorrelation();
         completion
@@ -4436,11 +4454,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         try {
             inSourceTurn(
                             () -> {
-                                operations
+                                operationOwner
                                         .submitRegistered(
                                                 operationId,
                                                 terminal -> {
                                                     registerActorRelocationReply(
+                                                            operationOwner,
                                                             completion,
                                                             correlation,
                                                             completion
@@ -4458,7 +4477,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                                                     failure));
                                                     return admitRequest(
                                                             actor.nodeRid(),
-                                                            operations,
+                                                            operationOwner,
                                                             completion,
                                                             receiver,
                                                             frames,
@@ -4494,7 +4513,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             (ignored, failure) -> {
                                 if (failure != null) {
                                     Message.closeAll(frames);
-                                    operations.completeExceptionally(
+                                    operationOwner.completeExceptionally(
                                             operationId, mapFailure.apply(failure));
                                 }
                             });
@@ -7387,8 +7406,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             long replyRoute,
             Function<List<Message>, T> decode,
             Function<Throwable, Throwable> mapFailure) {
+        registerActorRelocationReply(operations, operation, replyRoute, decode, mapFailure);
+    }
+
+    <T> void registerActorRelocationReply(
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<T> operation,
+            long replyRoute,
+            Function<List<Message>, T> decode,
+            Function<Throwable, Throwable> mapFailure) {
         registerRelocationReply(
-                operations,
+                operationOwner,
                 operation,
                 replyRoute,
                 reply -> {
@@ -7521,7 +7549,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed> result;
         try {
-            result = Objects.requireNonNull(handler.handle(source, command), "Session seal result");
+            result =
+                    Objects.requireNonNull(
+                            handler.handle(routingId, source, command), "Session seal result");
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
@@ -10338,13 +10368,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     /** A request that waits for its connection is not out, even when an earlier attempt was. */
-    private AutoCloseable waitForPeer(
+    AutoCloseable waitForPeer(
             RoutingId target,
             ZLinkServiceOperationRegistry.Operation<?> caller,
             Runnable changed,
             Runnable ended) {
         caller.retractSent(port.sentRequests);
         AutoCloseable peerObserver = onPeerStateChanged(target, changed, ended);
+        if (logicalClose.get() != null) ended.run();
         Runnable unregisterDrain = drainWaiters.register(changed);
         return () -> {
             unregisterDrain.run();

@@ -15,7 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 final class ZLinkSpotLocationCoordinator {
-    private final Map<RoutingId, NodeLocation> nodes = new HashMap<>();
+    private final Map<String, NodeLocation> nodes = new HashMap<>();
     private ZLinkLocationLifecycle lifecycle;
 
     void registerNode(
@@ -26,7 +26,7 @@ final class ZLinkSpotLocationCoordinator {
             String routeEndpoint,
             boolean publisherEnabled) {
         nodes.put(
-                nodeRid,
+                meshName,
                 new NodeLocation(
                         meshName,
                         nodeRid,
@@ -54,25 +54,9 @@ final class ZLinkSpotLocationCoordinator {
         return current == null ? Optional.empty() : current.ownerAdmissionDeadline(owner);
     }
 
-    String publisherChannelName(RoutingId nodeRid) {
-        NodeLocation node = nodes.get(nodeRid);
+    String publisherChannelName(String meshName) {
+        NodeLocation node = nodes.get(meshName);
         return node != null && node.publisherEnabled() ? node.meshName() : null;
-    }
-
-    String meshName(RoutingId nodeRid) {
-        NodeLocation node = nodes.get(nodeRid);
-        return node == null ? null : node.meshName();
-    }
-
-    String entrySpotMeshName(String spotId) {
-        if (spotId == null) {
-            return null;
-        }
-        return nodes.values().stream()
-                .filter(candidate -> candidate.entrySpotId().equals(spotId))
-                .findFirst()
-                .map(NodeLocation::meshName)
-                .orElse(null);
     }
 
     CompletionStage<Void> claimEntrySpotsAsync() {
@@ -88,23 +72,23 @@ final class ZLinkSpotLocationCoordinator {
         return chain;
     }
 
-    CompletionStage<Void> releaseUserSpotAsync(RoutingId nodeRid, String spotId) {
+    CompletionStage<Void> releaseUserSpotAsync(String meshName, String spotId) {
         if (lifecycle == null) {
             return CompletableFuture.completedFuture(null);
         }
-        NodeLocation node = nodes.get(nodeRid);
+        NodeLocation node = nodes.get(meshName);
         if (node == null) {
             return CompletableFuture.completedFuture(null);
         }
-        return lifecycle.releaseSpot(node.meshName(), spotId);
+        return lifecycle.releaseSpot(meshName, spotId);
     }
 
-    CompletionStage<Void> releaseEntrySpotAsync(RoutingId nodeRid) {
-        NodeLocation node = nodes.get(nodeRid);
+    CompletionStage<Void> releaseEntrySpotAsync(String meshName) {
+        NodeLocation node = nodes.get(meshName);
         if (lifecycle == null || node == null || !node.hasRouteEndpoint()) {
             return CompletableFuture.completedFuture(null);
         }
-        return lifecycle.releaseSpot(node.meshName(), node.entrySpotId());
+        return lifecycle.releaseSpot(meshName, node.entrySpotId());
     }
 
     private CompletionStage<ZLinkLocationWriteStatus> claimEntrySpotAsync(NodeLocation node) {

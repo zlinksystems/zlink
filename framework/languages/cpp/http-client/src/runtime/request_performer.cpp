@@ -84,11 +84,9 @@ bool can_retry_reused_connection (http_method_t method)
 }
 
 zlink::framework::result_t<raw_http_response_t>
-finish_response (raw_http_response_t response,
-                 std::chrono::steady_clock::time_point started_at,
-                 std::chrono::milliseconds timeout)
+finish_response (raw_http_response_t response, std::chrono::steady_clock::time_point deadline)
 {
-    if (std::chrono::steady_clock::now () - started_at > timeout) {
+    if (deadline_passed (deadline)) {
         return request_timeout_error ("HTTP request exceeded timeout");
     }
     return zlink::framework::result_t<raw_http_response_t>::success (std::move (response));
@@ -100,14 +98,18 @@ class request_performer_t
     request_performer_t (const http_client_options_t &options,
                          cookie_jar_t &cookie_jar,
                          connection_pool_t &pool,
-                         const http_request_t &request) :
-        _options (options), _cookie_jar (cookie_jar), _pool (pool), _request (request)
+                         const http_request_t &request,
+                         std::chrono::steady_clock::time_point deadline) :
+        _options (options),
+        _cookie_jar (cookie_jar),
+        _pool (pool),
+        _request (request),
+        _deadline (deadline)
     {
     }
 
     zlink::framework::result_t<raw_http_response_t> perform ()
     {
-        const auto started_at = std::chrono::steady_clock::now ();
         const auto url = parse_base_url (_options.base_url);
 
         hop_target_t hop{.scheme = url.scheme,
@@ -163,16 +165,11 @@ class request_performer_t
                     erase_header (raw.headers, content_length_header_name);
                 }
             }
-            return finish_response (std::move (raw), started_at, effective_timeout ());
+            return finish_response (std::move (raw), _deadline);
         }
     }
 
   private:
-    std::chrono::milliseconds effective_timeout () const
-    {
-        return _request.timeout.value_or (_options.timeout);
-    }
-
     template <typename TBody>
     http::request<TBody> build_wire_request (const hop_target_t &origin,
                                              const hop_target_t &hop,
@@ -259,7 +256,7 @@ class request_performer_t
                 reused = connection != nullptr;
             }
             if (!connection) {
-                connection = open_connection (_options, hop, effective_timeout ());
+                connection = open_connection (_options, hop, _deadline);
             }
 
             try {
@@ -270,7 +267,8 @@ class request_performer_t
                 return std::move (outcome.response);
             }
             catch (const boost::system::system_error &) {
-                if (!reused || !can_retry_reused_connection (method)) {
+                if (!reused || !can_retry_reused_connection (method)
+                    || deadline_passed (_deadline)) {
                     throw;
                 }
             }
@@ -286,13 +284,13 @@ class request_performer_t
                                      const body_provider_t &body_provider)
     {
         if (connection.plain) {
-            connection.plain->expires_after (effective_timeout ());
+            connection.plain->expires_at (_deadline);
             return run_exchange_on (*connection.plain, connection.buffer, origin, hop, method, body,
                                     body_provider);
         }
 #ifdef ZLINK_HTTP_CLIENT_WITH_OPENSSL
         if (connection.secure) {
-            beast::get_lowest_layer (*connection.secure).expires_after (effective_timeout ());
+            beast::get_lowest_layer (*connection.secure).expires_at (_deadline);
             return run_exchange_on (*connection.secure, connection.buffer, origin, hop, method,
                                     body, body_provider);
         }
@@ -325,25 +323,32 @@ class request_performer_t
                 wire.body () = *body;
                 wire.prepare_payload ();
             }
-            http::write (stream, wire);
+            beast::get_lowest_layer (stream).expires_at (_deadline);
+            throw_if_system_error (run_io_phase (stream, [&stream, &wire] (auto handler) {
+                return http::async_write (stream, wire, std::move (handler));
+            }));
         }
         return receive (stream, buffer);
     }
 
     template <typename TStream>
-    static void send_streamed (TStream &stream,
-                               http::request<http::buffer_body> &request,
-                               const std::function<std::optional<std::string> ()> &provider)
+    void send_streamed (TStream &stream,
+                        http::request<http::buffer_body> &request,
+                        const std::function<std::optional<std::string> ()> &provider)
     {
         http::request_serializer<http::buffer_body> serializer{request};
-        beast::error_code ec;
-        http::write_header (stream, serializer, ec);
-        if (ec) {
-            throw boost::system::system_error (ec);
-        }
+        beast::get_lowest_layer (stream).expires_at (_deadline);
+        throw_if_system_error (run_io_phase (stream, [&stream, &serializer] (auto handler) {
+            return http::async_write_header (stream, serializer, std::move (handler));
+        }));
 
         while (!serializer.is_done ()) {
+            //  The provider is application code and cannot be interrupted while it runs, so
+            //  the shared deadline is only checked after it returns.
             auto chunk = invoke_application_callback (provider);
+            if (deadline_passed (_deadline)) {
+                throw_deadline_error ();
+            }
             if (chunk && chunk->empty ()) {
                 continue;
             }
@@ -356,11 +361,11 @@ class request_performer_t
                 request.body ().size = 0;
                 request.body ().more = false;
             }
-            http::write (stream, serializer, ec);
-            if (ec == http::error::need_buffer) {
-                ec = {};
-            }
-            if (ec) {
+            beast::get_lowest_layer (stream).expires_at (_deadline);
+            const auto ec = run_io_phase (stream, [&stream, &serializer] (auto handler) {
+                return http::async_write (stream, serializer, std::move (handler));
+            });
+            if (ec && ec != http::error::need_buffer) {
                 throw boost::system::system_error (ec);
             }
         }
@@ -375,7 +380,11 @@ class request_performer_t
             http::response_parser<http::string_body> parser;
             parser.body_limit (_options.max_response_body_size);
             parser.skip (skip_body);
-            http::read (stream, buffer, parser);
+            beast::get_lowest_layer (stream).expires_at (_deadline);
+            throw_if_system_error (
+              run_io_phase (stream, [&stream, &buffer, &parser] (auto handler) {
+                  return http::async_read (stream, buffer, parser, std::move (handler));
+              }));
             const bool reusable = parser.get ().keep_alive ();
             return {parser.release (), reusable};
         }
@@ -383,7 +392,10 @@ class request_performer_t
         http::response_parser<http::buffer_body> parser;
         parser.body_limit (_options.max_response_body_size);
         parser.skip (skip_body);
-        http::read_header (stream, buffer, parser);
+        beast::get_lowest_layer (stream).expires_at (_deadline);
+        throw_if_system_error (run_io_phase (stream, [&stream, &buffer, &parser] (auto handler) {
+            return http::async_read_header (stream, buffer, parser, std::move (handler));
+        }));
 
         const bool draining = _options.follow_redirects > 0
                               && is_redirect_status (static_cast<int> (parser.get ().result_int ()))
@@ -393,14 +405,21 @@ class request_performer_t
         while (!parser.is_done ()) {
             parser.get ().body ().data = chunk;
             parser.get ().body ().size = sizeof chunk;
-            beast::error_code ec;
-            http::read (stream, buffer, parser, ec);
+            beast::get_lowest_layer (stream).expires_at (_deadline);
+            const auto ec = run_io_phase (stream, [&stream, &buffer, &parser] (auto handler) {
+                return http::async_read (stream, buffer, parser, std::move (handler));
+            });
             if (ec && ec != http::error::need_buffer) {
                 throw boost::system::system_error (ec);
             }
             const auto produced = sizeof chunk - parser.get ().body ().size;
             if (!draining && produced > 0) {
                 invoke_application_callback (_request.sink, std::string_view (chunk, produced));
+            }
+            //  The sink is application code and cannot be interrupted while it runs, so the
+            //  shared deadline is only checked after it returns.
+            if (deadline_passed (_deadline)) {
+                throw_deadline_error ();
             }
         }
 
@@ -414,24 +433,28 @@ class request_performer_t
     cookie_jar_t &_cookie_jar;
     connection_pool_t &_pool;
     const http_request_t &_request;
+    std::chrono::steady_clock::time_point _deadline;
 };
 
 } // namespace
 
-zlink::framework::result_t<raw_http_response_t> perform_once (const http_client_options_t &options,
-                                                              cookie_jar_t &cookie_jar,
-                                                              connection_pool_t &pool,
-                                                              const http_request_t &request)
+zlink::framework::result_t<raw_http_response_t>
+perform_once (const http_client_options_t &options,
+              cookie_jar_t &cookie_jar,
+              connection_pool_t &pool,
+              const http_request_t &request,
+              std::chrono::steady_clock::time_point deadline)
 {
     try {
-        return request_performer_t (options, cookie_jar, pool, request).perform ();
+        return request_performer_t (options, cookie_jar, pool, request, deadline).perform ();
     }
     catch (const zlink::framework::framework_exception_t &ex) {
         return zlink::framework::detail::result_access_t::failure<raw_http_response_t> (ex);
     }
     catch (const boost::system::system_error &ex) {
-        if (ex.code () == boost::beast::error::timeout
-            || ex.code () == boost::asio::error::timed_out) {
+        //  Only the shared absolute deadline decides DeadlineExceeded: a timed_out reported by
+        //  the OS while the deadline is still ahead is a transport failure, not our expiry.
+        if (deadline_passed (deadline)) {
             return request_timeout_error (ex.what ());
         }
         if (ex.code () == boost::beast::http::error::body_limit) {

@@ -111,6 +111,7 @@ export interface ClientServerClientChannel {
   unexpectedDrainScheduled: boolean;
   readonly manualEndpoints: Set<string>;
   readonly automaticDescriptors: Map<string, ZLinkClientServerServerDescriptor>;
+  readonly automaticEndpointsAwaitingDisconnect: Map<string, bigint>;
   localServer?: ClientServerLocalServerInfo;
   readonly connectedEndpoints: Set<string>;
   readonly peersByEndpoint: Map<string, ClientServerEndpointPeerState>;
@@ -313,6 +314,7 @@ export class ZLinkChannelSocketRegistry {
       unexpectedDrainScheduled: false,
       manualEndpoints: new Set(),
       automaticDescriptors: new Map(),
+      automaticEndpointsAwaitingDisconnect: new Map(),
       connectedEndpoints: new Set(),
       peersByEndpoint: new Map(),
       peersByRid: new Map()
@@ -612,19 +614,23 @@ export class ZLinkChannelSocketRegistry {
           const hadEndpoint = clientChannel.manualEndpoints.has(normalized);
           clientChannel.manualEndpoints.add(normalized);
           try {
-            this.reconcileClientServerEndpoints(clientChannel, true);
+            this.reconcileClientServerEndpoints(clientChannel, { throwOnConnectError: true });
           } catch (error) {
             if (!hadEndpoint) {
               clientChannel.manualEndpoints.delete(normalized);
-              this.reconcileClientServerEndpoints(clientChannel, false);
+              this.reconcileClientServerEndpoints(clientChannel, { throwOnConnectError: false });
             }
             throw error;
           }
         },
         disconnect: (endpoint) => {
           if (clientChannel.closing) return;
-          clientChannel.manualEndpoints.delete(normalizeEndpoint(endpoint));
-          this.reconcileClientServerEndpoints(clientChannel, false);
+          const removedEndpoint = normalizeEndpoint(endpoint);
+          clientChannel.manualEndpoints.delete(removedEndpoint);
+          this.reconcileClientServerEndpoints(clientChannel, {
+            throwOnConnectError: false,
+            removedManualEndpoint: removedEndpoint
+          });
         }
       });
       if (endpoints.length > 0) {
@@ -637,7 +643,7 @@ export class ZLinkChannelSocketRegistry {
           }
         }
         try {
-          this.reconcileClientServerEndpoints(clientChannel, true);
+          this.reconcileClientServerEndpoints(clientChannel, { throwOnConnectError: true });
         } catch (error) {
           for (const normalized of added) {
             if (!clientChannel.connectedEndpoints.has(normalized)) {
@@ -670,7 +676,7 @@ export class ZLinkChannelSocketRegistry {
       // If manual endpoints are also configured, defer until manual endpoints are registered
       // or reconcile immediately (reconcileClientServerEndpoints handles dedup on both calls).
       if ((channel.client.manualConnections?.length ?? 0) === 0) {
-        this.reconcileClientServerEndpoints(clientChannel, true);
+        this.reconcileClientServerEndpoints(clientChannel, { throwOnConnectError: true });
       }
     }
   }
@@ -685,12 +691,29 @@ export class ZLinkChannelSocketRegistry {
     if (channel?.client === undefined) return;
     const clientChannel = this.clientServerClientChannel(channelName);
     if (clientChannel.closing) return;
+    const nextEndpoints = new Set(
+      descriptors.map((descriptor) => normalizeEndpoint(descriptor.endpoint))
+    );
+    for (const endpoint of clientChannel.automaticDescriptors.keys()) {
+      if (!nextEndpoints.has(endpoint) && clientChannel.connectedEndpoints.has(endpoint)) {
+        const peer = clientChannel.peersByEndpoint.get(endpoint);
+        if (peer?.connectionId !== undefined) {
+          clientChannel.automaticEndpointsAwaitingDisconnect.set(endpoint, peer.connectionId);
+        }
+      }
+    }
+    for (const endpoint of nextEndpoints) {
+      clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
+    }
     clientChannel.automaticDescriptors.clear();
     for (const descriptor of descriptors) {
       const normalized = normalizeEndpoint(descriptor.endpoint);
       clientChannel.automaticDescriptors.set(normalized, descriptor);
     }
-    this.reconcileClientServerEndpoints(clientChannel, false, onError);
+    this.reconcileClientServerEndpoints(clientChannel, {
+      throwOnConnectError: false,
+      onError
+    });
   }
 
   clearAutomaticClientServerDescriptors(channelName: string): void {
@@ -698,7 +721,12 @@ export class ZLinkChannelSocketRegistry {
     if (clientChannel === undefined) return;
     clientChannel.automaticDescriptors.clear();
     if (!clientChannel.closing) {
-      this.reconcileClientServerEndpoints(clientChannel, false);
+      this.reconcileClientServerEndpoints(clientChannel, {
+        throwOnConnectError: false,
+        disconnectRemovedEndpoints: true
+      });
+    } else {
+      clientChannel.automaticEndpointsAwaitingDisconnect.clear();
     }
   }
 
@@ -712,8 +740,12 @@ export class ZLinkChannelSocketRegistry {
 
   private reconcileClientServerEndpoints(
     clientChannel: ClientServerClientChannel,
-    throwOnConnectError: boolean,
-    onError?: (error: unknown) => void
+    options: {
+      readonly throwOnConnectError: boolean;
+      readonly onError?: (error: unknown) => void;
+      readonly removedManualEndpoint?: string;
+      readonly disconnectRemovedEndpoints?: boolean;
+    }
   ): void {
     const desired = new Set<string>();
     const localServer = clientChannel.localServer;
@@ -746,7 +778,24 @@ export class ZLinkChannelSocketRegistry {
     // Disconnect removed endpoints before connecting replacements so a dynamic
     // manual alias for a same-process Server never creates two concurrent links.
     for (const endpoint of [...clientChannel.connectedEndpoints]) {
-      if (desired.has(endpoint)) continue;
+      if (desired.has(endpoint)) {
+        clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
+        continue;
+      }
+      const peer = clientChannel.peersByEndpoint.get(endpoint);
+      const retiringConnectionId = clientChannel.automaticEndpointsAwaitingDisconnect.get(endpoint);
+      if (
+        options.disconnectRemovedEndpoints !== true &&
+        endpoint !== options.removedManualEndpoint &&
+        retiringConnectionId !== undefined &&
+        peer?.connectionId === retiringConnectionId &&
+        !(localServer !== undefined && matchesLocalServerLoopback(localServer, endpoint)) &&
+        peer.hasObservedWeight === true &&
+        peer.weight === 0
+      ) {
+        continue;
+      }
+      clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
       try {
         clientChannel.dealer.disconnect(endpoint);
       } catch {
@@ -770,9 +819,12 @@ export class ZLinkChannelSocketRegistry {
         clientChannel.connectedEndpoints.add(endpoint);
         changed = true;
       } catch (error) {
-        if (throwOnConnectError) throw error;
-        (onError ?? this.oneWayFailureSink)?.(error);
+        if (options.throwOnConnectError) throw error;
+        (options.onError ?? this.oneWayFailureSink)?.(error);
       }
+    }
+    if (options.disconnectRemovedEndpoints === true) {
+      clientChannel.automaticEndpointsAwaitingDisconnect.clear();
     }
     if (changed) {
       this.notifyClientServerTopology(clientChannel.channelName);
@@ -822,6 +874,11 @@ export class ZLinkChannelSocketRegistry {
         if (isStalePeerConnectionId(peer, event.connectionId)) {
           return;
         }
+        const retiringConnectionId =
+          clientChannel.automaticEndpointsAwaitingDisconnect.get(endpoint);
+        if (retiringConnectionId !== undefined && event.connectionId !== retiringConnectionId) {
+          clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
+        }
         if (
           peer.connectionId !== undefined &&
           event.connectionId !== undefined &&
@@ -853,6 +910,11 @@ export class ZLinkChannelSocketRegistry {
         if (isStalePeerConnectionId(peer, event.connectionId)) {
           return;
         }
+        const retiringConnectionId =
+          clientChannel.automaticEndpointsAwaitingDisconnect.get(endpoint);
+        if (retiringConnectionId !== undefined && event.connectionId !== retiringConnectionId) {
+          clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
+        }
         // The replayed weight carries the RID of the new connection, so both move together.
         recordPeerIdentity(clientChannel, endpoint, peer, routingId, event.connectionId);
         peer.weight = weight;
@@ -869,6 +931,13 @@ export class ZLinkChannelSocketRegistry {
       event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedProtocol ||
       event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedAuth
     ) {
+      const retiringConnectionId = clientChannel.automaticEndpointsAwaitingDisconnect.get(endpoint);
+      if (
+        retiringConnectionId !== undefined &&
+        (event.connectionId === undefined || event.connectionId >= retiringConnectionId)
+      ) {
+        clientChannel.automaticEndpointsAwaitingDisconnect.delete(endpoint);
+      }
       const peer = findEventPeer(clientChannel, endpoint, routingId);
       if (peer !== undefined) {
         if (

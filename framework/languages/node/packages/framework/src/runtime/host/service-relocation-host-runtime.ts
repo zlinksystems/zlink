@@ -226,7 +226,10 @@ import {
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
 import { hasReachedAuthorityRelocationPhase } from '../locations/authority-relocation-record';
-import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
+import {
+  isIndeterminateLocationStoreFailure,
+  throwIfOperationExpired
+} from '../locations/location-store-failure';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type {
   ZLinkAggregateFence,
@@ -529,6 +532,7 @@ interface TargetRelocationOffer {
 }
 
 interface TargetPrepareOperation {
+  participants?: ServiceRelocationEnvelope['participants'];
   readonly fingerprint: string;
   readonly promise: Promise<ServiceMaintenanceRelocationReady>;
 }
@@ -1518,8 +1522,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (!this.targetReadyResponses.delete(operationKey)) return;
     const stage = this.targetStages.get(operationKey);
     if (stage === undefined) return;
-    this.targetStages.delete(operationKey);
-    void this.abortTargetStage(stage).catch((error) => {
+    const discard = this.discardTargetStage(operationKey, stage);
+    this.trackTargetFinalize(stage, discard);
+    void discard.catch((error) => {
       this.diagnostic('error', '[zlink.runtime.relocation.ready_expired_abort_failed]', {
         detail: { operationKey },
         error
@@ -3407,7 +3412,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const canonicalEnvelope = canonicalizeCapturedHandoffBacklog(
       captured.envelope,
       coordinator,
-      targetFence
+      targetFence,
+      meshName
     );
     const actorJoinProfile = this.sourceActorJoinProfiles.get(captured.envelope.aggregateId);
     const transportEnvelope =
@@ -3553,7 +3559,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               participant,
               packet,
               coordinator,
-              targetFence
+              targetFence,
+              meshName
             );
             appendRelay(relocationObjectForParticipant(participant), frozenRecord);
           }
@@ -4409,6 +4416,137 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return cleared;
   }
 
+  private async awaitTargetCleanup(
+    stagingId: string,
+    previous: LocalStage | TargetPrepareOperation,
+    request: ServiceMaintenanceRelocationPrepare,
+    signal: AbortSignal,
+    claim: () => void
+  ): Promise<void> {
+    const { deadlineUnixMs } = request;
+    throwIfOperationExpired(signal, deadlineUnixMs);
+    const remaining = Number(deadlineUnixMs - BigInt(Date.now()));
+    const timeout = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DeadlineExceeded,
+      'Relocation source operation deadline exceeded waiting for target cleanup.'
+    );
+
+    const deadline = new AbortController();
+    const timer = scheduleDeadline(() => deadline.abort(timeout), remaining);
+    const waiting = combineAbortSignals([signal, deadline.signal]);
+    try {
+      // A failed Prepare rolls its hidden objects back before its promise rejects.
+      // The successor must validate its own inventory after either outcome.
+      const cleanup: Promise<unknown> =
+        'promise' in previous
+          ? Promise.allSettled([previous.promise])
+          : this.settlePreviousTarget(stagingId, previous, waiting.signal, request, claim);
+      await raceAbort(cleanup, waiting.signal);
+      throwIfOperationExpired(signal, deadlineUnixMs);
+    } finally {
+      timer.cancel();
+      waiting.dispose();
+    }
+  }
+
+  private async settlePreviousTarget(
+    stagingId: string,
+    stage: LocalStage,
+    signal: AbortSignal,
+    request: ServiceMaintenanceRelocationPrepare,
+    claim: () => void
+  ): Promise<void> {
+    const before = stage.offer.prepare;
+    if (
+      before.relocation.high === request.relocation.high &&
+      before.relocation.low === request.relocation.low
+    ) {
+      if (
+        request.targetAttemptGeneration !== before.targetAttemptGeneration + 1n ||
+        !samePrepareIdentity(stage.offer.prepareFingerprint, request)
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.AlreadyExists,
+          'Relocation target attempt conflicts with its predecessor.'
+        );
+      }
+      // A cutover already submitted on this lane owns its verification turn.
+      let lane;
+      do {
+        lane = stage.lane;
+        await lane;
+        signal.throwIfAborted();
+      } while (lane !== stage.lane);
+      if (this.targetStages.get(stagingId) !== stage) return;
+      if (
+        stage.cutoverReceived ||
+        stage.phase !== 'ready' ||
+        stage.finalize !== undefined ||
+        this.targetStageSealed(stage)
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Relocation target attempt is closing.'
+        );
+      }
+      claim();
+      this.targetReadyResponses.delete(stagingId);
+      const cleanup = this.discardTargetStage(stagingId, stage, undefined, 'replace');
+      this.trackTargetFinalize(stage, cleanup);
+      await cleanup;
+      return;
+    }
+    while (stage.terminal === undefined) {
+      signal.throwIfAborted();
+      if (this.targetStages.get(stagingId) !== stage) return;
+      if (this.targetStageSealed(stage)) {
+        this.trackTargetFinalize(stage, this.discardTargetStage(stagingId, stage));
+        break;
+      }
+      // Only the exact source tenure and StoreVersion keep the previous CAS viable.
+      // A later capture can replace either Preserve or the committed target record.
+      const { prepared } = stage.offer.reservation;
+      const primary = stage.staging.primaryAuthorityKey;
+      const expected =
+        'actor' in prepared
+          ? prepared.actor.expected
+          : prepared.plan.participants.find(({ key }) => key.value === primary.value)!.expected;
+      const current = await this.requireLocationStore()
+        .readAuthority(primary, signal)
+        .catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+          return undefined;
+        });
+      signal.throwIfAborted();
+      if (stage.finalize !== undefined) break;
+      if (
+        current !== undefined &&
+        (current.kind !== 'snapshot' || !isExactSourceAuthority(current, expected))
+      ) {
+        // The old attempt reconciles its own target generation and payload in
+        // readAggregateForCommitRetry. The waiting Prepare never decides publication.
+        void this.beginTargetFinalize(
+          stage.offer.reservation.plan.targetDescriptor.meshName,
+          stagingId,
+          stage
+        ).catch((error) =>
+          this.diagnostic('error', '[zlink.runtime.relocation.location_update_failed]', { error })
+        );
+        break;
+      }
+      await waitForRelocationRetry(RELOCATION_AUTHORITY_RETRY_DELAY_MS, signal);
+    }
+    await stage.terminal;
+    if (this.targetStages.get(stagingId) === stage) {
+      const error = new Error('Previous relocation target cleanup left staging in place.');
+      this.diagnostic('error', '[zlink.runtime.relocation.target_cleanup_failed]', {
+        detail: { stagingId },
+        error
+      });
+      throw error;
+    }
+  }
+
   /** Restores the hidden object and its saved-work prefix before Ready. */
   async handlePrepareControl(
     meshName: string,
@@ -4444,6 +4582,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const fingerprint = stringifyWire(request);
     const existing = this.targetStages.get(stagingId);
     if (existing !== undefined) {
+      if (existing.phase === 'failed') {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Relocation target staging has not been released.'
+        );
+      }
       return relocationReady(request);
     }
     const terminal = this.terminalTargets.get(stagingId);
@@ -4534,12 +4678,42 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           'Actor Join recovery has no admission claimed by this Restore attempt.'
         );
       }
-      const inventory = await this.resolveTargetParticipantInventory(
-        meshName,
-        request,
-        envelope,
-        signal
-      );
+      let inventory: Awaited<
+        ReturnType<ZLinkHostServiceRelocationRuntime['resolveTargetParticipantInventory']>
+      >;
+      // Re-read the sealed inventory after each terminal. Publication can change the
+      // source, and different members of an aggregate can overlap different attempts.
+      for (;;) {
+        inventory = await this.resolveTargetParticipantInventory(
+          meshName,
+          request,
+          envelope,
+          signal
+        );
+        const { participants } = inventory.envelope;
+        const previous =
+          [...this.targetStages].find(
+            ([id, stage]) =>
+              id !== stagingId && participants.some(({ key }) => stage.staging.hidden.has(key))
+          ) ??
+          [...this.targetPrepareOperations].find(
+            ([id, operation]) =>
+              id !== stagingId &&
+              operation.participants !== undefined &&
+              operation.participants.some(({ key }) =>
+                participants.some((participant) => participant.key === key)
+              )
+          );
+        const claim = () => {
+          const operation = this.targetPrepareOperations.get(stagingId);
+          if (operation !== undefined) operation.participants = participants;
+        };
+        if (previous === undefined) {
+          claim();
+          break;
+        }
+        await this.awaitTargetCleanup(previous[0], previous[1], request, signal, claim);
+      }
       const inventoryEnvelope = attachCanonicalBoundSessions(inventory.envelope, request, meshName);
       validatePrepareEnvelope(request, inventoryEnvelope);
       releaseActivation =
@@ -5003,14 +5177,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         })
       );
     } catch (error) {
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
-      this.targetStages.delete(stagingId);
       this.targetAssemblies.delete(stagingId);
       if (!authorityCommitted) {
-        // abortTargetStage may already have assigned failed before throwing.
-        if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stage);
+        if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stagingId, stage);
         throw error;
       }
+      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.targetStages.delete(stagingId);
       stage.phase = 'failed';
       for (const hidden of stage.staging.hidden.values()) hidden.cancelIngress?.(error);
       if (authority !== undefined) {
@@ -6341,18 +6514,28 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
   }
 
-  private async abortTargetStage(stage: LocalStage, signal?: AbortSignal): Promise<void> {
+  private async abortTargetStage(
+    stagingId: string,
+    stage: LocalStage,
+    signal?: AbortSignal,
+    disposition: 'abort' | 'replace' = 'abort'
+  ): Promise<void> {
     if (stage.fallback !== undefined) stage.fallback.cancel();
     stage.outcome?.settle(false);
     stage.releaseActivation();
     const failures: unknown[] = [];
     try {
-      await this.abortTargetReservation(stage.offer.reservation, signal);
+      // The aggregate Store fence belongs to the relocation, across attempts.
+      if (disposition === 'abort')
+        await this.abortTargetReservation(stage.offer.reservation, signal);
     } catch (error) {
       failures.push(error);
     }
     try {
       await stage.owner.abort(stage.staging);
+      // A Store conflict may outlive successful local disposal.
+      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.targetStages.delete(stagingId);
     } catch (error) {
       failures.push(error);
     }
@@ -6367,17 +6550,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private async discardTargetStage(
     stagingId: string,
     stage: LocalStage,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    disposition: 'abort' | 'replace' = 'abort'
   ): Promise<void> {
     stage.phase = 'failed';
     this.diagnostic('warn', '[zlink.runtime.relocation.target_staging_discarded]', {
       detail: { stagingId }
     });
     try {
-      await this.abortTargetStage(stage, signal);
+      await this.abortTargetStage(stagingId, stage, signal, disposition);
     } finally {
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
-      this.targetStages.delete(stagingId);
       this.targetAssemblies.delete(stagingId);
     }
   }
@@ -8017,12 +8199,13 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       message.sequence === 0n
         ? BigInt((hidden.replayPackets.at(-1)?.index ?? -1) + 2)
         : message.sequence;
-    const packet = decodeQueuedHandoffPacket(
-      { sequence, payload: message.payload },
-      this.source?.ownerId
-    );
     const state = this.requireActorManager().getState(hidden.actor.context.actorId);
     if (state === undefined) throw new Error('Relocated Actor state is not staged.');
+    const packet = decodeQueuedHandoffPacket(
+      { sequence, payload: message.payload },
+      this.source?.ownerId,
+      state.meshName
+    );
     hidden.replayPackets.push(packet);
   }
 
@@ -8361,11 +8544,12 @@ interface RelocationTerminalCompletion {
 
 export function decodeQueuedHandoffPacket(
   message: ServiceRelocationQueuedMessage,
-  sourceOwnerId?: string
+  sourceOwnerId?: string,
+  meshName?: string
 ): ZLinkActorHandoffPacket {
   const frozen = message.payload instanceof Uint8Array ? undefined : message.payload;
   if (frozen?.applicationPayload?.packetName === SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME) {
-    return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId);
+    return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId, meshName);
   }
   const value = JSON.parse(
     Buffer.from(frozen?.applicationPayload?.bytes ?? (message.payload as Uint8Array)).toString(
@@ -8406,7 +8590,8 @@ export function decodeQueuedHandoffPacket(
 function decodeMultipartHandoffPacket(
   frozen: ServiceWireFrozenRecord,
   sequence: bigint,
-  sourceOwnerId: string | undefined
+  sourceOwnerId: string | undefined,
+  meshName: string | undefined
 ): ZLinkActorHandoffPacket {
   const { applicationPayload, target, operationId, replyRouteId } = frozen;
   if (
@@ -8454,6 +8639,7 @@ function decodeMultipartHandoffPacket(
     messageFollowOrigin,
     messageFollowContext: createInitialActorMessageFollowContext(
       {
+        meshName: meshName ?? '',
         actorRef: { nodeRid: target.targetNodeRid, objectGeneration: target.generation },
         ownerId: sourceOwnerId,
         ownerLeaseGeneration: target.ownerLeaseGeneration,
@@ -8480,7 +8666,8 @@ function decodeMultipartHandoffPacket(
 function canonicalizeCapturedHandoffBacklog(
   envelope: ServiceRelocationEnvelope,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ): ServiceRelocationEnvelope {
   return {
     ...envelope,
@@ -8491,7 +8678,13 @@ function canonicalizeCapturedHandoffBacklog(
             ...participant,
             queuedMessages: participant.queuedMessages.map((message) => ({
               ...message,
-              payload: canonicalQueuedFrozenRecord(participant, message, coordinator, target)
+              payload: canonicalQueuedFrozenRecord(
+                participant,
+                message,
+                coordinator,
+                target,
+                meshName
+              )
             }))
           }
     )
@@ -9078,10 +9271,11 @@ function canonicalRelayFrozenRecord(
   participant: ServiceRelocationParticipant,
   packet: ZLinkActorHandoffPacket,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ) {
   const message = encodeHandoffQueuedMessages([packet])[0]!;
-  return canonicalQueuedFrozenRecord(participant, message, coordinator, target);
+  return canonicalQueuedFrozenRecord(participant, message, coordinator, target, meshName);
 }
 
 function combineAbortSignals(signals: readonly AbortSignal[]): {
@@ -9131,13 +9325,14 @@ function canonicalQueuedFrozenRecord(
   participant: ServiceRelocationParticipant,
   message: ServiceRelocationQueuedMessage,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ) {
   if (participant.objectKind !== 'actor') {
     throw new Error('Only Actor object-mailbox participants can contain accepted packets.');
   }
   if (!(message.payload instanceof Uint8Array)) return message.payload;
-  const packet = decodeQueuedHandoffPacket(message);
+  const packet = decodeQueuedHandoffPacket(message, undefined, meshName);
   const identity = decodeAuthorityKey({ value: participant.key } as ZLinkAuthorityKey).globalId;
   const source =
     packet.source === undefined

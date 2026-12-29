@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -160,6 +161,22 @@ final class ZLinkRemoteSpotFirstRequestTest {
                                         replied.countDown();
                                     })) {
                         if (scenario == 4) {
+                            var mesh =
+                                    ZLinkFrameworkRuntimeTestAccess.meshNode(
+                                            requester, "first-request");
+                            long admissionDeadline =
+                                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                            while (mesh.peers().stream()
+                                    .noneMatch(
+                                            peer ->
+                                                    peer.routingId().equals(ownerRid)
+                                                            && peer.state()
+                                                                    == MeshPeerState.ADMITTED)) {
+                                assertTrue(
+                                        System.nanoTime() < admissionDeadline,
+                                        "owner must be admitted before one-way send");
+                                Thread.onSpinWait();
+                            }
                             requester
                                     .route()
                                     .sendToNode("first-request", ownerRid, new Probe("send"))

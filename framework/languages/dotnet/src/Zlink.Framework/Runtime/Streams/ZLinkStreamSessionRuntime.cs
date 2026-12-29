@@ -330,8 +330,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 })
             );
         }
-        return _serial.ExecuteControl(cancellationToken =>
-            MarkConnectedAsync(localAddr, remoteAddr, cancellationToken)
+        return _serial.ExecuteControl(
+            cancellationToken => MarkConnectedAsync(localAddr, remoteAddr, cancellationToken),
+            transferred: false
         );
     }
 
@@ -1402,8 +1403,6 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             _flow.CaptureEnabled,
             ZLinkFlowOrigin.Lifecycle
         );
-        ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
-        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         await _handler.OnConnectedAsync(cancellationToken).ConfigureAwait(false);
     }
 

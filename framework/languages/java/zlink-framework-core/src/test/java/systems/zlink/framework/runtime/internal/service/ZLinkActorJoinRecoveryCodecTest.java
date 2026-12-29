@@ -95,6 +95,7 @@ final class ZLinkActorJoinRecoveryCodecTest {
                         relocationId,
                         new ZLinkActorJoinOperationId(1, 2),
                         new ZLinkBackendActorRef(RoutingId.from("source"), "actor", 1),
+                        "mesh-source",
                         "player",
                         "entry",
                         Long.MAX_VALUE,

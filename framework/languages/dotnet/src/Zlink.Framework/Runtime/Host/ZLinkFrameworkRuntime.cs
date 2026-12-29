@@ -333,6 +333,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal IServiceProvider Services { get; }
 
+    internal ZLinkTargetPreparationRegistry TargetPreparations { get; } = new();
     internal ZLinkDrainAdmissionGate DrainAdmission => _drainAdmission;
 
     internal ZLinkRelocationInterruptionObserver RelocationInterruption => _relocationInterruption;

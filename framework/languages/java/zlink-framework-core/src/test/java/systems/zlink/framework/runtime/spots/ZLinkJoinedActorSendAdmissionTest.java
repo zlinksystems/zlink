@@ -259,56 +259,60 @@ final class ZLinkJoinedActorSendAdmissionTest {
             ZLinkUserSpotExecutionMode executionMode) throws Exception {
         probe.forwardRelease = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();
-        try (var source = start(options("late-source", locations, null, false, executionMode));
-                var target =
-                        start(
-                                options(
-                                        "late-target",
-                                        locations,
-                                        source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game")
-                                                .endpoint(),
-                                        true,
-                                        executionMode))) {
-            awaitServing(source, target);
-            TABLE_CLIENT.set(source.actorClient());
-            target.spotManager()
-                    .getOrCreate("table-1", "table")
-                    .submit()
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            source.actorManager()
-                    .create(PLAYER, "player")
-                    .submit()
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(
-                    "scheduled",
-                    source.actorClient()
-                            .requestToActor(PLAYER, new JoinRequest("table-1"))
-                            .timeout(Duration.ofSeconds(WAIT_SECONDS))
-                            .submit(String.class)
-                            .toCompletableFuture()
-                            .get(WAIT_SECONDS, TimeUnit.SECONDS));
-            probe.forwarding.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertInstanceOf(
-                    ZLinkActorJoinCompletion.Accepted.class,
-                    joinCompleted.get(WAIT_SECONDS, TimeUnit.SECONDS));
-            assertFalse(pingHandled.isDone());
-            completionRelease.complete(null);
-            probe.published.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            probe.forwardRelease.complete(null);
-            var seen = probe.ingress.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertFalse(seen.relocationOwnerAccepted(), "temporary stage must already be released");
-            assertEquals(
-                    seen.currentAuthority(),
-                    seen.received().authorityOwnerGeneration(),
-                    "late forwarding must carry the committed target generation: " + seen);
-            assertEquals(seen.currentLease(), seen.received().ownerLeaseGeneration());
-            pingHandled.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(List.of("joined", "send admitted", "completed", "ping"), EVENTS);
-        } finally {
-            probe.forwardRelease.complete(null);
-            completionRelease.complete(null);
+        try (var source = start(options("late-source", locations, null, false, executionMode))) {
+            var target =
+                    start(
+                            options(
+                                    "late-target",
+                                    locations,
+                                    source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game")
+                                            .endpoint(),
+                                    true,
+                                    executionMode));
+            try {
+                awaitServing(source, target);
+                TABLE_CLIENT.set(source.actorClient());
+                target.spotManager()
+                        .getOrCreate("table-1", "table")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                source.actorManager()
+                        .create(PLAYER, "player")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(
+                        "scheduled",
+                        source.actorClient()
+                                .requestToActor(PLAYER, new JoinRequest("table-1"))
+                                .timeout(Duration.ofSeconds(WAIT_SECONDS))
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                probe.forwarding.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertInstanceOf(
+                        ZLinkActorJoinCompletion.Accepted.class,
+                        joinCompleted.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                assertFalse(pingHandled.isDone());
+                completionRelease.complete(null);
+                probe.published.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                probe.forwardRelease.complete(null);
+                var seen = probe.ingress.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertFalse(
+                        seen.relocationOwnerAccepted(), "temporary stage must already be released");
+                assertEquals(
+                        seen.currentAuthority(),
+                        seen.received().authorityOwnerGeneration(),
+                        "late forwarding must carry the committed target generation: " + seen);
+                assertEquals(seen.currentLease(), seen.received().ownerLeaseGeneration());
+                pingHandled.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(List.of("joined", "send admitted", "completed", "ping"), EVENTS);
+            } finally {
+                probe.forwardRelease.complete(null);
+                completionRelease.complete(null);
+                target.close();
+            }
         }
     }
 

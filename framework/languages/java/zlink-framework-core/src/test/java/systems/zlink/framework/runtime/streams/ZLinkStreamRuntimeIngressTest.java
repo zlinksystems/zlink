@@ -503,9 +503,10 @@ final class ZLinkStreamRuntimeIngressTest {
         var tls = new FakeStream();
         var sockets = List.of(udp, tls).iterator();
         var registration = options.registration();
+        var actorSpotNode = newProbeSpotNode(new AtomicInteger());
         var actors =
                 new ZLinkActorRuntime(
-                        newProbeSpotNode(new AtomicInteger()),
+                        actorSpotNode,
                         Map.of("probe", ProbeFactory.class),
                         Duration.ofSeconds(1),
                         new ZLinkJsonMessageSerializer(),
@@ -516,7 +517,12 @@ final class ZLinkStreamRuntimeIngressTest {
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS)
                     .orElseThrow();
-            var runtime = start(new FakeProvider(sockets::next), registration, actors);
+            var runtime =
+                    start(
+                            new FakeProvider(sockets::next),
+                            registration,
+                            actors,
+                            Map.of(MESH, actorSpotNode));
             runtimes.add(runtime);
 
             udp.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
@@ -4356,7 +4362,8 @@ final class ZLinkStreamRuntimeIngressTest {
                     new CloseProbe(
                             close,
                             (request, pending) ->
-                                    runtime.handleBoundSessionClose(owner, request, pending))) {
+                                    runtime.handleBoundSessionClose(
+                                            MESH, owner, request, pending))) {
                 assertTrue(probe.replies().isEmpty());
                 assertTrue(pushes.stream().noneMatch(CompletableFuture::isDone));
                 assertTrue(routes.find(ref.actorId()).isEmpty());
@@ -4376,7 +4383,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     return;
                 }
                 if (outcome.equals("replacement")) {
-                    runtime.handleBoundSessionReplaced(ref.nodeRid(), notice);
+                    runtime.handleBoundSessionReplaced(MESH, ref.nodeRid(), notice);
                     assertTrue(session.replacementEntered.await(5, TimeUnit.SECONDS));
                     assertEquals(1, session.replacementCallbacks.get());
                     assertEquals(0, transport.disconnectCalls.get());
@@ -4455,8 +4462,8 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(1, stream.publications.get());
 
             var notice = replacement(ref);
-            runtime.handleBoundSessionReplaced(ref.nodeRid(), notice);
-            runtime.handleBoundSessionReplaced(ref.nodeRid(), notice);
+            runtime.handleBoundSessionReplaced(MESH, ref.nodeRid(), notice);
+            runtime.handleBoundSessionReplaced(MESH, ref.nodeRid(), notice);
             assertEquals(PEER_A, transport.disconnectedPeer.get(5, TimeUnit.SECONDS));
             assertEquals(1, first.replacementCallbacks.get());
             assertEquals(0, second.replacementCallbacks.get());
@@ -4498,7 +4505,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         .orElseThrow();
         assertTrue(second.dispatchLatch.await(5, TimeUnit.SECONDS));
         second.context().actors().bind(target).toCompletableFuture().join();
-        fixture.runtime().handleBoundSessionReplaced(ref.nodeRid(), replacement(ref));
+        fixture.runtime().handleBoundSessionReplaced(MESH, ref.nodeRid(), replacement(ref));
         try {
             assertTrue(first.replacementEntered.await(5, TimeUnit.SECONDS));
             var stale =
@@ -4510,7 +4517,10 @@ final class ZLinkStreamRuntimeIngressTest {
                             () ->
                                     fixture.runtime()
                                             .handleBoundSessionClose(
-                                                    RoutingId.from("session-owner-node"), stale)
+                                                    MESH,
+                                                    RoutingId.from("session-owner-node"),
+                                                    stale,
+                                                    () -> true)
                                             .toCompletableFuture()
                                             .join());
             assertEquals(
@@ -4555,7 +4565,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 .toCompletableFuture()
                 .join();
 
-        fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), replacement(actorRef));
+        fixture.runtime()
+                .handleBoundSessionReplaced(MESH, actorRef.nodeRid(), replacement(actorRef));
 
         assertTrue(session.replacementEntered.await(5, TimeUnit.SECONDS));
         assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
@@ -4594,7 +4605,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 .join();
 
         assertEquals(0, stream.disconnectCalls.get());
-        fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), replacement(actorRef));
+        fixture.runtime()
+                .handleBoundSessionReplaced(MESH, actorRef.nodeRid(), replacement(actorRef));
         try {
             ManualScheduledExecutor.ScheduledCommand callbackDeadline =
                     replyRetryExecutor.takeScheduledCommand();
@@ -4671,12 +4683,14 @@ final class ZLinkStreamRuntimeIngressTest {
                 CompletionException.class,
                 () ->
                         fixture.runtime()
-                                .handleSessionRelocationSeal(PEER_B, seal)
+                                .handleSessionRelocationSeal(
+                                        MESH, seal.session().nodeRid(), PEER_B, seal)
                                 .toCompletableFuture()
                                 .join());
         var sealed =
                 fixture.runtime()
-                        .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                        .handleSessionRelocationSeal(
+                                MESH, seal.session().nodeRid(), actorRef.nodeRid(), seal)
                         .toCompletableFuture()
                         .join();
         assertEquals(seal.targetNodeRid(), fixture.requestedPeer().get());
@@ -4803,11 +4817,13 @@ final class ZLinkStreamRuntimeIngressTest {
         var codec = new ZLinkServiceM6BWireCodec();
         var accepted =
                 fixture.runtime()
-                        .handleSessionRelocationSeal(actor.nodeRid(), first)
+                        .handleSessionRelocationSeal(
+                                MESH, first.session().nodeRid(), actor.nodeRid(), first)
                         .toCompletableFuture();
         var rejected =
                 fixture.runtime()
-                        .handleSessionRelocationSeal(actor.nodeRid(), changed)
+                        .handleSessionRelocationSeal(
+                                MESH, changed.session().nodeRid(), actor.nodeRid(), changed)
                         .toCompletableFuture();
         executor.runPendingAndInline();
 
@@ -4881,20 +4897,20 @@ final class ZLinkStreamRuntimeIngressTest {
             var ownerRid = RoutingId.from("session-owner-node");
             fixture.runtime()
                     .refreshSessionActorFence(
-                            ownerRid, new FakeStream(), PEER_A, actor, 1, 1, publish)
+                            MESH, ownerRid, new FakeStream(), PEER_A, actor, 1, 1, publish)
                     .toCompletableFuture()
                     .join();
             fixture.runtime()
-                    .refreshSessionActorFence(ownerRid, stream, PEER_B, actor, 1, 1, publish)
+                    .refreshSessionActorFence(MESH, ownerRid, stream, PEER_B, actor, 1, 1, publish)
                     .toCompletableFuture()
                     .join();
             fixture.runtime()
-                    .refreshSessionActorFence(ownerRid, stream, PEER_A, actor, 2, 1, publish)
+                    .refreshSessionActorFence(MESH, ownerRid, stream, PEER_A, actor, 2, 1, publish)
                     .toCompletableFuture()
                     .join();
             assertEquals(0, publications.get());
             fixture.runtime()
-                    .refreshSessionActorFence(ownerRid, stream, PEER_A, actor, 1, 1, publish)
+                    .refreshSessionActorFence(MESH, ownerRid, stream, PEER_A, actor, 1, 1, publish)
                     .toCompletableFuture()
                     .join();
             assertEquals(1, publications.get());
@@ -4918,7 +4934,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                     17, actor.actorId(), actor.generation(), fence);
                     if (accepted)
                         fixture.runtime()
-                                .handleBoundSessionClose(previous.sessionOwnerNodeRid(), close)
+                                .handleBoundSessionClose(
+                                        MESH, previous.sessionOwnerNodeRid(), close, () -> true)
                                 .toCompletableFuture()
                                 .join();
                     else
@@ -4927,7 +4944,10 @@ final class ZLinkStreamRuntimeIngressTest {
                                 () ->
                                         fixture.runtime()
                                                 .handleBoundSessionClose(
-                                                        previous.sessionOwnerNodeRid(), close)
+                                                        MESH,
+                                                        previous.sessionOwnerNodeRid(),
+                                                        close,
+                                                        () -> true)
                                                 .toCompletableFuture()
                                                 .join());
                 } else if (command == 42) {
@@ -4965,6 +4985,7 @@ final class ZLinkStreamRuntimeIngressTest {
                 } else {
                     fixture.runtime()
                             .handleBoundSessionReplaced(
+                                    MESH,
                                     actor.nodeRid(),
                                     new ZLinkServiceM6BWireCodec.BoundSessionReplaced(
                                             replacement(actor).actorAuthority(), fence));
@@ -5076,7 +5097,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 .get(5, TimeUnit.SECONDS);
         assertNull(
                 fixture.runtime()
-                        .handleSessionRelocationSeal(bound.nodeRid(), boundSeal)
+                        .handleSessionRelocationSeal(
+                                MESH, boundSeal.session().nodeRid(), bound.nodeRid(), boundSeal)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS),
                 "the participant's closed sealed record is not answered");
@@ -5172,7 +5194,8 @@ final class ZLinkStreamRuntimeIngressTest {
             ZLinkServiceM6BWireCodec.SessionRelocationSeal seal)
             throws Exception {
         var reply =
-                runtime.handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                runtime.handleSessionRelocationSeal(
+                                MESH, seal.session().nodeRid(), actorRef.nodeRid(), seal)
                         .toCompletableFuture()
                         .join();
         return reply.result();
@@ -5208,6 +5231,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var command = replacement(actorRef);
         fixture.runtime()
                 .handleBoundSessionReplaced(
+                        MESH,
                         actorRef.nodeRid(),
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6BWireCodec.BoundSessionReplaced(
@@ -5222,10 +5246,11 @@ final class ZLinkStreamRuntimeIngressTest {
                                         command.retiredSession().retiredBindingGeneration())));
         assertEquals(0, session.replacementCallbacks.get());
 
-        fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), command);
-        fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), command);
+        fixture.runtime().handleBoundSessionReplaced(MESH, actorRef.nodeRid(), command);
+        fixture.runtime().handleBoundSessionReplaced(MESH, actorRef.nodeRid(), command);
         fixture.runtime()
                 .handleBoundSessionReplaced(
+                        MESH,
                         actorRef.nodeRid(),
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6BWireCodec.BoundSessionReplaced(
@@ -5286,11 +5311,11 @@ final class ZLinkStreamRuntimeIngressTest {
         long secondGeneration = routes.boundBindingGeneration(secondRef.actorId()).orElseThrow();
         fixture.runtime()
                 .handleBoundSessionReplaced(
-                        firstRef.nodeRid(), replacement(firstRef, firstGeneration));
+                        MESH, firstRef.nodeRid(), replacement(firstRef, firstGeneration));
         assertTrue(session.replacementEntered.await(5, TimeUnit.SECONDS));
         fixture.runtime()
                 .handleBoundSessionReplaced(
-                        secondRef.nodeRid(), replacement(secondRef, secondGeneration));
+                        MESH, secondRef.nodeRid(), replacement(secondRef, secondGeneration));
         try {
             assertFalse(session.secondReplacementEntered.await(40, TimeUnit.MILLISECONDS));
             assertEquals(1, session.replacementCallbacks.get());
@@ -5329,7 +5354,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 .join();
 
         long started = System.nanoTime();
-        fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), replacement(actorRef));
+        fixture.runtime()
+                .handleBoundSessionReplaced(MESH, actorRef.nodeRid(), replacement(actorRef));
 
         try {
             assertTrue(session.replacementEntered.await(5, TimeUnit.SECONDS));
@@ -5399,7 +5425,8 @@ final class ZLinkStreamRuntimeIngressTest {
         logger.addHandler(handler);
         try {
             available.set(false);
-            fixture.runtime().handleBoundSessionReplaced(actorRef.nodeRid(), replacement(actorRef));
+            fixture.runtime()
+                    .handleBoundSessionReplaced(MESH, actorRef.nodeRid(), replacement(actorRef));
             var seal =
                     sessionSeal(
                             new ZLinkServiceM6BWireCodec.RelocationIdentity(1, 2),
@@ -5410,7 +5437,11 @@ final class ZLinkStreamRuntimeIngressTest {
                     CompletionException.class,
                     () ->
                             fixture.runtime()
-                                    .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                                    .handleSessionRelocationSeal(
+                                            MESH,
+                                            seal.session().nodeRid(),
+                                            actorRef.nodeRid(),
+                                            seal)
                                     .toCompletableFuture()
                                     .join());
             ZLinkTelemetryTestFence.awaitIdle();
@@ -5490,7 +5521,7 @@ final class ZLinkStreamRuntimeIngressTest {
                 .registerSession(TestSession.class);
         ZLinkFrameworkRegistration registration = options.registration();
         ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
-        var nodeRid = RoutingId.from(nativeRelay ? "session-owner-node" : "actor-node");
+        var nodeRid = RoutingId.from("session-owner-node");
         var spotNode = newProbeSpotNode(new AtomicInteger(), nodeRid);
         ZLinkActorRuntime actors =
                 new ZLinkActorRuntime(
@@ -5548,7 +5579,7 @@ final class ZLinkStreamRuntimeIngressTest {
                                 new FakeProvider(stream),
                                 new ZLinkBackendAdapterOptions(Duration.ofSeconds(1)),
                                 registration,
-                                nativeRelay ? Map.of(MESH, spotNode) : Map.of(),
+                                Map.of(MESH, spotNode),
                                 Map.of(MESH, ownerNode),
                                 serializer,
                                 actors,
@@ -5604,6 +5635,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                                 nodeRid, (String) arguments[0], 7);
                                     }
                                     case "localAuthorityLeaseGeneration" -> 11L;
+                                    case "localNodeGeneration" -> 3L;
+                                    case "boundSessionRoute" -> Optional.empty();
                                     case "rememberActorAuthority", "observeActorAuthority" -> null;
                                     default -> defaultValue(method.getReturnType());
                                 });
@@ -5713,7 +5746,15 @@ final class ZLinkStreamRuntimeIngressTest {
             FakeProvider provider,
             ZLinkFrameworkRegistration registration,
             ZLinkActorRuntime actors) {
-        return start(provider, registration, actors, new CompletableFuture<>());
+        return start(provider, registration, actors, new CompletableFuture<>(), Map.of());
+    }
+
+    private ZLinkStreamRuntime start(
+            FakeProvider provider,
+            ZLinkFrameworkRegistration registration,
+            ZLinkActorRuntime actors,
+            Map<String, ZLinkInternalSpotNode> actorSpotNodes) {
+        return start(provider, registration, actors, new CompletableFuture<>(), actorSpotNodes);
     }
 
     private ZLinkStreamRuntime start(
@@ -5721,12 +5762,21 @@ final class ZLinkStreamRuntimeIngressTest {
             ZLinkFrameworkRegistration registration,
             ZLinkActorRuntime actors,
             CompletableFuture<Throwable> forced) {
+        return start(provider, registration, actors, forced, Map.of());
+    }
+
+    private ZLinkStreamRuntime start(
+            FakeProvider provider,
+            ZLinkFrameworkRegistration registration,
+            ZLinkActorRuntime actors,
+            CompletableFuture<Throwable> forced,
+            Map<String, ZLinkInternalSpotNode> actorSpotNodes) {
         lastRegistration = registration;
         return new ZLinkStreamRuntime(
                         provider,
                         new ZLinkBackendAdapterOptions(Duration.ofSeconds(1)),
                         registration,
-                        Map.of(),
+                        actorSpotNodes,
                         Map.of(),
                         new ZLinkJsonMessageSerializer(),
                         actors,
@@ -6501,6 +6551,29 @@ final class ZLinkStreamRuntimeIngressTest {
                 return deferredHeartbeatPong;
             }
             return ZLinkBackendStreamSocket.super.sendAsync(routingId, header, parts);
+        }
+
+        @Override
+        public CompletionStage<List<Message>> requestExactActor(
+                ZLinkBackendActorRef actor,
+                ZLinkStreamHeader header,
+                List<Message> parts,
+                Duration timeout) {
+            Message.closeAll(parts);
+            var responseHeader =
+                    new ZLinkStreamHeader(
+                            ZLinkStreamMessageKind.RESPONSE,
+                            ZLinkStreamCodec.RAW,
+                            EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                            Optional.of(header.requestSequence().orElse(1L)),
+                            header.packetName(),
+                            Map.of());
+            return CompletableFuture.completedFuture(
+                    List.of(
+                            Message.from(
+                                    ZLinkStreamFrameCodec.encode(
+                                            ZLinkStreamHeaderCodec.encode(responseHeader),
+                                            new byte[0]))));
         }
 
         @Override

@@ -453,7 +453,7 @@ int main ()
 
     /* IMP-CP-05 — automatic RouteMesh discovery uses MeshNode descriptors. */
     const std::regex poll_mesh_sources (
-      R"(\bco_await\s+_live_store->poll_mesh_sources\s*\(\s*loop\.mesh_name\s*,\s*)"
+      R"(\bco_await\s+_live_store->observe_mesh_sources\s*\(\s*loop\.mesh_name\s*,\s*)"
       R"(deadline\s*,\s*stopped\s*,\s*is_connected\s*\))");
     std::smatch poll_match;
     const auto complete_recovery_snapshot =
@@ -1042,7 +1042,13 @@ int main ()
         && location_auto_connect.find (
              "loop.recovery_started_at = std::chrono::steady_clock::now ()", recovery_republish)
              != std::string::npos
-        && location_auto_connect.find ("< _runtime->options ().owner_lease_ttl", recovery_diff)
+        && location_auto_connect.find ("scan_start - *recovery_started_at < ttl")
+             < complete_recovery_snapshot
+        && location_auto_connect.find ("loop.defer_missing_at (") < complete_recovery_snapshot
+        && location_auto_connect.find ("_runtime->options ().owner_lease_ttl",
+                                       location_auto_connect.find ("loop.defer_missing_at ("))
+             < complete_recovery_snapshot
+        && location_auto_connect.find ("defer_missing || was_recovering", recovery_diff)
              != std::string::npos
         && location_auto_connect.find ("for (const auto &[key, target] : desired)", recovery_diff)
              != std::string::npos
@@ -1374,8 +1380,8 @@ int main ()
              != std::string::npos
         && actor_gateway_runtime.find ("continue_gate] (const result_t<void> &result) mutable {")
              != std::string::npos
-        && actor_gateway_runtime.find (
-             "relay_source = std::move (relay_source)] () mutable -> task_t<void> {")
+        && actor_gateway_runtime.find ("relay_source = std::move (relay_source), "
+                                       "relay_guard_owner] () mutable -> task_t<void> {")
              != std::string::npos
         && actor_gateway_runtime.find ("const auto dispatched = co_await dispatcher (")
              != std::string::npos
