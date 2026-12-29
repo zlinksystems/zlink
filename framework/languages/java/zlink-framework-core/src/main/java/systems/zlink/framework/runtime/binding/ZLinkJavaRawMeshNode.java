@@ -1760,14 +1760,20 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         PeerIntent removed = peerIntents.get(connectionIntentId);
         if (removed == null) return;
+        // A receive turn may consume the only CONNECTION_CHANGED before disconnect returns.
+        // Distinguish its snapshot from both the old one and a later reconnect to this endpoint.
+        long started = ++connectionRemovalRevision;
         boolean disconnected = false;
-        if (router != null && disconnectEndpoint) {
-            try {
+        long removal;
+        try {
+            if (router != null && disconnectEndpoint) {
                 router.disconnect(removed.endpoint());
                 disconnected = true;
-            } catch (ZlinkConnectException failure) {
-                if (failure.getResult() != ConnectResult.NOT_FOUND) throw failure;
             }
+        } catch (ZlinkConnectException failure) {
+            if (failure.getResult() != ConnectResult.NOT_FOUND) throw failure;
+        } finally {
+            removal = ++connectionRemovalRevision;
         }
         peerIntents.remove(connectionIntentId);
         closedPeerIntents.remove(connectionIntentId);
@@ -1777,15 +1783,21 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 removed.expectedRoutingId() == null
                         ? learnedRoutingId
                         : removed.expectedRoutingId();
-        // Core reports the removal later. A request that starts now must not wait on this intent.
-        // A snapshot read after this count holds no row of this intent, but can hold a row of a new
-        // connection to the same endpoint: that connection is made only after this turn.
-        long removal = ++connectionRemovals;
+        // A request that starts now must not wait on this intent.
+        // After removal the endpoint can already belong to a new intent. During disconnect
+        // only a snapshot without the old row proves that Core applied the removal.
         boolean awaitObservation = disconnected;
         port.stateLane()
                 .runNowOrQueue(
                         () -> {
                             if (connectionAttemptsReadAt >= removal) return null;
+                            if (connectionAttemptsReadAt == started
+                                    && connectionAttempts.stream()
+                                            .noneMatch(
+                                                    attempt ->
+                                                            attempt.endpoint()
+                                                                    .equals(removed.endpoint())))
+                                return null;
                             if (target != null
                                     && awaitObservation
                                     && selectedRoutes.containsKey(target))
@@ -9761,10 +9773,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         long removals;
         // A removal during the read leaves it unknown whether its row is in the snapshot.
         do {
-            removals = connectionRemovals;
+            removals = connectionRemovalRevision;
             connectionAttempts = List.copyOf(requireStarted().connectionAttemptsSnapshot());
-        } while (removals != connectionRemovals);
-        boolean removed = connectionAttemptsReadAt != removals;
+        } while (removals != connectionRemovalRevision);
+        // An odd revision spans the native call. More than one readiness notification
+        // can arrive in that interval, including one before Core applies the removal.
+        boolean removed = connectionAttemptsReadAt != removals || (removals & 1L) != 0;
         connectionAttemptsReadAt = removals;
         return removed;
     }
@@ -10293,7 +10307,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     // Read from Core only by this socket's receive observer. Owned by the transport lane.
     private List<ConnectionAttempt> connectionAttempts = List.of();
-    // The removals Core had applied before that read. Owned by the transport lane.
+    // The removal revision at that read. Owned by the transport lane.
     private long connectionAttemptsReadAt;
     // A reconnect may already have replaced the generation the receive pump last observed.
     private final Set<RoutingId> pendingRouteRemovals = new java.util.HashSet<>();
@@ -10305,8 +10319,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return route;
     }
 
-    // Written by the descriptor lane after Core applied the removal.
-    private volatile long connectionRemovals;
+    // Advanced by the descriptor lane before and after each disconnect attempt.
+    private volatile long connectionRemovalRevision;
 
     List<ConnectionAttempt> connectionAttemptsForTest() {
         return connectionAttempts;

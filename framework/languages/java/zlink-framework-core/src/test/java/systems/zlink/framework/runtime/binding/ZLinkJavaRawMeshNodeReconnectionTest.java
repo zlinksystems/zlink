@@ -228,6 +228,34 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
     }
 
     @Test
+    void endpointRemovalAndReceiveObservationPreserveThePeerRoute() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.admitRoute();
+            fixture.settle();
+            fixture.node.router =
+                    (RouterSocket)
+                            Proxy.newProxyInstance(
+                                    RouterSocket.class.getClassLoader(),
+                                    new Class<?>[] {RouterSocket.class},
+                                    (proxy, method, args) -> {
+                                        var result = method.invoke(fixture.router, args);
+                                        if (method.getName().equals("disconnect"))
+                                            fixture.observe(
+                                                    ZLinkJavaSocketReceivePoller
+                                                            .CONNECTION_CHANGED);
+                                        return result;
+                                    });
+            try {
+                fixture.node.removePeerConnection(fixture.intent);
+            } finally {
+                fixture.node.router = fixture.router;
+            }
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            fixture.assertAnswered(fixture.startRequest());
+        }
+    }
+
+    @Test
     void endpointRemovalAcceptsAnAlreadyAbsentRegistration() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.admitRoute();
