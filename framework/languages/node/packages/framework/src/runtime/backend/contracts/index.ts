@@ -95,6 +95,10 @@ export interface ZLinkBackendMeshNode {
    */
   readonly acceptsPackedChannelFrames?: true;
   setRequestRuntime?(requests: RequestRuntime): void;
+  setTargetCandidateEligibility?(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void;
+  refreshTargetCandidates?(): void;
   acceptRelocatedActorTerminal?(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,

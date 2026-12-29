@@ -166,6 +166,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private nextSeq = 0;
   private disposed = false;
   private readonly placementChanges = new Map<string, Set<() => void>>();
+  private readonly targetCandidateChanges = new Map<string, Set<() => void>>();
   private readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
 
   constructor(private readonly options: ZLinkRequestSourceResolverOptions) {
@@ -175,6 +176,32 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   /** Current Store epoch. Incremented whenever `clear()` replaces Store-derived state. */
   storeEpoch(): number {
     return this.state.epoch;
+  }
+
+  /** Whether a RouteMesh target remains eligible under the latest Location observation. */
+  isTargetCandidateEligible(
+    meshName: string,
+    nodeRoutingId: string,
+    nodeGeneration: bigint
+  ): boolean {
+    const observation = this.state.meshes.get(meshName);
+    if (observation === undefined) return true;
+    for (const slot of observation.entries.values()) {
+      const entries = Array.isArray(slot) ? slot : [slot];
+      const entry = entries.find(
+        (candidate) =>
+          candidate.descriptor !== undefined &&
+          String(candidate.descriptor.rid) === nodeRoutingId &&
+          candidate.nodeGeneration === nodeGeneration
+      );
+      if (entry === undefined) continue;
+      if (entry.appliedDescriptorSeq < observation.read) return false;
+      if (this.usableVerified(entry) !== undefined) return true;
+      // New peers and Store failures remain candidates until an exact read confirms
+      // Missing, a token mismatch, or expiry.
+      return entry.appliedLeaseSeq < observation.read;
+    }
+    return true;
   }
 
   /** Captures the current Store epoch and monotonic start order before a Store read. */
@@ -224,7 +251,22 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     for (const entry of [...entries]) {
       if (entry.removed || order.sequence <= entry.appliedLeaseSeq) continue;
       this.applyLeaseResult(entry, order.sequence, ownerId, result);
+      this.notifyTargetCandidateChange(entry.meshName);
     }
+  }
+
+  /** Rebuild synchronous RouteMesh selection plans when owner evidence changes. */
+  onPlacementChanged(meshName: string, listener: () => void): () => void {
+    let listeners = this.targetCandidateChanges.get(meshName);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.targetCandidateChanges.set(meshName, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) this.targetCandidateChanges.delete(meshName);
+    };
   }
 
   /** Reads and publishes the live descriptors for both scheduled discovery and placement. */
@@ -649,6 +691,9 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     this.state = createStoreState(previous.epoch + 1);
     previous.controller.abort(createAbortError());
     for (const meshName of this.placementChanges.keys()) this.notifyPlacementChange(meshName);
+    for (const meshName of this.targetCandidateChanges.keys()) {
+      this.notifyTargetCandidateChange(meshName);
+    }
   }
 
   /** Permanently closes placement waits during host shutdown. */
@@ -960,6 +1005,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private canPrune(entry: PeerEntry, sequence: number): boolean {
     if (entry.appliedDescriptorSeq > sequence || entry.appliedLeaseSeq > sequence) return false;
     if (entry.inFlight !== undefined) return false;
+    // Keep a confirmed invalidation as the candidate-selection verdict for an admitted peer.
+    if (entry.appliedLeaseSeq > 0 && this.usableVerified(entry) === undefined) return false;
     return this.usableVerified(entry) === undefined;
   }
 
@@ -1043,6 +1090,10 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
 
   private notifyPlacementChange(meshName: string): void {
     for (const notify of this.placementChanges.get(meshName) ?? []) notify();
+  }
+
+  private notifyTargetCandidateChange(meshName: string): void {
+    for (const notify of this.targetCandidateChanges.get(meshName) ?? []) notify();
   }
 
   private waitForPlacementChange(meshName: string, signal?: AbortSignal): Promise<void> {

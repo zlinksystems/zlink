@@ -469,6 +469,16 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.requests = requests;
   }
 
+  setTargetCandidateEligibility(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void {
+    this.runtime?.setTargetCandidateEligibility(eligible);
+  }
+
+  refreshTargetCandidates(): void {
+    this.runtime?.refreshTargetCandidates();
+  }
+
   start(serviceState: 'preparing' | 'serving' = 'serving'): void {
     if (this.runtime !== undefined) return;
     if (this.closed) throw new Error('MeshNode is closed.');

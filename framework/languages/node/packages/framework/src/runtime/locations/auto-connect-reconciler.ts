@@ -15,6 +15,7 @@ import { ZLinkLocationKeyCodec } from './key-codec';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { ZLinkAutoConnectPlanner } from './auto-connect-planner';
 import { ZLinkStateLane } from '../execution/state-lane';
+import { routingIdsEqual } from '../routing-id';
 import { ConnectError } from '@zlink-systems/zlink';
 import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 import type {
@@ -93,6 +94,18 @@ export class ZLinkAutoConnectReconciler {
 
   get activeTargets(): readonly ZLinkAutoConnectTarget[] {
     return [...this.active.values()];
+  }
+
+  shouldDeferMissingTarget(nodeRoutingId: string, generation: bigint): boolean {
+    return (
+      this.monotonicNowMs() < this.recoveryDeferUntilMs &&
+      this.lastPeers.some(
+        (peer) =>
+          peer.generation === generation &&
+          peer.nodeRid !== undefined &&
+          String(peer.nodeRid) === nodeRoutingId
+      )
+    );
   }
 
   knowsPeer(nodeRid: RoutingId): boolean | undefined {
@@ -182,10 +195,28 @@ export class ZLinkAutoConnectReconciler {
         ...rows
       ];
     }
-    this.executor.expectPeers?.(
-      [...ZLinkAutoConnectPlanner.computeCandidates(this.local, rows).values()],
-      [...previous.values()]
-    );
+    const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);
+    const candidateTargets = [...candidates.values()];
+    const expected = new Map(candidates);
+    for (const [key, target] of previous) {
+      if (
+        !expected.has(key) &&
+        !hasReplacement(target, candidateTargets) &&
+        this.executor.isAdmitted?.(target) === true
+      ) {
+        expected.set(key, target);
+      }
+    }
+    for (const [key, target] of await this.lane.run(() => [...this.active])) {
+      if (
+        !expected.has(key) &&
+        !hasReplacement(target, candidateTargets) &&
+        this.executor.isAdmitted?.(target) === true
+      ) {
+        expected.set(key, target);
+      }
+    }
+    this.executor.expectPeers?.([...expected.values()], [...previous.values()]);
     this.lastPeers = [...rows];
     this.executor.replaceNotRequired?.(
       ZLinkAutoConnectPlanner.computeNotRequired(this.local, rows)
@@ -271,6 +302,12 @@ export class ZLinkAutoConnectReconciler {
     const activeTargets = await this.lane.run(() => [...this.active]);
     for (const [key, target] of activeTargets) {
       if (!desired.has(key)) {
+        if (
+          this.executor.isAdmitted?.(target) === true &&
+          !hasReplacement(target, candidateTargets)
+        ) {
+          continue;
+        }
         this.disconnectIfNeeded(target);
         disconnectedEndpoints.push(target.endpoint);
         await this.lane.run(() => {
@@ -515,4 +552,22 @@ export class ZLinkAutoConnectReconciler {
       disconnectedEndpoints
     });
   }
+}
+
+function hasReplacement(
+  target: ZLinkAutoConnectTarget,
+  candidates: readonly ZLinkAutoConnectTarget[]
+): boolean {
+  return candidates.some(
+    (candidate) =>
+      (candidate.endpoint === target.endpoint &&
+        candidate.nodeRid !== undefined &&
+        target.nodeRid !== undefined &&
+        !routingIdsEqual(candidate.nodeRid, target.nodeRid)) ||
+      (candidate.nodeRid !== undefined &&
+        target.nodeRid !== undefined &&
+        routingIdsEqual(candidate.nodeRid, target.nodeRid) &&
+        (candidate.lifecycleGeneration !== target.lifecycleGeneration ||
+          candidate.endpoint !== target.endpoint))
+  );
 }

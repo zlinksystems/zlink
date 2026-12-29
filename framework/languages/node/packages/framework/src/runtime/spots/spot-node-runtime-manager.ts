@@ -344,6 +344,17 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           errorSink: this.options.errorSink
         });
+        node.setTargetCandidateEligibility?.(
+          (nodeRoutingId, nodeGeneration) =>
+            location.requestSources.isTargetCandidateEligible(
+              capability.local.meshName,
+              nodeRoutingId,
+              nodeGeneration
+            ) || reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
+        );
+        location.requestSources.onPlacementChanged(capability.local.meshName, () =>
+          node.refreshTargetCandidates?.()
+        );
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
           local: capability.local,
