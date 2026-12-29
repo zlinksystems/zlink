@@ -181,7 +181,35 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             first.LocalNodeRid,
             CancellationToken.None
         );
-
+        Assert.Empty(
+            (
+                await first.Store.ListMeshNodesAsync(
+                    RuntimeFixture.MeshName,
+                    new ZLinkPageRequest(16)
+                )
+            ).Items
+        );
+        Assert.True(
+            first.NativeNode.PeerOwnerValues!.IsTargetOwnerKnownInvalid(
+                RuntimeFixture.MeshName,
+                second.LocalNodeRid,
+                firstPeer.LifecycleGeneration
+            )
+        );
+        Assert.True(
+            second.NativeNode.PeerOwnerValues!.IsTargetOwnerKnownInvalid(
+                RuntimeFixture.MeshName,
+                first.LocalNodeRid,
+                secondPeer.LifecycleGeneration
+            )
+        );
+        var secondPeerSnapshot = Assert.Single(
+            second.NativeNode.Peers(),
+            peer => peer.RoutingId == first.LocalNodeRid
+        );
+        Assert.Equal(MeshPeerState.Admitted, secondPeerSnapshot.State);
+        Assert.Equal(first.ListenEndpoint, secondPeerSnapshot.Endpoint);
+        Assert.Equal(secondPeer.LifecycleGeneration, secondPeerSnapshot.LifecycleGeneration);
         Assert.DoesNotContain(
             second.LocalNodeRid,
             first

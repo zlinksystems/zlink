@@ -90,6 +90,60 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
     }
 
     [Fact]
+    public async Task RouteMeshSelection_Excludes_Observed_Expiry_Before_The_Next_Store_Scan()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        var now = DateTimeOffset.UnixEpoch;
+        var owners = new ZLinkPeerOwnerValues();
+        owners.BindStoreTimeObserver(expiry => now >= expiry);
+        var eligibilityChanges = 0;
+        owners.TargetEligibilityChanged += () => eligibilityChanges++;
+        node.PeerOwnerValues = owners;
+
+        var peerRid = RoutingId.From("lease-expiry-before-scan-peer");
+        var descriptor = Descriptor(peerRid);
+        var peer = new ZLinkMeshPeer(1)
+        {
+            RoutingId = peerRid,
+            LifecycleGeneration = descriptor.LifecycleGeneration,
+            State = MeshPeerState.Admitted,
+            Admitted = true,
+            Channels = new Dictionary<string, uint>(StringComparer.Ordinal) { ["events"] = 100 },
+        };
+        node._peersByRid.Add(peerRid, peer);
+        node.SetPeerExpectation(peerRid, descriptor.Endpoint, descriptor.SecurityIdentity, 1);
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+        node.RefreshChannelSelectionPlans();
+        var changesBeforeExpiry = eligibilityChanges;
+
+        Assert.True(node.TrySelectChannelTarget("events").Selected);
+        now += TimeSpan.FromSeconds(10);
+
+        using var payload = Systems.Zlink.Message.From("expired-owner");
+        node.Publish(
+            "publisher",
+            "events",
+            "updates",
+            [payload],
+            Systems.Zlink.SendFlags.None,
+            null
+        );
+        Assert.False(node.TrySelectChannelTarget("events").Selected);
+        Assert.Equal(changesBeforeExpiry, eligibilityChanges);
+    }
+
+    [Fact]
     public void PeerOwnerValues_Excludes_Only_Confirmed_Invalidity()
     {
         var now = DateTimeOffset.UnixEpoch;
