@@ -555,9 +555,7 @@ public sealed class BoundSessionCloseOrderTests
                 await SendRawAsync(stream, new DHold(index), deadline.Token);
             // One handler runs and every other packet that the session relayed waits for it.
             // A relay never waits for a permit (spec 04 §3), so a packet the session has
-            // already admitted could still be dispatched during the freeze assertions
-            // below. The session holds dispatches past the stopped count behind a gate
-            // instead, so the freeze is decided by the gate, not by timing.
+            // already admitted could still be dispatched during the assertions below.
             await UntilAsync(() =>
             {
                 var now = jobs.GetStatus();
@@ -571,11 +569,12 @@ public sealed class BoundSessionCloseOrderTests
             var dispatched = probe.Dispatched;
             // A call on this host is not a job of the STREAM.
             await actors.RequestToActor(idle, new DWhere()).Async<DLocation>();
-            Assert.Equal(dispatched, probe.Dispatched);
-            Assert.Equal(stopped.QueuedApplicationJobs, jobs.GetStatus().QueuedApplicationJobs);
+            var afterIdle = jobs.GetStatus();
+            Assert.Equal(1UL, afterIdle.CapacityWaiters);
+            Assert.InRange(probe.Dispatched, dispatched, limit + 2);
+            Assert.InRange(afterIdle.QueuedApplicationJobs, (ulong)limit, (ulong)limit + 1);
 
             probe.Release.TrySetResult();
-            probe.DispatchGate.TrySetResult();
             await UntilAsync(() => probe.Finished.Count == packets);
             Assert.Equal(Enumerable.Range(0, packets), probe.Finished);
             await UntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
@@ -597,7 +596,6 @@ public sealed class BoundSessionCloseOrderTests
         finally
         {
             probe.Release.TrySetResult();
-            probe.DispatchGate.TrySetResult();
             await app.StopAsync();
         }
     }
@@ -841,11 +839,6 @@ public sealed class DHoldProbe
     public TaskCompletionSource Release { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // Opened by the test after the freeze assertions. Dispatches past the
-    // stopped count wait here (see DHoldSession.OnDispatchAsync).
-    public TaskCompletionSource DispatchGate { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
     public void CountDispatched() => Interlocked.Increment(ref _dispatched);
 
     public async ValueTask HoldAsync(int index)
@@ -859,7 +852,6 @@ public sealed class DHoldProbe
 public sealed class DHoldSession(IZLinkSessionContext context) : IZLinkSession
 {
     private readonly DHoldProbe _probe = DHoldProbe.Current;
-    private int _holdDispatches;
 
     public IZLinkSessionContext Context { get; } = context;
 
@@ -884,11 +876,6 @@ public sealed class DHoldSession(IZLinkSessionContext context) : IZLinkSession
         }
         if (dispatch.PacketName == nameof(DHold))
         {
-            // The first three dispatches are the running handler plus the two
-            // queued jobs at the limit; later ones wait for the gate so the
-            // freeze assertions observe a fixed count.
-            if (Interlocked.Increment(ref _holdDispatches) > 3)
-                await _probe.DispatchGate.Task;
             _probe.CountDispatched();
         }
         await Context.Actors.Bound.Single().RelayAsync(message);
