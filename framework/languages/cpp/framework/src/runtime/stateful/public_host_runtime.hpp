@@ -37,6 +37,7 @@
 
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -693,6 +694,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<bool> has_finishing_relocation_target ();
     task_t<void>
     await_finishing_relocation_targets (std::chrono::steady_clock::time_point deadline_at);
+    void fail_pending_actor_ingress (const actor_ref_t &actor);
     bool has_pending_relocation_requests (const actor_ref_t &actor);
     void set_channel_weight (const std::string &channel_name, std::uint32_t weight);
     task_t<void> register_actor_request (pending_operation_t &operation,
@@ -861,6 +863,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                             protocol::relocation_cutover_t cutover);
     task_t<bool> route_session_remote (const zlink::routing_id_t &session_owner_node,
                                        protocol::session_relocation_route_t route);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<task_t<bool> (const protocol::session_relocation_route_t &)>
+      session_route_submit_probe;
+#endif
+    void submit_session_route_commit (const protocol::session_relocation_route_t &route,
+                                      std::function<void (bool)> settled = {});
     task_t<void> clear_session_journal_terminal (protocol::relocation_id_t relocation,
                                                  std::string actor_id);
     // Host start: releases what ended hosts left Creating and finishes this host's Closing.
@@ -1030,6 +1038,20 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
+    std::shared_ptr<void> reserve_owned_infrastructure_task ();
+    void observe_owned_infrastructure_task (task_t<void> task);
+    void release_owned_infrastructure_task () noexcept;
+    void drain_owned_infrastructure_tasks (
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) noexcept;
+    task_t<void> complete_session_relocation_seal (
+      protocol::session_relocation_seal_t seal,
+      location_owner_token_t owner,
+      std::vector<std::uint8_t> response_routing_id,
+      std::function<void (const std::vector<std::uint8_t> &)> reconcile,
+      std::shared_ptr<void> reservation);
+    task_t<void> complete_bound_session_close (mesh::service_mailbox_record_t record,
+                                               task_t<void> close,
+                                               std::shared_ptr<void> reservation);
     template <typename Parts> bool reply_parts (const reply_token_t &token, Parts &&parts);
     mesh::service_node_descriptor_t
     expected_peer_descriptor (const std::string &endpoint,
@@ -1195,7 +1217,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void
     fail_application_claim (const std::shared_ptr<application_claim_batch_t> &batch,
                             std::exception_ptr error,
-                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {});
+                            mesh::service_mailbox_settlement_t release_mailbox_reservation = {},
+                            std::optional<std::size_t> failed_index = {});
     task_t<void>
     admit_spot_application (const stateful::object_ref_t &object,
                             const std::shared_ptr<runtime::serial_execution_queue_t> &gate,
@@ -1230,6 +1253,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
+    task_t<void> complete_bound_session_send (std::shared_ptr<application_claim_batch_t> batch,
+                                              std::size_t index,
+                                              task_t<bool> delivery,
+                                              std::shared_ptr<void> reservation);
 
     host_options_t _options;
     // A local admission can report a drop after the host is gone; its callbacks share
@@ -1272,6 +1299,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
+    std::mutex _owned_infrastructure_mutex;
+    std::condition_variable _owned_infrastructure_changed;
+    std::size_t _owned_infrastructure_task_count = 0;
+    bool _owned_infrastructure_closing = false;
     using session_seal_local_completion_t = std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>;
     struct session_seal_terminal_record_t
@@ -1290,7 +1321,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::map<session_relocation_key_t,
              std::pair<protocol::session_relocation_seal_t, session_relocation_seal_result_t>>
       _session_journal_terminals;
-    std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+    task_t<std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>>
     admit_session_relocation_seal (
       const protocol::session_relocation_seal_t &seal,
       const location_owner_token_t &session_owner,
@@ -1332,16 +1363,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         cutover_received,
         dispatch_open
     };
-    /* 28/52: command 44 (session_relocation_route) is submitted one-way
-     * exactly once per route after the target CAS commits (S2) -- there is
-     * no application reply and no retry loop; a late duplicate could cross
-     * with a newer relocation and corrupt routing. This may be invoked
-     * more than once for the same key (poll after S2, and a duplicate
-     * cutover/relocationData delivery that re-enters an already-finalized
-     * attempt); each route is only ever dispatched once, guarded by
-     * `send_attempted`. */
-    task_t<void> submit_relocation_session_routes (relocation_attempt_key_t key);
-    void start_relocation_session_route_submission (relocation_attempt_key_t key);
+    void submit_relocation_session_routes (relocation_attempt_key_t key);
     void flush_pending_session_relocation_seals ();
     /* Target authority settlement (01 §10): the original NewOwner CAS commits,
      * is resubmitted (retry) while the Store names the source at the expected

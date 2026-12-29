@@ -477,8 +477,8 @@ channel_runtime_t::dispatch_request_async (std::string channel_name,
                                                      serializers, message, inbound);
         co_return result_t<zlink::message_t>::success (std::move (reply));
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
 }
 
@@ -515,8 +515,8 @@ task_t<result_t<zlink::message_t>> channel_runtime_t::dispatch_request_on_handle
           serializers, handlers, std::move (message), std::move (inbound));
         co_return result_t<zlink::message_t>::success (std::move (reply));
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
 }
 
@@ -1276,8 +1276,8 @@ task_t<void> route_client_t::submit_channel_send_erased (
         return task_t<void> (detail::current_exception_result<void> ());
     }
     catch (const std::exception &error) {
-        return task_t<void> (
-          result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+        return task_t<void> (detail::result_access_t::failure<void> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()))));
     }
 }
 
@@ -1330,8 +1330,9 @@ route_client_t::submit_request_erased (const std::shared_ptr<detail::route_clien
         parts =
           codec.encode_payload_parts (std::move (header), encode_payload (*state->serializers));
     }
-    catch (const framework_exception_t &error) {
-        return task_t<std::uint64_t> (detail::result_access_t::failure<std::uint64_t> (error));
+    catch (const framework_exception_t &) {
+        return task_t<std::uint64_t> (
+          detail::result_access_t::failure<std::uint64_t> (std::current_exception ()));
     }
     try {
         detail::channel_runtime_manager_t manager (state->runtime);
@@ -1339,8 +1340,9 @@ route_client_t::submit_request_erased (const std::shared_ptr<detail::route_clien
         return task_t<std::uint64_t> (
           runtime.submit_request_parts (target_node_rid, std::move (parts)));
     }
-    catch (const framework_exception_t &error) {
-        return task_t<std::uint64_t> (detail::result_access_t::failure<std::uint64_t> (error));
+    catch (const framework_exception_t &) {
+        return task_t<std::uint64_t> (
+          detail::result_access_t::failure<std::uint64_t> (std::current_exception ()));
     }
     catch (const std::exception &error) {
         return task_t<std::uint64_t> (result_t<std::uint64_t>::failure (
@@ -1403,8 +1405,8 @@ route_client_t::submit_spot_send_erased (const std::shared_ptr<detail::route_cli
         parts =
           codec.encode_payload_parts (std::move (header), encode_payload (*state->serializers));
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<void> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<void> (std::current_exception ());
     }
     try {
         if (mesh_sender) {
@@ -1416,8 +1418,8 @@ route_client_t::submit_spot_send_erased (const std::shared_ptr<detail::route_cli
         co_await runtime.submit_spot_send_parts (target_node_rid, spot_id, std::move (parts));
         co_return result_t<void>::success ();
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<void> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<void> (std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ());
@@ -1515,8 +1517,9 @@ void route_client_t::submit_request_reply_message_erased (
                 }
                 return result_t<encoded_payload_t>::success (std::move (body.value ()));
             }
-            catch (const framework_exception_t &error) {
-                return detail::result_access_t::failure<encoded_payload_t> (error);
+            catch (const framework_exception_t &) {
+                return detail::result_access_t::failure<encoded_payload_t> (
+                  std::current_exception ());
             }
             catch (const std::exception &error) {
                 return result_t<encoded_payload_t>::failure (
@@ -1620,7 +1623,8 @@ void route_client_t::submit_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -1678,7 +1682,8 @@ void route_client_t::submit_channel_request_reply_message_erased (
             throw;
         }
         catch (const std::exception &error) {
-            throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+            throw detail::with_cause (
+              framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
         }
         return;
     }
@@ -1777,8 +1782,9 @@ void route_client_t::submit_channel_request_reply_message_erased (
                   }
                   return result_t<encoded_payload_t>::success (std::move (body.value ()));
               }
-              catch (const framework_exception_t &error) {
-                  return detail::result_access_t::failure<encoded_payload_t> (error);
+              catch (const framework_exception_t &) {
+                  return detail::result_access_t::failure<encoded_payload_t> (
+                    std::current_exception ());
               }
               catch (const std::exception &error) {
                   return result_t<encoded_payload_t>::failure (
@@ -1791,7 +1797,8 @@ void route_client_t::submit_channel_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -1948,8 +1955,9 @@ void route_client_t::submit_spot_request_reply_message_erased (
                 }
                 return body;
             }
-            catch (const framework_exception_t &error) {
-                return detail::result_access_t::failure<encoded_payload_t> (error);
+            catch (const framework_exception_t &) {
+                return detail::result_access_t::failure<encoded_payload_t> (
+                  std::current_exception ());
             }
             catch (const std::exception &error) {
                 return result_t<encoded_payload_t>::failure (
@@ -1984,7 +1992,8 @@ void route_client_t::submit_spot_request_reply_message_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -2049,7 +2058,8 @@ task_t<void> route_client_t::submit_spot_id_send_erased (
         throw;
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        throw detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 

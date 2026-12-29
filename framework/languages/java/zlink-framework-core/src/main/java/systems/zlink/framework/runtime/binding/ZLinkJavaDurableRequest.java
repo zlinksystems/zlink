@@ -1,12 +1,14 @@
 package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.ConnectionAttempt;
 import systems.zlink.contracts.sockets.ConnectionAttemptState;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAdmissionExpectation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -32,6 +34,10 @@ import java.util.stream.Collectors;
 public final class ZLinkJavaDurableRequest<P, T> {
     public static Throwable requestFailure(Throwable failure) {
         return ZLinkJavaRawMeshNode.requestFailure(failure);
+    }
+
+    public static boolean wasDefinitelyNotSubmitted(CompletionStage<?> request) {
+        return request instanceof Operation<?> operation && operation.wasDefinitelyNotSubmitted();
     }
 
     @FunctionalInterface
@@ -204,6 +210,13 @@ public final class ZLinkJavaDurableRequest<P, T> {
             ZLinkTelemetryOwner.Host telemetryHost,
             BooleanSupplier failFastWhenDraining) {
         if (requestAdmission != null)
+            requestAdmission.whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) caller.markSubmissionAccepted();
+                        else if (ZLinkJavaRawMeshNode.unwrap(failure)
+                                instanceof ZlinkSubmitException) caller.markSubmissionRejected();
+                    });
+        if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
                         if (failure == null) requestAdmission.complete(null);
@@ -215,7 +228,10 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 terminal -> {
                     attempt(
                             prepare,
-                            submit,
+                            (prepared, remaining, admission, completed) -> {
+                                if (!caller.tryMarkSubmissionStarted()) return SUBMITTING;
+                                return submit.apply(prepared, remaining, admission, completed);
+                            },
                             route,
                             connections,
                             observe,
@@ -229,9 +245,16 @@ public final class ZLinkJavaDurableRequest<P, T> {
                             failFastWhenDraining);
                     return null;
                 },
-                ignored -> {},
+                ZLinkJavaDurableRequest::discardReply,
                 caller);
         return caller;
+    }
+
+    private static void discardReply(Object reply) {
+        if (reply instanceof ZLinkInternalMeshNode.UserSpotCreateResponse spot)
+            Message.closeAll(spot.applicationReply());
+        else if (reply instanceof ZLinkInternalMeshNode.CanonicalActorJoinReply join)
+            Message.closeAll(join.applicationReply());
     }
 
     static <P, T> CompletionStage<?> attempt(
@@ -477,7 +500,6 @@ public final class ZLinkJavaDurableRequest<P, T> {
                 failDuringDrain(terminal, admission);
                 return null;
             }
-            // §5: after this binding operation starts, route changes cannot resubmit it.
             return Objects.requireNonNull(
                     submit.apply(
                             prepared,
@@ -486,10 +508,12 @@ public final class ZLinkJavaDurableRequest<P, T> {
                             (reply, failure) ->
                                     terminal.accept(
                                             reply,
-                                            failure == null ? null : terminalFailure(failure))),
+                                            failure == null
+                                                    ? null
+                                                    : terminalFailure(caller, failure))),
                     "binding request");
         } catch (RuntimeException failure) {
-            terminal.accept(null, terminalFailure(failure));
+            terminal.accept(null, terminalFailure(caller, failure));
             return SUBMITTING;
         }
     }
@@ -505,9 +529,9 @@ public final class ZLinkJavaDurableRequest<P, T> {
         terminal.accept(null, failure);
     }
 
-    private static Throwable terminalFailure(Throwable failure) {
+    private static Throwable terminalFailure(Operation<?> caller, Throwable failure) {
         Throwable cause = ZLinkJavaRawMeshNode.unwrap(failure);
-        // Preserve the existing lifecycle caller's typed initial rejection.
+        if (cause instanceof ZlinkSubmitException) caller.markSubmissionRejected();
         return cause instanceof ZlinkSubmitException submit
                         && submit.getResult() == SubmitResult.NOT_ADMITTED
                 ? cause

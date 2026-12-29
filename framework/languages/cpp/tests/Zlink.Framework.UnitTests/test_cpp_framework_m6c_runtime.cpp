@@ -73,6 +73,15 @@ int main (int argc, char **argv)
         test_spot_restore_stages_before_publication (test);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--actor-publication-failure") {
+        test_application_relocation_remote_production_path (test, false, false, false, true, false,
+                                                            false, true);
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--aggregate-publication-failure") {
+        test_application_user_spot_aggregate_remote_production_path (test, true);
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--aggregate-source") {
         test_application_user_spot_aggregate_remote_production_path (test);
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -131,6 +140,21 @@ int main (int argc, char **argv)
         test_source_relocation_settles_by_authority (test, true, false, false, true);
         test_delay_owner_final_join_closes_accepted_registration (test);
         std::cerr << "Source terminal lifecycle cases=5 failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-authority-wait") {
+        test_source_relocation_settles_by_authority (test, false, false, false, false, true);
+        std::cerr << "Source authority wait cases=1 failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-authority-turn-wait") {
+        test_source_relocation_settles_by_authority (test, false, false, false, false, false, true);
+        std::cerr << "Source authority turn wait cases=1 failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--source-serial-queue-close") {
+        test_source_relocation_wait_survives_closed_serial_queue (test);
+        std::cerr << "Source serial queue close cases=2 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--source-management-cancel") {

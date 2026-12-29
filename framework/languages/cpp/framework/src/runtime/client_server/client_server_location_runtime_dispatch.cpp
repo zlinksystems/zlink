@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
 
 #include "runtime/execution/task_result.hpp"
@@ -142,10 +143,10 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
             if (reply) {
                 pending_reply.emplace (std::move (reply.value ()));
             } else {
-                const framework_exception_t error (detail::failure_kind (reply),
-                                                   reply.error () != nullptr
-                                                     ? reply.error ()->what ()
-                                                     : "ClientServer request handler failed");
+                const auto error =
+                  reply.error () ? *reply.error ()
+                                 : framework_exception_t (detail::failure_kind (reply),
+                                                          "ClientServer request handler failed");
                 report_client_server_dispatch_error (
                   _channel_runtime.dispatch_options_ref (), record, request_envelope.message_name,
                   dispatch_message_kind_t::request, dispatch_error_action_t::reply_error, error);
@@ -200,9 +201,8 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
             pending_failure_reply = error;
         }
     }
-    catch (const std::exception &error) {
-        const framework_exception_t failure (framework_error_kind_t::internal_failure,
-                                             error.what ());
+    catch (const std::exception &) {
+        const auto failure = runtime::messaging::application_failure_from_current_exception ();
         report_client_server_dispatch_error (
           _channel_runtime.dispatch_options_ref (), record,
           record.parts ().size () > 1 ? zlink::framework::detail::diagnostic_decoded_value

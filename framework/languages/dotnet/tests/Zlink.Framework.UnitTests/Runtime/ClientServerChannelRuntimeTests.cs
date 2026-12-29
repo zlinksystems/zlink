@@ -3170,9 +3170,34 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.True(
                 await local.GetRequiredService<ZLinkLocationAutoConnectHost>().MarkDrainingAsync()
             );
+            // ReadyCount alone cannot tell which target remains: a momentary remote drop
+            // also reads 1, and the next request would then hit the draining local server.
+            // Wait until the only ready target is the remote (still Serving) server.
+            var repository = new ZLinkProviderLocationRepository(locationProvider);
+            var descriptors = await repository.ListClientServersAsync(
+                "work",
+                new ZLinkPageRequest(16)
+            );
+            var remoteRid = Assert
+                .Single(
+                    descriptors.Items,
+                    static descriptor => descriptor.State == ZLinkFrameworkRuntimeState.Serving
+                )
+                .ServerRid;
+            Assert.Single(
+                descriptors.Items,
+                static descriptor => descriptor.State == ZLinkFrameworkRuntimeState.Draining
+            );
             await WaitUntilAsync(
                 transport,
-                () => transport.ReadyCount == 1,
+                () =>
+                {
+                    var ready = transport
+                        .SnapshotConnections()
+                        .Where(static connection => connection.Ready)
+                        .ToArray();
+                    return ready.Length == 1 && Equals(ready[0].ServerRid, remoteRid);
+                },
                 TimeSpan.FromSeconds(5)
             );
             var afterDrain = await route

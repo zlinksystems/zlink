@@ -369,31 +369,15 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                         detail::spot_application_failure (result)));
                   });
             }
-            catch (const framework_exception_t &error) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (detail::result_access_t::failure<zlink::message_t> (error));
-            }
-            catch (const std::exception &error) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, error.what ()));
-            }
             catch (...) {
                 report_actor_dispatch_stage_trace (
                   state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                   trace_packet_name, trace_spot_id, trace_actor_id,
                   "invoke_erased.application_handler", "result=finished success=false");
                 settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, "spot handler threw an exception"));
+                completion->complete (detail::result_access_t::failure<zlink::message_t> (
+                  detail::spot_application_failure (
+                    detail::current_exception_result<zlink::message_t> ())));
             }
             return task;
         }
@@ -665,28 +649,14 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                         }
                     });
               }
-              catch (const framework_exception_t &error) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (detail::result_access_t::failure<zlink::message_t> (error));
-              }
-              catch (const std::exception &error) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, error.what ()));
-              }
               catch (...) {
                   report_actor_dispatch_stage_trace (
                     state->node, message_flow_outcome_t::dispatched, trace_message_kind,
                     trace_packet_name, trace_spot_id, trace_actor_id,
                     "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, "spot handler threw an exception"));
+                  finish_handler (detail::result_access_t::failure<zlink::message_t> (
+                    detail::spot_application_failure (
+                      detail::current_exception_result<zlink::message_t> ())));
               }
           };
         work_options.completion = [admission_terminal] (result_t<void> terminal) {

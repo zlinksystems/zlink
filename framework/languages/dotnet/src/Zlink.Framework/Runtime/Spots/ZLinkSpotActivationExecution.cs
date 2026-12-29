@@ -2933,6 +2933,12 @@ internal abstract partial class ZLinkSpotActivation
         return true;
     }
 
+    internal void MarkRelocationTerminalWithUnrestoredWork(ZLinkSpotRelocationSeal seal)
+    {
+        ArgumentNullException.ThrowIfNull(seal);
+        _serial.MarkRelocationTerminalWithUnrestoredWork(seal.QueueSeal);
+    }
+
     internal async ValueTask<bool> OpenRelocationTargetAdmissionAsync(
         ZLinkSpotRelocationSeal seal,
         Action reserveBeforeApplicationAdmission,

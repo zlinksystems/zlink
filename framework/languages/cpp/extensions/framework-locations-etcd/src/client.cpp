@@ -211,10 +211,10 @@ void client_t::endpoint_t::schedule (grpc::CompletionQueue &queue)
     timer = new event_t (*this, queue);
     timer->alarm.Set (
       &queue,
-      gpr_time_add (gpr_now (GPR_CLOCK_MONOTONIC),
-                    gpr_time_from_nanos (
-                      std::chrono::duration_cast<std::chrono::nanoseconds> (delay).count (),
-                      GPR_TIMESPAN)),
+      gpr_time_add (
+        gpr_now (GPR_CLOCK_MONOTONIC),
+        gpr_time_from_nanos (std::chrono::duration_cast<std::chrono::nanoseconds> (delay).count (),
+                             GPR_TIMESPAN)),
       static_cast<tag_t *> (timer));
 }
 

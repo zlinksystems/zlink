@@ -14,9 +14,20 @@ namespace zlink::framework::test::actor_maintenance_join
 class observed_location_store_t final : public fw::location_store_t
 {
   public:
+    observed_location_store_t () :
+        _inner (std::make_shared<fw::runtime::in_memory_location_store_t> ())
+    {
+    }
+    explicit observed_location_store_t (
+      std::shared_ptr<fw::runtime::in_memory_location_store_t> inner) :
+        _inner (std::move (inner))
+    {
+    }
+
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override;
     fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override;
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override;
+    void before_read (std::string key, std::function<fw::task_t<void> ()> action);
     void after_next_read (std::string key, std::function<fw::task_t<void> ()> action);
     void observe (std::function<fw::task_t<void> ()> after_write);
     void before_next_write_when (
@@ -32,8 +43,10 @@ class observed_location_store_t final : public fw::location_store_t
   private:
     void count_accepted_read (const fw::store_key_t &key);
     void count_accepted_scan ();
-    fw::runtime::in_memory_location_store_t _inner;
+    std::shared_ptr<fw::runtime::in_memory_location_store_t> _inner;
     std::mutex _mutex;
+    std::string _before_read_key;
+    std::function<fw::task_t<void> ()> _before_read;
     std::string _held_read_key;
     std::function<fw::task_t<void> ()> _after_read;
     std::function<fw::task_t<void> ()> _after_write;

@@ -38,13 +38,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-final class ZLinkJavaRawServicePortContractTest {
-    @Test
-    void tokenlessRequestCapacityFailureRetainsItsKindAndCauseThroughMeshCompletion()
-            throws Exception {
-        var refusal =
-                new systems.zlink.contracts.errors.ZlinkSubmitException(
-                        systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED, 11);
+public final class ZLinkJavaRawServicePortContractTest {
+    private static systems.zlink.contracts.core.Context refusingContext(
+            systems.zlink.contracts.errors.ZlinkSubmitException refusal,
+            java.util.concurrent.CompletableFuture<Void> queued) {
         var submit =
                 (systems.zlink.contracts.messaging.RequestSubmitOperation)
                         java.lang.reflect.Proxy.newProxyInstance(
@@ -54,7 +51,28 @@ final class ZLinkJavaRawServicePortContractTest {
                                     systems.zlink.contracts.messaging.RequestSubmitOperation.class
                                 },
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("submit")) throw refusal;
+                                    if (method.getName().equals("submit")) {
+                                        if (queued == null) throw refusal;
+                                        return new systems.zlink.contracts.messaging
+                                                .RequestSubmission() {
+                                            public systems.zlink.contracts.sockets.SubmitResult
+                                                    result() {
+                                                return systems.zlink.contracts.sockets.SubmitResult
+                                                        .BACKPRESSURED;
+                                            }
+
+                                            public java.util.concurrent.CompletionStage<Void>
+                                                    admitted() {
+                                                return queued;
+                                            }
+
+                                            public java.util.concurrent.CompletionStage<
+                                                            List<Message>>
+                                                    reply() {
+                                                return queued.thenApply(ignored -> List.of());
+                                            }
+                                        };
+                                    }
                                     if (method.getName().equals("timeout")) return proxy;
                                     throw new AssertionError(method.getName());
                                 });
@@ -92,6 +110,68 @@ final class ZLinkJavaRawServicePortContractTest {
                                     assertEquals("createRouterSocket", method.getName());
                                     return router;
                                 });
+        return context;
+    }
+
+    public static <T> java.util.concurrent.CompletionStage<T> refuseCreate(boolean delayed) {
+        var refusal =
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED, 11);
+        var queued = delayed ? new java.util.concurrent.CompletableFuture<Void>() : null;
+        try (var port = new ZLinkJavaRawServicePort(refusingContext(refusal, queued));
+                var operations =
+                        new systems.zlink.framework.runtime.internal.service
+                                .ZLinkServiceOperationRegistry()) {
+            var router = port.openRouter(RoutingId.from("reservation-source"));
+            var caller =
+                    systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
+                            .<T>prepareOperation(java.util.UUID.randomUUID());
+            var result =
+                    ZLinkJavaDurableRequest.<List<Message>, T>request(
+                            () -> List.of(Message.from(new byte[] {1})),
+                            (frames, remaining, admission, terminal) ->
+                                    port.requestMessagesTo(
+                                            router,
+                                            RoutingId.from("reservation-target"),
+                                            frames,
+                                            remaining,
+                                            ignored -> {
+                                                throw new AssertionError(
+                                                        "refused request received a reply");
+                                            },
+                                            null,
+                                            terminal,
+                                            null,
+                                            admission,
+                                            caller),
+                            () ->
+                                    new systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkInternalMeshNode.PeerRouteObservation(1, true),
+                            (changed, ended) -> () -> {},
+                            action -> {
+                                action.run();
+                                return java.util.concurrent.CompletableFuture.completedFuture(null);
+                            },
+                            Duration.ofSeconds(5),
+                            operations,
+                            new java.util.concurrent.CompletableFuture<>(),
+                            List::of,
+                            caller,
+                            null,
+                            () -> false);
+            if (delayed) queued.completeExceptionally(refusal);
+            result.handle((value, failure) -> null).toCompletableFuture().join();
+            return result;
+        }
+    }
+
+    @Test
+    void tokenlessRequestCapacityFailureRetainsItsKindAndCauseThroughMeshCompletion()
+            throws Exception {
+        var refusal =
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED, 11);
+        var context = refusingContext(refusal, null);
         try (var port = new ZLinkJavaRawServicePort(context)) {
             var target = RoutingId.from("capacity-target");
             var caller = port.openRouter(RoutingId.from("capacity-source"));

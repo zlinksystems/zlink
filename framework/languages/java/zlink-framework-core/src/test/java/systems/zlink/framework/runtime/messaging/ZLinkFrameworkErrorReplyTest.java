@@ -8,9 +8,13 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletionException;
 
 final class ZLinkFrameworkErrorReplyTest {
     @Test
@@ -111,5 +115,48 @@ final class ZLinkFrameworkErrorReplyTest {
         assertFalse(
                 ZLinkFrameworkErrorOrigin.isFramework(
                         new IllegalStateException("not a framework exception")));
+    }
+
+    @Test
+    void remoteErrorMessageHidesApplicationExceptionsAndPreservesFrameworkExceptions() {
+        assertEquals(
+                "The request failed.",
+                ZLinkFrameworkErrorReply.remoteErrorMessage(
+                        new IllegalStateException("private application detail")));
+        assertEquals(
+                "public framework detail",
+                ZLinkFrameworkErrorReply.remoteErrorMessage(
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.REJECTED, "public framework detail")));
+        assertEquals(
+                "The request failed.",
+                ZLinkFrameworkErrorReply.remoteErrorMessage(
+                        new CompletionException(
+                                new IllegalArgumentException("private nested detail"))));
+    }
+
+    @Test
+    void remoteErrorMessageHidesApplicationCauseWrappedByActorCreationFailure() {
+        var failure =
+                ZLinkRequestFailureMapping.receivedFailure(
+                        ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                        "Actor creation failed: private detail",
+                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE,
+                        Map.of(),
+                        new IllegalStateException("private detail"));
+
+        assertEquals("The request failed.", ZLinkFrameworkErrorReply.remoteErrorMessage(failure));
+
+        var spotFailure =
+                ZLinkRequestFailureMapping.receivedFailure(
+                        ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                        "Spot creation failed: private detail",
+                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE,
+                        Map.of(),
+                        new IllegalStateException("private detail"));
+        assertEquals(
+                "The request failed.", ZLinkFrameworkErrorReply.remoteErrorMessage(spotFailure));
     }
 }

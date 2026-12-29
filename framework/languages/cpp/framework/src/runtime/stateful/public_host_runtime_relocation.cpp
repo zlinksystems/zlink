@@ -157,7 +157,7 @@ void public_host_runtime_t::configure_session_route_owner (
       [&] { _session_route_owner_resolver = std::move (owner_resolver); });
 }
 
-std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
+task_t<std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>>
 public_host_runtime_t::admit_session_relocation_seal (
   const protocol::session_relocation_seal_t &seal,
   const location_owner_token_t &session_owner,
@@ -181,7 +181,7 @@ public_host_runtime_t::admit_session_relocation_seal (
            static_cast<std::uint64_t> (session_owner.lease_generation),
            {},
            0})) {
-        return {false, std::nullopt};
+        co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
 
     flush_pending_session_relocation_seals ();
@@ -217,17 +217,17 @@ public_host_runtime_t::admit_session_relocation_seal (
                 detail::diagnostic_event_sink_t::log_if_configured (
                   logger, log_level_t::warn, "late_session_relocation_seal", {});
         }
-        return {existing_result->accepted, std::move (existing_result->immediate)};
+        co_return std::pair{existing_result->accepted, std::move (existing_result->immediate)};
     }
 
     const auto session_id = stateful::stream_session_registry_t::connection_key (
       zlink::routing_id_t::from (seal.session_routing_id));
-    const auto admission =
-      _sessions.seal_remote_route (session_id, seal.binding_generation, seal.actor.actor_id,
-                                   seal.actor.object_generation, seal.actor.owner_lease_generation);
+    const auto admission = co_await _sessions.seal_remote_route (
+      session_id, seal.binding_generation, seal.actor.actor_id, seal.actor.object_generation,
+      seal.actor.owner_lease_generation, seal.relocation);
     if (admission.error != stateful::stateful_error_t::none
         && admission.error != stateful::stateful_error_t::backpressured) {
-        return {false, std::nullopt};
+        co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
 
     const protocol::session_relocation_sealed_t ack{seal.relocation,
@@ -293,10 +293,10 @@ public_host_runtime_t::admit_session_relocation_seal (
             return stored != _session_seal_terminals.end () && stored->second.seal == seal;
         });
         if (!stored_matches)
-            return {false, std::nullopt};
+            co_return std::pair{false, std::optional<protocol::session_relocation_sealed_t>{}};
     }
     request_peer_reconcile (seal.target_node_routing_id, seal.target_node_generation, reconcile);
-    return {true, std::move (immediate)};
+    co_return std::pair{true, std::move (immediate)};
 }
 
 task_t<bool>
@@ -403,7 +403,7 @@ public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_no
             (*response) (terminal, std::move (sealed));
         };
         auto [accepted, immediate] =
-          admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
+          co_await admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
         if (!accepted)
             co_return false;
         if (immediate)
@@ -591,6 +591,17 @@ task_t<void> public_host_runtime_t::await_finishing_relocation_targets (
             }
         }
     }
+}
+
+void public_host_runtime_t::fail_pending_actor_ingress (const actor_ref_t &actor)
+{
+    if (!_stateful_dispatch)
+        return;
+    const auto owner =
+      _objects.find (stateful::object_kind_t::actor, std::string (actor.actor_id ().value ()));
+    if (owner && owner->object_generation == actor.object_generation ()
+        && owner->node_id == actor.node_rid ().value ())
+        (void) _stateful_dispatch->fail_pending_unavailable (*owner);
 }
 
 bool public_host_runtime_t::has_pending_relocation_requests (const actor_ref_t &actor)
@@ -1088,91 +1099,80 @@ void public_host_runtime_t::flush_pending_session_relocation_seals ()
     }
 }
 
-task_t<void> public_host_runtime_t::submit_relocation_session_routes (relocation_attempt_key_t key)
+void public_host_runtime_t::submit_session_route_commit (
+  const protocol::session_relocation_route_t &route, std::function<void (bool)> settled)
 {
-    /* 28 §4.7/52: command 44 is a one-way submit -- there is no application
-     * reply, so there is nothing to retry on. Each route is dispatched at
-     * most once: `send_attempted` is stamped under lock before the send is
-     * issued, so a re-entry for this key (this function may be invoked
-     * again for an already-finalized attempt on a duplicate cutover or
-     * relocationData delivery) can never re-dispatch a route that a prior
-     * call already attempted, whether that prior send succeeded or
-     * failed. A late duplicate 44 could otherwise cross with a newer
-     * relocation and corrupt routing. */
+    // Binding submission consumes the frame on this turn. Observe its terminal
+    // independently so a pending send cannot delay another binding or lifecycle.
+    auto finish = [self = shared_from_this (), actor = route.actor.actor_id,
+                   settled = std::move (settled)] (const result_t<bool> &result) {
+        const bool sent = result && result.value ();
+        if (!sent) {
+            trace_mesh_host ("send_failed", actor);
+            const auto &logger =
+              detail::dispatch_options_access_t::logger (self->_options.mesh.dispatch);
+            if (logger)
+                detail::diagnostic_event_sink_t::log_if_configured (logger, log_level_t::warn,
+                                                                    "send_failed", {});
+        }
+        if (settled)
+            settled (sent);
+    };
+    try {
+        auto pending =
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+          session_route_submit_probe
+            ? session_route_submit_probe (route)
+            :
+#endif
+            route_session_remote (zlink::routing_id_t::from (route.session_owner_node_routing_id),
+                                  route);
+        detail::observe_task_completion (pending, finish);
+    }
+    catch (...) {
+        finish (detail::current_exception_result<bool> ());
+    }
+}
+
+void public_host_runtime_t::submit_relocation_session_routes (relocation_attempt_key_t key)
+{
     struct due_route_t
     {
-        std::size_t index = 0;
+        std::size_t index;
         protocol::session_relocation_route_t route;
     };
-    std::vector<due_route_t> due;
-    const auto routes_current = co_await _relocation_session_terminal_lane.run_task ([&] {
+    const auto due = _relocation_session_terminal_lane.run_sync ([&] {
+        std::vector<due_route_t> routes;
         const auto found = _relocation_target_attempts.find (key);
         if (found == _relocation_target_attempts.end ()
             || found->second.authority_committed_at == std::chrono::steady_clock::time_point{})
-            return false;
+            return routes;
         for (std::size_t index = 0; index != found->second.session_routes.size (); ++index) {
             auto &state = found->second.session_routes[index];
-            if (state.completed || state.send_attempted)
+            if (state.send_attempted)
                 continue;
+            routes.push_back ({index, state.route});
             state.send_attempted = true;
-            due.push_back ({index, state.route});
         }
-        return true;
+        return routes;
     });
-    if (!routes_current)
-        co_return;
-
-    for (auto &pending : due) {
-        bool submitted = false;
-        try {
-            submitted = co_await route_session_remote (
-              zlink::routing_id_t::from (pending.route.session_owner_node_routing_id),
-              pending.route);
-        }
-        catch (...) {
-            submitted = false;
-        }
-        /* Whether the one-way send succeeded or failed, this route will
-         * never be attempted again (Finding 8), so the source-local
-         * in-memory seal-terminal bookkeeping this route prepared is done
-         * either way and must be released now -- there is no future retry
-         * left to release it on. */
-        const auto route_current = co_await _relocation_session_terminal_lane.run_task ([&] {
-            const auto found = _relocation_target_attempts.find (key);
-            if (found == _relocation_target_attempts.end ()
-                || pending.index >= found->second.session_routes.size ())
-                return false;
-            auto &state = found->second.session_routes[pending.index];
-            if (state.completed || state.route != pending.route)
-                return false;
-            if (submitted) {
-                state.completed = true;
-            } else {
-                /* Record the failure in the (already-bounded, retention-
-                 * limited) per-attempt state rather than swallow it --
-                 * there is no gated trace/diagnostics sink reachable from
-                 * public_host_runtime_t to route this through instead.
-                 * This is a one-way send: it is not retried. */
-                state.send_failed = true;
-            }
-            const auto journal =
-              _session_journal_terminals.find (session_relocation_key (state.route));
-            if (journal != _session_journal_terminals.end ())
-                _session_journal_terminals.erase (journal);
-            return true;
+    for (const auto &pending : due) {
+        submit_session_route_commit (pending.route, [this, key, pending] (bool sent) {
+            _relocation_session_terminal_lane.run_sync ([&] {
+                const auto found = _relocation_target_attempts.find (key);
+                if (found == _relocation_target_attempts.end ()
+                    || pending.index >= found->second.session_routes.size ())
+                    return;
+                auto &state = found->second.session_routes[pending.index];
+                if (state.route != pending.route)
+                    return;
+                state.completed = sent;
+                state.send_failed = !sent;
+                _session_journal_terminals.erase (session_relocation_key (state.route));
+            });
         });
-        (void) route_current;
     }
-    co_return;
 }
-
-void public_host_runtime_t::start_relocation_session_route_submission (relocation_attempt_key_t key)
-{
-    auto pending =
-      std::make_shared<task_t<void>> (submit_relocation_session_routes (std::move (key)));
-    detail::observe_task_completion (*pending, [pending] (const result_t<void> &) {});
-}
-
 
 void public_host_runtime_t::observe_relocation_ready (
   std::shared_ptr<task_completion_source_t<void>> ready,

@@ -85,9 +85,12 @@ test('a handler that throws, rejects, or awaits does not stall the dispatch pump
     }
   });
   try {
-    await assert.rejects(pair.request({ value: 'throw-sync' }), /synchronous handler throw/);
-    await assert.rejects(pair.request({ value: 'throw' }), /handler threw/);
-    await assert.rejects(pair.request({ value: 'reject' }), /handler rejected/);
+    for (const value of ['throw-sync', 'throw', 'reject']) {
+      await assert.rejects(
+        pair.request({ value }),
+        (error) => error.message === 'The request failed.'
+      );
+    }
     await pair.send({ value: 'throw' });
     const results = await Promise.all([
       pair.request({ value: 'await' }),

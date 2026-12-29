@@ -3,6 +3,8 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/actor_maintenance_join_stream_fixture.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "../support/host_lifecycle_wait.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -33,6 +35,10 @@ struct publication_observation_t
     fw::task_completion_source_t<void> handler_entered;
     std::atomic<int> handler_calls{0};
     fw::task_completion_source_t<void> release_handler;
+    std::atomic<int> routes{0};
+    std::atomic<int> leaves{0};
+    fw::task_completion_source_t<void> joined;
+    fw::task_completion_source_t<void> release_joined;
     fw::task_completion_source_t<void> normalization_started;
     fw::task_completion_source_t<void> release_normalization;
 };
@@ -80,6 +86,14 @@ std::string request_outcome (fw::task_t<probe_t> &request)
                                 : "failed");
 }
 
+fw::task_t<void> hold_joined_publication (std::shared_ptr<publication_observation_t> publication)
+{
+    EXPECT_EQ (publication->routes, 1);
+    EXPECT_EQ (publication->leaves, 0);
+    publication->joined.complete (fw::result_t<void>::success ());
+    co_await publication->release_joined.task ();
+}
+
 class ActorJoinCallbackPublication
     : public testing::TestWithParam<std::tuple<bool, bool, bool, bool>>
 {
@@ -89,6 +103,11 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
 {
     const auto [remote, capture_request, fail_joined, fail_completion] = GetParam ();
     auto evidence = std::make_shared<observations_t> ();
+    const bool bound = remote && !fail_joined && !fail_completion;
+    if (bound) {
+        evidence->joined_payloads = {71, 72, 73};
+        evidence->completion_to_hold = 1;
+    }
     evidence->hold_join_admission = capture_request;
     evidence->fail_joined_callback = fail_joined;
     evidence->fail_completion = fail_completion;
@@ -99,10 +118,13 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     host_t source, target;
     release_callbacks_t release_callbacks{*evidence};
     const auto release_publication = std::shared_ptr<void> (nullptr, [publication] (void *) {
+        publication->release_joined.complete (fw::result_t<void>::success ());
         publication->release_handler.complete (fw::result_t<void>::success ());
         publication->release_normalization.complete (fw::result_t<void>::success ());
     });
     configure (source, evidence, first_rid, store, relocations);
+    if (bound)
+        add_relay_session (source, evidence);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -110,6 +132,14 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
                    .get_or_create (fw::actor_id_t (actor_id), actor_type)
                    .async ()
                    .result ());
+    std::optional<view_client_t> connection;
+    if (bound) {
+        connection.emplace (services.get_required<fw::framework_runtime_t> ()
+                              .listener_status (fw::listener_kind_t::stream, stream_name)
+                              .endpoint);
+        ASSERT_TRUE (connection->connect ());
+        ASSERT_EQ (connection->probe (70), 70);
+    }
     auto target_services = services;
     if (remote) {
         ASSERT_TRUE (set_published_placement_weight (services, 0));
@@ -127,6 +157,32 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     const auto &target_rid = remote ? second_rid : first_rid;
     ASSERT_EQ (created.value ().spot.node_rid ().value (), target_rid);
 
+    if (bound) {
+        auto native = native_node (target);
+        native->session_route_submit_probe = [publication,
+                                              owner = native.get ()] (const auto &route) {
+            ++publication->routes;
+            return owner->route_session_remote (
+              zlink::routing_id_t::from (route.session_owner_node_routing_id), route);
+        };
+        auto state =
+          fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+            .front ()
+            ->spot_state;
+        state->lane.run_sync ([&] {
+            auto &sender = state->actor_leave_notification_sender;
+            sender = [send = std::move (sender), publication] (const auto &rid, auto frames) {
+                EXPECT_EQ (publication->routes, 1);
+                EXPECT_TRUE (publication->joined.task ().await_ready ());
+                EXPECT_FALSE (publication->at_callback.task ().await_ready ());
+                ++publication->leaves;
+                return send (rid, std::move (frames));
+            };
+        });
+        evidence->joined_view = [publication] (auto) -> fw::task_t<void> {
+            return hold_joined_publication (publication);
+        };
+    }
     const auto key = fw::runtime::actor_authority_key (actor_id);
     evidence->join_completion_view = [repository, key, publication] () -> fw::task_t<void> {
         auto row = co_await repository->read_authority (key);
@@ -165,6 +221,13 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
     std::optional<fw::task_t<probe_t>> request;
     if (capture_request) {
         const auto admission = evidence->join_admission_entered.task ().result_for (wait_budget);
+        if (!admission || !*admission) {
+            std::lock_guard lock (evidence->mutex);
+            for (const auto &completion : evidence->completions)
+                if (const auto *failure = std::get_if<fw::actor_join_failed_t> (&completion))
+                    ADD_FAILURE () << "Join failed before admission with error "
+                                   << static_cast<int> (failure->error_kind);
+        }
         ASSERT_TRUE (admission && *admission);
         const auto node = native_node (source);
         const auto accepted_before_request = kernel_accepted (*node).result ().value ();
@@ -179,9 +242,40 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         const auto normalization =
           publication->normalization_started.task ().result_for (wait_budget);
         ASSERT_TRUE (normalization && *normalization);
+        EXPECT_EQ (publication->routes, bound ? 1 : 0);
+        EXPECT_EQ (publication->handler_calls, 0);
         EXPECT_FALSE (publication->at_callback.task ().result_for (150ms))
           << "Join completion ran before the finishing CAS";
         publication->release_normalization.complete (fw::result_t<void>::success ());
+    }
+    if (bound) {
+        ASSERT_TRUE (publication->joined.task ().result_for (wait_budget));
+        const auto source_node = native_node (source);
+        ASSERT_TRUE (host_lifecycle::wait_until (
+          [&] {
+              const auto binding = source_node->sessions ().current_binding (actor_id);
+              return binding && binding->actor.node_id == second_rid;
+          },
+          wait_budget));
+        auto native = native_node (target);
+        const auto accepted = kernel_accepted (*native).result ().value ();
+        connection->send_probe (72);
+        ASSERT_TRUE (wait_kernel_accepted (*native, accepted + 1));
+        EXPECT_EQ (publication->handler_calls, 0);
+        if (!capture_request)
+            EXPECT_FALSE (connection->wait_closed (3100ms));
+        publication->release_joined.complete (fw::result_t<void>::success ());
+        ASSERT_TRUE (evidence->join_completed.task ().result_for (wait_budget));
+        EXPECT_EQ (publication->leaves, 1);
+        EXPECT_EQ (publication->routes, 1);
+        connection->send_probe (73);
+        ASSERT_TRUE (wait_kernel_accepted (*native, accepted + 2));
+        {
+            std::lock_guard lock (evidence->mutex);
+            EXPECT_TRUE (evidence->handled_payloads.empty ());
+        }
+        EXPECT_FALSE (connection->closed ());
+        evidence->release_completion.complete (fw::result_t<void>::success ());
     }
     const auto authority_is_steady = [&] {
         auto row = repository->read_authority (key).result ().value ();
@@ -269,6 +363,17 @@ TEST_P (ActorJoinCallbackPublication, NormalizesAtCapturedRequestBoundary)
         EXPECT_FALSE (publication->handler_entered.task ().await_ready ());
     }
 
+    if (bound) {
+        std::unique_lock lock (evidence->mutex);
+        const auto expected =
+          capture_request ? std::vector<int>{71, 72, 73} : std::vector<int>{72, 73};
+        ASSERT_TRUE (evidence->changed.wait_for (lock, wait_budget, [&] {
+            return evidence->handled_payloads.size () >= expected.size ();
+        }));
+        EXPECT_EQ (evidence->handled_payloads, expected);
+        EXPECT_EQ (publication->routes, 1);
+        EXPECT_EQ (publication->leaves, 1);
+    }
     ASSERT_TRUE (evidence->join_completed.task ().result_for (wait_budget));
     {
         std::lock_guard lock (evidence->mutex);

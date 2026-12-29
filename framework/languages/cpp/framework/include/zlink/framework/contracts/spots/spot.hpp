@@ -542,12 +542,12 @@ task_t<zlink::message_t> complete_spot_member_call (TResult &&result,
               encoded_payload_to_raw (serializers.get<value_type> ().serialize (value)));
         }
     }
-    catch (const framework_exception_t &error) {
-        co_return result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        co_return result_access_t::failure<zlink::message_t> (std::current_exception ());
     }
     catch (const std::exception &error) {
-        co_return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                       error.what ());
+        co_return detail::result_access_t::failure<zlink::message_t> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::internal_failure, error.what ())));
     }
 }
 
@@ -1066,22 +1066,24 @@ class spot_context_t
                               }
                           });
                     }
-                    catch (const framework_exception_t &error) {
+                    catch (const framework_exception_t &) {
                         if (!completed->exchange (true)) {
-                            completion->complete (
-                              detail::result_access_t::failure<result_type> (error));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              std::current_exception ()));
                         }
                     }
                     catch (const std::exception &error) {
                         if (!completed->exchange (true)) {
-                            completion->complete (result_t<result_type>::failure (
-                              framework_error_kind_t::internal_failure, error.what ()));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              detail::with_cause (framework_exception_t (
+                                framework_error_kind_t::internal_failure, error.what ()))));
                         }
                     }
                     catch (...) {
                         if (!completed->exchange (true)) {
-                            completion->complete (result_t<result_type>::failure (
-                              framework_error_kind_t::internal_failure, "I/O worker failed"));
+                            completion->complete (detail::result_access_t::failure<result_type> (
+                              detail::with_cause (framework_exception_t (
+                                framework_error_kind_t::internal_failure, "I/O worker failed"))));
                         }
                     }
                 });
@@ -1197,8 +1199,9 @@ class spot_context_t
                         co_return serializers->get<TReply> ().deserialize (
                           detail::encoded_payload_from_raw (reply));
                     }
-                    catch (const framework_exception_t &error) {
-                        co_return detail::result_access_t::failure<TReply> (error);
+                    catch (const framework_exception_t &) {
+                        co_return detail::result_access_t::failure<TReply> (
+                          std::current_exception ());
                     }
                 }
             };
@@ -1861,8 +1864,9 @@ class spot_publisher_client_t
                                 detail::message_name<TEvent> (), serializer.content_type (),
                                 std::move (payload));
         }
-        catch (const framework_exception_t &error) {
-            return publish_call_t (detail::result_access_t::failure<void> (error));
+        catch (const framework_exception_t &) {
+            return publish_call_t (
+              detail::result_access_t::failure<void> (std::current_exception ()));
         }
     }
 

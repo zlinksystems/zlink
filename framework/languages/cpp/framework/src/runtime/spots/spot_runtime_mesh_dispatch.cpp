@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "spot_runtime_ingress_internal.hpp"
 #include "runtime/execution/task_result.hpp"
 
@@ -319,21 +320,24 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                       try {
                           detail::channel_reply_writer_t async_replies;
                           const auto reply_parts =
-                            response ? async_replies.reply_raw_envelope (
-                                         async_replies.create_reply_header (
-                                           runtime::messaging::message_kind_t::response,
-                                           request_header.channel_name, request_header),
-                                         std::move (response.value ()))
-                                     : async_replies.reply_raw_envelope (
-                                         async_replies.create_error_header (
-                                           request_header.channel_name, request_header,
-                                           /* Internal route dispatcher failures are
+                            response
+                              ? async_replies.reply_raw_envelope (
+                                  async_replies.create_reply_header (
+                                    runtime::messaging::message_kind_t::response,
+                                    request_header.channel_name, request_header),
+                                  std::move (response.value ()))
+                              : async_replies.reply_raw_envelope (
+                                  async_replies.create_error_header (
+                                    request_header.channel_name, request_header,
+                                    /* Internal route dispatcher failures are
                                      * framework-generated (zlink.origin marker). */
-                                           detail::make_framework_origin_exception (
-                                             detail::failure_kind (response),
-                                             response.error () ? response.error ()->what ()
-                                                               : "SPOT route request failed")),
-                                         zlink::message_t::from (""));
+                                    detail::make_framework_origin_exception (
+                                      detail::failure_kind (response),
+                                      response.error ()
+                                        ? std::string (runtime::messaging::remote_failure_message (
+                                            *response.error ()))
+                                        : "SPOT route request failed")),
+                                  zlink::message_t::from (""));
                           (void) runtime::host::reply (reply_token, reply_parts.items ());
                       }
                       catch (...) {
@@ -356,15 +360,18 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     replies.create_reply_header (runtime::messaging::message_kind_t::response,
                                                  header.channel_name, header),
                     std::move (response.value ()))
-                : replies.reply_raw_envelope (replies.create_error_header (
-                                                header.channel_name, header,
-                                                /* Internal route dispatcher failures are framework-
+                : replies.reply_raw_envelope (
+                    replies.create_error_header (
+                      header.channel_name, header,
+                      /* Internal route dispatcher failures are framework-
                        * generated (zlink.origin marker). */
-                                                detail::make_framework_origin_exception (
-                                                  detail::failure_kind (response),
-                                                  response.error () ? response.error ()->what ()
-                                                                    : "SPOT route request failed")),
-                                              zlink::message_t::from (""));
+                      detail::make_framework_origin_exception (
+                        detail::failure_kind (response),
+                        response.error ()
+                          ? std::string (
+                              runtime::messaging::remote_failure_message (*response.error ()))
+                          : "SPOT route request failed")),
+                    zlink::message_t::from (""));
             (void) runtime::host::reply (record.reply_token, reply_parts.items ());
             return true;
         }
@@ -535,14 +542,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 reply_error (error);
                 return true;
             }
-            catch (const std::exception &error) {
-                reply_error (
-                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
-                return true;
-            }
             catch (...) {
-                reply_error (framework_exception_t (framework_error_kind_t::internal_failure,
-                                                    "Spot handler dispatch failed"));
+                reply_error (runtime::messaging::application_failure_from_current_exception ());
                 return true;
             }
         }
@@ -898,10 +899,10 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                        : detail::encode_actor_reply (
                            replies.create_error_header (
                              header.channel_name, header,
-                             framework_exception_t (detail::failure_kind (response),
-                                                    response.error ()
-                                                      ? response.error ()->what ()
-                                                      : "Remote Actor session binding failed")),
+                             response.error ()
+                               ? *response.error ()
+                               : framework_exception_t (detail::failure_kind (response),
+                                                        "Remote Actor session binding failed")),
                            zlink::message_t::from (""));
             (void) runtime::host::reply (record.reply_token, reply_parts.items ());
             return true;
@@ -1074,19 +1075,19 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   try {
                       detail::channel_reply_writer_t writer;
                       const auto reply =
-                        result
-                          ? detail::encode_actor_reply (
-                              writer.create_reply_header (
-                                runtime::messaging::message_kind_t::response,
-                                request_header.channel_name, request_header),
-                              result.value () ? *result.value () : zlink::message_t{})
-                          : detail::encode_actor_reply (
-                              writer.create_error_header (
-                                request_header.channel_name, request_header,
-                                framework_exception_t (detail::failure_kind (result),
-                                                       result.error () ? result.error ()->what ()
-                                                                       : "Actor handler failed")),
-                              zlink::message_t{});
+                        result ? detail::encode_actor_reply (
+                                   writer.create_reply_header (
+                                     runtime::messaging::message_kind_t::response,
+                                     request_header.channel_name, request_header),
+                                   result.value () ? *result.value () : zlink::message_t{})
+                               : detail::encode_actor_reply (
+                                   writer.create_error_header (
+                                     request_header.channel_name, request_header,
+                                     result.error ()
+                                       ? *result.error ()
+                                       : framework_exception_t (detail::failure_kind (result),
+                                                                "Actor handler failed")),
+                                   zlink::message_t{});
                       (void) runtime::host::reply (reply_token, reply.items ());
                   }
                   catch (...) {

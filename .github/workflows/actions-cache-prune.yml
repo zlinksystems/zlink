@@ -28,7 +28,7 @@ jobs:
           sparse-checkout: scripts/ci
           persist-credentials: false
       # Prefixes are the restore-keys of framework-cpp.yml, framework-java.yml and pr-verify.yml for
-      # Linux/Windows X64 (scripts/ci/test_actions_cache_prune.py keeps them in step).
+      # Linux/Windows X64 and macOS ARM64 (scripts/ci/test_actions_cache_prune.py keeps them in step).
       - name: Delete superseded main caches
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,6 +39,7 @@ jobs:
           --prefix framework-cpp-vcpkg-Windows-X64-
           --prefix framework-java-gradle-Linux-X64-jdk25-
           --prefix framework-java-gradle-Windows-X64-jdk25-
+          --prefix framework-cpp-conan-macOS-ARM64-macos-arm64-2.32.0-
           --prefix pr-verify-java-gradle-Linux-X64-jdk25-
           --prefix pr-verify-java-gradle-Windows-X64-jdk25-
           --prefix core-tests-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-
