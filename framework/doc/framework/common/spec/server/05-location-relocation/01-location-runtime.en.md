@@ -518,7 +518,7 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope (`authority-payload-v1`, unchanged in 0.38.0 — [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)), and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope (`authority-payload-v1`, unchanged in 0.37.0 — [07 §10](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)), and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |

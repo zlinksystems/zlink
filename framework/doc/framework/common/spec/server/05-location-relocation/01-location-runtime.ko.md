@@ -474,7 +474,7 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | Field | 의미 |
 |---|---|
 | `recordVersion` | 위와 같다. 현재 값은 `1`이다. |
-| `payload` | Actor·Spot authority 상태를 담은 Framework authority payload bytes다. 형식은 `ZLAU` envelope(`authority-payload-v1`, 0.38.0에서도 바뀌지 않음 — [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope))이고 바이트 배치는 공용 golden(`framework/runtime/wire/golden/aggregate-storage-v1.json`의 `*AuthorityPayloadHex`)과 같다. 안에 든 owner ID·owner lease generation·mesh 이름·node RID·node generation(이하 **owner 위치 값**)은 이 record의 owner와 같은 변경에서 함께 쓴다. Location Store는 이 bytes를 해석하지 않는다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
+| `payload` | Actor·Spot authority 상태를 담은 Framework authority payload bytes다. 형식은 `ZLAU` envelope(`authority-payload-v1`, 0.37.0에서도 바뀌지 않음 — [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope))이고 바이트 배치는 공용 golden(`framework/runtime/wire/golden/aggregate-storage-v1.json`의 `*AuthorityPayloadHex`)과 같다. 안에 든 owner ID·owner lease generation·mesh 이름·node RID·node generation(이하 **owner 위치 값**)은 이 record의 owner와 같은 변경에서 함께 쓴다. Location Store는 이 bytes를 해석하지 않는다. 네 언어 모두 JSON 안에서 base64로 인코딩한다. |
 | `objectGeneration` | 이 object(§3.2)의 현재 generation이다. 위에서 정한 Store 전역 단조 sequence에서 발급한다. |
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
