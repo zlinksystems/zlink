@@ -32,6 +32,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
     internal Action<string, RoutingId, ulong>? PeerOwnerPrefetchCallback { get; set; }
+    internal ZLinkPeerOwnerValues? PeerOwnerValues { get; set; }
     internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
     internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
     internal Action<
@@ -14747,6 +14748,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SignalChannelSelectionChangedUnderLock();
     }
 
+    internal void RefreshChannelSelectionPlans() => RunState(RebuildChannelSelectionPlansUnderLock);
+
     private void SignalChannelSelectionChangedUnderLock()
     {
         var previous = _channelSelectionChanged;
@@ -14764,6 +14767,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 !peer.Admitted
                 || peer.State == MeshPeerState.Draining
+                || PeerOwnerValues?.IsTargetOwnerKnownInvalid(
+                    _meshName,
+                    peer.RoutingId,
+                    peer.LifecycleGeneration
+                ) == true
                 || !peer.Channels.TryGetValue(channelName, out var weight)
                 || weight == 0
             )

@@ -400,6 +400,7 @@
         <Compile Include="Runtime/MeshNodeShutdownSealTests.cs"/>
         <Compile Include="Runtime/MeshNodeLifecycleStateTests.cs"/>
         <Compile Include="Runtime/MeshNodeHelloSubmissionTests.cs"/>
+        <Compile Include="Runtime/MeshChannelOwnerLeaseCandidateTests.cs"/>
         <Compile Include="Runtime/RawMeshPeerAdmission.cs"/>
         <Compile Include="Runtime/PublicContractSnapshotTests.cs"/>
         <Compile Include="Runtime/SerialExecutionQueueBenchmarkTests.cs"/>

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Elastic-2.0
+
+using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
+
+namespace Zlink.Framework.UnitTests;
+
+public sealed class MeshChannelOwnerLeaseCandidateTests
+{
+    private const string MeshName = "lease-candidates";
+
+    [Fact]
+    public async Task RouteMeshSelection_Excludes_Confirmed_Expiry_And_Rebuilds_On_Lease_Refresh()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        var now = DateTimeOffset.UnixEpoch;
+        var owners = new ZLinkPeerOwnerValues();
+        owners.BindStoreTimeObserver(expiry => now >= expiry);
+        node.PeerOwnerValues = owners;
+
+        var peerRid = RoutingId.From("lease-candidate-peer");
+        var descriptor = Descriptor(peerRid);
+        var peer = new ZLinkMeshPeer(1)
+        {
+            RoutingId = peerRid,
+            LifecycleGeneration = descriptor.LifecycleGeneration,
+            State = MeshPeerState.Admitted,
+            Admitted = true,
+            Channels = new Dictionary<string, uint>(StringComparer.Ordinal) { ["events"] = 100 },
+        };
+        node._peersByRid.Add(peerRid, peer);
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+
+        node.RefreshChannelSelectionPlans();
+        Assert.True(node._channelSelection.TrySelect("events", out var selected));
+        Assert.Equal(peerRid, selected);
+        Assert.Single(node._channelSelection.Candidates("events"));
+
+        now += TimeSpan.FromSeconds(10);
+        node.RefreshChannelSelectionPlans();
+
+        Assert.False(node._channelSelection.TrySelect("events", out _));
+        Assert.Empty(node._channelSelection.Candidates("events"));
+
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+        node.RefreshChannelSelectionPlans();
+
+        Assert.True(node._channelSelection.TrySelect("events", out selected));
+        Assert.Equal(peerRid, selected);
+        Assert.Single(node._channelSelection.Candidates("events"));
+    }
+
+    [Fact]
+    public void PeerOwnerValues_Excludes_Only_Confirmed_Invalidity()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var owners = new ZLinkPeerOwnerValues();
+        owners.BindStoreTimeObserver(expiry => now >= expiry);
+        var peerRid = RoutingId.From("lease-observation-peer");
+        var descriptor = Descriptor(peerRid);
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Missing()
+        );
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        var replacement = descriptor with
+        {
+            OwnerId = "replacement-owner",
+            LeaseGeneration = 2,
+            DescriptorRevision = 2,
+        };
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [replacement]);
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+        owners.ObserveOwnerLease(
+            replacement.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(replacement.OwnerId, replacement.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+    }
+
+    [Fact]
+    public async Task ManualPeer_RemainsTargetCandidateWithoutLocationOwnerObservation()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        var peerRid = RoutingId.From("manual-lease-candidate-peer");
+        node._peersByRid.Add(
+            peerRid,
+            new ZLinkMeshPeer(1)
+            {
+                RoutingId = peerRid,
+                LifecycleGeneration = 1,
+                State = MeshPeerState.Admitted,
+                Admitted = true,
+                Channels = new Dictionary<string, uint>(StringComparer.Ordinal)
+                {
+                    ["events"] = 100,
+                },
+            }
+        );
+
+        node.RefreshChannelSelectionPlans();
+
+        Assert.True(node._channelSelection.TrySelect("events", out var selected));
+        Assert.Equal(peerRid, selected);
+        Assert.Single(node._channelSelection.Candidates("events"));
+    }
+
+    private static ZLinkMeshNodeDescriptor Descriptor(RoutingId rid) =>
+        new(
+            MeshName,
+            rid,
+            LifecycleGeneration: 1,
+            DescriptorRevision: 1,
+            Endpoint: "tcp://peer:1",
+            ChannelWeights: new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["events"] = 100,
+            },
+            SecurityIdentity: "peer-security",
+            OwnerId: "peer-owner",
+            LeaseGeneration: 1,
+            UpdatedAt: DateTimeOffset.UnixEpoch
+        )
+        {
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+}

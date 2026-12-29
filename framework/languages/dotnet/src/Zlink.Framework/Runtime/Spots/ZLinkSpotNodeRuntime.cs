@@ -164,7 +164,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     node
                     is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
                 )
+                {
+                    wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
+                }
             }
         }
         _leaseTracker = leaseTracker;
@@ -1521,6 +1524,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     target.LifecycleGeneration
                 )
             );
+    }
+
+    internal void RefreshChannelSelectionPlans()
+    {
+        if (
+            Node
+            is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+        )
+            wrapper.NativeNode.RefreshChannelSelectionPlans();
     }
 
     private bool IsAuthenticatedRelocationReplyCoordinator(
