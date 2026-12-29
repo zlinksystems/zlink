@@ -100,7 +100,6 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 TEST (ActorMaintenanceJoin, HostShutdownDrainsAcceptedSpotTurnsBeforeOnClosing)
 {
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     auto original = std::make_shared<observations_t> ();
     auto restored = std::make_shared<observations_t> ();
     auto before = original->ordinary_spot = std::make_shared<ordinary_spot_observation_t> ();
@@ -117,7 +116,7 @@ TEST (ActorMaintenanceJoin, HostShutdownDrainsAcceptedSpotTurnsBeforeOnClosing)
         ~release_t () { gate->release.complete (fw::result_t<void>::success ()); }
     };
     release_t source_release{before}, target_release{after};
-    configure (source, original, first_rid, store, relocations, 1s, 0, true);
+    configure (source, original, first_rid, store, 1s, 0, true);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -125,7 +124,7 @@ TEST (ActorMaintenanceJoin, HostShutdownDrainsAcceptedSpotTurnsBeforeOnClosing)
                    .get_or_create (fw::spot_id_t (local_spot), room_type)
                    .async ()
                    .result ());
-    configure (target, restored, second_rid, store, relocations, 1s, 0, true);
+    configure (target, restored, second_rid, store, 1s, 0, true);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));

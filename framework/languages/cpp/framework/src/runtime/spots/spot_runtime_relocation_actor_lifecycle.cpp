@@ -303,9 +303,13 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
       co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
     cleaned.value ();
     co_await release_actor_location_async (state, actor);
-    co_await state->lane.run_task ([state, &actor] {
+    co_await state->lane.run_task ([state, &actor, &remove_authority] {
         spot_node_runtime_t (state).erase_local_actor_on_lane (actor,
                                                                framework_error_kind_t::not_found);
+        // Only destroy reaches this step after the Closing CAS. A local discard
+        // can also return NotFound but cannot explain a missing authority.
+        if (remove_authority)
+            state->actor_cleanups.at (actor_key (actor)).destroyed = true;
     });
     if (remove_authority)
         co_await remove_authority (actor);

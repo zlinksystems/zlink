@@ -2168,6 +2168,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
     TIMEOUT 15)
 
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_session_relocation_actor_finalize_settlement
+    COMMAND test_cpp_framework_m6c_runtime --actor-publication-failure
+    LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_session_relocation_aggregate_finalize_settlement
+    COMMAND test_cpp_framework_m6c_runtime --aggregate-publication-failure
+    LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
+    TIMEOUT 15)
+
   zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_relocation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)

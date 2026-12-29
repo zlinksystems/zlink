@@ -33,6 +33,20 @@ class relay_session_t final : public fw::packet_stream_session_t
 inline constexpr auto session_rid = "join-session";
 inline constexpr auto stream_name = "maintenance-join-stream";
 
+inline void add_relay_session (host_t &host, const std::shared_ptr<observations_t> &evidence)
+{
+    host.app.advanced ().services ().add_factory<relay_session_t> (
+      [evidence] (fw::service_provider_t &provider) {
+          return std::make_unique<relay_session_t> (provider.get_required<fw::actor_manager_t> (),
+                                                    evidence);
+      },
+      fw::service_lifetime_t::scoped);
+    auto &options = host.app.add_zlink_framework ();
+    options.add_stream_node (stream_name)
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<relay_session_t> ();
+}
+
 template <typename Session = relay_session_t>
 void configure_session (host_t &host,
                         const std::shared_ptr<observations_t> &evidence,
@@ -89,6 +103,7 @@ class view_client_t
     std::optional<int> view ();
     // Sends one value for the Actor to keep; `probe (recorded_probe)` reads it back.
     void record (int value);
+    void send_probe (int value) { _connector.send (probe_t{value}).submit (); }
     // Sends one Probe request on this connection and returns the value of its reply.
     std::optional<int> probe (int value, std::chrono::milliseconds limit = wait_budget);
 

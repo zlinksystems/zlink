@@ -468,8 +468,7 @@ void test_source_relocation_wait_survives_closed_serial_queue (test_context_t &t
                                                     : relocation_authority_t::target_committed;
         authority->authority_missing = actor_leave;
         authority->settle_after_observes = actor_leave ? 0 : 2;
-        auto roots = std::make_shared<memory_relocation_repository_t> ();
-        maintenance_runtime_t relocation (objects, authority, roots);
+        maintenance_runtime_t relocation (objects, authority);
         std::mutex delay_mutex;
         framework::detail::delay_owner_t delays (delay_mutex);
         relocation.bind_delay_owner (delays);
