@@ -191,6 +191,7 @@ final class ZLinkSpotLifecycle {
                         backendSpot ->
                                 activationFactory
                                         .activate(
+                                                admittingMeshName,
                                                 spotType,
                                                 backendSpot,
                                                 request,
@@ -228,6 +229,7 @@ final class ZLinkSpotLifecycle {
                         backendSpot ->
                                 activationFactory
                                         .activateRelocation(
+                                                admittingMeshName,
                                                 registeredType,
                                                 backendSpot,
                                                 node.routingId(),

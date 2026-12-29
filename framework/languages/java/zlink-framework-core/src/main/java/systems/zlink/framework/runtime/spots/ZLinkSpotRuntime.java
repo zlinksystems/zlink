@@ -736,7 +736,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 entryBackendSpot.setRoutingId(nodeRegistration.entrySpotId());
                 entrySpotInitializations.add(
                         new EntrySpotInitialization(
-                                node.routingId(), entryBackendSpot, nodeRegistration.entrySpots()));
+                                nodeRegistration.meshName(),
+                                node.routingId(),
+                                entryBackendSpot,
+                                nodeRegistration.entrySpots()));
             }
             if (nodeRegistration.routerBind() != null) {
                 node.setRouterBind(nodeRegistration.routerBind());
@@ -1002,7 +1005,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 entryBackendSpot.setRoutingId(nodeRegistration.entrySpotId());
                 entrySpotInitializations.add(
                         new EntrySpotInitialization(
-                                node.routingId(), entryBackendSpot, nodeRegistration.entrySpots()));
+                                nodeRegistration.meshName(),
+                                node.routingId(),
+                                entryBackendSpot,
+                                nodeRegistration.entrySpots()));
             }
             nodes.add(node);
             nodesByName.put(nodeRegistration.meshName(), node);
@@ -1082,19 +1088,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 entrySpotTypes = java.util.Collections.singletonList(null);
             }
             for (Class<? extends ZLinkEntrySpot<?>> entrySpotType : entrySpotTypes) {
+                String meshName = initialization.meshName();
                 spotLifecycle.addEntrySpot(
-                        nodesByName.entrySet().stream()
-                                .filter(
-                                        entry ->
-                                                entry.getValue()
-                                                        .routingId()
-                                                        .equals(initialization.nodeRid()))
-                                .findFirst()
-                                .orElseThrow()
-                                .getKey(),
+                        meshName,
                         systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls.submit(
                                 () ->
                                         activationFactory.activateEntry(
+                                                meshName,
                                                 initialization.nodeRid(),
                                                 initialization.backendSpot(),
                                                 entrySpotType)));
@@ -6316,8 +6316,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     @Override
-    DefaultSpotOutbound createContextOutbound(ZLinkBackendSpot backendSpot, RoutingId nodeRid) {
-        String meshName = meshNameForSpot(backendSpot.spotId());
+    DefaultSpotOutbound createContextOutbound(
+            String meshName, ZLinkBackendSpot backendSpot, RoutingId nodeRid) {
         return createSpotOutbound(
                 backendSpot, meshName, spotLocations.publisherChannelName(meshName));
     }
