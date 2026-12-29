@@ -454,9 +454,22 @@ bool verify_filter_snapshot_reuse (zlink::framework::service_provider_t &provide
     const auto failure =
       no_filters.invoke ("game", "snapshot", "request", provider, serializers,
                          zlink::message_t::from (std::string (R"({"value":7})")), inbound);
-    return !failure && failure.error ()
-           && failure.error ()->kind () == framework_error_kind_t::internal_failure
-           && std::string (failure.error ()->what ()) == "terminal failure";
+    if (failure || !failure.error ()
+        || failure.error ()->kind () != framework_error_kind_t::internal_failure
+        || std::string_view (failure.error ()->what ()) != "The request failed.")
+        return false;
+    const auto cause = detail::cause (*failure.error ());
+    if (!cause)
+        return false;
+    try {
+        std::rethrow_exception (cause);
+    }
+    catch (const std::runtime_error &error) {
+        return std::string_view (error.what ()) == "terminal failure";
+    }
+    catch (...) {
+        return false;
+    }
 }
 
 } // namespace

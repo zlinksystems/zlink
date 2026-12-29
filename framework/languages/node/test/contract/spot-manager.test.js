@@ -2593,91 +2593,100 @@ test('relocation materialization restores handler registrations for the concrete
   }
 });
 
-test('ZLinkSpotManager replies formal Mesh actor handler exceptions as HandlerException errors', async () => {
-  await telemetry.observed();
-  telemetry.reset();
-  const dispatchEvents = telemetry.records;
-  const replies = [];
-  const boundSessions = [];
-  const parts = createActorRequestParts('ThrowAsk', { value: 'boom' }, 43n, 1);
-  const nativeNode = {
-    routingId: zlink.RoutingId.from('node-a'),
-    bindRemoteActorSession(actor, sourceNodeRid, sourceSessionRid) {
-      boundSessions.push({ actor, sourceNodeRid, sourceSessionRid });
-    },
-    replyActorNoBind() { throw new Error('formal MeshNode dispatch must not use legacy NO_BIND reply'); }
-  };
-  class ProbeActor {
-    constructor() {
-      this.actorId = 'actor-1';
-      this.context = {
-        actorId: this.actorId,
-        objectGeneration: 1n,
-        meshName: 'test.mesh',
-        spotId: 'stage-no-bind-error'
-      };
-    }
-  }
-  class StageSpot {}
-  class ThrowRequestHandler {
-    async handle() {
-      throw new Error('handler boom');
-    }
-  }
-  const manager = new framework.DefaultZLinkSpotManager({
-    detachedTaskRunner: detachedTaskRunner,
-    spotFactories: [StageSpot],
-    createNativeSpot: (_meshName, spotId) => formalNativeSpot(spotId),
-    nativeSpotNodeProvider: () => nativeNode,
-    actorResolver: () => new ProbeActor(),
-    spotActorRequestHandlers: [{
-      spotType: StageSpot,
-      actorType: ProbeActor,
-      handlerType: ThrowRequestHandler,
-      packetName: 'ThrowAsk'
-    }],
-    dispatchErrors: dispatchErrorReporter()
-  });
-
-  try {
-    await manager.getOrCreate('test.mesh', StageSpot, 'stage-no-bind-error');
-    await manager.dispatchMeshActor('remote', 'test.mesh',
-      meshActorOwner('stage-no-bind-error', 'actor-1'),
-      {
-        kind: framework.ReceiveKind.ActorRequest,
-        parts,
-        reply(replyParts) {
-          replies.push(replyParts.map((part) =>
-            Buffer.from(typeof part.data === 'function' ? part.data() : part)
-          ));
-          return zlink.SubmitResult.Ok;
-        }
-      }
-    );
-
-    assert.equal(boundSessions.length, 0);
-    assert.equal(replies.length, 1);
-    assert.equal(replies[0].length, 1);
-    const replyFrame = streamProtocol.decodeStreamFrame(replies[0][0]);
-    assert.equal(
-      streamProtocol.decodeStreamHeader(replyFrame.header).kind,
-      streamProtocol.ZLinkStreamMessageKind.Error
-    );
-    assert.deepEqual(JSON.parse(Buffer.from(replyFrame.payload).toString()), {
-      message: 'handler boom',
-      code: 'internal_failure'
-    });
+for (const [mode, fail] of [
+  ['synchronous', () => { throw new Error('handler boom'); }],
+  ['asynchronous', async () => {
+    await Promise.resolve();
+    throw new Error('handler boom');
+  }]
+]) {
+  test(`Actor request hides ${mode} application errors and records the original exception`, async () => {
     await telemetry.observed();
-    const errorEvents = dispatchEvents.filter((event) => event.outcome === 'failed');
-    assert.equal(errorEvents.length, 1);
-    assert.equal(errorEvents[0].reason, 'handler_exception');
-    assert.equal(errorEvents[0].action, 'reply_error');
-  } finally {
-    for (const part of parts) {
-      part.close();
+    telemetry.reset();
+    const dispatchEvents = telemetry.records;
+    const replies = [];
+    const boundSessions = [];
+    const parts = createActorRequestParts('ThrowAsk', { value: 'boom' }, 43n, 1);
+    const nativeNode = {
+      routingId: zlink.RoutingId.from('node-a'),
+      bindRemoteActorSession(actor, sourceNodeRid, sourceSessionRid) {
+        boundSessions.push({ actor, sourceNodeRid, sourceSessionRid });
+      },
+      replyActorNoBind() { throw new Error('formal MeshNode dispatch must not use legacy NO_BIND reply'); }
+    };
+    class ProbeActor {
+      constructor() {
+        this.actorId = 'actor-1';
+        this.context = {
+          actorId: this.actorId,
+          objectGeneration: 1n,
+          meshName: 'test.mesh',
+          spotId: 'stage-no-bind-error'
+        };
+      }
     }
-  }
-});
+    class StageSpot {}
+    class ThrowRequestHandler {
+      handle() {
+        return fail();
+      }
+    }
+    const manager = new framework.DefaultZLinkSpotManager({
+      detachedTaskRunner: detachedTaskRunner,
+      spotFactories: [StageSpot],
+      createNativeSpot: (_meshName, spotId) => formalNativeSpot(spotId),
+      nativeSpotNodeProvider: () => nativeNode,
+      actorResolver: () => new ProbeActor(),
+      spotActorRequestHandlers: [{
+        spotType: StageSpot,
+        actorType: ProbeActor,
+        handlerType: ThrowRequestHandler,
+        packetName: 'ThrowAsk'
+      }],
+      dispatchErrors: dispatchErrorReporter()
+    });
+
+    try {
+      await manager.getOrCreate('test.mesh', StageSpot, 'stage-no-bind-error');
+      await manager.dispatchMeshActor('remote', 'test.mesh',
+        meshActorOwner('stage-no-bind-error', 'actor-1'),
+        {
+          kind: framework.ReceiveKind.ActorRequest,
+          parts,
+          reply(replyParts) {
+            replies.push(replyParts.map((part) =>
+              Buffer.from(typeof part.data === 'function' ? part.data() : part)
+            ));
+            return zlink.SubmitResult.Ok;
+          }
+        }
+      );
+
+      assert.equal(boundSessions.length, 0);
+      assert.equal(replies.length, 1);
+      assert.equal(replies[0].length, 1);
+      const replyFrame = streamProtocol.decodeStreamFrame(replies[0][0]);
+      assert.equal(
+        streamProtocol.decodeStreamHeader(replyFrame.header).kind,
+        streamProtocol.ZLinkStreamMessageKind.Error
+      );
+      assert.deepEqual(JSON.parse(Buffer.from(replyFrame.payload).toString()), {
+        message: 'The request failed.',
+        code: 'internal_failure'
+      });
+      await telemetry.observed();
+      const errorEvents = dispatchEvents.filter((event) => event.outcome === 'failed');
+      assert.equal(errorEvents.length, 1);
+      assert.equal(errorEvents[0].reason, 'handler_exception');
+      assert.equal(errorEvents[0].action, 'reply_error');
+      assert.equal(errorEvents[0].errorMessage, 'handler boom');
+    } finally {
+      for (const part of parts) {
+        part.close();
+      }
+    }
+  });
+}
 
 test('ZLinkSpotManager awaits async configure before onInitialize', async () => {
   const events = [];

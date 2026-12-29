@@ -151,8 +151,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_remote_application_actor_to
     try {
         co_return co_await admit_remote_application_actor_join (s);
     }
-    catch (const framework_exception_t &error) {
-        failure.emplace (detail::result_access_t::failure<actor_join_reply_t> (error));
+    catch (const framework_exception_t &) {
+        failure.emplace (
+          detail::result_access_t::failure<actor_join_reply_t> (std::current_exception ()));
     }
     catch (const std::exception &error) {
         failure.emplace (result_t<actor_join_reply_t>::failure (

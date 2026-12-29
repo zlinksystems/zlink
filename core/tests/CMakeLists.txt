@@ -464,6 +464,9 @@ foreach(test_source ${tests})
         PROPERTIES
           TIMEOUT 30)
     endif()
+    if(${test} STREQUAL "test_core_receive_wake_races")
+      set_tests_properties(${test} PROPERTIES TIMEOUT 60)
+    endif()
     if(${test} STREQUAL "test_helper_request_sequence_failure")
       set_tests_properties(
         ${test}

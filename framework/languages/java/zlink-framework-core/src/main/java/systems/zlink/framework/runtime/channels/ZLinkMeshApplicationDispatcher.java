@@ -782,7 +782,11 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         replyAndClose(
                 record,
                 token,
-                ZLinkFrameworkErrorReply.create(envelope, kind, cause.getMessage(), Map.of()));
+                ZLinkFrameworkErrorReply.create(
+                        envelope,
+                        kind,
+                        ZLinkFrameworkErrorReply.remoteErrorMessage(cause),
+                        Map.of()));
     }
 
     private void replyAndClose(

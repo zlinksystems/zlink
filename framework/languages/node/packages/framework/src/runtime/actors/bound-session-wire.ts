@@ -1,4 +1,10 @@
 import { FLOW_ORIGIN_VALUES } from '../diagnostics/flow-context';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} from '../../contracts/Errors/ZLinkFrameworkException';
+import { channelErrorCodeName, channelErrorKindFromCode } from '../channels/channel-envelope';
+import { remoteErrorMessage } from '../remote-error';
 export const ZLINK_REMOTE_BOUND_SESSION_FENCE_NACK_CODE = 'zlink.bound_session.fence';
 
 /**
@@ -36,7 +42,7 @@ export function encodeRemoteBoundSessionNack(error: unknown): Record<string, unk
     ...(isRemoteBoundSessionFenceError(error)
       ? { code: ZLINK_REMOTE_BOUND_SESSION_FENCE_NACK_CODE }
       : {}),
-    message: error instanceof Error ? error.message : String(error)
+    message: remoteErrorMessage(error)
   };
 }
 
@@ -103,10 +109,14 @@ export function encodeRemoteBoundSessionErrorPayload(input: {
     packetName: ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
     ...input,
     requestSeq: input.requestSeq.toString(),
-    error:
-      input.error instanceof Error
-        ? { code: input.error.constructor.name, message: input.error.message }
-        : input.error,
+    error: {
+      code: channelErrorCodeName(
+        input.error instanceof ZLinkFrameworkException
+          ? input.error.kind
+          : ZLinkFrameworkErrorKind.InternalFailure
+      ),
+      message: remoteErrorMessage(input.error)
+    },
     metadata: Object.fromEntries(input.metadata)
   };
 }
@@ -192,7 +202,7 @@ export function decodeRemoteBoundSessionResponsePayload(payload: unknown): {
 
 export function decodeRemoteBoundSessionErrorPayload(payload: unknown): {
   readonly actorId: string;
-  readonly error: unknown;
+  readonly error: ZLinkFrameworkException;
   readonly boundPacketName: string;
   readonly requestSeq: bigint;
   readonly metadata?: Record<string, string>;
@@ -208,11 +218,20 @@ export function decodeRemoteBoundSessionErrorPayload(payload: unknown): {
   ) {
     throw new Error('Remote bound session error payload is invalid.');
   }
+  const wire = (payload as { error?: { code?: unknown; message?: unknown } }).error;
+  const kind = typeof wire?.code === 'string' ? channelErrorKindFromCode(wire.code) : undefined;
+  const error =
+    kind !== undefined && typeof wire?.message === 'string'
+      ? new ZLinkFrameworkException(kind, wire.message)
+      : new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.InternalFailure,
+          remoteErrorMessage(undefined)
+        );
   return {
     actorId: (payload as { actorId: string }).actorId,
     boundPacketName: (payload as { boundPacketName: string }).boundPacketName,
     requestSeq: BigInt((payload as { requestSeq: string }).requestSeq),
-    error: (payload as { error?: unknown }).error,
+    error,
     metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
     actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
   };

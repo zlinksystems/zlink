@@ -7,6 +7,9 @@ internal sealed record ZLinkStreamWireError(string? Code, string? Message)
     public static ZLinkStreamWireError FromException(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        return new ZLinkStreamWireError(ZLinkErrorWireNames.NameOf(exception), exception.Message);
+        return new ZLinkStreamWireError(
+            ZLinkErrorWireNames.NameOf(exception),
+            ZLinkErrorWireNames.MessageOf(exception)
+        );
     }
 }

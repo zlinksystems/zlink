@@ -197,7 +197,7 @@ public sealed class SpotRouteDispatcherTests
         Assert.NotNull(replyHeader);
         Assert.Equal(ZLinkMessageKind.Error, replyHeader.Kind);
         Assert.Equal("internal_failure", replyHeader.ErrorCode);
-        Assert.Equal("expected Spot handler failure", replyHeader.ErrorMessage);
+        Assert.Equal("The request failed.", replyHeader.ErrorMessage);
         Assert.Equal("request-correlation", replyHeader.CorrelationId);
         Assert.Null(replyHeader.Metadata);
     }

@@ -385,6 +385,26 @@ public sealed class ChannelEnvelopeHandoffTests
     {
         var failure = (Exception)Activator.CreateInstance(exceptionType, "order store failed")!;
         var registration = new ZLinkFrameworkRegistration();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var handlerMessages = new ConcurrentQueue<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source =>
+                source.Name
+                == Zlink.Framework.Runtime.Diagnostics.ZLinkTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                var reason = activity.TagObjects.FirstOrDefault(tag => tag.Key == "reason").Value;
+                var message = activity
+                    .TagObjects.FirstOrDefault(tag => tag.Key == "error_message")
+                    .Value;
+                if (Equals(reason, "handler_exception") && message is string text)
+                    handlerMessages.Enqueue(text);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
         var errors = new ZLinkDispatchErrorReporter(
             registration.DispatchOptions,
             Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance
@@ -470,8 +490,10 @@ public sealed class ChannelEnvelopeHandoffTests
             );
             Assert.Equal(ZLinkMessageKind.Error, error.Kind);
             Assert.Equal("internal_failure", error.ErrorCode);
-            Assert.Equal("order store failed", error.ErrorMessage);
+            Assert.Equal("The request failed.", error.ErrorMessage);
             Assert.Null(error.Metadata);
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.Contains(failure.Message, handlerMessages);
             var observed = Assert.IsType<ZLinkFrameworkException>(
                 ZLinkEnvelopeErrorMapper.CreateException(error, "fallback")
             );

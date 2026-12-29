@@ -66,8 +66,8 @@ result_t<void> listener_failure (std::exception_ptr failure)
         code = error.code ();
         message = error.what ();
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<void> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<void> (std::current_exception ());
     }
     catch (const std::exception &error) {
         message = error.what ();
