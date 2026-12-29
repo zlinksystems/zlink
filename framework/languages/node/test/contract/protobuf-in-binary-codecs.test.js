@@ -200,26 +200,93 @@ test('a value of the type that encodes it keeps the messages that type writes', 
   assert.deepEqual([...codec.encode(own).payload], expected);
 });
 
-test('a value without a Protobuf message is still encoded with the default type', () => {
+test('the Protobuf codec rejects values that are not instances of its message type', () => {
   const codec = protobuf.createZlinkStreamProtobufCodec(Note);
-  const expected = [...Note.encode({ text: 'plain' }).finish()];
-  const cyclic = { text: 'plain' };
-  cyclic.self = cyclic;
-  const cyclicMap = new Map();
-  cyclicMap.set(cyclicMap, cyclicMap);
-  const cyclicSet = new Set();
-  cyclicSet.add(cyclicSet);
   for (const value of [
+    null,
+    undefined,
+    'text',
     { text: 'plain' },
-    { text: 'plain', bytes: Uint8Array.of(1), list: [null, { deep: 1 }] },
-    { text: 'plain', map: new Map([['key', 'value']]), set: new Set(['value']) },
-    { text: 'plain', map: cyclicMap, set: cyclicSet },
-    cyclic
+    new Map([['key', 'value']]),
+    new Set(['value'])
   ]) {
-    assert.deepEqual([...codec.encode(value).payload], expected);
+    assert.throws(() => codec.encode(value), TypeError);
   }
-  for (const value of [new Map([['key', 'value']]), new Set(['value'])]) {
-    assert.deepEqual([...codec.encode(value).payload], [...Note.encode(value).finish()]);
+  assert.throws(() => codec.encode(new Kept(fields), Note), TypeError);
+  assert.throws(() => codec.decode(codec.encode(new Note({ text: 'ok' })), String), TypeError);
+});
+
+test('connector maps built-in and envelope codec failures to ValidationFailed before write', async () => {
+  const frames = [];
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://127.0.0.1:19000',
+    codec: {
+      encode() {
+        throw new TypeError('envelope rejected');
+      },
+      decode() {
+        throw new TypeError('unreachable');
+      }
+    },
+    transportFactory: {
+      async connect() {
+        return {
+          async write(frame) {
+            frames.push(frame);
+          },
+          async read() {},
+          async close() {}
+        };
+      }
+    }
+  });
+  try {
+    await client.connect();
+    for (const operation of ['send', 'request']) {
+      assert.throws(
+        () => client[operation]({ text: 'invalid' }),
+        (failure) =>
+          failure instanceof connector.ZlinkStreamException &&
+          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+      );
+    }
+    assert.equal(frames.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test('a failed Protobuf encode leaves the connector ready for a valid message', async () => {
+  const frames = [];
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://127.0.0.1:19000',
+    codec: protobuf.createZlinkStreamProtobufCodec(Note),
+    nameResolver: { resolve: () => 'note' },
+    transportFactory: {
+      async connect() {
+        return {
+          async write(frame) {
+            frames.push(frame);
+          },
+          async read() {},
+          async close() {}
+        };
+      }
+    }
+  });
+  try {
+    await client.connect();
+    assert.throws(
+      () => client.send({ text: 'invalid' }),
+      (failure) =>
+        failure instanceof connector.ZlinkStreamException &&
+        failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+    );
+    assert.equal(frames.length, 0);
+    await client.send(new Note({ text: 'valid' })).submit();
+    assert.equal(frames.length, 1);
+  } finally {
+    await client.close();
   }
 });
 
@@ -250,7 +317,10 @@ for (const [name, codec, refusal] of [
         for (const operation of ['send', 'request']) {
           assert.throws(
             () => client[operation](wrap(new Kept(fields))),
-            (failure) => failure instanceof TypeError && refusal.test(failure.message)
+            (failure) =>
+              failure instanceof connector.ZlinkStreamException &&
+              failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+              refusal.test(failure.error.message)
           );
         }
       }

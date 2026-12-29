@@ -484,8 +484,6 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
     try {
       return codec.encode(payload, messageType);
     } catch (cause) {
-      // A custom codec's failure stays as the application threw it.
-      if (codec !== zlinkStreamJsonCodec) throw cause;
       throw connectorError(
         ZlinkStreamErrorCode.ValidationFailed,
         cause instanceof Error ? cause.message : String(cause),
