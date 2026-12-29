@@ -143,6 +143,26 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
+    public async Task Disconnect_during_session_creation_detaches_old_packet_from_ready_session()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-creation-disconnect");
+        var hold = fixture.HoldCreation(peer);
+        await fixture.AdmitAsync(peer, "stale-during-creation");
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+
+        fixture.EmitDisconnected(peer);
+        await fixture.ConnectAsync(RoutingId.From("packet-order-creation-barrier"));
+        fixture.EmitReady(peer);
+        await fixture.WaitCreatedAsync(peer);
+        await fixture.WaitConnectedAsync(peer);
+        await fixture.AdmitAsync(peer, "fresh-after-creation-ready");
+
+        hold.Released.Set();
+        Assert.Equal(new[] { "fresh-after-creation-ready" }, await fixture.ReceiveAsync(1));
+    }
+
+    [Fact]
     public async Task First_packet_keeps_its_permit_while_connected_lifecycle_is_held()
     {
         await using var fixture = new PacketOrderFixture();
@@ -178,6 +198,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
         await fixture.AdmitAsync(peer, "first");
 
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         var capacity = fixture.ApplicationJobQueue.GetStatus();
         Assert.Equal(1UL, capacity.QueuedApplicationJobs);
         Assert.Equal(1UL, capacity.PermitsInUse);
@@ -198,6 +219,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.WaitCreatedAsync(peer);
         fixture.EmitReady(peer);
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         Assert.Equal(1UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
 
         var close = fixture.CloseNodeAsync().AsTask();
@@ -364,6 +386,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             ) { }
         }
 
+        internal PacketOrderHold HoldCreation(RoutingId peer) => _sessions.Hold(peer, () => { });
+
         internal PacketOrderHold HoldConnected(RoutingId peer) => _sessions.HoldConnected(peer);
 
         internal PacketOrderHold HoldDisconnected(RoutingId peer) =>
@@ -471,7 +495,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal PacketOrderHold? WaitHold(RoutingId peer)
         {
-            if (!_holds.TryGetValue(peer, out var hold))
+            if (!_holds.TryRemove(peer, out var hold))
                 return null;
             hold.Entered.TrySetResult();
             Assert.True(hold.Released.Wait(PacketOrderHoldLimit));

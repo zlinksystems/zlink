@@ -127,11 +127,23 @@ internal sealed class ZLinkStreamSessionTable(
                     .ConfigureAwait(false);
                 if (created is null)
                 {
+                    await _lane
+                        .RunAsync(() =>
+                        {
+                            if (
+                                _sessionCreations.TryGetValue(routingId, out var active)
+                                && ReferenceEquals(active, admission.Creation)
+                            )
+                                _sessionCreations.Remove(routingId);
+                        })
+                        .ConfigureAwait(false);
                     admission.Creation!.TrySetResult(null);
                     return null;
                 }
                 var completion = await _lane
-                    .RunAsync(() => CompleteCreation(routingId, created, cancellationToken))
+                    .RunAsync(() =>
+                        CompleteCreation(routingId, admission.Creation!, created, cancellationToken)
+                    )
                     .ConfigureAwait(false);
 
                 if (completion.DisposeCreated)
@@ -144,7 +156,14 @@ internal sealed class ZLinkStreamSessionTable(
             catch (Exception exception)
             {
                 await _lane
-                    .RunAsync(() => _sessionCreations.Remove(routingId))
+                    .RunAsync(() =>
+                    {
+                        if (
+                            _sessionCreations.TryGetValue(routingId, out var active)
+                            && ReferenceEquals(active, admission.Creation)
+                        )
+                            _sessionCreations.Remove(routingId);
+                    })
                     .ConfigureAwait(false);
                 admission.Creation!.TrySetException(exception);
             }
@@ -319,6 +338,7 @@ internal sealed class ZLinkStreamSessionTable(
             RememberDisconnected(disconnectedRoutingId);
             if (_queuedPackets.TryGetValue(disconnectedRoutingId, out var queued))
                 queued.Generation++;
+            _sessionCreations.Remove(disconnectedRoutingId);
             if (!_sessions.Remove(disconnectedRoutingId, out var session))
                 return null;
             _retiredSessions.Add(session);
@@ -490,10 +510,16 @@ internal sealed class ZLinkStreamSessionTable(
 
     private SessionCreationCompletion CompleteCreation(
         RoutingId routingId,
+        TaskCompletionSource<ZLinkStreamSessionRuntime?> creation,
         ZLinkStreamSessionRuntime created,
         CancellationToken cancellationToken
     )
     {
+        if (
+            !_sessionCreations.TryGetValue(routingId, out var active)
+            || !ReferenceEquals(active, creation)
+        )
+            return new(null, true, false, CancellationToken.None);
         _sessionCreations.Remove(routingId);
         if (_stopping)
             return new(null, true, false, CancellationToken.None);

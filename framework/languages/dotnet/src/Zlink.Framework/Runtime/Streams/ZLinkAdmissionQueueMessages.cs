@@ -9,20 +9,28 @@ internal sealed record AdmissionConnection(
     [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string NodeRid,
     [property: JsonRequired] ulong NodeLifecycleGeneration,
     [property: JsonRequired] string StreamName,
-    [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string SessionRid
+    [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string SessionRid,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionId = null
 ) : IJsonOnDeserialized
 {
-    void IJsonOnDeserialized.OnDeserialized() =>
+    void IJsonOnDeserialized.OnDeserialized()
+    {
         AdmissionQueueMessages.RequireStreamName(StreamName);
+        AdmissionQueueMessages.RequireSessionId(SessionId);
+    }
 }
 
 internal sealed record AdmissionSession(
     [property: JsonRequired] string StreamName,
-    [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string SessionRid
+    [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string SessionRid,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionId = null
 ) : IJsonOnDeserialized
 {
-    void IJsonOnDeserialized.OnDeserialized() =>
+    void IJsonOnDeserialized.OnDeserialized()
+    {
         AdmissionQueueMessages.RequireStreamName(StreamName);
+        AdmissionQueueMessages.RequireSessionId(SessionId);
+    }
 }
 
 internal sealed record AdmissionDelivery(
@@ -33,12 +41,14 @@ internal sealed record AdmissionDelivery(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         int? EstimatedWaitMs = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Ticket = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExpiresInMs = null
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExpiresInMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionId = null
 ) : IJsonOnDeserialized
 {
     void IJsonOnDeserialized.OnDeserialized()
     {
         AdmissionQueueMessages.RequireStreamName(StreamName);
+        AdmissionQueueMessages.RequireSessionId(SessionId);
         if (Kind == "position" && Position is > 0 && EstimatedWaitMs is >= 0)
             return;
         if (
@@ -58,6 +68,12 @@ internal static class AdmissionQueueMessages
     internal const string Prefix = "$zlink.admission-queue.";
 
     internal static string SpotId(string mesh) => $"$zlink.admission-queue/{mesh}";
+
+    internal static void RequireSessionId(string? sessionId)
+    {
+        if (!string.IsNullOrEmpty(sessionId) && !Guid.TryParseExact(sessionId, "N", out _))
+            throw new JsonException("Invalid STREAM admission session identity.");
+    }
 
     internal static void RequireStreamName(string? name)
     {
@@ -138,12 +154,14 @@ internal sealed record AdmissionPermitRequest(
     [property: JsonRequired] string StreamName,
     [property: JsonRequired, JsonConverter(typeof(AdmissionRidConverter))] string SessionRid,
     [property: JsonRequired] ulong Epoch,
-    [property: JsonRequired] ulong RequestSeq
+    [property: JsonRequired] ulong RequestSeq,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionId = null
 ) : IJsonOnDeserialized
 {
     void IJsonOnDeserialized.OnDeserialized()
     {
         AdmissionQueueMessages.RequireStreamName(StreamName);
+        AdmissionQueueMessages.RequireSessionId(SessionId);
         if (string.IsNullOrEmpty(OwnerId) || RequestSeq == 0)
             throw new JsonException("Invalid admission queue permit request.");
     }

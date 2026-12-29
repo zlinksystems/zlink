@@ -17,7 +17,6 @@ internal sealed class ZLinkAdmissionTicket
     private static readonly int MaxKeyEncodedSize = ZlinkAdmissionTicketWire.UnpaddedBase64UrlSize(
         MaxKeyBytes
     );
-    private static readonly UTF8Encoding Utf8 = new(false, true);
 
     private readonly byte[] _current;
     private readonly byte[]? _previous;
@@ -72,7 +71,8 @@ internal sealed class ZLinkAdmissionTicket
     {
         try
         {
-            return name is not null && Utf8.GetByteCount(name) is >= 1 and <= byte.MaxValue;
+            return name is not null
+                && new UTF8Encoding(false, true).GetByteCount(name) is >= 1 and <= byte.MaxValue;
         }
         catch (EncoderFallbackException)
         {
@@ -133,7 +133,10 @@ internal sealed class ZLinkAdmissionTicket
         offset += nodeRid.Length;
         BinaryPrimitives.WriteUInt64BigEndian(input[offset..], connection.NodeLifecycleGeneration);
         offset += sizeof(ulong);
-        var streamLength = Utf8.GetBytes(connection.StreamName, input[(offset + 1)..]);
+        var streamLength = new UTF8Encoding(false, true).GetBytes(
+            connection.StreamName,
+            input[(offset + 1)..]
+        );
         input[offset++] = checked((byte)streamLength);
         offset += streamLength;
         input[offset++] = checked((byte)sessionRid.Length);

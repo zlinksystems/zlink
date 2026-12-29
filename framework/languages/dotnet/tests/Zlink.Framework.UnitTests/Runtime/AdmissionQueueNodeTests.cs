@@ -698,10 +698,15 @@ public sealed class AdmissionQueueNodeTests
             var report = await NextReportAsync();
             if (epoch is not null)
                 report = await NextReportAsync();
+            var streamNode = Assert.IsType<ZLinkStreamNodeRuntime>(
+                state.StreamNodes.Values.Single()
+            );
+            var sessionId = (await streamNode.TryGetSessionAsync(rid))!.AdmissionSessionId;
             var ticket = MakeTicket(
                 given.GetProperty("ticketState").GetString()!,
                 report,
                 rid,
+                sessionId,
                 epoch ?? 42,
                 time.GetUtcNow()
             );
@@ -793,6 +798,7 @@ public sealed class AdmissionQueueNodeTests
         string status,
         AdmissionReport report,
         RoutingId session,
+        string sessionId,
         ulong epoch,
         DateTimeOffset utcNow
     )
@@ -809,7 +815,8 @@ public sealed class AdmissionQueueNodeTests
                 report.NodeRid,
                 report.NodeLifecycleGeneration,
                 "login",
-                ZLinkAdmissionTicket.Encode(session.ToBytes())
+                ZLinkAdmissionTicket.Encode(session.ToBytes()),
+                sessionId
             ),
             status == "wrong-epoch" ? epoch + 1 : epoch,
             now + (status == "expired" ? -10000 : 30000)
@@ -891,7 +898,8 @@ public sealed class AdmissionQueueNodeTests
                         connection.SessionRid,
                         "position",
                         1,
-                        0
+                        0,
+                        SessionId: connection.SessionId
                     );
                     return (TReply)(object)new AdmissionEnqueued(spot.Epoch!.Value, delivery);
                 }

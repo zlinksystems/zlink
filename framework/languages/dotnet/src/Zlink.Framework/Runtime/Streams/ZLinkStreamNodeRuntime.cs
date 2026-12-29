@@ -133,6 +133,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     internal int SessionCount => AwaitStateLane(_sessions.GetCountAsync());
 
+    internal ValueTask<ZLinkStreamSessionRuntime?> TryGetSessionAsync(RoutingId routingId) =>
+        _sessions.TryGetAsync(routingId);
+
     internal ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(
         int maxSampleCount = 16
     ) => _sessions.SnapshotPendingSessionsAsync(maxSampleCount);
@@ -733,7 +736,11 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     epoch = queue.Verify(
                         decoded.Metadata.Get(ZLinkAdmissionQueueNode.TicketKey),
                         NodeName,
-                        routingId
+                        routingId,
+                        (
+                            await TryGetSessionAsync(routingId).ConfigureAwait(false)
+                        )?.AdmissionSessionId
+                            ?? default
                     );
                     if (epoch == 0)
                     {
@@ -846,8 +853,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     )
     {
         ZLinkAdmissionTicket.TryDecode(delivery.SessionRid, out var bytes);
-        var session = await _sessions.TryGetAsync(RoutingId.From(bytes)).ConfigureAwait(false);
-        if (session is null)
+        var session = await TryGetSessionAsync(RoutingId.From(bytes)).ConfigureAwait(false);
+        if (session is null || session.AdmissionSessionId != delivery.SessionId)
             return;
         ZLinkUnawaitedSubmit.Observe(
             ZLinkAdmissionStreamPackets.DeliverAsync(
@@ -997,6 +1004,16 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             .ConfigureAwait(false) is
                         { } disconnectedSession
                     )
+                    {
+                        if (disconnectedSession.AdmissionWasEnqueued)
+                            await _admissionQueue!
+                                .EndedAsync(
+                                    NodeName,
+                                    monitorEvent.RoutingId!.Value,
+                                    disconnectedSession.AdmissionStopToken,
+                                    disconnectedSession.AdmissionSessionId
+                                )
+                                .ConfigureAwait(false);
                         disconnectedSession.EnqueueDisconnected(
                             new ZLinkStreamError(
                                 ZLinkStreamSessionError.TransportError,
@@ -1004,6 +1021,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                                 (ZLinkDisconnectReason)monitorEvent.Value
                             )
                         );
+                    }
                 });
                 await ReportControlAdmissionAsync(
                         "stream-session-disconnected",
