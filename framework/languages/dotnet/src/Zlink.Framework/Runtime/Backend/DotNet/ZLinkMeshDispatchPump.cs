@@ -474,21 +474,20 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             _applicationSource!.Retain(completion, worker, root);
             return ValueTask.CompletedTask;
         }
-        (worker.Ready, worker.Received, worker.Pending) = draining.Result;
-        for (var index = worker.Pending.Count - 1; index >= 0; index--)
+        (worker.Ready, worker.Received, var pending) = draining.Result;
+        for (var index = pending.Count - 1; index >= 0; index--)
         {
-            if (!worker.Pending[index].IsCompleted)
+            if (!pending[index].IsCompleted)
                 continue;
-            ObserveDispatchResult(worker.Pending[index]);
-            worker.Pending.RemoveAt(index);
+            ObserveDispatchResult(pending[index]);
+            pending.RemoveAt(index);
         }
-        if (worker.Pending.Count == 0)
+        if (pending.Count == 0)
         {
-            worker.Pending.Routes = null;
+            pending.Routes = null;
+            worker.Pending = pending;
             return ValueTask.CompletedTask;
         }
-        var pending = worker.Pending;
-        worker.Pending = [];
         _applicationSource!.Retain(new ValueTask(Task.WhenAll(pending)), worker, root);
         return ValueTask.CompletedTask;
     }

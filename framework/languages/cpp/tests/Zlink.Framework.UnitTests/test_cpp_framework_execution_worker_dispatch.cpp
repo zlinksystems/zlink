@@ -95,6 +95,17 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     runtime::offload_executor_t executor (1);
     runtime::serial_execution_queue_t queue (executor, {}, {},
                                              runtime::serial_lane_policy_t::spot_wide ());
+    runtime::serial_execution_queue_t::async_completion_t finish;
+    std::promise<std::shared_ptr<detail::serial_turn_t>> yielded;
+    queue.post_async ("waiting", [&] (auto done) {
+        finish = std::move (done);
+        yielded.set_value (detail::capture_current_serial_turn ());
+    });
+    auto waiting = yielded.get_future ().get ();
+    if (!waiting || !waiting->release ()) {
+        finish ([] {});
+        return false;
+    }
     std::promise<void> entered, release;
     auto released = release.get_future ().share ();
     if (!queue.try_post ("synchronous", [&] {
@@ -106,8 +117,10 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     auto snapshot = queue.running_application ("spot=one");
     const bool ready = snapshot.await_ready ();
     release.set_value ();
+    finish ([] {});
     queue.drain ();
-    if (!ready
+    if (!ready || snapshot.result ().value ().find ("spot=one handler waiting") == std::string::npos
+        || !queue.running_application ("spot=one").result ().value ().empty ()
         || snapshot.result ().value ().find ("spot=one handler synchronous") == std::string::npos)
         return false;
     auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();

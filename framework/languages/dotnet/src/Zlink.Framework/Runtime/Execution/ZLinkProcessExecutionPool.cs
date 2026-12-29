@@ -1141,7 +1141,6 @@ internal sealed class ZLinkProcessExecutionPool
         {
             Ready = new MeshReadyBatch();
             Received = new MeshReceiveBatch();
-            Pending = [];
         }
 
         public void Dispose()
@@ -1352,6 +1351,7 @@ internal sealed class ZLinkProcessExecutionPool
         )
         {
             RunningCalls.Ticket slot;
+            var next = mesh is null ? null : new MeshPending();
             lock (pool._gate)
             {
                 _retained++;
@@ -1359,6 +1359,8 @@ internal sealed class ZLinkProcessExecutionPool
                     worker is not null && owner is not null
                         ? _calls.Start(worker.Started, worker.Handler, mesh)
                         : default;
+                if (worker is not null && next is not null)
+                    worker.Pending = next;
             }
             _ = ObserveRetainedAsync(result, slot);
         }
