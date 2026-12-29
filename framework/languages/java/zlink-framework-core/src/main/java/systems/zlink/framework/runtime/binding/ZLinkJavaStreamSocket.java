@@ -1053,7 +1053,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             public boolean cancel(boolean mayInterruptIfRunning) {
                                 boolean cancelled = super.cancel(mayInterruptIfRunning);
                                 if (cancelled) {
-                                    bindings.remove(key, binding);
                                     unbound.cancel(false);
                                 }
                                 return cancelled;
@@ -1061,7 +1060,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                         };
                 unbound.whenComplete(
                         (ignored, failure) -> {
-                            bindings.remove(key, binding);
                             if (failure == null) {
                                 result.complete(null);
                             } else {
