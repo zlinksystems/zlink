@@ -303,8 +303,8 @@ int common_session_disconnect_uses_actor_packet_route ()
         || !callback_reply.value ()->is_empty ())
         return 12;
     spot->actor_admissions.at (std::type_index (typeid (int))).on_disconnect_actor =
-      [&callbacks] (void *, void *) -> task_t<void> {
-        ++callbacks;
+      [callbacks_counter] (void *, void *) -> task_t<void> {
+        ++*callbacks_counter;
         return task_t<void> (result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                                       "disconnect callback failed"));
     };
