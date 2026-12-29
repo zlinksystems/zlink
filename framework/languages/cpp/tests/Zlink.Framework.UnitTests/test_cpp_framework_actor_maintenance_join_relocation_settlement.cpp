@@ -49,6 +49,47 @@ TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
                fw::framework_error_kind_t::internal_failure);
 }
 
+TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
+{
+    using namespace fw::runtime::stateful;
+    enum class release_t { inventory, abort, commit };
+    for (const auto outcome : {release_t::inventory, release_t::abort, release_t::commit}) {
+        stateful_object_runtime_t objects;
+        const object_ref_t actor{object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
+        const auto reserved = begin_reserved_object (objects, actor, actor_type, {});
+        ASSERT_EQ (reserved.error, stateful_error_t::none);
+        ASSERT_EQ (objects.commit_create (reserved.attempt), stateful_error_t::none);
+        objects.replace_placement_candidates ({{.mesh_name = mesh_name, .node_id = first_rid,
+                                              .active_count = 1}});
+        std::uint64_t token = 0;
+        if (outcome == release_t::inventory) {
+            ASSERT_TRUE (objects.try_begin_maintenance_inventory ().result ().value ());
+        } else {
+            const auto sealed = objects.try_seal_relocation_aggregate ({actor}).result ().value ();
+            ASSERT_EQ (sealed.error, stateful_error_t::none);
+            token = sealed.seal.token;
+        }
+        auto closing = objects.destroy_actor_async (
+          actor, stateful_object_runtime_t::destroy_mode_t::finish_closing);
+        ASSERT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+        EXPECT_FALSE (closing.await_ready ());
+        if (outcome == release_t::inventory)
+            objects.end_maintenance_inventory ().result ().value ();
+        else if (outcome == release_t::abort)
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        else {
+            ASSERT_EQ (objects.begin_relocation_boundary (token).first, stateful_error_t::none);
+            ASSERT_EQ (objects.finalize_relocation_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        }
+        const auto result = closing.result_for (wait_budget);
+        ASSERT_TRUE (result && *result);
+        EXPECT_EQ (result->value (),
+                   outcome == release_t::commit ? stateful_error_t::moving : stateful_error_t::none);
+    }
+}
+
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
 {
     namespace stateful = fw::runtime::stateful;

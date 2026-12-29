@@ -408,7 +408,8 @@ public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
             co_return stateful::stateful_error_t::generation_stale;
         object = *local;
     }
-    const auto destroyed = co_await host->_objects.destroy_actor_async (object);
+    const auto destroyed = co_await host->_objects.destroy_actor_async (
+      object, stateful::stateful_object_runtime_t::destroy_mode_t::finish_closing);
     if (destroyed != stateful::stateful_error_t::none)
         co_return destroyed;
     co_await host->_spot_actor_index_lane.run_task ([&] {

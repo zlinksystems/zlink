@@ -1038,6 +1038,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (runtime::actor_settlement_probe)
                     runtime::actor_settlement_probe (moved);
 #endif
+                if (moved.terminal
+                    == runtime::stateful::relocation_terminal_t::closed_before_relocation)
+                    continue;
                 if (!record_settlement (moved))
                     co_return;
                 const std::vector<runtime::stateful::object_ref_t> source_unit{source.value ()};

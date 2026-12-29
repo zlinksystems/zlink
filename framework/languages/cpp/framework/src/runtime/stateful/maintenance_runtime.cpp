@@ -1050,10 +1050,20 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
       });
     if (state->seal_attempt.error != stateful_error_t::none) {
         const bool preparing_attempted = state->seal_attempt.seal.token != 0;
+        // Host relocation §12. Observe Closing before releasing the seal lets
+        // destroy delete the row. A failed Preparing has no fence to poll.
+        const auto settlement =
+          _authority->settle_source_relocation (source_fence (*state), participants, false);
         auto resumed = stateful_error_t::none;
         if (preparing_attempted)
             resumed = co_await abort_relocation_before_cutover (state, true, participants);
-        else
+        if (settlement.outcome == relocation_authority_t::closed_before_relocation) {
+            state->metric->complete (settlement.outcome);
+            state->result.emplace (finish ({relocation_terminal_t::closed_before_relocation,
+                                            relocation_reason_t::none, std::nullopt}));
+            co_return false;
+        }
+        if (!preparing_attempted)
             state->metric->complete (std::nullopt);
         const bool store_failed = preparing_attempted && !preparing_version;
         const auto terminal =
