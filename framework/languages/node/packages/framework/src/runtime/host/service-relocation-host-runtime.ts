@@ -5651,6 +5651,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
           }
         } catch (error) {
+          if (this.pendingReplyRelays.get(key) !== pending) {
+            return;
+          }
           if (
             signal?.aborted === true ||
             this.disposed ||
@@ -8929,23 +8932,37 @@ export function relocationFailedFailureCode(error: unknown): number {
 }
 
 function isTransientReplyRelayDeliveryFailure(error: unknown): boolean {
-  if (error instanceof ZLinkFrameworkException) {
-    return error.kind === ZLinkFrameworkErrorKind.Unavailable;
+  const visited = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !visited.has(current)) {
+    visited.add(current);
+    if (current instanceof ZLinkFrameworkException) {
+      if (current.kind === ZLinkFrameworkErrorKind.Unavailable) return true;
+    } else if (current instanceof ZLinkBackendResultError) {
+      if (
+        current.operation !== 'request' &&
+        (current.result === SubmitResult.Backpressured ||
+          current.result === SubmitResult.NotConnected ||
+          current.result === SubmitResult.NotFound)
+      ) {
+        return true;
+      }
+    } else if (current instanceof Error && current.name === 'TimeoutError') {
+      return true;
+    } else if (
+      typeof current === 'object' &&
+      'code' in current &&
+      typeof current.code === 'string' &&
+      TRANSIENT_RELOCATION_REPLY_IO_ERROR_CODES.has(current.code)
+    ) {
+      return true;
+    }
+    current =
+      typeof current === 'object' && 'cause' in current
+        ? (current as { readonly cause?: unknown }).cause
+        : undefined;
   }
-  if (error instanceof ZLinkBackendResultError) {
-    return error.operation === 'request'
-      ? error.result === RequestResult.TimedOut ||
-          error.result === RequestResult.NotConnected ||
-          error.result === RequestResult.NotFound
-      : error.result === SubmitResult.Backpressured ||
-          error.result === SubmitResult.NotConnected ||
-          error.result === SubmitResult.NotFound;
-  }
-  if (error instanceof Error && error.name === 'TimeoutError') return true;
-  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  return (
-    typeof error.code === 'string' && TRANSIENT_RELOCATION_REPLY_IO_ERROR_CODES.has(error.code)
-  );
+  return false;
 }
 
 function relocationStagingId(value: {
