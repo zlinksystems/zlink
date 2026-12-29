@@ -44,6 +44,8 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { settleCreationCommit } from '../locations/creation-commit-settlement';
+import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
@@ -782,18 +784,71 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       } catch (error) {
         if (readyCommitSubmitted) {
-          const retained = await this.options.store.readCreationTerminal(operation);
-          if (retained.kind === 'found')
-            return this.replayCreation(record, retained.terminalEnvelope);
-          const authority = await this.options.store.readAuthority(
-            encodeAuthorityKey('user_spot', record.spotId)
+          const settled = await settleCreationCommit<
+            | { readonly kind: 'terminal'; readonly terminal: Uint8Array }
+            | { readonly kind: 'committed'; readonly authority: ZLinkAuthoritySnapshot }
+          >(
+            async () => {
+              const retained = await this.options.store.readCreationTerminal(operation);
+              const authority = await this.options.store.readAuthority(
+                encodeAuthorityKey('user_spot', record.spotId)
+              );
+              if (retained.kind === 'found')
+                return {
+                  kind: 'settled' as const,
+                  value: { kind: 'terminal' as const, terminal: retained.terminalEnvelope }
+                };
+              if (
+                authority.kind === 'snapshot' &&
+                authority.allocation.state === 'active' &&
+                sameAuthorityIncarnation(authority, current) &&
+                authority.ownerLeaseGeneration === current.ownerLeaseGeneration
+              )
+                return {
+                  kind: 'settled' as const,
+                  value: { kind: 'committed' as const, authority }
+                };
+              if (
+                authority.kind === 'snapshot' &&
+                authority.allocation.state === 'reserved' &&
+                authority.pendingCreation?.reservationId === reservation.reservationId
+              )
+                return { kind: 'reservation' as const };
+              const confirmed = await this.options.store.readCreationTerminal(operation);
+              return confirmed.kind === 'found'
+                ? {
+                    kind: 'settled' as const,
+                    value: { kind: 'terminal' as const, terminal: confirmed.terminalEnvelope }
+                  }
+                : { kind: 'lost' as const };
+            },
+            async () => {
+              const aborted = await this.options.store.abort(reservation);
+              return aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted';
+            }
           );
-          if (
-            authority.kind !== 'snapshot' ||
-            authority.allocation.state !== 'reserved' ||
-            authority.pendingCreation?.reservationId !== reservation.reservationId
-          )
-            throw error;
+          if (settled.kind === 'settled' && settled.value.kind === 'terminal') {
+            await local.publication?.abort();
+            await discard?.(undefined);
+            return this.replayCreation(record, settled.value.terminal);
+          }
+          if (settled.kind === 'settled' && settled.value.kind === 'committed') {
+            const readySpot: SpotRef = {
+              ...spot,
+              objectGeneration: settled.value.authority.objectGeneration
+            };
+            this.options.publishReadyRoute?.(
+              settled.value.authority.allocation.descriptor.meshName,
+              readySpotRoute(record.spotId, settled.value.authority),
+              settled.value.authority
+            );
+            await local.publication?.publish();
+            return {
+              result: { spot: readySpot, state: local.state, reply: local.reply },
+              spot: readySpot
+            };
+          }
+          if (settled.kind === 'settled') throw error;
           readyCommitSubmitted = false;
         }
         throw createInternalFrameworkException(

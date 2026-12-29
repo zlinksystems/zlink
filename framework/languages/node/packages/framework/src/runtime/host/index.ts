@@ -3496,7 +3496,8 @@ export class ZLinkFrameworkRuntimeHost
                       entrySpotId,
                       entrySpotGeneration: entrySpot.lifecycleGeneration,
                       ...(reply === undefined ? {} : { reply }),
-                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready)
+                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready),
+                      onDiscarded: () => actors.rollbackTransferredActor(local.actor)
                     };
                   },
                   signal

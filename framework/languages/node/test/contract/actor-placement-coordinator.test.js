@@ -106,13 +106,13 @@ function createCoordinator(readAuthority, overrides = {}) {
     remoteCreate:
       overrides.remoteCreate ??
       (async () => ({
-      terminalResult: 0,
-      failureCode: 0,
-      tail: {
-        kind: 'actorCreate',
-        createResult: 'created',
-        actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: 'target' }
-      }
+        terminalResult: 0,
+        failureCode: 0,
+        tail: {
+          kind: 'actorCreate',
+          createResult: 'created',
+          actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: 'target' }
+        }
       }))
   });
 }
@@ -337,11 +337,15 @@ test('Actor creation keeps the accepted authority', async () => {
     requestSha256: createHash('sha256').update(requestPayload).digest(),
     requestEncodedSize: BigInt(requestPayload.length)
   });
-  const calls = { abort: 0, commit: 0, commitSignal: 'unset' };
+  const calls = { abort: 0, commit: 0, commitSignal: 'unset', published: 0, reads: 0 };
   const coordinator = createCoordinator(() => snapshot, {
     store: {
       async readCreationRequest() {
         return requestPayload;
+      },
+      async readAuthority() {
+        if (calls.commit > 0 && calls.reads++ === 0) throw new Error('first authority read failed');
+        return snapshot;
       },
       async completeCreation(_request, signal) {
         calls.commit += 1;
@@ -350,7 +354,7 @@ test('Actor creation keeps the accepted authority', async () => {
         snapshot.allocation.state = 'active';
         await releaseReply.promise;
         if (signal?.aborted) throw signal.reason;
-        return { kind: 'created', ready: snapshot };
+        throw new Error('commit response was lost');
       },
       async abort() {
         calls.abort += 1;
@@ -383,6 +387,9 @@ test('Actor creation keeps the accepted authority', async () => {
     async () => ({
       result: 'created',
       actor: { actorId: ACTOR_ID, objectGeneration: 2n, nodeRid: 'target' },
+      onPublished() {
+        calls.published += 1;
+      },
       entrySpotId: 'entry',
       entrySpotGeneration: 4n
     }),
@@ -397,7 +404,100 @@ test('Actor creation keeps the accepted authority', async () => {
   assert.equal(result.terminalResult, 0);
   assert.equal(calls.commit, 1);
   assert.equal(calls.abort, 0);
+  assert.equal(calls.published, 1);
+  assert.equal(calls.reads, 2);
   assert.equal(snapshot.allocation.state, 'active');
+});
+
+test('Actor creation aborts an uncommitted Ready write so the same ID can be recreated', async () => {
+  const requestPayload = Buffer.from('{}');
+  let authority = authoritySnapshot('creating');
+  Object.assign(authority.pendingCreation, {
+    requestSha256: createHash('sha256').update(requestPayload).digest(),
+    requestEncodedSize: BigInt(requestPayload.length)
+  });
+  let commits = 0;
+  let aborts = 0;
+  let materializations = 0;
+  let discarded = 0;
+  const coordinator = createCoordinator(() => authority, {
+    store: {
+      async readCreationRequest() {
+        return requestPayload;
+      },
+      async completeCreation() {
+        commits += 1;
+        if (commits === 1) throw new Error('uncommitted write reply was lost');
+        authority = authoritySnapshot('ready');
+        return { kind: 'created', ready: authority };
+      },
+      async abort() {
+        aborts += 1;
+        authority = { kind: 'missing' };
+        return { kind: 'aborted' };
+      }
+    }
+  });
+  const record = (reservationId, low) => ({
+    actorId: ACTOR_ID,
+    stableType: ACTOR_TYPE,
+    correlation: 7n,
+    operation: { high: 1n, low },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    deadlineUnixMs: BigInt(Date.now() + 10_000),
+    reservation: {
+      reservationId,
+      expectedStoreVersion: 'version-creating',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n,
+      targetNodeRid: 'target',
+      targetNodeGeneration: 4n,
+      targetOwnerId: 'owner',
+      targetOwnerLeaseGeneration: 3n,
+      pendingCapacityDelta: 1
+    }
+  });
+  const materialize = async () => {
+    materializations += 1;
+    return {
+      result: 'created',
+      actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+      async onDiscarded() {
+        discarded += 1;
+      },
+      entrySpotId: 'entry',
+      entrySpotGeneration: 4n
+    };
+  };
+
+  await assert.rejects(
+    () =>
+      coordinator.handleRemoteCreate(
+        record('reservation-1', 8n),
+        materialize,
+        new AbortController().signal
+      ),
+    /uncommitted write reply was lost/
+  );
+  assert.equal(authority.kind, 'missing');
+  assert.ok(aborts >= 1);
+  assert.equal(discarded, 1);
+
+  authority = authoritySnapshot('creating');
+  Object.assign(authority.pendingCreation, {
+    reservationId: 'reservation-2',
+    requestSha256: createHash('sha256').update(requestPayload).digest(),
+    requestEncodedSize: BigInt(requestPayload.length)
+  });
+  const recreated = await coordinator.handleRemoteCreate(
+    record('reservation-2', 9n),
+    materialize,
+    new AbortController().signal
+  );
+  assert.equal(recreated.terminalResult, 0);
+  assert.equal(materializations, 2);
+  assert.equal(discarded, 1);
 });
 
 test('Actor creation keeps accepted authority after caller completion', async () => {

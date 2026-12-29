@@ -36,6 +36,7 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { settleCreationCommit } from '../locations/creation-commit-settlement';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
@@ -566,6 +567,7 @@ export class ZLinkActorPlacementCoordinator {
           readonly actor: ActorRef;
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly onDiscarded?: () => void | Promise<void>;
           readonly entrySpotId: string;
           readonly entrySpotGeneration: bigint;
         }
@@ -573,6 +575,7 @@ export class ZLinkActorPlacementCoordinator {
           readonly result: 'rejected';
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly onDiscarded?: () => void | Promise<void>;
         }
       | { readonly result: 'failed'; readonly error: unknown }
     >,
@@ -610,7 +613,7 @@ export class ZLinkActorPlacementCoordinator {
       return actorResult('existing', identity.actor);
     }
     const pending = current.pendingCreation!;
-    let local: Awaited<ReturnType<typeof materialize>>;
+    let local!: Awaited<ReturnType<typeof materialize>>;
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
     let readyCommitSubmitted = false;
     try {
@@ -691,23 +694,85 @@ export class ZLinkActorPlacementCoordinator {
       }
     } catch (error) {
       if (readyCommitSubmitted) {
-        const retained = await this.options.store.readCreationTerminal(
-          terminalPublicationIdentity(record)
+        const settled = await settleCreationCommit<
+          | {
+              readonly kind: 'terminal';
+              readonly terminal: Uint8Array;
+              readonly authority: ZLinkAuthorityReadResult;
+            }
+          | { readonly kind: 'committed'; readonly authority: ZLinkAuthoritySnapshot }
+        >(
+          async () => {
+            const retained = await this.options.store.readCreationTerminal(
+              terminalPublicationIdentity(record)
+            );
+            const authority = await this.options.store.readAuthority(
+              encodeAuthorityKey(key.kind, key.globalId)
+            );
+            if (retained.kind === 'found')
+              return {
+                kind: 'settled' as const,
+                value: { kind: 'terminal' as const, terminal: retained.terminalEnvelope, authority }
+              };
+            if (
+              authority.kind === 'snapshot' &&
+              authority.allocation.state === 'active' &&
+              sameAuthorityIncarnation(authority, current)
+            )
+              return {
+                kind: 'settled' as const,
+                value: { kind: 'committed' as const, authority }
+              };
+            if (
+              authority.kind === 'snapshot' &&
+              authority.allocation.state === 'reserved' &&
+              authority.pendingCreation?.reservationId === pending.reservationId
+            )
+              return { kind: 'reservation' as const };
+            const confirmed = await this.options.store.readCreationTerminal(
+              terminalPublicationIdentity(record)
+            );
+            return confirmed.kind === 'found'
+              ? {
+                  kind: 'settled' as const,
+                  value: {
+                    kind: 'terminal' as const,
+                    terminal: confirmed.terminalEnvelope,
+                    authority
+                  }
+                }
+              : { kind: 'lost' as const };
+          },
+          async () => {
+            const aborted = await this.options.store.abort({
+              key,
+              reservationId: record.reservation.reservationId,
+              expectedStoreVersion: current.storeVersion.value,
+              target: creationTarget(current)
+            });
+            return aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted';
+          }
         );
-        if (retained.kind === 'found')
-          return remoteActorCreateResult(
-            retained.terminalEnvelope,
-            record.reservation.targetNodeRid
-          );
-        const authority = await this.options.store.readAuthority(
-          encodeAuthorityKey(key.kind, key.globalId)
-        );
-        if (
-          authority.kind !== 'snapshot' ||
-          authority.allocation.state !== 'reserved' ||
-          authority.pendingCreation?.reservationId !== pending.reservationId
-        )
-          throw error;
+        if (settled.kind === 'settled' && settled.value.kind === 'terminal') {
+          if (
+            local.result === 'created' &&
+            settled.value.authority.kind === 'snapshot' &&
+            settled.value.authority.allocation.state === 'active' &&
+            sameAuthorityIncarnation(settled.value.authority, current)
+          )
+            local.onPublished?.(settled.value.authority);
+          else if (local.result !== 'failed') await local.onDiscarded?.();
+          return remoteActorCreateResult(settled.value.terminal, record.reservation.targetNodeRid);
+        }
+        if (settled.kind === 'settled' && settled.value.kind === 'committed') {
+          if (local.result === 'created') {
+            local.onPublished?.(settled.value.authority);
+            return actorResult('created', local.actor, local.reply);
+          }
+          if (local.result !== 'failed') await local.onDiscarded?.();
+        }
+        if (settled.kind === 'settled') throw error;
+        if (local.result !== 'failed') await local.onDiscarded?.();
         readyCommitSubmitted = false;
       }
       const cleanup = createObjectOperationDeadline(
