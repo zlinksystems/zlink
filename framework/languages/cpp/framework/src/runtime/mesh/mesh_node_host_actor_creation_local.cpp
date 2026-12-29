@@ -82,25 +82,6 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     }
 
     const auto node = *target_runtime;
-    // MeshNode §5.1: hold admission until the reservation is settled.
-    std::shared_ptr<void> activation_admission;
-    std::optional<framework_exception_t> admission_error;
-    try {
-        activation_admission = node->activation_admission ().enter_scoped (
-          detail::activation_admission_t::actor_key (std::string (actor_id.value ())));
-    }
-    catch (const framework_exception_t &error) {
-        admission_error = error;
-    }
-    if (const auto interrupted =
-          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
-        (void) co_await await_result (abort ());
-        co_return cancel (*interrupted);
-    }
-    if (admission_error) {
-        (void) co_await await_result (abort ());
-        co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
-    }
     auto admission = co_await node->admit_local_object_creation (
       "actor:" + std::string (actor_id.value ()), fence.object_generation, deadline);
     if (!admission) {
@@ -129,6 +110,28 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
               framework_error_kind_t::unavailable,
               "Actor reservation changed while local retirement was pending");
         }
+    }
+    // MeshNode §5.1: hold admission until the reservation is settled.
+    std::shared_ptr<void> activation_admission;
+    std::optional<framework_exception_t> admission_error;
+    try {
+        activation_admission = node->activation_admission ().enter_scoped (
+          detail::activation_admission_t::actor_key (std::string (actor_id.value ())));
+    }
+    catch (const framework_exception_t &error) {
+        admission_error = error;
+    }
+    if (const auto interrupted =
+          mesh_node_host_service_detail::creation_interruption (attempt, operation_deadline)) {
+        (void) co_await await_result (abort ());
+        co_return cancel (*interrupted);
+    }
+    if (admission_error) {
+        if (owns_creation)
+            node->complete_local_actor_creation (std::string (actor_id.value ()),
+                                                 fence.object_generation);
+        (void) co_await await_result (abort ());
+        co_return detail::result_access_t::failure<actor_create_result_t> (*admission_error);
     }
     const auto created = co_await await_result (node->create_application_actor_async (
       stable_type, std::string (actor_id.value ()), fence.object_generation,
