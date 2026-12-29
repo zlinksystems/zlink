@@ -124,6 +124,145 @@ stream_reply_submission_t::stream_reply_submission_t (std::shared_ptr<void> admi
     _cancel.emplace (closed, cancel_t{this});
 }
 
+stream_reply_submission_t::relay_guard_t &
+stream_reply_submission_t::relay_guard_t::operator= (relay_guard_t &&other) noexcept
+{
+    if (this != &other) {
+        if (_owner)
+            _owner->end_relay ();
+        _owner = std::move (other._owner);
+    }
+    return *this;
+}
+
+stream_reply_submission_t::relay_guard_t::~relay_guard_t ()
+{
+    if (_owner)
+        _owner->end_relay ();
+}
+
+namespace
+{
+
+void claim_pending_reply_delivery (const std::shared_ptr<std::atomic_int> &admission_state,
+                                   const std::shared_ptr<std::function<void ()>> &admission_deliver)
+{
+    if (!admission_state)
+        return;
+    const int previous = admission_state->exchange (4, std::memory_order_acq_rel);
+    if ((previous == 0 || previous == 1 || previous == 2) && admission_deliver
+        && *admission_deliver)
+        (*admission_deliver) ();
+}
+
+} // namespace
+
+void stream_reply_submission_t::complete ()
+{
+    std::shared_ptr<void> reply_slot;
+    std::shared_ptr<std::atomic_int> prior_admission_state;
+    std::shared_ptr<std::function<void ()>> prior_admission_deliver;
+    {
+        std::lock_guard lock (_relay_mutex);
+        _terminal_completed = true;
+        _pending_reply = nullptr;
+        prior_admission_state = std::move (_reply_admission_state);
+        prior_admission_deliver = std::move (_reply_admission_deliver);
+        reply_slot = std::move (_reply_slot);
+    }
+    claim_pending_reply_delivery (prior_admission_state, prior_admission_deliver);
+    _terminal.complete (result_t<void>::success ());
+    reply_slot.reset ();
+}
+
+void stream_reply_submission_t::reply_reservation (reply_reservation_t reservation)
+{
+    std::lock_guard lock (_relay_mutex);
+    if (!_terminal_completed)
+        _reply_reservation = std::move (reservation);
+}
+
+stream_reply_submission_t::relay_guard_t stream_reply_submission_t::begin_relay ()
+{
+    std::shared_ptr<void> prior_slot;
+    std::shared_ptr<std::atomic_int> prior_admission_state;
+    std::shared_ptr<std::function<void ()>> prior_admission_deliver;
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_terminal_completed)
+            return {};
+        ++_in_flight_relays;
+        _pending_reply = nullptr;
+        prior_slot = std::move (_reply_slot);
+        prior_admission_state = std::move (_reply_admission_state);
+        prior_admission_deliver = std::move (_reply_admission_deliver);
+    }
+    claim_pending_reply_delivery (prior_admission_state, prior_admission_deliver);
+    prior_slot.reset ();
+    return relay_guard_t (shared_from_this ());
+}
+
+bool stream_reply_submission_t::reserve_reply (std::function<void ()> on_admission)
+{
+    auto admission_state = std::make_shared<std::atomic_int> (0);
+    auto deliver = std::make_shared<std::function<void ()>> (std::move (on_admission));
+    const auto admitted = [admission_state, deliver] {
+        int state = 0;
+        if (admission_state->compare_exchange_strong (state, 1, std::memory_order_acq_rel))
+            return;
+        state = 2;
+        if (admission_state->compare_exchange_strong (state, 3, std::memory_order_acq_rel)
+            && *deliver)
+            (*deliver) ();
+    };
+    reply_reservation_t reserve;
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_terminal_completed || _in_flight_relays != 1 || _pending_reply || _reply_slot
+            || !_reply_reservation)
+            return false;
+        reserve = _reply_reservation;
+        _pending_reply = admission_state.get ();
+    }
+    std::shared_ptr<void> reply_slot;
+    try {
+        reply_slot = reserve (admitted);
+    }
+    catch (...) {
+        std::lock_guard lock (_relay_mutex);
+        if (_pending_reply == admission_state.get ())
+            _pending_reply = nullptr;
+        throw;
+    }
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_pending_reply != admission_state.get () || !reply_slot) {
+            admission_state->store (4, std::memory_order_release);
+            if (_pending_reply == admission_state.get ())
+                _pending_reply = nullptr;
+            return false;
+        }
+        _reply_slot = std::move (reply_slot);
+        _reply_admission_state = admission_state;
+        _reply_admission_deliver = deliver;
+        _pending_reply = nullptr;
+    }
+    int state = 0;
+    if (admission_state->compare_exchange_strong (state, 2, std::memory_order_acq_rel))
+        return true;
+    state = 1;
+    if (admission_state->compare_exchange_strong (state, 3, std::memory_order_acq_rel) && *deliver)
+        (*deliver) ();
+    return true;
+}
+
+void stream_reply_submission_t::end_relay () noexcept
+{
+    std::lock_guard lock (_relay_mutex);
+    if (_in_flight_relays != 0)
+        --_in_flight_relays;
+}
+
 stream_codec_t stream_codec_from_content_type (std::string_view content_type) noexcept
 {
     if (content_type == "application/json")
@@ -201,7 +340,6 @@ class stream_write_call_state_t
         if (_header)
             _header->unreliable = stream_unreliable_t{channel, no_actor_binding_generation};
     }
-
 
     void reply_submission (std::shared_ptr<stream_reply_submission_t> submission)
     {
@@ -1021,7 +1159,7 @@ task_t<void> await_stream_connection_closed (std::shared_ptr<detail::stream_stat
 {
     co_await state->connection_closed.task ();
 }
-}
+} // namespace
 
 connect_tokens_t stream_t::connect_tokens () const
 {

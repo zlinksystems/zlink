@@ -180,7 +180,13 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e
         )
         {
-            if (e.Exception is OperationCanceledException)
+            if (
+                e.Exception is OperationCanceledException
+                && Environment.StackTrace.Contains(
+                    nameof(ZLinkTimerScheduler),
+                    StringComparison.Ordinal
+                )
+            )
                 Interlocked.Increment(ref cancellations);
         }
         AppDomain.CurrentDomain.FirstChanceException += Observe;

@@ -371,8 +371,10 @@ struct raw_relocation_terminal_target_registration_t
     std::function<raw_relocation_delivery_t (
       const protocol::reply_relay_t &,
       const std::optional<protocol::application_payload_t> &,
-      std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &)>
+      std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &,
+      bool)>
       prepare_delivery;
+    std::function<bool ()> binding_turn = {};
 };
 
 class raw_relocation_replay_coordinator_t
@@ -396,6 +398,9 @@ class raw_relocation_replay_coordinator_t
                             std::uint64_t target_attempt_generation,
                             const protocol::relocation_object_t &object);
     bool register_terminal_target (raw_relocation_terminal_target_registration_t registration);
+    void resume_terminal_relay (const protocol::relocation_id_t &relocation,
+                                const protocol::wire_operation_id_t &operation,
+                                const protocol::request_source_fence_t &source);
     // True when a relay retry may be due at now. The
     // coordinator keeps an early bound of its next due instant (spec 08
     // section 4.2), so a rotation with nothing due enters no lane.
@@ -449,13 +454,13 @@ class raw_relocation_replay_coordinator_t
     };
     struct terminal_target_state_t
     {
-        raw_relocation_terminal_target_registration_t registration;
+        std::shared_ptr<raw_relocation_terminal_target_registration_t> registration;
         std::size_t retained_bytes = 0;
         clock_t::time_point next_retry{};
         bool acknowledging = false;
     };
     using terminal_targets_t = std::map<terminal_target_key_t, terminal_target_state_t>;
-    void erase_terminal_target_on_lane (terminal_targets_t::iterator target);
+    std::function<bool ()> erase_terminal_target_on_lane (terminal_targets_t::iterator target);
 
     static key_t key (const protocol::relocation_id_t &relocation,
                       std::uint64_t target_attempt_generation,

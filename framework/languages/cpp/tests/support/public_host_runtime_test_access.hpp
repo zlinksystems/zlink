@@ -508,7 +508,8 @@ struct public_host_runtime_test_access_t
                                     relocation_completion::row_t identity,
                                     const protocol::request_source_fence_t &source,
                                     protocol::reply_relay_t relay,
-                                    const std::optional<protocol::application_payload_t> &reply);
+                                    const std::optional<protocol::application_payload_t> &reply,
+                                    std::function<bool ()> binding_turn = {});
 
     static bool dispatch_saved (public_host_runtime_t &host,
                                 stateful::stateful_delivery_t delivery,

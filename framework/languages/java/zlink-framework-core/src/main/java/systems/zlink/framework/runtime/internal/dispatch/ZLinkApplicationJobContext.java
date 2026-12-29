@@ -17,6 +17,7 @@ public final class ZLinkApplicationJobContext {
     // removing the entry: a later get() on this thread then finds the slot and allocates nothing.
     private static final Scope CLEAR = () -> CURRENT.set(null);
     private static final Scope NOOP = () -> {};
+    private static final Runnable NO_RELEASE = () -> {};
     private static final Object NO_SWAP = new Object();
 
     private ZLinkApplicationJobContext() {}
@@ -147,6 +148,19 @@ public final class ZLinkApplicationJobContext {
         } else if (current instanceof DirectPermit direct) {
             direct.releasePermit();
         }
+    }
+
+    /** Captures the current permit release across an asynchronous callback boundary. */
+    public static Runnable captureRelease() {
+        Object current = CURRENT.get();
+        if (current instanceof State state) {
+            QueuedOwnership ownership = state.ownership;
+            return ownership == null ? NO_RELEASE : ownership::close;
+        }
+        if (current instanceof DirectPermit direct) {
+            return direct::releasePermit;
+        }
+        return NO_RELEASE;
     }
 
     private static Scope enter(Object next) {
