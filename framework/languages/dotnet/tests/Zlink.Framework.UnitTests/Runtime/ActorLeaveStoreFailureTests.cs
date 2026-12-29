@@ -161,6 +161,18 @@ public sealed class ActorLeaveStoreFailureTests
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Source_application_turn(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        scene.Probe.RequestSource = scene.RequestSourceAsync;
+        await scene.LeaveFromOutsideAsync();
+        await scene.AssertLeftOnceAsync();
+        Assert.Equal("source", await scene.Probe.SourceReply.Task.WaitAsync(Limit));
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     public async Task Leave_completion_follows_membership_section_4_1(
         ZLinkUserSpotExecutionMode mode
     )
@@ -346,6 +358,15 @@ public sealed class ActorLeaveStoreFailureTests
                 untilCanceled
             );
 
+        public async Task<string> RequestSourceAsync() =>
+            (
+                await app
+                    .Services.GetRequiredService<IZLinkSpotClient>()
+                    .RequestToSpot(_room, new LSource())
+                    .Timeout(Limit)
+                    .Async<LReply>()
+            ).Text;
+
         public Task<string> LeaveInHandlerAsync() => RequestAsync(new LLeave());
 
         public Task LeaveFromOutsideAsync() =>
@@ -481,10 +502,25 @@ public sealed record LLeave;
 
 public sealed record LWhere;
 
+public sealed record LSource;
+
+public sealed class LSourceHandler : IZLinkSpotRequestHandler<LRoom, LSource, LReply>
+{
+    public ValueTask<LReply> HandleAsync(
+        LRoom spot,
+        IZLinkMessageContext context,
+        LSource request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(new LReply("source"));
+}
+
 public sealed record LReply(string Text);
 
 public sealed class LeaveProbe
 {
+    public Func<Task<string>>? RequestSource { get; set; }
+    public TaskCompletionSource<string> SourceReply { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     public LActor? LeavingMember { get; set; }
     public TaskCompletionSource RoomLeft { get; set; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -546,12 +582,14 @@ public sealed class LEntry(IZLinkEntrySpotContext context, LeaveProbe probe)
         Context.Handlers.AddActorPacket<LEntryWhereHandler, LActor>();
     }
 
-    public ValueTask OnJoinedActorAsync(LActor actor, CancellationToken ct)
+    public async ValueTask OnJoinedActorAsync(LActor actor, CancellationToken ct)
     {
         probe.Moves.Enqueue("entry-joined");
         probe.EntryEvents.Enqueue("joined");
         probe.EntryStarted.TrySetResult();
-        return new ValueTask(probe.EntryRelease);
+        if (probe.RequestSource is { } request)
+            probe.SourceReply.TrySetResult(await request());
+        await probe.EntryRelease;
     }
 
     public ValueTask OnDisconnectActorAsync(LActor actor, CancellationToken ct) =>
@@ -607,6 +645,7 @@ public sealed class LRoom : IZLinkSpot<LActor>
 
     public void Configure()
     {
+        Context.Handlers.AddPacket<LSourceHandler>();
         Context.Handlers.AddActorPacket<LRoomWhereHandler, LActor>();
         Context.Handlers.AddActorPacket<LLeaveHandler, LActor>();
     }
