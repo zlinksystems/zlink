@@ -468,17 +468,26 @@ public sealed class ShutdownHeldHandlerTests
                 .Async()
                 .AsTask();
             var shutdown = runtime.ShutdownAsync(Limit).AsTask();
-            await Task.WhenAll(probe.OtherClosed.Task, probe.Entered.Task).WaitAsync(AfterDeadline);
+            await probe.Entered.Task.WaitAsync(AfterDeadline);
+            if (fails)
+            {
+                var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    probe.OtherClosed.Task.WaitAsync(AfterDeadline)
+                );
+                Assert.Equal("closing failed", failure.Message);
+            }
+            else
+                await probe.OtherClosed.Task.WaitAsync(AfterDeadline);
             Assert.Equal(0, probe.HeldClosing);
             Assert.Equal(1, probe.OtherClosing);
             probe.Release.TrySetResult();
             Assert.Equal(42, await held.WaitAsync(AfterDeadline));
             await probe.HeldClosed.Task.WaitAsync(AfterDeadline);
             Assert.False(shutdown.IsCompleted);
-            var pool = server.Services.GetRequiredService<ZLinkFrameworkRuntime>().WorkerPool;
-            using var bound = new CancellationTokenSource(AfterDeadline);
-            while (!pool.IsDraining && !probe.FromClosing!.IsCompleted)
-                await Task.Delay(1, bound.Token);
+            if (fails)
+                await Assert.ThrowsAsync<TimeoutException>(() =>
+                    probe.FromClosing!.WaitAsync(TimeSpan.FromMilliseconds(300))
+                );
             Assert.False(probe.FromClosing!.IsCompleted);
             probe.ReleaseClosing.TrySetResult();
             var result = await shutdown.WaitAsync(Limit);
@@ -728,9 +737,14 @@ public sealed class ShutdownHeldHandlerTests
             else
             {
                 Interlocked.Increment(ref probe.OtherClosing);
-                probe.OtherClosed.TrySetResult();
+                // Observe the very same terminal that the framework receives.
                 if (probe.FailClosing)
-                    throw new InvalidOperationException("closing failed");
+                    probe.OtherClosed.TrySetException(
+                        new InvalidOperationException("closing failed")
+                    );
+                else
+                    probe.OtherClosed.TrySetResult();
+                return new ValueTask(probe.OtherClosed.Task);
             }
             return ValueTask.CompletedTask;
         }
