@@ -921,11 +921,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             claimed.insert (target.endpoint);
         // A replacement cannot use the previous registration until a later
         // reconciliation, including when its owner moves to a new endpoint.
-        const auto reserved = active_endpoints (loop);
+        std::set<std::string> reserved;
         for (auto it = loop.active.begin (); it != loop.active.end ();) {
             if (_stop_requested.stop_requested ())
                 co_return;
-            if (!desired.contains (it->first)) {
+            const auto next = desired.find (it->first);
+            if (next == desired.end ()) {
                 const auto &previous = it->second;
                 // MeshNode §7.1: replacement takes precedence over retention, on either side.
                 if (!claimed.contains (previous.endpoint)
@@ -935,6 +936,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     ++it;
                     continue;
                 }
+                reserved.insert (previous.endpoint);
                 if (co_await disconnect (state, it->second))
                     it = loop.active.erase (it);
                 else
@@ -942,6 +944,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 if (_stop_requested.stop_requested ())
                     co_return;
             } else {
+                if (next->second.endpoint != it->second.endpoint)
+                    reserved.insert (it->second.endpoint);
                 ++it;
             }
         }
@@ -1092,11 +1096,15 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             co_return;
         // A failed release leaves the old RID active even though the most
         // recent descriptor list names a different RID for its endpoint.
-        const auto reserved = active_endpoints (loop);
+        std::optional<std::set<std::string>> reserved;
         for (const auto &[key, target] : loop.last_desired) {
             if (_stop_requested.stop_requested ())
                 co_return;
-            if (!loop.active.contains (key) && !reserved.contains (target.endpoint)) {
+            if (loop.active.contains (key))
+                continue;
+            if (!reserved)
+                reserved = active_endpoints (loop);
+            if (!reserved->contains (target.endpoint)) {
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
                     if (!is_graceful_host_shutdown ())
