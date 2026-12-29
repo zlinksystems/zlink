@@ -15,6 +15,7 @@ import { ZLinkLocationKeyCodec } from './key-codec';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { ZLinkAutoConnectPlanner } from './auto-connect-planner';
 import { ZLinkStateLane } from '../execution/state-lane';
+import { routingIdsEqual } from '../routing-id';
 import { ConnectError } from '@zlink-systems/zlink';
 import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 import type {
@@ -60,6 +61,7 @@ export class ZLinkAutoConnectReconciler {
   private storeFailedValue = false;
   private storeFailureStartedAtMs: number | undefined;
   private recoveryDeferUntilMs = 0;
+  private deferMissingTargets = false;
   private lastPeers: readonly ZLinkPeerLocation[] = [];
   private meshMemberRidHexes?: ReadonlySet<string>;
 
@@ -95,6 +97,10 @@ export class ZLinkAutoConnectReconciler {
     return [...this.active.values()];
   }
 
+  shouldDeferMissingTarget(): boolean {
+    return this.deferMissingTargets;
+  }
+
   knowsPeer(nodeRid: RoutingId): boolean | undefined {
     if (this.meshMemberRidHexes === undefined) {
       return undefined;
@@ -114,6 +120,10 @@ export class ZLinkAutoConnectReconciler {
     }
 
     if (canStartDiscovery?.() === false) return;
+    // The descriptor scan can publish before its exact owner reads finish. Use the
+    // same decision for selection and intent removal until the next full scan (§10).
+    this.deferMissingTargets =
+      this.storeFailedValue || this.monotonicNowMs() < this.recoveryDeferUntilMs;
     let rows: readonly ZLinkPeerLocation[];
     try {
       rows = await this.peerResolver.listLivePeers(
@@ -164,7 +174,7 @@ export class ZLinkAutoConnectReconciler {
       this.meshMemberRidHexes = meshMemberRidHexes;
     });
     const previous = ZLinkAutoConnectPlanner.computeCandidates(this.local, this.lastPeers);
-    if (this.monotonicNowMs() < (await this.lane.run(() => this.recoveryDeferUntilMs))) {
+    if (this.deferMissingTargets) {
       const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);
       rows = [
         ...this.lastPeers.filter((row) => {
@@ -182,11 +192,44 @@ export class ZLinkAutoConnectReconciler {
         ...rows
       ];
     }
-    this.executor.expectPeers?.(
-      [...ZLinkAutoConnectPlanner.computeCandidates(this.local, rows).values()],
-      [...previous.values()]
+    const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);
+    const candidateTargets = [...candidates.values()];
+    const expected = new Map(candidates);
+    for (const [key, target] of previous) {
+      if (
+        !expected.has(key) &&
+        !hasReplacement(target, candidateTargets) &&
+        this.executor.isAdmitted?.(target) === true
+      ) {
+        expected.set(key, target);
+      }
+    }
+    for (const [key, target] of await this.lane.run(() => [...this.active])) {
+      if (
+        !expected.has(key) &&
+        !hasReplacement(target, candidateTargets) &&
+        this.executor.isAdmitted?.(target) === true
+      ) {
+        expected.set(key, target);
+      }
+    }
+    this.executor.expectPeers?.([...expected.values()], [...previous.values()]);
+    const reportedKeys = new Set(candidateTargets.map((target) => target.targetKey));
+    const previousPeersByKey = new Map(
+      this.lastPeers.map((peer) => [ZLinkAutoConnectPlanner.targetKeyOf(peer), peer])
     );
-    this.lastPeers = [...rows];
+    const retainedAdmitted = [...previous]
+      .filter(
+        ([key, target]) =>
+          !reportedKeys.has(key) &&
+          !hasReplacement(target, candidateTargets) &&
+          this.executor.isAdmitted?.(target) === true
+      )
+      .flatMap(([key]) => {
+        const peer = previousPeersByKey.get(key);
+        return peer === undefined ? [] : [peer];
+      });
+    this.lastPeers = [...rows, ...retainedAdmitted];
     this.executor.replaceNotRequired?.(
       ZLinkAutoConnectPlanner.computeNotRequired(this.local, rows)
     );
@@ -271,6 +314,12 @@ export class ZLinkAutoConnectReconciler {
     const activeTargets = await this.lane.run(() => [...this.active]);
     for (const [key, target] of activeTargets) {
       if (!desired.has(key)) {
+        if (
+          this.executor.isAdmitted?.(target) === true &&
+          !hasReplacement(target, candidateTargets)
+        ) {
+          continue;
+        }
         this.disconnectIfNeeded(target);
         disconnectedEndpoints.push(target.endpoint);
         await this.lane.run(() => {
@@ -489,15 +538,10 @@ export class ZLinkAutoConnectReconciler {
   }
 
   private recordDisconnectedEndpoint(endpoint: string): void {
-    let removed = false;
-    for (const [key, target] of this.active) {
+    for (const target of this.active.values()) {
       if (target.endpoint === endpoint) {
-        this.active.delete(key);
-        removed = true;
+        this.failedEndpoints.add(endpoint);
       }
-    }
-    if (removed) {
-      this.failedEndpoints.add(endpoint);
     }
   }
 
@@ -515,4 +559,22 @@ export class ZLinkAutoConnectReconciler {
       disconnectedEndpoints
     });
   }
+}
+
+function hasReplacement(
+  target: ZLinkAutoConnectTarget,
+  candidates: readonly ZLinkAutoConnectTarget[]
+): boolean {
+  return candidates.some(
+    (candidate) =>
+      (candidate.endpoint === target.endpoint &&
+        candidate.nodeRid !== undefined &&
+        target.nodeRid !== undefined &&
+        !routingIdsEqual(candidate.nodeRid, target.nodeRid)) ||
+      (candidate.nodeRid !== undefined &&
+        target.nodeRid !== undefined &&
+        routingIdsEqual(candidate.nodeRid, target.nodeRid) &&
+        (candidate.lifecycleGeneration !== target.lifecycleGeneration ||
+          candidate.endpoint !== target.endpoint))
+  );
 }

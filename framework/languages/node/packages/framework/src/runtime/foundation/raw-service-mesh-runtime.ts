@@ -357,6 +357,16 @@ export class RawServiceMeshRuntime {
     this.resolveAdvertisedEndpoint = options.resolveAdvertisedEndpoint;
   }
 
+  setTargetCandidateEligibility(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void {
+    this.topology.setTargetCandidateEligibility(eligible);
+  }
+
+  refreshTargetCandidates(): void {
+    this.topology.refreshTargetCandidates();
+  }
+
   start(): void {
     if (this.router !== undefined) return;
     if (this.closed) throw new Error('Raw service runtime cannot restart after close.');
