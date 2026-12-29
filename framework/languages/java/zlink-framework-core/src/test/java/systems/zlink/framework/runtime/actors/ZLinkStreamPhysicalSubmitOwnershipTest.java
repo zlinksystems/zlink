@@ -686,7 +686,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 () -> 1L,
                 null,
                 () -> true,
-                Map.of("game", owner));
+                Map.of("game", owner),
+                ignored -> {});
     }
 
     private static ZLinkBackendStreamSocket relocationStream(

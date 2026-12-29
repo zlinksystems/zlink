@@ -75,9 +75,9 @@ class memory_aggregate_authority_t final : public aggregate_authority_port_t
 class settlement_authority_t final : public authority_relocation_port_t
 {
   public:
-    source_relocation_settlement_t
-    settle_source_relocation (const relocation_authority_fence_t &fence,
-                              const std::vector<object_ref_t> &participants,
+    zlink::framework::task_t<source_relocation_settlement_t>
+    settle_source_relocation (relocation_authority_fence_t fence,
+                              std::vector<object_ref_t> participants,
                               bool preserve,
                               zlink::framework::location_store_cancellation_t = {}) override;
 

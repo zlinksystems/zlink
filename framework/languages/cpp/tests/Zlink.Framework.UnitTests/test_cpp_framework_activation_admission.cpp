@@ -9,6 +9,7 @@
 
 #include <zlink/framework.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -27,6 +28,12 @@ class restore_spot_t final : public fw::spot_t<fw::actor_t>
     fw::spot_context_t &context () noexcept override { return _context; }
     const fw::spot_context_t &context () const noexcept override { return _context; }
     void configure () override {}
+    inline static std::atomic<int> closing_calls{0};
+    fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
+    {
+        ++closing_calls;
+        co_return;
+    }
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
                                                             const fw::message_t &) override
     {
@@ -47,15 +54,6 @@ void require (bool condition, const char *message)
         std::cerr << "[activation-admission] " << message << '\n';
         ++failures;
     }
-}
-
-bool wait_for_released_admission (
-  const std::shared_ptr<fw::detail::activation_admission_t> &admission)
-{
-    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
-    while (admission->active () != 0 && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::yield ();
-    return admission->active () == 0;
 }
 
 frozen_object_state_t frozen (const std::string &key)
@@ -124,10 +122,35 @@ void relocation_target_restore_holds_admission_until_commit_or_abort ()
                .value (),
              "a Restore must be admitted again after the commit");
     require (admission->active () == 1, "the second Restore must hold one admission");
-    runtime.abort_relocation_materialization_async ({target ("second")}).result ().value ();
-    require (wait_for_released_admission (admission),
-             "the target abort must end the Restore admission");
+    const auto node = runtime.weak_state ().lock ();
+    const auto context = node->lane.run_sync ([&] {
+        return fw::detail::spot_context_access_t::state (node->spot_contexts_by_id.at ("second"));
+    });
+    admission->set_limit (2);
+    require (
+      runtime.restore_spot_relocation_state (frozen ("third"), target ("third")).result ().value (),
+      "the third Restore must be admitted");
+    context->enter_callback ();
+    auto aborted =
+      runtime.abort_relocation_materialization_async ({target ("second"), target ("third")});
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    const auto closing = [&] {
+        return node->lane.run_sync ([&] {
+            return context->closed.has_value () && !node->spot_contexts_by_id.contains ("third");
+        });
+    };
+    while (!closing () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    require (closing (), "another target must finish independent cleanup");
+    require (!aborted.await_ready (), "abort must observe the admitted callback");
+    require (admission->active () == 2, "admission must remain held through cleanup");
+    context->leave_callback ();
+    aborted.result ().value ();
+    require (admission->active () == 0, "the target abort must end the Restore admission");
+    require (node->lane.run_sync ([&] { return !node->spot_contexts_by_id.contains ("second"); }),
+             "the target abort must release its local activation");
 
+    require (restore_spot_t::closing_calls == 0, "unready Spots must not run OnClosing");
     auto unknown = frozen ("unknown");
     unknown.stable_type = "unregistered-spot";
     require (
