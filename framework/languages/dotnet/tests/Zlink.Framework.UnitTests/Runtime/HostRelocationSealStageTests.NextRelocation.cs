@@ -30,19 +30,6 @@ public sealed partial class HostRelocationSealStageTests
                     ZLinkFrameworkRelocationOutcome.Relocated,
                     (await context.StartRelocation().WaitAsync(TimeSpan.FromSeconds(15))).Outcome
                 );
-                // A seal that arrives before the route update of the previous relocation is
-                // refused (#880), so the next one starts once the update was applied.
-                await WaitUntilAsync(() =>
-                    context
-                        .SessionServices.GetRequiredService<ZLinkFrameworkRuntime>()
-                        .TryGetSessionActorBinding(
-                            context.ActorId,
-                            first.Route.BindingToken!,
-                            out var binding
-                        )
-                    && binding.Route.Ref.NodeRid == context.Target.LocalNodeRid
-                );
-
                 var stores = context.Source.Runtime.Registration.Locations;
                 // The relocated source leaves before the next target starts, as in maintenance.
                 await context.Source.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));
