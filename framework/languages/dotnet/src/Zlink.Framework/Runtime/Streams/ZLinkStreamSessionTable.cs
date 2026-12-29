@@ -372,8 +372,8 @@ internal sealed class ZLinkStreamSessionTable(
     public ValueTask ObserveConnectionReadyAsync(RoutingId routingId) =>
         _lane.RunAsync(() =>
         {
-            ClearDisconnected(routingId);
-            _rejectedCreations.Remove(routingId);
+            if (ClearDisconnected(routingId))
+                _rejectedCreations.Remove(routingId);
         });
 
     public ValueTask<ZLinkStreamSessionRuntime?> RetireDisconnectedAsync(RoutingId? routingId) =>
@@ -606,11 +606,12 @@ internal sealed class ZLinkStreamSessionTable(
         _disconnected.Remove(oldest.Value);
     }
 
-    private void ClearDisconnected(RoutingId routingId)
+    private bool ClearDisconnected(RoutingId routingId)
     {
         if (!_disconnected.Remove(routingId, out var node))
-            return;
+            return false;
         _disconnectedOrder.Remove(node);
+        return true;
     }
 
     private readonly record struct SessionCreationAdmission(
