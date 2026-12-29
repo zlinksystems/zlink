@@ -54,8 +54,13 @@ const dotnetMutations = {
     transform: (s) =>
       replaceExactly(
         s,
-        "if (!applied.Succeeded)\n                continue;",
-        "if (!applied.Succeeded)\n                return new ZLinkStoreWriteResult.Conflict(DateTimeOffset.FromUnixTimeMilliseconds(now));",
+        "if (!applied.Succeeded)\n            return;",
+        `if (!applied.Succeeded)
+        {
+            foreach (var entry in participants)
+                entry.Result.TrySetResult(new ZLinkStoreWriteResult.Conflict(storeNow));
+            return;
+        }`,
       ),
   },
   "retransmit-unknown-transaction": {

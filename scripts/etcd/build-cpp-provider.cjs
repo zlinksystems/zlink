@@ -9,8 +9,7 @@ const root = path.resolve(__dirname, "../..");
 const cppRoot = path.join(root, "framework/languages/cpp");
 const extension = path.join(cppRoot, "extensions/framework-locations-etcd");
 const adapter = path.join(cppRoot, "tests/location-store-provider-adapter");
-const apply =
-  "co_await client.txn (std::move (*apply), operation)";
+const apply = "client.txn (std::move (apply), *latest)";
 const helperPosition = "    task_t<store_write_result_t> write (";
 
 // Only isolated source copies receive these deliberately incorrect decisions.
@@ -42,8 +41,13 @@ ${helperPosition}`,
   "immediate-conflict-on-failed-comparison": (s) =>
     replaceExactly(
       s,
-      "if (response.succeeded ())\n                co_return applied (*input, decision->now, response);",
-      "if (response.succeeded ())\n                co_return applied (*input, decision->now, response);\n            co_return store_write_conflict_t{from_ms (decision->now)};",
+      "if (!response.succeeded ())\n                continue;",
+      `if (!response.succeeded ()) {
+                for (auto &entry : group)
+                    if (!entry->settled)
+                        entry->finish (store_write_conflict_t{from_ms (decision.now)});
+                co_return;
+            }`,
     ),
   "retransmit-unknown-transaction": (s) =>
     replaceExactly(
