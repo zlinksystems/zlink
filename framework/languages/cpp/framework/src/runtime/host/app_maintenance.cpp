@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -161,6 +162,47 @@ bool matches_relocation_generation (const Source &source,
            && (!owner_generation || source.authority_owner_generation == *owner_generation);
 }
 
+// Both the open preflight and the sealed inventory use the factory policy
+// of this activation. A Closing decision can remove the whole unit.
+task_t<bool>
+has_disabled_relocation_unit (const detail::spot_node_runtime_t &local,
+                              const detail::spot_node_runtime_t::relocation_units_t &units,
+                              std::chrono::steady_clock::time_point deadline)
+{
+    const auto node = local.weak_state ().lock ();
+    if (!node)
+        co_return false;
+    const auto [actors, spots] = co_await node->lane.run_task ([&] {
+        const auto disabled_actor = [&] (const auto &unit) {
+            const auto type = detail::actor_ref_access_t::actor_type (unit.actor);
+            const auto found = node->actor_factories.find (std::string (type));
+            return found != node->actor_factories.end ()
+                   && found->second.relocation.kind == detail::factory_relocation_kind_t::disabled;
+        };
+        std::vector<std::size_t> actors, spots;
+        for (std::size_t i = 0; i != units.standalone_actors.size (); ++i)
+            if (disabled_actor (units.standalone_actors[i]))
+                actors.push_back (i);
+        for (std::size_t i = 0; i != units.spots.size (); ++i) {
+            const auto &spot = units.spots[i];
+            const auto found = node->spot_factory_relocations.find (spot.spot_type);
+            if ((found != node->spot_factory_relocations.end ()
+                 && found->second.kind == detail::factory_relocation_kind_t::disabled)
+                || std::ranges::any_of (spot.actors, disabled_actor))
+                spots.push_back (i);
+        }
+        return std::pair{std::move (actors), std::move (spots)};
+    });
+    for (const auto index : actors)
+        if (!co_await local.closed_before_relocation (units.standalone_actors[index].actor,
+                                                      deadline))
+            co_return true;
+    for (const auto index : spots)
+        if (!co_await local.closed_before_relocation (units.spots[index], deadline))
+            co_return true;
+    co_return false;
+}
+
 task_t<relocation_preflight_t> relocation_topology_preflight_once (
   detail::app_state_t &state,
   relocation_options_t options,
@@ -180,6 +222,17 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
             co_return relocation_preflight_t{
               std::nullopt, relocation_target_application_version (options, source_version),
               source_version};
+        }
+        for (const auto &[mesh, units] : inventory) {
+            if (units.empty ())
+                continue;
+            const auto local = detail::spot_node_runtime_t::from (state.zlink, mesh);
+            if (!local)
+                co_return relocation_preflight_t{relocation_reason_t::runtime_not_ready, 0};
+            if (co_await has_disabled_relocation_unit (*local, units, deadline))
+                co_return relocation_preflight_t{relocation_reason_t::relocation_disabled,
+                                                 options.target_application_version.value_or (
+                                                   mesh_node_descriptor_t{}.application_version)};
         }
         if (!state.services.contains (std::type_index (typeid (location_repository_t)))) {
             co_return relocation_preflight_t{relocation_reason_t::store_unavailable, 0};

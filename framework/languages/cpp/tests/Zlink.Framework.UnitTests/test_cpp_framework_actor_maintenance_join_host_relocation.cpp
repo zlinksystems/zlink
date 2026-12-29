@@ -112,6 +112,73 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallbackResult)
     verify_relocation_callback (true);
 }
 
+enum class policy_subject_t
+{
+    actor,
+    spot,
+    member
+};
+
+void verify_local_policy (policy_subject_t subject)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t source;
+    configure (source, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> (), 1s, 0,
+               subject == policy_subject_t::member);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    if (subject != policy_subject_t::actor)
+        ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                       .get_or_create (fw::spot_id_t (local_spot), room_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+    if (subject != policy_subject_t::spot) {
+        ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                       .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+        if (subject == policy_subject_t::member)
+            ASSERT_TRUE (
+              move_to (services.get_required<fw::actor_client_t> (), *evidence, local_spot, 1));
+        const auto state =
+          fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+            .front ()
+            ->spot_state;
+        state->lane.run_sync ([&] {
+            state->actor_factories.at (actor_type).relocation.kind =
+              fw::detail::factory_relocation_kind_t::disabled;
+        });
+    }
+    const auto blocked =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (blocked);
+    EXPECT_EQ (blocked.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (blocked.value ().reason, fw::relocation_reason_t::relocation_disabled);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourActor)
+{
+    verify_local_policy (policy_subject_t::actor);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourSpot)
+{
+    verify_local_policy (policy_subject_t::spot);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourMember)
+{
+    verify_local_policy (policy_subject_t::member);
+}
+
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
