@@ -1253,7 +1253,7 @@ public sealed class RemoteBoundSessionOrderTests
         await reservationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            send.WaitAsync(cancellation.Token)
+            send.WaitAsync(TimeSpan.FromSeconds(5))
         );
         Assert.Equal(0, Volatile.Read(ref relayCount));
         Assert.False(MessageTestAssertions.IsDisposed(payload));
