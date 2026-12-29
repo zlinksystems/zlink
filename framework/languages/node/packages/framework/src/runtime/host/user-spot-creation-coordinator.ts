@@ -896,10 +896,19 @@ export class ZLinkUserSpotCreationCoordinator {
       const publicationCleanup = await Promise.allSettled([
         Promise.resolve().then(() => local?.publication?.abort())
       ]);
-      const cleanupDeadline = createObjectOperationDeadline(
-        this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
-        'User Spot creation'
-      );
+      const cleanupTimeout = this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS;
+      const discardDeadline = createObjectOperationDeadline(cleanupTimeout, 'User Spot creation');
+      try {
+        await waitForAbort(
+          discard?.(discardDeadline.signal) ?? Promise.resolve(),
+          discardDeadline.signal
+        );
+      } catch {
+        // Keep the creation error and release the reservation even if local discard failed.
+      } finally {
+        discardDeadline.close();
+      }
+      const cleanupDeadline = createObjectOperationDeadline(cleanupTimeout, 'User Spot creation');
       const cleanupSignal = cleanupDeadline.signal;
       const cleanup = await Promise.allSettled([
         waitForAbort(
@@ -912,8 +921,7 @@ export class ZLinkUserSpotCreationCoordinator {
               )
             : this.options.store.abort(reservation, cleanupSignal).then(() => undefined),
           cleanupSignal
-        ),
-        waitForAbort(discard?.(cleanupSignal) ?? Promise.resolve(), cleanupSignal)
+        )
       ]);
       cleanupDeadline.close();
       const cleanupErrors = [...publicationCleanup, ...cleanup]

@@ -170,7 +170,9 @@ public sealed partial class EntrySpotActorDispatchTests
                     (ulong)
                         DateTimeOffset
                             .UtcNow.AddSeconds(
-                                exit is "late-accept" or "deadline-after-prepare" ? 0.3 : 5
+                                exit == "deadline-after-prepare" ? 2
+                                : exit == "late-accept" ? 0.3
+                                : 5
                             )
                             .ToUnixTimeMilliseconds()
                 )

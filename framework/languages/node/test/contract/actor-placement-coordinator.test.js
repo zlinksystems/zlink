@@ -412,87 +412,93 @@ test('Actor creation keeps the accepted authority', async () => {
 });
 
 for (const late of [false, true]) {
-test(`Actor Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
-  const shutdown = new AbortController();
-let active = shutdown.signal;
-let rejectWrite;
-const blocked = new Promise((_, reject) => {
-  rejectWrite = reject;
-});
-  const readStarted = deferred();
-  let terminalReads = 0;
-  let terminalSignal;
-  let abortCalls = 0;
-  let abortSignal;
-  const requestPayload = Buffer.from('{}');
-  const authority = authoritySnapshot('creating');
-  Object.assign(authority.pendingCreation, {
-    requestSha256: createHash('sha256').update(requestPayload).digest(),
-    requestEncodedSize: BigInt(requestPayload.length)
-  });
-  const coordinator = createCoordinator(() => authority, {
-    shutdownSignal: () => active,
-    store: {
-      async readCreationRequest() {
-        return requestPayload;
-      },
-      async completeCreation() {
-        if (late) { readStarted.resolve(); return blocked; } throw new Error('Ready reply lost');
-      },
-      async readCreationTerminal(_operation, signal) {
-        terminalSignal = signal;
-        terminalReads += 1;
-        readStarted.resolve();
-        if (terminalReads === 1) throw new Error('Location Store is disposed');
-        return { kind: 'missing' };
-      },
-      async abort(_request, signal) {
-        abortCalls += 1;
-        abortSignal = signal;
-        return { kind: 'aborted' };
+  test(`Actor Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
+    const shutdown = new AbortController();
+    let active = shutdown.signal;
+    let rejectWrite;
+    const blocked = new Promise((_, reject) => {
+      rejectWrite = reject;
+    });
+    const readStarted = deferred();
+    let terminalReads = 0;
+    let terminalSignal;
+    let abortCalls = 0;
+    let abortSignal;
+    const requestPayload = Buffer.from('{}');
+    const authority = authoritySnapshot('creating');
+    Object.assign(authority.pendingCreation, {
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
+    });
+    const coordinator = createCoordinator(() => authority, {
+      shutdownSignal: () => active,
+      store: {
+        async readCreationRequest() {
+          return requestPayload;
+        },
+        async completeCreation() {
+          if (late) {
+            readStarted.resolve();
+            return blocked;
+          }
+          throw new Error('Ready reply lost');
+        },
+        async readCreationTerminal(_operation, signal) {
+          terminalSignal = signal;
+          terminalReads += 1;
+          readStarted.resolve();
+          if (terminalReads === 1) throw new Error('Location Store is disposed');
+          return { kind: 'missing' };
+        },
+        async abort(_request, signal) {
+          abortCalls += 1;
+          abortSignal = signal;
+          return { kind: 'aborted' };
+        }
       }
+    });
+    const record = {
+      actorId: ACTOR_ID,
+      stableType: ACTOR_TYPE,
+      correlation: 7n,
+      operation: { high: 1n, low: 81n },
+      sourceNodeRid: 'source',
+      sourceNodeGeneration: 1n,
+      deadlineUnixMs: BigInt(Date.now() + 10_000),
+      reservation: {
+        reservationId: 'reservation-1',
+        expectedStoreVersion: authority.storeVersion.value,
+        objectGeneration: 1n,
+        authorityOwnerGeneration: 1n,
+        targetNodeRid: 'target',
+        targetNodeGeneration: 4n,
+        targetOwnerId: 'owner',
+        targetOwnerLeaseGeneration: 3n,
+        pendingCapacityDelta: 1
+      }
+    };
+    const pending = coordinator.handleRemoteCreate(
+      record,
+      async () => ({
+        result: 'created',
+        actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+        entrySpotId: 'entry',
+        entrySpotGeneration: 4n
+      }),
+      new AbortController().signal
+    );
+    await readStarted.promise;
+    shutdown.abort(new Error('host stopped'));
+    active = undefined;
+    if (late) {
+      rejectWrite(new Error('Ready reply lost'));
     }
+    await assert.rejects(pending, /host stopped/u);
+    assert.equal(terminalReads, late ? 0 : 1);
+    assert.equal(terminalSignal, late ? undefined : shutdown.signal);
+    assert.equal(abortCalls, 0);
+    assert.equal(abortSignal, undefined);
   });
-  const record = {
-    actorId: ACTOR_ID,
-    stableType: ACTOR_TYPE,
-    correlation: 7n,
-    operation: { high: 1n, low: 81n },
-    sourceNodeRid: 'source',
-    sourceNodeGeneration: 1n,
-    deadlineUnixMs: BigInt(Date.now() + 10_000),
-    reservation: {
-      reservationId: 'reservation-1',
-      expectedStoreVersion: authority.storeVersion.value,
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 4n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 3n,
-      pendingCapacityDelta: 1
-    }
-  };
-  const pending = coordinator.handleRemoteCreate(
-    record,
-    async () => ({
-      result: 'created',
-      actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
-      entrySpotId: 'entry',
-      entrySpotGeneration: 4n
-    }),
-    new AbortController().signal
-  );
-  await readStarted.promise;
-  shutdown.abort(new Error('host stopped'));
-  active = undefined;
-  if (late) rejectWrite(new Error('Ready reply lost'));
-  await assert.rejects(pending, /host stopped/u);
-  assert.equal(terminalReads, late ? 0 : 1);
-  assert.equal(terminalSignal, late ? undefined : shutdown.signal);
-  assert.equal(abortCalls, 0);
-  assert.equal(abortSignal, undefined);
-});
 }
 
 test('Actor creation aborts an uncommitted Ready write so the same ID can be recreated', async () => {
@@ -667,85 +673,89 @@ test('Actor non-committed completion discards the local Actor and permits recrea
   assert.equal(discarded, 1);
 });
 
-test('Actor deadline after materialize discards the local Actor and permits recreation', async () => {
-  const requestPayload = Buffer.from('{}');
-  let authority = authoritySnapshot('creating');
-  Object.assign(authority.pendingCreation, {
-    requestSha256: createHash('sha256').update(requestPayload).digest(),
-    requestEncodedSize: BigInt(requestPayload.length)
-  });
-  let discarded = 0;
-  let completes = 0;
-  const coordinator = createCoordinator(() => authority, {
-    store: {
-      async readCreationRequest() {
-        return requestPayload;
-      },
-      async completeCreation() {
-        completes += 1;
-        authority = authoritySnapshot('ready');
-        return { kind: 'created', ready: authority };
-      },
-      async abort() {
-        authority = { kind: 'missing' };
-        return { kind: 'aborted' };
+for (const failDiscard of [false, true]) {
+  test(`Actor deadline after materialize releases the reservation and permits recreation (discard failure=${failDiscard})`, async () => {
+    const requestPayload = Buffer.from('{}');
+    let authority = authoritySnapshot('creating');
+    Object.assign(authority.pendingCreation, {
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
+    });
+    let discarded = 0;
+    let completes = 0;
+    const coordinator = createCoordinator(() => authority, {
+      store: {
+        async readCreationRequest() {
+          return requestPayload;
+        },
+        async completeCreation() {
+          completes += 1;
+          authority = authoritySnapshot('ready');
+          return { kind: 'created', ready: authority };
+        },
+        async abort() {
+          authority = { kind: 'missing' };
+          return { kind: 'aborted' };
+        }
       }
-    }
-  });
-  const record = (reservationId, low, deadlineUnixMs) => ({
-    actorId: ACTOR_ID,
-    stableType: ACTOR_TYPE,
-    correlation: 7n,
-    operation: { high: 1n, low },
-    sourceNodeRid: 'source',
-    sourceNodeGeneration: 1n,
-    deadlineUnixMs,
-    reservation: {
-      reservationId,
-      expectedStoreVersion: 'version-creating',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 4n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 3n,
-      pendingCapacityDelta: 1
-    }
-  });
-  const materialize = async () => ({
-    result: 'created',
-    actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
-    async onDiscarded() {
-      discarded += 1;
-    },
-    entrySpotId: 'entry',
-    entrySpotGeneration: 4n
-  });
-  await assert.rejects(
-    coordinator.handleRemoteCreate(
-      record('reservation-1', 84n, BigInt(Date.now() - 1)),
+    });
+    const record = (reservationId, low, deadlineUnixMs) => ({
+      actorId: ACTOR_ID,
+      stableType: ACTOR_TYPE,
+      correlation: 7n,
+      operation: { high: 1n, low },
+      sourceNodeRid: 'source',
+      sourceNodeGeneration: 1n,
+      deadlineUnixMs,
+      reservation: {
+        reservationId,
+        expectedStoreVersion: 'version-creating',
+        objectGeneration: 1n,
+        authorityOwnerGeneration: 1n,
+        targetNodeRid: 'target',
+        targetNodeGeneration: 4n,
+        targetOwnerId: 'owner',
+        targetOwnerLeaseGeneration: 3n,
+        pendingCapacityDelta: 1
+      }
+    });
+    const materialize = async () => ({
+      result: 'created',
+      actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+      async onDiscarded() {
+        discarded += 1;
+        if (failDiscard) throw new Error('discard failed');
+      },
+      entrySpotId: 'entry',
+      entrySpotGeneration: 4n
+    });
+    await assert.rejects(
+      coordinator.handleRemoteCreate(
+        record('reservation-1', 84n, BigInt(Date.now() - 1)),
+        materialize,
+        new AbortController().signal
+      ),
+      { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
+    );
+    assert.equal(discarded, 1);
+    assert.equal(completes, 0);
+    assert.equal(authority.kind, 'missing');
+
+    authority = authoritySnapshot('creating');
+    Object.assign(authority.pendingCreation, {
+      reservationId: 'reservation-2',
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
+    });
+    const recreated = await coordinator.handleRemoteCreate(
+      record('reservation-2', 85n, BigInt(Date.now() + 10_000)),
       materialize,
       new AbortController().signal
-    ),
-    { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
-  );
-  assert.equal(discarded, 1);
-  assert.equal(completes, 0);
-
-  authority = authoritySnapshot('creating');
-  Object.assign(authority.pendingCreation, {
-    reservationId: 'reservation-2',
-    requestSha256: createHash('sha256').update(requestPayload).digest(),
-    requestEncodedSize: BigInt(requestPayload.length)
+    );
+    assert.equal(recreated.terminalResult, 0);
+    assert.equal(discarded, 1);
   });
-  const recreated = await coordinator.handleRemoteCreate(
-    record('reservation-2', 85n, BigInt(Date.now() + 10_000)),
-    materialize,
-    new AbortController().signal
-  );
-  assert.equal(recreated.terminalResult, 0);
-  assert.equal(discarded, 1);
-});
+}
 
 test('Actor materialize resolving after cancellation discards the late local Actor', async () => {
   const requestPayload = Buffer.from('{}');

@@ -18,6 +18,66 @@ public sealed class AcceptedCreationHoldTests
     private const string Mesh = "accepted-create";
 
     [Fact]
+    public async Task DiscardFailureStillAbortsBeforeReleaseAndPreservesTheCreationError()
+    {
+        var store = new AbortStore();
+        var reservation = new ZLinkObjectReservation(
+            new ZLinkAuthorityKey("held"),
+            "version",
+            1,
+            1,
+            "reservation",
+            new ZLinkMeshNodeDescriptorKey(Mesh, RoutingId.From("target")),
+            1,
+            new ZLinkLocationOwnerToken("owner", 1)
+        );
+        var original = new InvalidOperationException("Ready preparation failed");
+        async Task CreateAsync()
+        {
+            try
+            {
+                throw original;
+            }
+            catch
+            {
+                await ZLinkCreationSettlement.AbortBeforeCommitAsync(
+                    store,
+                    reservation,
+                    () =>
+                    {
+                        store.Events.Add("discard");
+                        throw new InvalidOperationException("Discard failed");
+                    },
+                    () => store.Events.Add("release")
+                );
+                throw;
+            }
+        }
+
+        Assert.Same(original, await Assert.ThrowsAsync<InvalidOperationException>(CreateAsync));
+        Assert.Same(reservation, store.Aborted);
+        Assert.Equal(new[] { "discard", "abort", "release" }, store.Events);
+    }
+
+    private sealed class AbortStore : ZLinkLocationStoreTestDouble
+    {
+        internal readonly List<string> Events = new();
+        internal ZLinkObjectReservation? Aborted;
+
+        public override ValueTask<ZLinkObjectAbortResult> AbortAsync(
+            ZLinkObjectReservation reservation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Events.Add("abort");
+            Aborted = reservation;
+            return ValueTask.FromResult<ZLinkObjectAbortResult>(
+                new ZLinkObjectAbortResult.Aborted()
+            );
+        }
+    }
+
+    [Fact]
     public async Task RemoteSubmissionOutcomeReleasesOnlyReservationsKnownNotToHaveBeenSent()
     {
         const string actorId = "same-actor-id";

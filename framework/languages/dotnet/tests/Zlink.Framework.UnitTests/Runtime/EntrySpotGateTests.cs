@@ -254,13 +254,13 @@ public sealed class EntrySpotGateTests
             staleState = state;
             Assert.NotNull(state.Actor);
             callbackEntered.TrySetResult();
-            return Task.Delay(TimeSpan.FromMilliseconds(300));
+            return Task.Delay(TimeSpan.FromMilliseconds(2100));
         };
 
         var first = host
             .Actors.Create(Created, DestroyHost.ActorType)
             .InMesh(DestroyHost.Mesh)
-            .Timeout(TimeSpan.FromMilliseconds(250))
+            .Timeout(TimeSpan.FromSeconds(2))
             .Async()
             .AsTask();
         try
