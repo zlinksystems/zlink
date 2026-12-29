@@ -48,6 +48,7 @@ import {
 import type {
   ZLinkActorBoundSessionFactory,
   ZLinkActorJoinCoordinator,
+  ZLinkActorLeave,
   ZLinkActorJoinRuntimeResult,
   ZLinkActorManagerOptions
 } from './actor-runtime-contracts';
@@ -163,18 +164,20 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
   async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
     nodeRid: RoutingId | undefined,
     request: unknown,
-    signal?: AbortSignal
+    ensureSource: () => void
   ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
-      this.returnToEntry(nodeRid, request, signal, () => resolve(true)).then(resolve, reject);
+      this.returnToEntry(nodeRid, request, { ensureSource, committed: () => resolve(true) }).then(
+        resolve,
+        reject
+      );
     });
   }
 
   private async returnToEntry(
     nodeRid: RoutingId | undefined,
     request: unknown,
-    signal: AbortSignal | undefined,
-    committed: () => void
+    leave: ZLinkActorLeave
   ): Promise<boolean> {
     const requestMessage = encodeJoinRequest(
       this.state,
@@ -189,11 +192,11 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
         nodeRid,
         requestMessage,
         undefined,
-        signal,
         undefined,
         undefined,
         undefined,
-        committed
+        undefined,
+        leave
       );
       try {
         if (result.sourceCleanup !== undefined) {

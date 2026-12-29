@@ -61,7 +61,7 @@ async function flushTurns() {
   }
 }
 
-function createFixture({ onTimer, onJoined, onCommit, owner, actorId = 'alice' }) {
+function createFixture({ onTimer, onJoined, onCommit, onResolve, owner, actorId = 'alice' }) {
   const events = [];
   const actorRef = { actorId, nodeRid: 'node-a', generation: 1n };
   let location = { actor: actorRef, spotId: 'room', spotGeneration: 1n, membershipEpoch: 1n };
@@ -211,6 +211,14 @@ function createFixture({ onTimer, onJoined, onCommit, owner, actorId = 'alice' }
   const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
     node,
     entrySpotIdProvider: () => 'node-a',
+    spotRouteResolver: {
+      async resolve() {
+        await onResolve?.((id) => {
+          state.setJoinedSpot(id, undefined, 2n, 1n);
+          location = { ...location, spotId: id, membershipEpoch: 2n };
+        });
+      }
+    },
     locationLifecycle: {
       async commitActorMembership() {
         events.push('store');
@@ -476,6 +484,14 @@ for (const mode of ['SpotWide', 'PerActor']) {
       f.leaveRelease.resolve();
       await turns.close();
     }
+  });
+
+  test(`Actor membership §4.1 source at admission (${mode})`, async () => {
+    const f = createFixture({ onResolve: (move) => move('other') });
+    await assert.rejects(runMember(f, f.leave), (error) =>
+      error.kind === framework.ZLinkFrameworkErrorKind.NotFound);
+    assert.equal(f.location().spotId, 'other');
+    assert.deepEqual(f.events, []);
   });
 
   test(`Actor membership §4.1 source ownership (${mode})`, async () => {

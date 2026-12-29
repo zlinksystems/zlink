@@ -13,6 +13,7 @@ import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 import type {
   ZLinkActorJoinCoordinator,
+  ZLinkActorLeave,
   ZLinkActorJoinRuntimeResult
 } from './actor-runtime-contracts';
 import type { ZLinkActorSourceTransfer } from './actor-source-transfer';
@@ -174,7 +175,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
     releaseClaim?: () => void,
-    committed?: () => void
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
@@ -238,7 +239,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         completionOperationId,
         deadlineAtMs,
         releaseClaim,
-        committed
+        leave
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,
