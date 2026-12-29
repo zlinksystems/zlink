@@ -628,22 +628,10 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 managedActor.isPresent() && !nativeRebound
-                                        ? actors.clearSessionBinding(
-                                                        managedActor.get(), bindingToken)
-                                                .thenCompose(
-                                                        cleared ->
-                                                                cleared
-                                                                                && (forcedStop
-                                                                                                == null
-                                                                                        || !forcedStop
-                                                                                                .isDone())
-                                                                        ? actors.notifyDisconnected(
-                                                                                managedActor.get(),
-                                                                                disconnectIdentity)
-                                                                        : CompletableFuture
-                                                                                .<Void>
-                                                                                        completedFuture(
-                                                                                                null))
+                                        ? actors.notifyDisconnected(
+                                                managedActor.get(),
+                                                disconnectIdentity,
+                                                bindingToken)
                                         : notifyRemoteDisconnected());
         var notificationTerminal = notification.toCompletableFuture();
         var boundedTerminal =
@@ -655,26 +643,18 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                         ? boundedTerminal
                         : CompletableFuture.anyOf(boundedTerminal, forcedStop))
                 .handle((ignored, notifyError) -> notifyError)
-                //  The disconnect notification can complete inline inside the
-                //  transport's reply callback, still inside the native router
-                //  submit that carried it. Submitting the unbind request from that
-                //  frame re-enters the same socket while its non-reentrant public
-                //  API sync is held and livelocks the service pump (observed as a
-                //  shutdown hang that ends in SIGKILL). Always hop off the
-                //  completing thread before the unbind submit.
+                // Leave the transport reply stack before releasing the Session slot.
                 .thenComposeAsync(
                         notifyError -> {
                             if (forcedStop != null && forcedStop.isDone()) {
                                 return CompletableFuture.completedFuture(null);
                             }
-                            CompletableFuture<Void> unbindAccepted = new CompletableFuture<>();
                             CompletionStage<Void> unbind =
-                                    awaitReplyOrAcceptOnDrain(
-                                            stream.unbindActor(sessionRid, ref.actorId())
-                                                    .submit(timeout, unbindAccepted),
-                                            unbindAccepted,
-                                            drainSignal,
-                                            false);
+                                    stream.releaseDisconnectedActor(
+                                            sessionRid,
+                                            ref.actorId(),
+                                            bindingGeneration(),
+                                            timeout);
                             return unbind.handle(
                                     (ignored, unbindError) -> {
                                         if (notifyError != null) {

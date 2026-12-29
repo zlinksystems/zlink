@@ -1142,8 +1142,10 @@ test('coordinator uses the first 43 per participant and never resends a terminal
   }
 });
 
-for (const binding of ['absent', 'same', 'successor']) {
-  test(`in-flight disconnect runs once with ${binding} Actor binding`, async () => {
+for (const binding of ['absent', 'same', 'successor', 'sealed']) {
+  test(`in-flight disconnect runs once with ${binding} Actor binding`, async (t) => {
+    const { zlinkDefaultLocationOptions } = require('../../packages/framework/dist/contracts/Locations/Options');
+    if (binding === 'sealed') t.mock.timers.enable({ apis: ['setTimeout'] });
     const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
     const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const packets = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
@@ -1158,12 +1160,14 @@ for (const binding of ['absent', 'same', 'successor']) {
       ZLinkSpotActorPacketDispatch
     } = require('../../packages/framework/dist/runtime/spots/spot-actor-packet-dispatch');
     const entered = barrier();
+    const delivered = barrier();
     const allowNotification = barrier();
     let currentBinding = {
       sessionNodeRid: 'session-owner',
       sessionOwnerNodeGeneration: 4n,
       bindingGeneration: 6n
     };
+    let receiver;
     let callbacks = 0;
     let submissions = 0;
     const { host: actorHost, admission: actorAdmission } = createRelayHost({
@@ -1174,6 +1178,7 @@ for (const binding of ['absent', 'same', 'successor']) {
       detachedTaskRunner: {},
       async dispatchEntryActorDelivery({ origin, actorId, parts }) {
         const state = new framework.ZLinkActorRuntimeState(actorId);
+        receiver = state;
         if (currentBinding !== undefined)
           state.installBoundSessionBinding({
             routerChannelId: 'route',
@@ -1227,6 +1232,7 @@ for (const binding of ['absent', 'same', 'successor']) {
             });
           } finally {
             parts.forEach(part => part.close());
+            delivered.release();
           }
         }
       }
@@ -1236,19 +1242,25 @@ for (const binding of ['absent', 'same', 'successor']) {
       // Capture the original request while the Session still exists, then
       // abort that seal so physical cleanup can race the next relocation.
       const sealed = await h.seal();
-      await h.transfer.abortBoundSessionRouteSeal(h.actor, h.state, sealed);
-      await h.stream.close();
-      cleanup = h.host.streamBindingRuntime.cleanup(h.context);
-      await Promise.race([
-        entered.joined,
-        cleanup.then(() => {
-          throw new Error('cleanup completed before notification admission');
-        })
-      ]);
+      if (binding === 'sealed') {
+        t.mock.timers.tick(zlinkDefaultLocationOptions.sessionRelocationSealTimeoutMs);
+        await entered.joined;
+      } else {
+        await h.transfer.abortBoundSessionRouteSeal(h.actor, h.state, sealed);
+        await h.stream.close();
+        cleanup = h.host.streamBindingRuntime.cleanup(h.context);
+        await Promise.race([
+          entered.joined,
+          cleanup.then(() => {
+            throw new Error('cleanup completed before notification admission');
+          })
+        ]);
+      }
+      assert.equal(h.stream.shutdownTransportClosed, true);
       currentBinding =
         binding === 'absent'
           ? undefined
-          : binding === 'same'
+          : binding === 'same' || binding === 'sealed'
             ? currentBinding
             : {
                 sessionNodeRid: 'session-owner',
@@ -1260,10 +1272,12 @@ for (const binding of ['absent', 'same', 'successor']) {
       await h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(callbacks, 0, 'notification is still held after absence was acknowledged');
       allowNotification.release();
+      await delivered.joined;
       await cleanup;
       await h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(submissions, 1, 'Session owner submits at most once per retired binding');
       assert.equal(callbacks, binding === 'successor' ? 0 : 1);
+      assert.equal(receiver.boundSession?.bindingGeneration, binding === 'successor' ? 7n : undefined);
     } finally {
       allowNotification.release();
       await cleanup;

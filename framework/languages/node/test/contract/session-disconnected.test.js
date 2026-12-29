@@ -182,6 +182,7 @@ for (const transport of ['mesh', 'no-bind']) {
         }
         assert.equal(callbacks, ['current', 'callback-error'].includes(scenario) ? 1 : 0);
         assert.equal(forwarded, scenario === 'followed' ? 1 : 0);
+        assert.equal(new DefaultZLinkActorContext(state).currentSessionBinding === undefined, callbacks === 1);
         assert.equal(replies.length, 1);
         const [header, body] = transport === 'mesh'
           ? (() => {
@@ -290,6 +291,7 @@ for (const [name, node, ownerGeneration, bindingGeneration, expected] of [
     });
     assert.equal(response, undefined);
     assert.equal(callbacks, expected);
+    assert.equal(actor.context.currentSessionBinding === undefined, expected === 1);
     assert.equal(errors.length, 0);
   });
 }
@@ -313,7 +315,7 @@ const {
 
 test('ActorSend compares the disconnect body inside the Actor turn and awaits disconnect terminal', async () => {
   const state = new ZLinkActorRuntimeState('actor');
-  state.installBoundSessionBinding({
+  const binding = {
     routerChannelId: 'route',
     targetNodeRid: 'node-a',
     spotId: 'entry',
@@ -323,7 +325,8 @@ test('ActorSend compares the disconnect body inside the Actor turn and awaits di
     sessionOwnerId: 'owner',
     sessionOwnerLeaseGeneration: 1n,
     bindingGeneration: 7n
-  });
+  };
+  state.installBoundSessionBinding(binding);
   const actor = { context: new DefaultZLinkActorContext(state) };
   const mailbox = new ZLinkActorSerialExecutor('actor', 'entry');
   let callbacks = 0;
@@ -378,12 +381,25 @@ test('ActorSend compares the disconnect body inside the Actor turn and awaits di
   try {
     assert.equal(callbacks, 1);
     assert.equal(completed, false);
+    state.installBoundSessionBinding({ ...binding, sessionRid: 'second', bindingGeneration: 8n });
   } finally {
     release();
   }
   try {
     await received;
     assert.equal(completed, true);
+    assert.equal(actor.context.currentSessionBinding.bindingGeneration, 8n);
+    const next = [
+      new ZLinkBufferMessage(header),
+      new ZLinkBufferMessage(wire.encodeSessionDisconnected('node-a', 2n, 8n))
+    ];
+    try {
+      await mailbox.execute(() => dispatch.dispatch(undefined, 'remote', 'actor', next));
+      assert.equal(callbacks, 2);
+      assert.equal(actor.context.currentSessionBinding, undefined);
+    } finally {
+      next.forEach(part => part.close());
+    }
   } finally {
     parts.forEach(part => part.close());
     await mailbox.close();
@@ -407,7 +423,7 @@ for (const physical of [false, true]) {
     const stream = Object.create(ZLinkManagedStream.prototype);
     let current = binding;
     stream.actorBinding = () => current;
-    stream.unbindActor = async () => {
+    stream.releaseDisconnectedActor = () => {
       current = undefined;
     };
     const context = { stream, boundActors: [actor] };
@@ -435,6 +451,51 @@ for (const physical of [false, true]) {
     assert.equal(captured, binding);
   });
 }
+
+test('logical Session disconnect owns one terminal and releases the Session slot', async () => {
+  const actor = { actorId: 'actor', bindingToken: 'token' };
+  const stream = Object.create(ZLinkManagedStream.prototype);
+  const binding = { bindingGeneration: 7n };
+  const context = { stream, boundActors: [actor] };
+  const route = { actor, context, bindingToken: 'token' };
+  const entered = Promise.withResolvers();
+  let releases = 0;
+  let notifications = 0;
+  let unbinds = 0;
+  stream.actorBinding = () => binding;
+  stream.releaseDisconnectedActor = (_id, snapshot) => {
+    assert.equal(snapshot, binding);
+    releases++;
+  };
+  const sender = new ZLinkBoundActorRelaySender(
+    {
+      requireCurrentToken: async () => {},
+      requireRoute: async () => route,
+      route: async () => route,
+      unbind: async () => { unbinds++; }
+    },
+    undefined,
+    {
+      notifyDisconnected: async () => {
+        notifications++;
+        entered.resolve();
+        await new Promise(() => {});
+      }
+    }
+  );
+  const controller = new AbortController();
+  const pending = sender.notifyDisconnected(actor, controller.signal);
+  await entered.promise;
+  assert.equal(unbinds, 0);
+  assert.equal(releases, 0);
+  const physical = sender.notifyPhysicalDisconnect(context);
+  controller.abort();
+  await assert.rejects(pending);
+  await physical;
+  assert.equal(notifications, 1);
+  assert.equal(unbinds, 1);
+  assert.equal(releases, 1);
+});
 
 test('local Session disconnect uses the same Actor-turn identity comparison', async () => {
   const state = new ZLinkActorRuntimeState('actor');

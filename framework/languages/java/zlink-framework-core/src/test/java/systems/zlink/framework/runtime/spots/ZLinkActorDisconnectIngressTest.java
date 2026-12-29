@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -375,8 +377,10 @@ final class ZLinkActorDisconnectIngressTest {
         }
     }
 
-    @Test
-    void disconnectOfAnotherBindingIsDroppedAndTheCurrentBindingRunsOnce() throws Exception {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "false,true"})
+    void disconnectOfAnotherBindingIsDroppedAndTheCurrentBindingRunsOnce(
+            boolean failCallback, boolean rebind) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var objects =
@@ -399,7 +403,6 @@ final class ZLinkActorDisconnectIngressTest {
             var actors = spots.actorSessions().runtime();
             var actor = spots.actorSessions().localActor(ACTOR_ID).orElseThrow();
             var entry = (Entry) spots.localActorSpotSurface(actor);
-            entry.release.complete(null);
             var activation = spots.entrySpotActivationFor(entry.context().spotId());
             RoutingId sessionOwner = RoutingId.from("session-owner-node");
             RoutingId currentSession = RoutingId.from("current-session");
@@ -421,6 +424,14 @@ final class ZLinkActorDisconnectIngressTest {
                                                 case "hashCode" -> System.identityHashCode(proxy);
                                                 case "equals" -> proxy == arguments[0];
                                                 case "toString" -> "disconnect-binding-node";
+                                                case "retireDisconnectedSession" -> {
+                                                    binding.compareAndSet(
+                                                            (ZLinkInternalSpotNode
+                                                                            .BoundSessionRoute)
+                                                                    arguments[1],
+                                                            null);
+                                                    yield null;
+                                                }
                                                 case "closeActorBoundSessionAsync" -> {
                                                     binding.set(null);
                                                     yield CompletableFuture.completedFuture(null);
@@ -437,7 +448,40 @@ final class ZLinkActorDisconnectIngressTest {
             dispatchDisconnect(activation, ref, identity(sessionOwner, 2L, 7L));
             dispatchDisconnect(activation, ref, identity(sessionOwner, -1L, 8L));
             assertEquals(0, entry.callbacks.get());
+            assertNotNull(binding.get());
+            if (rebind) {
+                var first =
+                        actors.notifyDisconnected(
+                                        actor,
+                                        new systems.zlink.framework.runtime.actors
+                                                .ZLinkSessionDisconnected(sessionOwner, -1L, 7L))
+                                .toCompletableFuture();
+                try {
+                    entry.entered.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    var second = RoutingId.from("second-session");
+                    binding.set(
+                            new ZLinkInternalSpotNode.BoundSessionRoute(
+                                    sessionOwner, -1L, "session-owner", 1L, second, 8L));
+                    actors.bindNativeSession(actor, node, ref, sessionOwner, second)
+                            .toCompletableFuture()
+                            .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                } finally {
+                    entry.release.complete(null);
+                }
+                first.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(8L, binding.get().bindingGeneration());
+                dispatchDisconnect(activation, ref, identity(sessionOwner, -1L, 8L));
+                assertNull(binding.get());
+                assertEquals(2, entry.callbacks.get());
+                return;
+            }
+            if (failCallback) {
+                entry.release.completeExceptionally(new IllegalStateException("callback failure"));
+            } else {
+                entry.release.complete(null);
+            }
             dispatchDisconnect(activation, ref, identity(sessionOwner, -1L, 7L));
+            assertNull(binding.get());
             assertEquals(1, entry.callbacks.get());
             long oldToken =
                     actors.bindNativeSession(actor, node, ref, sessionOwner, currentSession)

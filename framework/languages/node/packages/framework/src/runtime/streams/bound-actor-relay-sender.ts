@@ -1,3 +1,4 @@
+import { awaitWithAbort } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ZLinkMessage, ZLinkMessageSerializer, ZLinkSessionActor } from '../../contracts';
@@ -281,45 +282,53 @@ export class ZLinkBoundActorRelaySender {
     }
   }
 
-  async notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
-    await this.notifyDisconnectedCore(actor, true, signal);
+  private readonly logicalDisconnects = new WeakMap<DefaultZLinkSessionActor, Promise<void>>();
+
+  notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
+    const pending = this.logicalDisconnects.get(actor);
+    if (pending !== undefined) return pending;
+    const terminal = this.notifyLogicalDisconnect(actor, signal);
+    this.logicalDisconnects.set(actor, terminal);
+    return terminal;
   }
 
-  private async notifyDisconnectedCore(
+  private async notifyLogicalDisconnect(
     actor: DefaultZLinkSessionActor,
-    unbindNative: boolean,
     signal?: AbortSignal
   ): Promise<void> {
-    const detached = await this.lifecycle.run(actor.actorId, async () => {
+    const { route, binding } = await this.lifecycle.run(actor.actorId, async () => {
       await this.routes.requireCurrentToken(actor.actorId, actor.bindingToken);
       const route = await this.routes.requireRoute(actor.actorId);
       const binding =
         route.context.stream instanceof ZLinkManagedStream
           ? route.context.stream.actorBinding(actor.actorId)
           : undefined;
-      await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
       return { route, binding };
     });
-    const shutdownSignal = this.options.shutdownSignal?.();
-    if (
-      unbindNative &&
-      detached.route.bindingToken === actor.bindingToken &&
-      detached.route.context.stream instanceof ZLinkManagedStream
-    ) {
-      await detached.route.context.stream.unbindActor(
-        actor.actorId,
-        this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS,
-        signal,
-        shutdownSignal
+    const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
+    const deadline = new AbortController();
+    const timer = scheduleDeadline(() => deadline.abort(), timeoutMs);
+    try {
+      const stop =
+        signal === undefined ? deadline.signal : AbortSignal.any([deadline.signal, signal]);
+      await awaitWithAbort(
+        this.options.notifyDisconnected?.(
+          actor,
+          stop,
+          binding,
+          route.authorityFence,
+          this.options.shutdownSignal?.()
+        ) ?? Promise.resolve(),
+        stop
       );
+    } finally {
+      timer.cancel();
+      const { stream } = route.context;
+      if (binding !== undefined && stream instanceof ZLinkManagedStream) {
+        stream.releaseDisconnectedActor(actor.actorId, binding);
+      }
+      await this.routes.unbind(actor.actorId, route.context, actor.bindingToken);
     }
-    await this.options.notifyDisconnected?.(
-      actor,
-      signal,
-      detached.binding,
-      detached.route.authorityFence,
-      shutdownSignal
-    );
   }
 
   async notifyPhysicalDisconnect(context: DefaultZLinkSessionContext): Promise<void> {
@@ -338,6 +347,8 @@ export class ZLinkBoundActorRelaySender {
       const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
       await Promise.allSettled(
         snapshot.map(async (actor) => {
+          const logical = this.logicalDisconnects.get(actor);
+          if (logical !== undefined) return logical;
           relocationDebug(
             'relay.lifecycle.submit',
             {
@@ -382,6 +393,9 @@ export class ZLinkBoundActorRelaySender {
                   actor.bindingToken,
                   ZLinkActorSessionBindingTermination.PhysicalDisconnect
                 );
+                if (binding !== undefined && context.stream instanceof ZLinkManagedStream) {
+                  context.stream.releaseDisconnectedActor(actor.actorId, binding);
+                }
                 return { binding, authorityFence: route.authorityFence };
               } catch (error) {
                 failure = { error };

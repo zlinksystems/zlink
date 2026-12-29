@@ -624,8 +624,7 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
 task_t<void>
 mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream_binding_t binding,
                                                        zlink::routing_id_t session_rid,
-                                                       std::chrono::milliseconds timeout,
-                                                       bool accept_only)
+                                                       std::chrono::milliseconds timeout)
 {
     if (binding.binding_generation == 0
         || binding.actor.kind != runtime::stateful::object_kind_t::actor
@@ -639,9 +638,7 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
     auto completion =
       std::make_shared<task_completion_source_t<runtime::protocol::reply_header_t>> ();
     auto output = completion->task ();
-    std::shared_ptr<task_completion_source_t<void>> admitted;
-    if (accept_only)
-        admitted = std::make_shared<task_completion_source_t<void>> ();
+    auto admitted = std::make_shared<task_completion_source_t<void>> ();
     const auto actor_owner = zlink::routing_id_t::from (binding.actor.node_id);
     const auto submitted = co_await _node->transport ().request_bound_session_bind (
       actor_owner.to_bytes (),
@@ -676,18 +673,7 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "retired Actor session binding was not accepted");
     }
-    if (accept_only) {
-        // During host shutdown (§10), wait only for Core admission so an
-        // unresponsive Actor host cannot force the Session host past deadline.
-        co_await await_accepted_or_terminal (std::move (admitted), std::move (output));
-        co_return;
-    }
-    const auto reply = co_await output;
-    if (reply.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "retired Actor session binding was rejected");
-    }
-    co_return;
+    co_await await_accepted_or_terminal (std::move (admitted), std::move (output));
 }
 
 task_t<void> mesh_node_runtime_t::notify_application_actor_disconnected (

@@ -115,6 +115,10 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     return this.state.boundSession;
   }
 
+  captureDisconnect(identity: import('./session-disconnected-wire').SessionDisconnectedIdentity) {
+    return this.state.captureDisconnect(identity);
+  }
+
   get objectGeneration(): bigint {
     return this.state.currentActorRef().generation;
   }

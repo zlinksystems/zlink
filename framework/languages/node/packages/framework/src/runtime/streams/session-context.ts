@@ -186,8 +186,11 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   async close(signal?: AbortSignal): Promise<void> {
-    await this.runtime.cleanup(this);
-    await this.closeSession(signal);
+    try {
+      await this.closeSession(signal);
+    } finally {
+      await this.runtime.cleanup(this);
+    }
   }
 
   async cleanupBindings(): Promise<void> {

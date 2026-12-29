@@ -147,13 +147,18 @@ an overload that takes a `ZLinkSessionDispatchContext`.
 normally once source-local admission is accepted. The overload taking a dispatch context
 immediately hands off the explicit current STREAM request reply capability to the runtime — once
 submitted, a typed reply completes the original correlation terminal-once, and an admission
-failure completes the same correlation as a typed failure. `notifyDisconnected` is a notification
-that signals a logical disconnect while the connection remains open, and waits until the
-callback's terminal. Because a physical disconnect is automatically notified by the Framework to
-every current binding, this call is not a substitute path for that. The exact-binding callback runs
-at most once and leaves a tombstone after terminal. Rebind registers the new binding first; failure
-of the old callback neither removes the new binding nor restores the old one. A same-generation
-relocation route update is not a rebind and does not run the disconnect callback.
+failure completes the same correlation as a typed failure. `notifyDisconnected` signals a logical disconnect while keeping the connection open.
+When the connection closes, the Framework automatically notifies every current binding. The callback
+runs at most once per binding.
+
+When the callback ends, even on failure or cancellation, the Actor owner removes only the binding
+matching the notification identity in the same Actor turn. For a logical disconnect, the Session
+owner removes its binding when the callback ends or the deadline expires. It sends no separate
+cleanup request (38). If the notification is lost, the Actor may retain the binding until the next
+bind or Actor destruction. The Session owner ignores pushes and close requests for the old binding.
+
+Rebind registers the new binding first. Failure of the old callback neither removes the new binding
+nor restores the old one. A same-generation relocation route update does not run the disconnect callback.
 
 **When to use.** Use this from Actor-side code to deliver directly to a specific bound client. A
 reply to a request is handled by `reply` on the Session side.
