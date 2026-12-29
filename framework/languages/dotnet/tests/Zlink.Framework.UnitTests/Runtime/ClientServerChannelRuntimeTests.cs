@@ -3032,8 +3032,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var repository = new ZLinkProviderLocationRepository(inner);
         var store = new SwitchableScanFailureLocationStore(inner);
         var time = new ControllableTimeProvider();
+        var pollInterval = TimeSpan.FromMilliseconds(13);
         await using var server = CreateAutomaticServer(inner, "recovering");
-        await using var client = CreateAutomaticClient(store, TimeSpan.FromMilliseconds(10), time);
+        await using var client = CreateAutomaticClient(store, pollInterval, time);
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
         var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
@@ -3050,9 +3051,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await serverDiscovery.StartAsync(
                 await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
             );
+            var firstPollArmed = time.WaitForNextTimerAsync(pollInterval);
             await clientDiscovery.StartAsync(
                 await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
             );
+            await firstPollArmed.WaitAsync(TimeSpan.FromSeconds(5));
             var descriptor = Assert.Single(
                 (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
             );
@@ -3064,7 +3067,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
 
             store.FailScans = true;
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await store.FailureObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
                 ZLinkLocationWriteStatus.Stored,
@@ -3124,7 +3127,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 .Channels["work"]
                 .Server!.ListenPort = new Uri(addedDescriptor.Endpoint).Port;
             store.FailScans = false;
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await store.SuccessObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await WaitForSnapshotRevisionAsync(addedDescriptor);
             await WaitUntilAsync(
@@ -3136,14 +3139,14 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
             time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(20));
             store.FailScans = true;
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await WaitUntilAsync(transport, () => store.FailureCount >= 2, TimeSpan.FromSeconds(5));
             var secondRecoveryDescriptor = await UpdateAddedWeightAsync(
                 90,
                 addedDescriptor.DescriptorRevision
             );
             store.FailScans = false;
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await WaitUntilAsync(transport, () => store.SuccessCount >= 2, TimeSpan.FromSeconds(5));
             await WaitForSnapshotRevisionAsync(secondRecoveryDescriptor);
 
@@ -3152,7 +3155,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             // before recovery 2's t=50s deadline; the old endpoint must remain.
             time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(10));
             store.BlockNextSuccessfulScan();
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
             var betweenRecoveryDeadlines = await UpdateAddedWeightAsync(
                 80,
@@ -3163,7 +3166,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.Equal(2, transport.ReadyCount);
 
             store.BlockNextSuccessfulScan();
-            time.Advance(TimeSpan.FromMilliseconds(10));
+            time.Advance(pollInterval);
             await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
             var boundaryRevision = await UpdateAddedWeightAsync(
                 70,
