@@ -29,6 +29,47 @@ import java.util.function.BooleanSupplier;
 public final class ZLinkJavaRawMeshNodeTestAccess {
     private ZLinkJavaRawMeshNodeTestAccess() {}
 
+    /** Observes a real MeshNode's reply submission while retaining its receive poller. */
+    public static final class ReplyObserver implements AutoCloseable {
+        private final ZLinkJavaRawMeshNode node;
+        private final RouterSocket original;
+        private final RouterSocket observed;
+
+        public ReplyObserver(ZLinkInternalMeshNode node, Runnable observer) {
+            this.node = (ZLinkJavaRawMeshNode) node;
+            original = this.node.router;
+            observed =
+                    (RouterSocket)
+                            Proxy.newProxyInstance(
+                                    RouterSocket.class.getClassLoader(),
+                                    new Class<?>[] {RouterSocket.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("equals")) {
+                                            return proxy == args[0];
+                                        }
+                                        if (method.getName().equals("reply")) observer.run();
+                                        return PendingRelay.invoke(original, method, args);
+                                    });
+            this.node.port.inStateLane(
+                    () -> {
+                        var pollers = this.node.port.receivePollers;
+                        pollers.put(observed, pollers.get(original));
+                        this.node.router = observed;
+                        return null;
+                    });
+        }
+
+        @Override
+        public void close() {
+            node.port.inStateLane(
+                    () -> {
+                        node.router = original;
+                        node.port.receivePollers.remove(observed);
+                        return null;
+                    });
+        }
+    }
+
     /** Observe the binding reply of a real request while the destination holds its answer. */
     public static final class PendingRelay implements AutoCloseable {
         private final ZLinkJavaRawMeshNode source;
@@ -86,7 +127,7 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                             });
         }
 
-        private static Object invoke(Object owner, Method method, Object[] args) throws Throwable {
+        static Object invoke(Object owner, Method method, Object[] args) throws Throwable {
             try {
                 return method.invoke(owner, args);
             } catch (InvocationTargetException failure) {

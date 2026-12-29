@@ -341,7 +341,11 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         boolean tryBeginReply() {
-            return REPLY_ATTEMPTED.compareAndSet(this, false, true);
+            if (!REPLY_ATTEMPTED.compareAndSet(this, false, true)) {
+                return false;
+            }
+            releasePermit();
+            return true;
         }
 
         @Override

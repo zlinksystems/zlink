@@ -86,7 +86,8 @@ export class ZLinkLocalNativeActorJoin {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const target = requireUserSpotRoute(spotRouteTarget, spotId);
@@ -109,7 +110,8 @@ export class ZLinkLocalNativeActorJoin {
         signal,
         completionOperationId,
         false,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
     }
     return await this.joinLocal(
@@ -135,7 +137,8 @@ export class ZLinkLocalNativeActorJoin {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const targetNodeRid = spotRouteTarget?.targetNodeRid ?? nodeRid;
@@ -158,7 +161,8 @@ export class ZLinkLocalNativeActorJoin {
         signal,
         completionOperationId,
         true,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
     }
     const target = {
@@ -311,7 +315,8 @@ export class ZLinkLocalNativeActorJoin {
     signal: AbortSignal | undefined,
     completionOperationId: ZLinkActorJoinOperationId | undefined,
     entrySpot: boolean,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     deadlineAtMs ??= timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const actorType = state.actorType;
@@ -499,6 +504,7 @@ export class ZLinkLocalNativeActorJoin {
         relocationId,
         operationId,
         completionRequested,
+        releaseClaim,
         ...(signal === undefined
           ? { signal: undefined, deadlineAtMs: undefined }
           : { signal, deadlineAtMs }),

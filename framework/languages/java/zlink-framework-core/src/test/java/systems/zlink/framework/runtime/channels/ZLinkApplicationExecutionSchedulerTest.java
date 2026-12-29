@@ -24,6 +24,24 @@ final class ZLinkApplicationExecutionSchedulerTest {
     private static final CompletableFuture<Void> DONE = CompletableFuture.completedFuture(null);
 
     @Test
+    void beginningFailureReplyReleasesChannelRecordPermitExactlyOnce() {
+        try (var queue = jobs()) {
+            var permit = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertNotNull(permit);
+            permit.queued();
+            var record =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null, permit, null, null, Runnable::run, ignored -> DONE, null);
+
+            assertTrue(record.tryBeginReply());
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
+            assertFalse(record.tryBeginReply());
+            assertEquals(0, queue.snapshot().permitsInUse());
+        }
+    }
+
+    @Test
     void fifoClaimsStayUniqueAndReadyUntilLastHead() throws Exception {
         var executor = new ManualExecutor();
         var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
