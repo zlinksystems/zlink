@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker.Prepar
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
@@ -499,10 +500,12 @@ final class ZLinkChannelHandlerInvoker {
                                 handler, invocation, message, context, beforeHandler, mapper);
                 if (!isSucceededExactFuture(stage)) {
                     return stage.whenComplete(
-                            (ignored, failure) ->
-                                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
+                            (ignored, failure) -> {
+                                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                            });
                 }
             } catch (RuntimeException | Error failure) {
+                ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 throw failure;
             }
@@ -513,40 +516,50 @@ final class ZLinkChannelHandlerInvoker {
                 return CompletableFuture.failedFuture(closeFailure);
             }
         }
+        Runnable release = ZLinkApplicationJobContext.captureRelease();
+        Runnable handlerStart =
+                () -> {
+                    release.run();
+                    if (beforeHandler != null) beforeHandler.run();
+                };
         return withDispatchHandlers(
-                handlers -> {
-                    var filterContext = new DefaultHandlerFilterContext(context, dispatchKind);
-                    return ZLinkFilterPipeline.invoke(
-                                    filterTypes,
-                                    handlers,
-                                    filterContext,
-                                    () ->
-                                            invokeHandlerCore(
-                                                    handlerType,
-                                                    invocation,
-                                                    handlers,
-                                                    message,
-                                                    context,
-                                                    beforeHandler))
-                            .thenApply(
-                                    result -> {
-                                        if (!result.handlerInvoked()
-                                                && (filterContext.dispatchKind()
-                                                                == ZLinkHandlerDispatchKind
-                                                                        .CHANNEL_REQUEST
-                                                        || filterContext.dispatchKind()
-                                                                == ZLinkHandlerDispatchKind
-                                                                        .NODE_DIRECT_REQUEST)) {
-                                            throw new ZLinkFrameworkException(
-                                                    ZLinkFrameworkErrorKind.REJECTED,
-                                                    "A handler filter rejected '"
-                                                            + filterContext.packetName()
-                                                            + "'.");
-                                        }
-                                        Object value = result.value();
-                                        return mapper == null ? (T) value : mapper.apply(value);
-                                    });
-                });
+                        handlers -> {
+                            var filterContext =
+                                    new DefaultHandlerFilterContext(context, dispatchKind);
+                            return ZLinkFilterPipeline.invoke(
+                                            filterTypes,
+                                            handlers,
+                                            filterContext,
+                                            () ->
+                                                    invokeHandlerCore(
+                                                            handlerType,
+                                                            invocation,
+                                                            handlers,
+                                                            message,
+                                                            context,
+                                                            handlerStart))
+                                    .thenApply(
+                                            result -> {
+                                                if (!result.handlerInvoked()
+                                                        && (filterContext.dispatchKind()
+                                                                        == ZLinkHandlerDispatchKind
+                                                                                .CHANNEL_REQUEST
+                                                                || filterContext.dispatchKind()
+                                                                        == ZLinkHandlerDispatchKind
+                                                                                .NODE_DIRECT_REQUEST)) {
+                                                    throw new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind.REJECTED,
+                                                            "A handler filter rejected '"
+                                                                    + filterContext.packetName()
+                                                                    + "'.");
+                                                }
+                                                Object value = result.value();
+                                                return mapper == null
+                                                        ? (T) value
+                                                        : mapper.apply(value);
+                                            });
+                        })
+                .whenComplete((ignored, failure) -> release.run());
     }
 
     private static CompletionStage<Object> invokeHandlerCore(
@@ -587,6 +600,7 @@ final class ZLinkChannelHandlerInvoker {
             Runnable beforeHandler,
             Function<Object, T> mapper) {
         try {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             if (beforeHandler != null) beforeHandler.run();
             return invocation.invokeMapped(mapper, handler, message, context);
         } catch (RuntimeException failure) {
