@@ -6600,7 +6600,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const standalone = abort && 'actor' in reservation.prepared;
     if (standalone && stage.cutoverReceived) {
       const publication = this.targetPublicationStop.signal;
-      const committed = await this.abortTargetReservation(reservation, publication);
+      let committed: ZLinkAuthoritySnapshot | undefined;
+      if (!publication.aborted) {
+        try {
+          committed = await raceAbort(
+            this.abortTargetReservation(reservation, publication),
+            publication
+          );
+        } catch (error) {
+          if (!publication.aborted) failures.push(error);
+        }
+      }
       if (committed !== undefined) {
         stage.phase = 'ready';
         stage.committedRows = new Map([[stage.staging.primaryAuthorityKey.value, committed]]);

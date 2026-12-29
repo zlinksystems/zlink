@@ -527,6 +527,16 @@ async function standaloneActorFixture({
       envelope: resolved.envelope,
       discard: (signal) => receiver.abortTargetReservation(reservation, signal),
       release: () => receiver.releaseUnpublishedReservation(reservation),
+      discardVerified: (events) =>
+        receiver.discardTargetStage('verified', {
+          cutoverReceived: true,
+          offer: { reservation },
+          outcome: { settle: (value) => events.push(value) },
+          releaseActivation: () => events.push('activation'),
+          owner: { abort: async () => events.push('abort') },
+          releaseJoinAdmission: () => events.push('admission')
+        }),
+      expire: () => receiver.targetPublicationStop.abort(),
       drain: (deadline) => {
         receiver.options.shutdownRequested = () => AbortSignal.abort();
         receiver.targetStages.set('target', {
@@ -690,4 +700,39 @@ test('standalone Actor host follows Location runtime §10', async () => {
   attempt.release();
   assert.equal(submitted, 1);
   assert.equal(reads, 0);
+});
+
+test('standalone Actor publication follows Host relocation §14', { timeout: 5000 }, async () => {
+  const { repository, prepareAttempt } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const events = [];
+  let submitted = 0;
+  let respond;
+  repository.compareExchangeAuthority = () => {
+    ++submitted;
+    return new Promise((resolve) => {
+      respond = resolve;
+    });
+  };
+  const terminal = attempt.discardVerified(events);
+  assert.equal(submitted, 1);
+  assert.deepEqual(events, []);
+  attempt.expire();
+  await terminal;
+  assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
+  respond({ kind: 'conflict' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submitted, 1);
+});
+
+test('standalone Actor settlement follows Location runtime §10', async () => {
+  const { repository, prepareAttempt } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const events = [];
+  const failure = new TypeError('Store failure');
+  repository.compareExchangeAuthority = async () => {
+    throw failure;
+  };
+  await assert.rejects(attempt.discardVerified(events), failure);
+  assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
 });

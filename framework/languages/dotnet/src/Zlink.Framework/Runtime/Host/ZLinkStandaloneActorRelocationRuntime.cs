@@ -3272,16 +3272,31 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     )
     {
         var stage = abort.Stage;
+        var settleBeforeRollback = !replacing && stage.CutoverVerified;
+        Exception? failure = null;
         try
         {
-            // The attempt lane excluded NewOwner for an unverified stage. Its
-            // local terminal can be released before this host task retires the row.
-            if (
-                !replacing
-                && stage.CutoverVerified
-                && await SettleTargetAbortAsync(stage, cancellationToken).ConfigureAwait(false)
-                    is { } committed
-            )
+            ZLinkAuthoritySnapshot? committed = null;
+            if (settleBeforeRollback)
+            {
+                try
+                {
+                    committed = await SettleTargetAbortAsync(stage, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested
+                        || registration.Locations.ShutdownDeadline.IsCancellationRequested
+                    )
+                {
+                    // The deadline ends Store work. Local rollback still owns the admission.
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            }
+            if (committed is not null)
             {
                 // The abort owns this slot through its terminal, including during drain.
                 await slot.RunAsync(async () =>
@@ -3332,22 +3347,37 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 stage.Admission.Release();
             }
-            abort.Complete();
-            stage.Terminal.TrySetResult();
+            if (failure is null)
+            {
+                abort.Complete();
+                stage.Terminal.TrySetResult();
+            }
         }
         catch (Exception error)
         {
-            if (TryAcquireTargetAttempt(key, out var lease))
-                using (lease)
-                {
-                    lease.Slot.TryRemoveAbort(abort);
-                    CloseTargetAttemptIfEmpty(key, lease.Slot);
-                }
-            stage.Terminal.TrySetException(error);
-            throw;
+            failure = failure is null ? error : new AggregateException(failure, error);
         }
-        if (!replacing && !stage.CutoverVerified)
-            await SettleTargetAbortAsync(stage, cancellationToken).ConfigureAwait(false);
+        if (failure is not null)
+        {
+            await slot.RunAsync(() => slot.TryRemoveAbort(abort)).ConfigureAwait(false);
+            CloseTargetAttemptIfEmpty(key, slot);
+            stage.Terminal.TrySetException(failure);
+        }
+        // The attempt lane excluded NewOwner. Retire the fixed version even
+        // when participant rollback failed, after reporting its local terminal.
+        if (!replacing && !settleBeforeRollback)
+        {
+            try
+            {
+                await SettleTargetAbortAsync(stage, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (failure is not null)
+            {
+                throw new AggregateException(failure, error);
+            }
+        }
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
     }
 
     private static void DetachTargetMembership(TargetStage stage)
@@ -3494,14 +3524,20 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        await Task.WhenAll(
-                attempts.Select(static pair => pair.Value.Abort?.Terminal).OfType<Task>()
-            )
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
-        await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await Task.WhenAll(
+                    attempts.Select(static pair => pair.Value.Abort?.Terminal).OfType<Task>()
+                )
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     internal void CompleteTargetGenerationReset()

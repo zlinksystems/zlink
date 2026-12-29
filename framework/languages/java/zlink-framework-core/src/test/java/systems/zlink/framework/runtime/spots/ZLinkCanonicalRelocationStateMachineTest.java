@@ -449,6 +449,15 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     @Test
     void standaloneActorTargetFollowsHostRelocationSectionFourteen() {
+        assertActorTargetDisposal(true);
+    }
+
+    @Test
+    void standaloneActorTargetFollowsLocationRuntimeSectionTen() {
+        assertActorTargetDisposal(false);
+    }
+
+    private void assertActorTargetDisposal(boolean deadline) {
         var delegate = markerlessLocations(new CopyOnWriteArrayList<>());
         var submissions = new AtomicInteger();
         var pending = new CompletableFuture<Object>();
@@ -474,12 +483,17 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var drain = fixture.target().sealAcceptedTargetRelocations().toCompletableFuture();
         assertEquals(1, submissions.get());
         assertFalse(drain.isDone());
-        fixture.target().stopAt(ZLinkDrainDeadline.after(Duration.ZERO));
-        pending.completeExceptionally(new IllegalStateException());
+        if (deadline) fixture.target().stopAt(ZLinkDrainDeadline.after(Duration.ZERO));
+        else
+            pending.completeExceptionally(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DATA_LOST, "Store failure"));
         drain.handle((ignored, failure) -> failure)
                 .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .join();
+        if (deadline) pending.completeExceptionally(new IllegalStateException());
         assertEquals(1, submissions.get());
+        assertEquals(1, fixture.endpoint().aborted.get());
         assertTrue(readActorAuthority(fixture).relocation().prepared());
     }
 
