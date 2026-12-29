@@ -405,7 +405,8 @@ test(
     const movedEndpoint = movedNode.status().localEndpoint;
     const ownerLeaseStore = moved.host.locationOwner.currentRuntime.stores.ownerLeaseStore;
     const movedOwnerId = moved.host.locationOwner.currentRuntime.ownerId;
-    const clientOwnerLeaseStore = client.host.locationOwner.currentRuntime.stores.ownerLeaseStore;
+    const clientLocation = client.host.locationOwner.currentRuntime;
+    const clientOwnerLeaseStore = clientLocation.stores.ownerLeaseStore;
     const readClientOwnerLease = clientOwnerLeaseStore.readOwnerLease.bind(clientOwnerLeaseStore);
     let lastObservedMovedLease;
     clientOwnerLeaseStore.readOwnerLease = async (ownerId, signal) => {
@@ -441,10 +442,13 @@ test(
         lastObservedMovedLease,
         'candidate exclusion must have a preceding Store lease read'
       );
+      // Location §4.1: another Store response can confirm expiry before the next
+      // exact read of this owner. Check the already observed time, without a new read.
       assert.ok(
         lastObservedMovedLease.kind === 'missing' ||
-          lastObservedMovedLease.leaseExpiresAt <= lastObservedMovedLease.storeNow,
-        'the preceding Store lease observation must already be expired at the first exclusion'
+          lastObservedMovedLease.leaseExpiresAt <= lastObservedMovedLease.storeNow ||
+          clientLocation.hasStoreTimeReached(lastObservedMovedLease.leaseExpiresAt),
+        'the last exact lease must be missing or expired by confirmed Store time at first exclusion'
       );
       return true;
     }, 'candidate exclusion after the preceding Store lease observation expires');
