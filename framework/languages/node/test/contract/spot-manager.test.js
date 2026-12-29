@@ -350,6 +350,23 @@ test('Mesh actor ingress routes the concrete Entry Spot RID to Entry Spot actor 
   assert.equal(dispatched, true);
 });
 
+test('Actor membership §4.1 Entry admission', async () => {
+  const activation = { serial: new framework.ZLinkSpotSerialTurnExecutor() };
+  const membership = new ZLinkSpotActorMembership({
+    resolveActivation: () => activation,
+    entryNodeRid: 'node-a'
+  });
+  const actor = {
+    context: {
+      actorId: 'player-1',
+      spotId: 'room',
+      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME]() { return false; }
+    }
+  };
+  await assert.rejects(membership.leaveActor('room', actor),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable);
+});
+
 test('spot actor leave rejoins the actor original remote Entry Spot', async () => {
   const events = [];
   const localNodeRid = zlink.RoutingId.from('play-node-a');

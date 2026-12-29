@@ -106,6 +106,17 @@ export class ZLinkSpotSerialTurnExecutor {
     return captureZLinkSpotSerialTurn(this);
   }
 
+  get ownsLifecycleTurn(): boolean {
+    const turn = this.currentTurn;
+    const owner = this.scheduler.activeLifecycle;
+    return (
+      owner !== undefined &&
+      turn !== undefined &&
+      this.isActiveTurn(turn) &&
+      (turn.work === owner || turn.work?.lifecycleOwner === owner)
+    );
+  }
+
   get currentSegment(): object | undefined {
     return this.isCurrentTurn ? (this.activeSegment ?? undefined) : undefined;
   }

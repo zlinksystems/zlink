@@ -165,6 +165,17 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     request: unknown,
     signal?: AbortSignal
   ): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      this.returnToEntry(nodeRid, request, signal, () => resolve(true)).then(resolve, reject);
+    });
+  }
+
+  private async returnToEntry(
+    nodeRid: RoutingId | undefined,
+    request: unknown,
+    signal: AbortSignal | undefined,
+    committed: () => void
+  ): Promise<boolean> {
     const requestMessage = encodeJoinRequest(
       this.state,
       this.joinCoordinator,
@@ -178,7 +189,11 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
         nodeRid,
         requestMessage,
         undefined,
-        signal
+        signal,
+        undefined,
+        undefined,
+        undefined,
+        committed
       );
       try {
         if (result.sourceCleanup !== undefined) {

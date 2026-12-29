@@ -2,6 +2,7 @@
 
 #include <zlink/stream_connector/contracts/connector.hpp>
 
+#include <google/protobuf/empty.pb.h>
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
@@ -43,8 +44,11 @@ int main ()
     const auto protobuf = detail::decode_typed_message<failed_protobuf_t> (codec_t::protobuf, {});
     if (protobuf || protobuf.error_code () != error_code_t::frame_decode_failed)
         return 3;
-    const auto valid_protobuf = detail::decode_typed_message<failed_protobuf_t> (
-      codec_t::protobuf, {'v', 'a', 'l', 'i', 'd'});
+    if (detail::decode_typed_message<failed_protobuf_t> (codec_t::protobuf,
+                                                         {'v', 'a', 'l', 'i', 'd'}))
+        return 7;
+    const auto valid_protobuf =
+      detail::decode_typed_message<google::protobuf::Empty> (codec_t::protobuf, {});
     if (!valid_protobuf)
         return 5;
     connector_t connector;

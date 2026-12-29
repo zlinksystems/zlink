@@ -106,6 +106,14 @@ void order_bound_session_handoff (std::vector<detail::handoff_packet_t> &backlog
 namespace
 {
 
+// Entry messages and destroy use the Actor mailbox, not the Spot lifecycle
+// queue. Keep its head until the joined callback finishes, including failure.
+struct entry_joined_hold_t
+{
+    task_completion_source_t<void> terminal;
+    ~entry_joined_hold_t () { terminal.complete (result_t<void>::success ()); }
+};
+
 // Stores the creation callback's result where the Spot turn and the commit share it. A
 // failed callback ends the turn normally; the commit reports the failure.
 task_t<void>
@@ -132,7 +140,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
   std::optional<std::chrono::steady_clock::time_point> deadline,
   std::optional<spot_id_t> source,
   std::optional<std::uint64_t> expected_source_membership_epoch,
-  std::string_view create_content_type)
+  std::string_view create_content_type,
+  std::function<void ()> on_leave_commit)
 {
     authority_committed = false;
     struct commit_plan_t
@@ -355,6 +364,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
     } leave;
     // Host stop waits for this claim, so a committed leave still reaches its Spot.
     std::shared_ptr<void> claim;
+    std::optional<entry_joined_hold_t> entry_joined;
+    std::optional<task_t<void>> source_handler;
     std::uint64_t committed_membership_epoch = 0;
     bool superseded = false;
     const auto route_committed =
@@ -377,6 +388,16 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 if (selected)
                     previous_context.emplace (std::move (*selected));
             }
+            if (on_leave_commit && target_state.spot_serial_executor) {
+                auto mailbox = target_state.spot_serial_executor->actor_executor (key);
+                if (mailbox) {
+                    auto held = mailbox->queue ()->retain_mailbox_until (
+                      entry_joined.emplace ().terminal.task ());
+                    if (!held)
+                        report_actor_join_failure (_state, committed, plan.target_spot_id,
+                                                   operation_id, held);
+                }
+            }
             if (previous_context)
                 decrement_actor_count_unlocked (*previous_context->_state);
             // Replace the native projection without discarding the committed owner fence.
@@ -398,6 +419,14 @@ spot_node_runtime_t::commit_accepted_actor_join (
                     && previous_admission->second.on_leave_actor
                     && previous_context->_state->spot_instance) {
                     leave.context = previous_context->_state;
+                    if (on_leave_commit
+                        && leave.context->execution_mode == user_spot_execution_mode_t::per_actor
+                        && leave.context->spot_serial_executor) {
+                        auto mailbox =
+                          leave.context->spot_serial_executor->find_actor_executor (key);
+                        if (mailbox)
+                            source_handler.emplace (mailbox->queue ()->started_handlers_ended ());
+                    }
                     if (leave.context->admit (true))
                         claim = std::shared_ptr<void> (
                           leave.context.get (),
@@ -479,40 +508,69 @@ spot_node_runtime_t::commit_accepted_actor_join (
                                            std::string (target_state.spot_id),
                                            std::string (committed.actor_id ().value ()));
     }
-    // The leave callback continues this turn: the source Spot has no member left and can close
-    // before the joined callback ends.
+    // Reserve the departure before exposing a successful LeaveActor to a caller
+    // that can immediately close the now-empty source. An ordinary Join still
+    // returns its source callback to the Join completion owner.
+    std::shared_ptr<deferred_barrier_t> departure;
+    if (on_leave_commit && leave.callback && leave.context->serial_queue) {
+        auto reserved = leave.context->serial_queue->reserve_barrier_next ("spot-actor-leave");
+        if (reserved)
+            departure = reserved.value ();
+    }
     std::shared_ptr<serial_turn_t> joined_turn;
     if (!created_entry_actor && (admission.on_actor_joined || leave.callback)) {
-        const auto joined =
-          co_await runtime::await_result (target_state.run_serial_task ("spot-actor-joined", [&] {
-              joined_turn = detail::capture_current_serial_turn ();
-              return admission.on_actor_joined
-                       ? admission.on_actor_joined (plan.target_spot_instance.get (), actor)
-                       : task_t<void> (result_t<void>::success ());
-          }));
+        auto notification = target_state.run_serial_task ("spot-actor-joined", [&] {
+            joined_turn = detail::capture_current_serial_turn ();
+            return admission.on_actor_joined
+                     ? admission.on_actor_joined (plan.target_spot_instance.get (), actor)
+                     : task_t<void> (result_t<void>::success ());
+        });
+        if (on_leave_commit)
+            on_leave_commit ();
+        const auto joined = co_await runtime::await_result (std::move (notification));
         // The membership is committed: a callback failure is reported and the source still leaves.
         if (!joined)
             report_actor_join_failure (_state, committed, plan.target_spot_id, operation_id,
                                        joined);
     }
+    entry_joined.reset ();
+    // PerActor handlers do not share the Spot gate. A departing Actor may
+    // still be finishing the handler that awaited this membership commit.
+    if (source_handler)
+        (void) co_await runtime::await_result (std::move (*source_handler));
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};
     co_return [leave = std::move (leave), actor, state = _state, claim = std::move (claim),
-               joined_turn =
-                 std::move (joined_turn)] (std::function<void (result_t<void>)> completed) mutable {
-        leave.context->continue_serial_task_async (
-          "spot-actor-leave",
-          [leave, actor] {
-              return leave.callback (leave.spot_instance.get (),
-                                     leave.actor_instance ? leave.actor_instance.get () : actor);
-          },
-          [state, spot_id = leave.context->spot_id, completed = std::move (completed),
-           claim = std::move (claim)] (result_t<void> left) mutable {
-              report_actor_leave_failure (state, left, spot_id);
-              if (completed)
-                  completed (std::move (left));
-          },
-          std::move (joined_turn));
+               departure = std::move (departure), joined_turn = std::move (joined_turn)] (
+                std::function<void (result_t<void>)> completed) mutable {
+        auto notify = [leave, actor] {
+            return leave.callback (leave.spot_instance.get (),
+                                   leave.actor_instance ? leave.actor_instance.get () : actor);
+        };
+        auto settle = [state, spot_id = leave.context->spot_id, completed = std::move (completed),
+                       claim = std::move (claim)] (result_t<void> left) mutable {
+            report_actor_leave_failure (state, left, spot_id);
+            if (completed)
+                completed (std::move (left));
+        };
+        if (departure) {
+            auto pending = departure->terminal ();
+            const auto started = departure->activate_async (
+              [queue = leave.context->serial_queue, notify = std::move (notify)] (auto complete) {
+                  queue->begin_lifecycle_callback ();
+                  auto callback = notify ();
+                  detail::observe_task_terminal (
+                    callback, [notify, complete = std::move (complete)] (
+                                const result_t<void> &left) { complete (left); });
+              });
+            if (started)
+                detail::observe_task_terminal (pending, std::move (settle));
+            else
+                settle (started);
+        } else {
+            leave.context->continue_serial_task_async ("spot-actor-leave", std::move (notify),
+                                                       std::move (settle), std::move (joined_turn));
+        }
     };
 }
 
