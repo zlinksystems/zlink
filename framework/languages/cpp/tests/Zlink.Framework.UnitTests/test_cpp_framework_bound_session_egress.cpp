@@ -394,6 +394,129 @@ int relocation_reply_precedes_later_push ()
     return 0;
 }
 
+int session_actor_relay_requests_complete_with_bound_push ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    for (const bool concurrent : {false, true}) {
+        serializer_registry_t serializers;
+        auto builder = test::runtime_failure_builder ();
+        builder.stream ("relay-push-order").bind ("tcp://127.0.0.1:0");
+        bind_stream_serializers (builder, serializers);
+        auto streams = stream_runtime_t::from (builder);
+        auto stream = streams.open_session ("relay-push-order");
+
+        actor_gateway_runtime_t gateway;
+        gateway.bind_serializers (serializers);
+        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
+                                                     "player", "relay-push-actor", 7);
+        auto push_calls = std::make_shared<std::atomic_uint> (0);
+        if (!gateway.bind_session_sink (
+              actor,
+              [push_calls] (std::string, stream_codec_t, const zlink::message_t &) {
+                  push_calls->fetch_add (1, std::memory_order_relaxed);
+                  return task_t<void> (result_t<void>::success ());
+              })
+            || !gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("local-node"),
+                                                    zlink::routing_id_t::from ("relay-client"), 11,
+                                                    13, 17, 19, 0, 0)
+            || !gateway.record_session_relay_source (
+              actor, zlink::routing_id_t::from ("relay-client"), 19))
+            return 1;
+
+        auto actors = gateway.manager ();
+        session_actor_manager_access_t::attach (actors, stream);
+        auto actor_result = actors.bind (actor).async ().result ();
+        if (!actor_result)
+            return 2;
+        gateway.on_relay (
+          [] (const actor_ref_t &, actor_context_t context, const stream_header_t &,
+              const zlink::message_t &payload, std::optional<bound_session_relay_source_t>,
+              std::chrono::milliseconds) -> request_task_t<std::optional<zlink::message_t>> {
+              auto pushed = context.bound_session ().send (std::string ("push")).async ().result ();
+              if (!pushed)
+                  co_return result_t<std::optional<zlink::message_t>>::failure (
+                    pushed.error ()->kind (), pushed.error ()->what ());
+              co_return std::optional<zlink::message_t> (payload);
+          });
+
+        class two_relay_session_t final : public packet_stream_session_t
+        {
+          public:
+            two_relay_session_t (session_actor_t actor, bool concurrent) :
+                actor (std::move (actor)), concurrent (concurrent)
+            {
+            }
+            task_t<void> on_connected (stream_t &) override { co_return; }
+            task_t<void> on_disconnected (stream_t &) override { co_return; }
+            task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
+            task_t<void> on_packet (stream_t &stream,
+                                    const session_message_context_t &,
+                                    const zlink::message_t &) override
+            {
+                if (concurrent) {
+                    auto first = actor
+                                   .relay_request ("FirstRelay",
+                                                   zlink::message_t::from (std::string ("first")))
+                                   .timeout (std::chrono::seconds (2))
+                                   .async ();
+                    auto second = actor
+                                    .relay_request ("SecondRelay",
+                                                    zlink::message_t::from (std::string ("second")))
+                                    .timeout (std::chrono::seconds (2))
+                                    .async ();
+                    const auto first_reply = co_await first;
+                    const auto second_reply = co_await second;
+                    if (!first_reply || !second_reply
+                        || first_reply.value ().to_string () != "first"
+                        || second_reply.value ().to_string () != "second")
+                        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                     "concurrent relay replies did not complete");
+                    co_await stream.reply_packet (second_reply.value ()).async ();
+                    co_return;
+                }
+                const auto first_reply =
+                  co_await actor
+                    .relay_request ("FirstRelay", zlink::message_t::from (std::string ("first")))
+                    .timeout (std::chrono::seconds (2))
+                    .async ();
+                if (!first_reply || first_reply.value ().to_string () != "first")
+                    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                 "first relay reply did not complete");
+                const auto second_reply =
+                  co_await actor
+                    .relay_request ("SecondRelay", zlink::message_t::from (std::string ("second")))
+                    .timeout (std::chrono::seconds (2))
+                    .async ();
+                if (!second_reply || second_reply.value ().to_string () != "second")
+                    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                 "second relay reply did not complete");
+                co_await stream.reply_packet (second_reply.value ()).async ();
+            }
+
+          private:
+            session_actor_t actor;
+            bool concurrent;
+        } session (std::move (actor_result).value (), concurrent);
+
+        const stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
+                                      stream_header_flags_t::has_request_seq, 1, "RelayRequest");
+        const auto dispatched =
+          streams.dispatch_packet (session, stream, header, zlink::message_t::from ("request"));
+        const auto replies = streams.written_payloads (stream);
+        if (!dispatched || push_calls->load (std::memory_order_acquire) != 2 || replies.size () != 1
+            || replies.front ().to_string () != "second") {
+            std::cerr << "session relay push order concurrent=" << concurrent
+                      << " dispatch=" << static_cast<bool> (dispatched)
+                      << " pushes=" << push_calls->load (std::memory_order_acquire)
+                      << " replies=" << replies.size () << '\n';
+            return concurrent ? 4 : 3;
+        }
+    }
+    return 0;
+}
+
 int reliable_bound_session_push_failure_rows ()
 {
     using zlink::framework::framework_error_kind_t;
@@ -1293,11 +1416,16 @@ int main (int argc, char **argv)
             return queued_close_keeps_original_deadline ();
         if (test == "--delivery-lifetime")
             return captured_delivery_owns_pending_sink ();
+        if (test == "--session-relay-push-order")
+            return session_actor_relay_requests_complete_with_bound_push ();
         return 2;
     }
     const auto replay = relocation_reply_precedes_later_push ();
     if (replay)
         return replay;
+    const auto relay_push = session_actor_relay_requests_complete_with_bound_push ();
+    if (relay_push)
+        return relay_push;
     const auto client = client_observes_push_before_eof ();
     if (client)
         return client;
