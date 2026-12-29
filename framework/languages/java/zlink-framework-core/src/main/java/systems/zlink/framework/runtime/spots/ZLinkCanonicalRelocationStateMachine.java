@@ -116,6 +116,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final ZLinkStateLane stateLane;
     private final Map<Fence, SourceAttempt> sources = new HashMap<>();
     final Map<Fence, TargetAttempt> targets = new HashMap<>();
+    private final Map<String, TargetAttempt> targetByAuthority = new HashMap<>();
     private final Map<UUID, ReplyRetention> replyRetention = new HashMap<>();
     private final Map<Fence, TerminalTarget> terminalTargets = new HashMap<>();
     private final AtomicInteger openSourceQuiescenceWindows = new AtomicInteger();
@@ -1433,11 +1434,12 @@ final class ZLinkCanonicalRelocationStateMachine
             throw targetShuttingDown();
         Set<String> keys = new HashSet<>();
         for (var participant : request.participants()) keys.add(participant.authorityKey());
-        for (var other : targets.values()) {
-            if (other == attempt || java.util.Collections.disjoint(keys, other.keys)) continue;
+        // A replacement inherited the previous keys. Revalidate them in this same turn.
+        if (!attempt.keys.isEmpty()) releaseInventory(attempt);
+        for (String conflict : keys) {
+            var other = targetByAuthority.get(conflict);
+            if (other == null) continue;
             if (other.terminal().isDone()) {
-                String conflict =
-                        keys.stream().filter(other.keys::contains).findFirst().orElseThrow();
                 String detail =
                         "Relocation staging retained "
                                 + conflict
@@ -1466,8 +1468,28 @@ final class ZLinkCanonicalRelocationStateMachine
             }
             return other;
         }
-        attempt.keys = keys;
+        assignInventory(attempt, keys);
         return null;
+    }
+
+    private void assignInventory(TargetAttempt attempt, Set<String> keys) {
+        attempt.keys = keys;
+        for (String key : keys) targetByAuthority.put(key, attempt);
+    }
+
+    private void releaseInventory(TargetAttempt attempt) {
+        for (String key : attempt.keys) targetByAuthority.remove(key, attempt);
+        attempt.keys = Set.of();
+    }
+
+    private void releaseTarget(Fence fence, TargetAttempt attempt) {
+        var request = completedValue(attempt.request());
+        if (request != null && target.hasHiddenStage(request.fence())) return;
+        if (!targets.remove(fence, attempt)) return;
+        var next = attempt.replacement;
+        if (next != null && targets.get(next.fence()) == next && !next.waiting.isDone())
+            assignInventory(next, attempt.keys);
+        releaseInventory(attempt);
     }
 
     private CompletionStage<Void> awaitPrevious(TargetAttempt attempt, TargetAttempt previous) {
@@ -2434,16 +2456,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         cause ->
                                 stateLane.runAsync(
                                         () -> {
-                                            var request = completedValue(attempt.request());
-                                            if (request == null
-                                                    || !target.hasHiddenStage(request.fence())) {
-                                                targets.remove(fence, attempt);
-                                                var next = attempt.replacement;
-                                                if (next != null
-                                                        && targets.get(next.fence()) == next
-                                                        && !next.waiting.isDone())
-                                                    next.keys = attempt.keys;
-                                            }
+                                            releaseTarget(fence, attempt);
                                             return cause;
                                         }))
                 .whenComplete(
