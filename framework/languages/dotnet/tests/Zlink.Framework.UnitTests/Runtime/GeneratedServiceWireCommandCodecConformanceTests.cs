@@ -24,6 +24,20 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     );
 
     [Fact]
+    public void Bound_session_unbound_v2_matches_generated_command_codec_and_validator()
+    {
+        using var fixture = ReadJson("golden/bound-session-unbound-v2.json");
+        var root = fixture.RootElement;
+        foreach (var vector in root.GetProperty("canonical").EnumerateArray())
+            AssertCanonicalCommand(
+                ReadProtobufFrames(vector),
+                $"bound-session-unbound-v2:{vector.GetProperty("name").GetString()}"
+            );
+        foreach (var vector in root.GetProperty("reject").EnumerateArray())
+            AssertRejectedCommand(ReadProtobufFrames(vector));
+    }
+
+    [Fact]
     public void Canonical_wire_regressions_preserve_target_version_and_capture_phases()
     {
         using var fixture = ReadRegressionJson();
