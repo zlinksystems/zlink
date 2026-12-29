@@ -1564,7 +1564,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
         finally
         {
-            if (!transferred && Interlocked.Decrement(ref _inboundReservations) == 0)
+            if (
+                !transferred
+                && Interlocked.Decrement(ref _inboundReservations) == 0
+                && (Volatile.Read(ref _inboundDrained) is not null || OperationsAreQuiescent)
+            )
                 _stateLane.TryPost(
                     static runtime => runtime.SignalOperationQuiescenceOnLane(),
                     this
@@ -2079,15 +2083,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     // Outbound calls made outside the host are fenced above. Their sockets
                     // release blocked callers during teardown, after the last handler returns.
                     var dispatch = await _stateLane
-                        .RunAsync(() =>
-                            Volatile.Read(ref _inboundReservations) == 0
-                                ? Task.CompletedTask
-                                : (
-                                    _inboundDrained ??= new(
-                                        TaskCreationOptions.RunContinuationsAsynchronously
-                                    )
-                                ).Task
-                        )
+                        .RunAsync(WaitForInboundOnLane)
                         .ConfigureAwait(false);
                     var handlers = stateToDispose.ClientServerServerBundles.Values.Select(bundle =>
                         bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask
@@ -2497,6 +2493,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     // Inbound reservations cover admission and remain held until the lease exits.
     private bool OperationsAreQuiescent =>
         Volatile.Read(ref _inboundReservations) == 0 && Volatile.Read(ref _activeOperations) == 0;
+
+    private Task WaitForInboundOnLane()
+    {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Publish before reading the count. A rejected admission can then skip the lane
+        // if it sees neither this waiter nor a quiescent runtime.
+        Interlocked.Exchange(ref _inboundDrained, drained);
+        if (Volatile.Read(ref _inboundReservations) != 0)
+            return drained.Task;
+        _inboundDrained = null;
+        return Task.CompletedTask;
+    }
 
     private void SignalOperationQuiescenceOnLane()
     {
