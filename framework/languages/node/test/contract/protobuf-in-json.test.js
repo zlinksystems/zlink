@@ -303,7 +303,7 @@ test('channel send and request reach nobody and a refused reply ends as an error
       (error) =>
         error instanceof framework.ZLinkFrameworkException &&
         error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
-        refusal.test(error.message)
+        error.message === 'The request failed.'
     );
     assert.deepEqual(await channel.requestToChannel('work', new Carrier('valid')).submit(), {
       text: 'valid'
@@ -700,7 +700,10 @@ test('direct Spot JSON request rejects a declared Protobuf handler before invoca
     reply: () => reply
   });
   assert.equal(calls, 0);
-  assert.throws(() => decodeChannelReply(replies), decodeRefusal);
+  assert.throws(
+    () => decodeChannelReply(replies),
+    (error) => error.message === 'The request failed.'
+  );
 });
 
 for (const errorFirst of [true, false]) {
@@ -910,7 +913,7 @@ for (const path of ['ClientServer', 'Mesh Channel', 'Node direct', 'routed']) {
         decode,
         (error) =>
           error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
-          message.test(error.message)
+          error.message === 'The request failed.'
       );
       assert.equal(reports.length, 1);
       assert.equal(reports[0].reason, 'handler_exception');
@@ -1005,7 +1008,7 @@ test(
           (error) =>
             error instanceof framework.ZLinkFrameworkException &&
             error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
-            refusal.test(error.message)
+            error.message === 'The request failed.'
         );
         assert.deepEqual(await request(new Carrier('valid')).timeout(5000).submit(), {
           text: 'valid'

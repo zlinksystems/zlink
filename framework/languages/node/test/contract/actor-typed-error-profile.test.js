@@ -69,7 +69,7 @@ for (const binarySerializer of [false, true]) {
         assert.equal(header.requestSeq, 7n);
         assert.deepEqual(JSON.parse(Buffer.from(frame.payload).toString()), {
           code: frameworkError ? 'not_found' : 'internal_failure',
-          message: error.message
+          message: frameworkError ? error.message : 'The request failed.'
         });
       } finally {
         drain.dispose();

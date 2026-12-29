@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/owner_lease_options.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include <zlink/json.hpp>
@@ -178,17 +179,39 @@ class room_t final : public fw::spot_t<member_t>
     std::function<void ()> requested;
     std::function<fw::task_t<std::vector<std::byte>> ()> capture;
 
-    where_t probe (fw::message_context_t &, const where_t &)
+    static fw::task_t<where_t> fail_async ()
     {
-        if (requested)
-            requested ();
-        return {std::string (_context.spot_id ()), {}, room_type};
+        co_await fw::task_t<void> (fw::result_t<void>::success ());
+        throw std::runtime_error ("private coroutine detail");
     }
 
-    where_t where (member_t &actor, fw::message_context_t &, const where_t &)
+    static void check_request (const where_t &request)
     {
-        return {std::string (_context.spot_id ()),
-                std::string (actor.context ().actor_ref ().node_rid ().value ()), room_type};
+        if (request.handler == "ordinary")
+            throw std::runtime_error ("private request detail");
+        if (request.handler == "rejected")
+            throw fw::framework_exception_t (fw::framework_error_kind_t::rejected, "Join denied");
+    }
+
+    fw::task_t<where_t> probe (fw::message_context_t &, const where_t &request)
+    {
+        check_request (request);
+        if (request.handler == "async")
+            return fail_async ();
+        if (requested)
+            requested ();
+        return fw::task_t<where_t> (fw::result_t<where_t>::success (
+          where_t{std::string (_context.spot_id ()), {}, room_type}));
+    }
+
+    fw::task_t<where_t> where (member_t &actor, fw::message_context_t &, const where_t &request)
+    {
+        check_request (request);
+        if (request.handler == "async")
+            return fail_async ();
+        return fw::task_t<where_t> (fw::result_t<where_t>::success (
+          where_t{std::string (_context.spot_id ()),
+                  std::string (actor.context ().actor_ref ().node_rid ().value ()), room_type}));
     }
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
@@ -218,11 +241,57 @@ class room_capture_adapter_t final : public fw::spot_relocation_adapter_t<room_t
         co_return;
     }
 };
+using handler_exceptions_t = fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>;
+
+void observe_handler_exceptions (fw::dispatch_options_t &options,
+                                 const std::shared_ptr<handler_exceptions_t> &errors)
+{
+    fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      options, [errors] (const fw::message_dispatch_error_event_t &event) {
+          if (event.reason == fw::dispatch_error_reason_t::handler_exception)
+              errors->record (event);
+      });
+}
+
+template <typename TRequest>
+void expect_remote_handler_errors (handler_exceptions_t &errors, TRequest request)
+{
+    for (const std::string mode : {"ordinary", "async", "rejected"}) {
+        SCOPED_TRACE (mode);
+        fw::test::acknowledge_delivery ();
+        errors.clear ();
+        const auto reply = request (where_t{"", "", mode})
+                             .timeout (wait_budget)
+                             .template async<where_t> ()
+                             .result ();
+        ASSERT_FALSE (reply);
+        ASSERT_NE (reply.error (), nullptr);
+        const bool rejected = mode == "rejected";
+        EXPECT_EQ (reply.error_kind (), rejected ? fw::framework_error_kind_t::rejected
+                                                 : fw::framework_error_kind_t::internal_failure);
+        EXPECT_STREQ (reply.error ()->what (), rejected ? "Join denied" : "The request failed.");
+        {
+            std::unique_lock lock (errors.mutex);
+            ASSERT_TRUE (
+              errors.changed.wait_for (lock, wait_budget, [&] { return !errors.events.empty (); }));
+        }
+        const auto recorded = errors.snapshot ();
+        ASSERT_EQ (recorded.size (), 1u);
+        ASSERT_TRUE (recorded.front ().exception);
+        EXPECT_EQ (recorded.front ().reason, fw::dispatch_error_reason_t::handler_exception);
+        EXPECT_EQ (recorded.front ().error_message.value_or (""), rejected ? "Join denied"
+                                                                  : mode == "async"
+                                                                    ? "private coroutine detail"
+                                                                    : "private request detail");
+    }
+}
+
 TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<unsigned> requests = 0;
+    auto errors = std::make_shared<handler_exceptions_t> ();
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
@@ -231,6 +300,7 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        observe_handler_exceptions (options.configure_dispatch (), errors);
         host.app.logging ().use_file (std::string (rid) + "-first-request.flow");
         options.add_route_mesh ("request-admission")
           .set_object_role (fw::object_role_t::server)
@@ -275,6 +345,9 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
     ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
     EXPECT_EQ (reply.value ().spot, room_id);
     EXPECT_EQ (requests.load (), 1u);
+    expect_remote_handler_errors (*errors, [&] (where_t request) {
+        return route.request_to_spot (fw::spot_id_t (room_id), std::move (request));
+    });
 }
 
 TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregatePrepare)
@@ -491,6 +564,7 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     std::atomic<bool> actor_committed_before_spot_capture = false;
     fw::location_repository_t *repository = nullptr;
+    auto errors = std::make_shared<handler_exceptions_t> ();
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
@@ -499,6 +573,7 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
         options.add_location_store (locations);
         options.add_relocation_store (relocations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        observe_handler_exceptions (options.configure_dispatch (), errors);
         host.app.logging ().use_file (std::string (rid) + ".flow");
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
@@ -576,6 +651,13 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
                                       fw::spot_id_t ("previous-room"), room_type});
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
     ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
+    {
+        auto remote_services = target.app.advanced ().services ().build_provider ();
+        auto &remote_client = remote_services.get_required<fw::actor_client_t> ();
+        expect_remote_handler_errors (*errors, [&] (where_t request) {
+            return remote_client.request (fw::actor_id_t ("wide-member-1"), std::move (request));
+        });
+    }
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})

@@ -690,7 +690,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                             assertThrows(
                                     java.util.concurrent.ExecutionException.class,
                                     () -> first.get(3, java.util.concurrent.TimeUnit.SECONDS));
-                    assertTrue(failure.getCause().getMessage().contains("first handler failed"));
+                    assertEquals("The request failed.", failure.getCause().getMessage());
                 } else
                     assertEquals(
                             new InstanceReply("first"),

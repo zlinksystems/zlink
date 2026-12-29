@@ -3848,7 +3848,10 @@ test('DERR-007 ZLinkFrameworkRuntimeHost replies error and reports provider reco
           .requestToChannel('play', typedPacket('ThrowReq', { value: 'boom' }))
           .timeout(1000)
           .submit(),
-      /DERR-007 handler exception/
+      (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        error.message === 'The request failed.' &&
+        !error.message.includes('DERR-007 handler exception')
     );
 
     await telemetry.observed();
@@ -4861,6 +4864,9 @@ test('ZLinkRoutePacketDispatcher invokes routed send and request handlers', asyn
   const remoteDealer = zlink.createDealerSocket(ctx);
   const endpoint = `inproc://route-dispatch-${process.pid}-${Date.now()}`;
   const events = [];
+  await telemetry.observed();
+  telemetry.reset();
+  const dispatchEvents = telemetry.records;
   const completionPoller = ownCompletions(ctx, remoteDealer);
 
   try {
@@ -4870,7 +4876,7 @@ test('ZLinkRoutePacketDispatcher invokes routed send and request handlers', asyn
     remoteDealer.connect(endpoint);
     const dispatcher = new framework.ZLinkRoutePacketDispatcher({
       routerChannelId: 'mesh',
-      dispatchErrors: noDispatchErrorReporter(),
+      dispatchErrors: dispatchErrorReporter(),
       handlers: [
         {
           kind: 'send',
@@ -4888,6 +4894,15 @@ test('ZLinkRoutePacketDispatcher invokes routed send and request handlers', asyn
             async handle(payload, context) {
               events.push(`request:${context.meshName}:${context.packetName}:${payload.value}`);
               return { value: 'pong' };
+            }
+          }
+        },
+        {
+          kind: 'request',
+          packetName: 'RouteFail',
+          handler: {
+            handle() {
+              throw new Error('route mesh handler failure');
             }
           }
         }
@@ -4949,6 +4964,42 @@ test('ZLinkRoutePacketDispatcher invokes routed send and request handlers', asyn
     assert.equal(events[0], 'send:mesh:RouteNotice:one-way');
     assert.match(events[1], /^request:mesh:RoutePing:ping$/);
     reply.forEach((part) => part.close());
+
+    const failedReplyPromise = submitRequestMultipart(
+      remoteDealer.request(),
+      encodeDotnetEnvelope(
+        {
+          kind: 1,
+          channelName: 'mesh',
+          messageName: 'RouteFail',
+          contentType: 'application/json',
+          correlationId: 'route-failed-request',
+          deadline: null,
+          topic: null,
+          errorCode: null,
+          errorMessage: null
+        },
+        { value: 'boom' }
+      )
+    );
+    const failedRequest = await recvRouterMessage(localRouter);
+    await dispatcher.dispatch(failedRequest, {
+      reply() {
+        return failedRequest.reply();
+      }
+    });
+    const failedReply = await withTimeout(failedReplyPromise, 1000, 'route dispatcher error reply');
+    failedRequest.close();
+    const failedEnvelope = decodeDotnetEnvelope(failedReply);
+    assert.equal(failedEnvelope.header.kind, 5);
+    assert.equal(failedEnvelope.header.errorCode, 'internal_failure');
+    assert.equal(failedEnvelope.header.errorMessage, 'The request failed.');
+    await telemetry.observed();
+    assert.equal(dispatchEvents.length, 1);
+    assert.equal(dispatchEvents[0].surface, 'channel');
+    assert.equal(dispatchEvents[0].reason, 'handler_exception');
+    assert.equal(dispatchEvents[0].errorMessage, 'route mesh handler failure');
+    failedReply.forEach((part) => part.close());
   } finally {
     completionPoller.close();
     remoteDealer.close();
@@ -6047,7 +6098,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
   const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-backpressured-error');
-  assert.match(replyEnvelope.header.errorMessage, /deterministic handler failure/);
+  assert.equal(replyEnvelope.header.errorMessage, 'The request failed.');
 });
 
 test('self-RID RouteMesh waits on the shared application job queue without local backpressure', async () => {

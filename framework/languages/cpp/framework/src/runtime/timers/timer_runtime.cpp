@@ -637,7 +637,7 @@ task_t<timer_tick_t> timer_runtime_t::dispatch_fire_count_async (
     catch (const framework_exception_t &error) {
         record_timer_failure (context, state, error.what ());
         reset_running ();
-        co_return detail::result_access_t::failure<timer_tick_t> (error);
+        co_return detail::result_access_t::failure<timer_tick_t> (std::current_exception ());
     }
     catch (const std::exception &error) {
         record_timer_failure (context, state, error.what ());

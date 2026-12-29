@@ -664,6 +664,27 @@ void require_http_submit_rejected_before_submission ()
     }
 }
 
+struct failing_http_handler_t
+{
+    zlink::framework::http_response_t handle (const zlink::framework::http_request_t &request)
+    {
+        if (request.path == "/denied")
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::rejected, "Join denied");
+        throw std::runtime_error ("private HTTP handler detail");
+    }
+};
+
+struct async_failing_http_handler_t
+{
+    zlink::framework::task_t<zlink::framework::http_response_t>
+    handle (const zlink::framework::http_request_t &)
+    {
+        co_await zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+        throw std::runtime_error ("private HTTP coroutine detail");
+    }
+};
+
 struct raw_echo_http_handler_t
 {
     zlink::framework::http_response_t handle (const zlink::framework::http_request_t &request)
@@ -1930,6 +1951,9 @@ int main (int test_argc, char **test_argv)
           .map_get<response_game_http_handler_t> ("/response-games/{id}")
           .map_get<response_context_http_handler_t> ("/response-context-games/{id}")
           .map_get<request_task_http_handler_t> ("/request-task-games/{id}")
+          .map_get<failing_http_handler_t> ("/failed")
+          .map_get<async_failing_http_handler_t> ("/failed-async")
+          .map_get<failing_http_handler_t> ("/denied")
           .map_post<raw_echo_http_handler_t> ("/raw/{id}")
           .map_post<raw_async_http_handler_t> ("/raw-async/{id}")
           .map_get<create_game_http_handler_t> ("/secure-games/{id}")
@@ -2001,6 +2025,21 @@ int main (int test_argc, char **test_argv)
       http_client.get ("/request-task-games/13?filter=request&name=task")
         .body (create_game_http_handler_t::request_type{})
         .submit<create_game_http_handler_t::reply_type> ();
+    const auto failed_route = http_client.get ("/failed").submit_raw ();
+    const auto async_failure = http_client.get ("/failed-async").submit_raw ();
+    const auto denied_route = http_client.get ("/denied").submit_raw ();
+    if (!failed_route || failed_route.value ().status != 500
+        || failed_route.value ().body.find ("private HTTP handler detail") != std::string::npos
+        || failed_route.value ().body.find ("The request failed.") == std::string::npos
+        || !async_failure || async_failure.value ().status != 500
+        || async_failure.value ().body.find ("private HTTP coroutine detail") != std::string::npos
+        || async_failure.value ().body.find ("The request failed.") == std::string::npos
+        || !denied_route || denied_route.value ().status != 403
+        || denied_route.value ().body.find ("Join denied") == std::string::npos) {
+        app.stop ();
+        app_thread.join ();
+        return 128;
+    }
     const auto raw_result = http_client.post ("/raw/42?mode=echo")
                               .header ("content-type", "text/plain")
                               .body (std::string ("raw body"))

@@ -143,11 +143,13 @@ final class ZLinkShutdownPendingChannelCallTest {
                 var result = await(host.shutdown(SHUTDOWN));
 
                 assertShuttingDown(pending);
-                if (call == Call.NODE_REQUEST && place != Place.STREAM) {
-                    // Unsent mesh requests waiting on an unready peer end during draining without
-                    // delaying shutdown (host relocation flow §14 step 3). The raw TCP STREAM
-                    // client never disconnects after SESSION_CLOSING, so STREAM still reaches the
-                    // shutdown deadline during server drain notification.
+                if (place != Place.STREAM
+                        && (call == Call.SEND
+                                || call == Call.REQUEST
+                                || call == Call.NODE_REQUEST)) {
+                    // ClientServer calls without a ready weighted server end during draining.
+                    // Unsent mesh requests waiting on an unready peer also end without delaying
+                    // shutdown (host relocation flow §14 step 3).
                     assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
                     assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
                 } else {

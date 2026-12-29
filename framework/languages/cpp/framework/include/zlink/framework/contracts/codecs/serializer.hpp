@@ -256,9 +256,9 @@ template <typename T> class serializer_t
             throw;
         }
         catch (...) {
-            std::throw_with_nested (detail::make_origin_exception (
+            std::throw_with_nested (detail::with_cause (detail::make_origin_exception (
               framework_error_kind_t::protocol_error, detail::failure_origin_t::payload_encode,
-              "payload serialization failed"));
+              "payload serialization failed")));
         }
     }
 
@@ -276,9 +276,9 @@ template <typename T> class serializer_t
             throw;
         }
         catch (...) {
-            std::throw_with_nested (detail::make_origin_exception (
+            std::throw_with_nested (detail::with_cause (detail::make_origin_exception (
               framework_error_kind_t::protocol_error, detail::failure_origin_t::payload_decode,
-              "payload deserialization failed"));
+              "payload deserialization failed")));
         }
     }
 
