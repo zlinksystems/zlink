@@ -19,9 +19,13 @@ internal interface IZLinkAutoConnectExecutor
 
     bool Disconnect(ZLinkAutoConnectTarget target);
 
+    bool DisconnectBeforeAdmission(ZLinkAutoConnectTarget target) => Disconnect(target);
+
     void RefreshTarget(ZLinkAutoConnectTarget target) { }
 
     void ForgetTarget(ZLinkAutoConnectTarget target) { }
+
+    void PruneMissingOwners() { }
 }
 
 /// <summary>
@@ -606,6 +610,7 @@ internal sealed class ZLinkAutoConnectReconciler
             }
         }
         await ReconcileConnectionsAsync(desiredUpdate.Selected, peer).ConfigureAwait(false);
+        _executor.PruneMissingOwners();
     }
 
     private async ValueTask ReconcileConnectionsAsync(
@@ -690,7 +695,7 @@ internal sealed class ZLinkAutoConnectReconciler
         {
             if (Volatile.Read(ref _ownerCleanupStarted) != 0)
                 return;
-            var disconnected = _executor.Disconnect(target);
+            var disconnected = _executor.DisconnectBeforeAdmission(target);
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"autoconnect_remove local={ZLinkFrameworkDebugLog.OrAbsent(_local.NodeRid)} target={target.NodeRid} endpoint={target.Endpoint} disconnected={disconnected}"
             );

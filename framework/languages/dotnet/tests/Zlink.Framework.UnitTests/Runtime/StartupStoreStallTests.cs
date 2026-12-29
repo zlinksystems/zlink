@@ -77,10 +77,10 @@ public sealed class StartupStoreStallTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, descriptor.State);
             Assert.Equal(locations.OwnerId, descriptor.OwnerId);
             Assert.False(string.IsNullOrEmpty(descriptor.Endpoint));
-            Assert.True(locations.IsOwnerAdmissionOpen);
             await foreach (var observed in host.ObserveAsync(hang.Token))
                 if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
                     break;
+            Assert.True(locations.IsOwnerAdmissionOpen);
             Assert.True(host.Status.IsReady);
             Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
                 await repository.ReadOwnerLeaseAsync(locations.OwnerId)

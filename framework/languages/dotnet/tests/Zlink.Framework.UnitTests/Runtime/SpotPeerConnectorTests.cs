@@ -41,17 +41,37 @@ public sealed class SpotPeerConnectorTests
         Assert.True(connector.ConnectPeerAuto(newRid, "tcp://peer:1", "none"));
 
         Assert.Equal([oldRid, newRid], proxy.ConnectedRids);
-        Assert.Empty(proxy.DisconnectedEndpoints);
+        Assert.Equal(
+            ["connect:old-peer", "disconnect:tcp://peer:1", "connect:new-peer"],
+            proxy.Calls
+        );
+        Assert.Equal(newRid, proxy.CurrentConnectedRid);
 
         // Removing the stale target must not tear down the replacement
         // connection that now owns this endpoint.
         Assert.True(connector.DisconnectPeerAuto(oldRid, "tcp://peer:1"));
-        Assert.Empty(proxy.DisconnectedEndpoints);
+        Assert.Equal(["tcp://peer:1"], proxy.DisconnectedEndpoints);
         Assert.Equal((oldRid, "tcp://peer:1", 1UL), proxy.AdmissionCleanup);
+        Assert.Equal(newRid, proxy.CurrentConnectedRid);
+        Assert.Equal(
+            ["connect:old-peer", "disconnect:tcp://peer:1", "connect:new-peer", "cleanup:old-peer"],
+            proxy.Calls
+        );
 
         Assert.True(connector.DisconnectPeerAuto(newRid, "tcp://peer:1"));
-        Assert.Empty(proxy.DisconnectedEndpoints);
+        Assert.Equal(["tcp://peer:1"], proxy.DisconnectedEndpoints);
         Assert.Equal((newRid, "tcp://peer:1", 1UL), proxy.AdmissionCleanup);
+        Assert.Null(proxy.CurrentConnectedRid);
+        Assert.Equal(
+            [
+                "connect:old-peer",
+                "disconnect:tcp://peer:1",
+                "connect:new-peer",
+                "cleanup:old-peer",
+                "cleanup:new-peer",
+            ],
+            proxy.Calls
+        );
     }
 
     [Fact]
@@ -253,6 +273,10 @@ public sealed class SpotPeerConnectorTests
 
         internal List<string> DisconnectedEndpoints { get; } = [];
 
+        internal List<string> Calls { get; } = [];
+
+        internal RoutingId? CurrentConnectedRid { get; private set; }
+
         internal (RoutingId Rid, string Endpoint, ulong Generation)? AdmissionCleanup
         {
             get;
@@ -265,10 +289,16 @@ public sealed class SpotPeerConnectorTests
             switch (targetMethod.Name)
             {
                 case nameof(IZLinkBackendSpotNode.TryConnectPeerAuto):
-                    ConnectedRids.Add((RoutingId)args![0]!);
+                    var connectedRid = (RoutingId)args![0]!;
+                    ConnectedRids.Add(connectedRid);
+                    Calls.Add($"connect:{connectedRid}");
+                    CurrentConnectedRid = connectedRid;
                     return true;
                 case nameof(IZLinkBackendSpotNode.DisconnectPeer):
-                    DisconnectedEndpoints.Add((string)args![0]!);
+                    var disconnectedEndpoint = (string)args![0]!;
+                    DisconnectedEndpoints.Add(disconnectedEndpoint);
+                    Calls.Add($"disconnect:{disconnectedEndpoint}");
+                    CurrentConnectedRid = null;
                     return null;
                 case nameof(IZLinkBackendSpotNode.MeshPeers):
                     return ConnectedRids
@@ -289,7 +319,11 @@ public sealed class SpotPeerConnectorTests
                         )
                         .ToArray();
                 case nameof(IZLinkBackendSpotNode.DisconnectPeerBeforeAdmission):
-                    AdmissionCleanup = ((RoutingId)args![0]!, (string)args[1]!, (ulong)args[2]!);
+                    var cleanupRid = (RoutingId)args![0]!;
+                    AdmissionCleanup = (cleanupRid, (string)args[1]!, (ulong)args[2]!);
+                    Calls.Add($"cleanup:{cleanupRid}");
+                    if (CurrentConnectedRid == cleanupRid)
+                        CurrentConnectedRid = null;
                     return true;
                 default:
                     throw new NotSupportedException(targetMethod.Name);

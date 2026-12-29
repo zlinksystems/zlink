@@ -1372,6 +1372,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             topology = topologyFactory.apply(localDescriptor, transportStateLane);
             port.inStateLane(
                     () -> {
+                        topology.channelEligibility(this::eligibleChannelTarget);
                         topology.observeChanges(this::publishPeerObservation);
                         return null;
                     });
@@ -2958,7 +2959,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private boolean isReadyLogicalMulticastTarget(
             ZLinkServiceTopologyRegistry.Peer peer, String channelName) {
-        return peer.descriptor().serves(channelName) && isReadyPeer(peer);
+        return peer.descriptor().serves(channelName)
+                && isReadyPeer(peer)
+                && eligibleChannelTarget(peer);
+    }
+
+    private boolean eligibleChannelTarget(ZLinkServiceTopologyRegistry.Peer peer) {
+        var resolver = peerAuthorityResolver;
+        var descriptor = peer.descriptor();
+        return resolver == null
+                || !peerAdmissionExpectations.containsKey(descriptor.nodeRoutingId())
+                || !resolver.excludesChannelTarget(
+                        meshName, descriptor.nodeRoutingId(), descriptor.lifecycleGeneration());
     }
 
     private CompletableFuture<Void> submitLogicalMulticastTarget(
