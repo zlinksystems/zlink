@@ -442,9 +442,10 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
         }
 
         host::pending_operation_t operation;
-        auto submission = request_to_actor (native_actor, encoded.items (), operation, timeout, {},
-                                            authority_owner_generation, owner_lease_generation,
-                                            wire_bound_session_source, node_generation, scope);
+        auto submission = request_to_actor (
+          native_actor, encoded.items (), operation, timeout, {}, authority_owner_generation,
+          owner_lease_generation, wire_bound_session_source, node_generation, scope,
+          bound_session_source ? bound_session_source->reply_submission : nullptr);
         auto admitted = co_await detail::request_admission_source_t{};
         observe_request_failure (operation, admitted, "Actor relay request");
         const auto submitted = co_await submission;

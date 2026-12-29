@@ -1912,11 +1912,15 @@ bool raw_relocation_replay_coordinator_t::terminal_target_key_t::operator< (
                        other.source.node_routing_id, other.source.node_generation);
 }
 
-void raw_relocation_replay_coordinator_t::erase_terminal_target_on_lane (
+std::function<bool ()> raw_relocation_replay_coordinator_t::erase_terminal_target_on_lane (
   terminal_targets_t::iterator target)
 {
+    // Releasing a turn can synchronously start the next Session submission.
+    // Transfer it to the caller before destroying the registration on the lane.
+    auto release = std::move (target->second.registration->binding_turn);
     _terminal_retained_bytes -= target->second.retained_bytes;
     _terminal_targets.erase (target);
+    return release;
 }
 
 bool raw_relocation_replay_coordinator_t::register_target (
@@ -2097,19 +2101,20 @@ bool raw_relocation_replay_coordinator_t::register_terminal_target (
     const auto bytes = retained_bytes (registration);
     const auto registered =
       _lane
-        .run ([this, registration = std::move (registration), bytes] () mutable {
+        .run ([this, &registration, bytes] {
             const terminal_target_key_t item_key{
               terminal_key (registration.relay.relocation, registration.relay.operation),
               registration.request_source};
             const auto existing = _terminal_targets.find (item_key);
             if (existing != _terminal_targets.end ())
-                return existing->second.registration.relay == registration.relay
-                       && existing->second.registration.request_source
+                return existing->second.registration->relay == registration.relay
+                       && existing->second.registration->request_source
                             == registration.request_source
-                       && existing->second.registration.application_reply
+                       && existing->second.registration->application_reply
                             == registration.application_reply;
             terminal_target_state_t state;
-            state.registration = std::move (registration);
+            state.registration = std::make_shared<raw_relocation_terminal_target_registration_t> (
+              std::move (registration));
             state.retained_bytes = bytes;
             state.next_retry = clock_t::time_point::min ();
             _terminal_targets.emplace (item_key, std::move (state));
@@ -2140,6 +2145,8 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
         protocol::reply_relay_t relay;
         std::optional<protocol::application_payload_t> reply;
         decltype (raw_relocation_terminal_target_registration_t::prepare_delivery) prepare;
+        std::weak_ptr<raw_relocation_terminal_target_registration_t> registration;
+        bool holds_binding_turn;
     };
     auto pending =
       _lane
@@ -2148,9 +2155,10 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             for (auto &[item_key, state] : _terminal_targets) {
                 if (state.acknowledging || state.next_retry > now)
                     continue;
-                const auto &registered = state.registration;
+                const auto &registered = *state.registration;
                 pending.push_back ({item_key, registered.relay, registered.application_reply,
-                                    registered.prepare_delivery});
+                                    registered.prepare_delivery, state.registration,
+                                    static_cast<bool> (registered.binding_turn)});
                 state.next_retry = now + _relay_retry_interval;
             }
             publish_next_due_on_lane ();
@@ -2160,21 +2168,25 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
     std::size_t sent = 0;
     for (auto &item : pending) {
         std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound;
+        if (item.registration.expired ())
+            continue;
         if (item.prepare) {
             const auto retire = [&] {
                 _lane
-                  .run ([this, &item] {
+                  .run ([this, &item] () -> std::function<bool ()> {
                       const auto found = _terminal_targets.find (item.key);
-                      if (found != _terminal_targets.end () && !found->second.acknowledging) {
-                          erase_terminal_target_on_lane (found);
-                          publish_next_due_on_lane ();
-                      }
+                      if (found == _terminal_targets.end () || item.registration.expired ()
+                          || found->second.acknowledging)
+                          return {};
+                      auto release = erase_terminal_target_on_lane (found);
+                      publish_next_due_on_lane ();
+                      return release;
                   })
                   .get ();
             };
             raw_relocation_delivery_t delivery;
             try {
-                delivery = item.prepare (item.relay, item.reply, outbound);
+                delivery = item.prepare (item.relay, item.reply, outbound, item.holds_binding_turn);
             }
             catch (...) {
                 retire ();
@@ -2193,13 +2205,43 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
                 continue;
         }
         try {
+            // A retired registration is distinct from a live reply without a binding.
+            // Recheck after Store I/O, on the same lane that parks the relay.
+            const auto admitted =
+              _lane
+                .run ([this, &item] {
+                    const auto found = _terminal_targets.find (item.key);
+                    if (found == _terminal_targets.end () || item.registration.expired ()
+                        || found->second.acknowledging)
+                        return false;
+                    const auto &turn = found->second.registration->binding_turn;
+                    if (!turn || turn ())
+                        return true;
+                    found->second.next_retry = clock_t::time_point::max ();
+                    publish_next_due_on_lane ();
+                    return false;
+                })
+                .get ();
+            if (!admitted)
+                continue;
             auto delivery =
               outbound
                 ? _transport->send_reply_relay_frames (item.key.source.node_routing_id, *outbound)
                 : _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
                                                 std::move (item.reply));
-            if (co_await delivery)
+            if (co_await delivery) {
                 ++sent;
+                if (item.holds_binding_turn) {
+                    _lane
+                      .run ([this, &item] () -> std::function<bool ()> {
+                          const auto found = _terminal_targets.find (item.key);
+                          if (found == _terminal_targets.end () || item.registration.expired ())
+                              return {};
+                          return std::exchange (found->second.registration->binding_turn, {});
+                      })
+                      .get ();
+                }
+            }
         }
         catch (...) {
             // The durable target record remains registered for the next retry.
@@ -2276,6 +2318,7 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
                                          ack.request_source};
     struct ack_work_t
     {
+        std::function<bool ()> release;
         raw_relocation_replay_result_t failure = raw_relocation_replay_result_t::not_registered;
         std::function<bool (protocol::reply_relay_ack_status_t)> persist;
         bool proceed = false;
@@ -2288,7 +2331,7 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
             if (found == _terminal_targets.end ())
                 return work;
             auto &state = found->second;
-            const auto &registration = state.registration;
+            const auto &registration = *state.registration;
             if (ack.relocation != registration.relay.relocation
                 || ack.coordinator != registration.relay.coordinator
                 || ack.operation != registration.relay.operation
@@ -2304,7 +2347,7 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
                 return work;
             }
             state.acknowledging = true;
-            work.persist = std::move (state.registration.persist_ack);
+            work.persist = std::move (state.registration->persist_ack);
             work.proceed = true;
             return work;
         })
@@ -2321,13 +2364,15 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
                               found->second.acknowledging = false;
                               _next_due.store (due_now, std::memory_order_release);
                               if (!persisted && !failure) {
-                                  found->second.registration.persist_ack = std::move (work.persist);
+                                  found->second.registration->persist_ack =
+                                    std::move (work.persist);
                                   return raw_relocation_replay_result_t::persistence_failed;
                               }
-                              erase_terminal_target_on_lane (found);
+                              work.release = erase_terminal_target_on_lane (found);
                               return raw_relocation_replay_result_t::relay_acknowledged;
                           })
                           .get ();
+    work.release = {};
     if (failure)
         std::rethrow_exception (failure);
     if (result == raw_relocation_replay_result_t::persistence_failed)
@@ -2343,6 +2388,7 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
     const terminal_target_key_t item_key{terminal_key (relocation, operation), exact_source};
     struct expiry_work_t
     {
+        std::function<bool ()> release;
         std::function<bool ()> persist;
         bool proceed = false;
     };
@@ -2351,12 +2397,12 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
                       expiry_work_t work;
                       const auto found = _terminal_targets.find (item_key);
                       if (found == _terminal_targets.end ()
-                          || found->second.registration.request_source != exact_source
+                          || found->second.registration->request_source != exact_source
                           || found->second.acknowledging)
                           return work;
                       found->second.acknowledging = true;
                       work.persist =
-                        std::move (found->second.registration.persist_source_lease_expiry);
+                        std::move (found->second.registration->persist_source_lease_expiry);
                       work.proceed = true;
                       return work;
                   })
@@ -2374,19 +2420,40 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
             found->second.acknowledging = false;
             _next_due.store (due_now, std::memory_order_release);
             if (!persisted && !failure) {
-                found->second.registration.persist_source_lease_expiry = std::move (work.persist);
+                found->second.registration->persist_source_lease_expiry = std::move (work.persist);
                 retry_reactivated = true;
                 return false;
             }
-            erase_terminal_target_on_lane (found);
+            work.release = erase_terminal_target_on_lane (found);
             return true;
         })
         .get ();
+    work.release = {};
     if (failure)
         std::rethrow_exception (failure);
     if (retry_reactivated)
         _transport->signal_activity ();
     return confirmed;
+}
+
+void raw_relocation_replay_coordinator_t::resume_terminal_relay (
+  const protocol::relocation_id_t &relocation,
+  const protocol::wire_operation_id_t &operation,
+  const protocol::request_source_fence_t &source)
+{
+    const terminal_target_key_t key{terminal_key (relocation, operation), source};
+    const auto resume = [this, &key] {
+        const auto found = _terminal_targets.find (key);
+        if (found == _terminal_targets.end ()
+            || found->second.next_retry != clock_t::time_point::max ())
+            return false;
+        found->second.next_retry = clock_t::time_point::min ();
+        _next_due.store (due_now, std::memory_order_release);
+        return true;
+    };
+    const bool resumed = _lane.is_on_lane () ? resume () : _lane.run (resume).get ();
+    if (resumed)
+        _transport->signal_activity ();
 }
 
 bool raw_relocation_replay_coordinator_t::due (clock_t::time_point now) const noexcept

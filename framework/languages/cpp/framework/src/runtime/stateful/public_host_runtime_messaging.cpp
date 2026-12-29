@@ -697,7 +697,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::uint64_t owner_lease_generation,
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::uint64_t node_generation,
-  foundation::operation_scope_t scope)
+  foundation::operation_scope_t scope,
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -708,7 +709,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
     if (target_routing_id.to_bytes () == status ().routing_id ().to_bytes ()) {
         const auto accepted = co_await enqueue_local_actor_message (
           target, record_kind_t::actor_request, parts, &operation, std::move (bound_session_source),
-          timeout, authority_owner_generation, owner_lease_generation);
+          timeout, authority_owner_generation, owner_lease_generation,
+          std::move (stream_reply_submission));
         co_return accepted;
     }
     if (!operation.registry) {
@@ -1318,7 +1320,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::chrono::milliseconds timeout,
   std::uint64_t authority_owner_generation,
-  std::uint64_t owner_lease_generation)
+  std::uint64_t owner_lease_generation,
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
 {
     if (!is_actor_application (kind))
         return local_enqueue_result (zlink::submit_result_t::invalid_argument);
@@ -1327,7 +1330,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
       resolve_actor_async (std::string (target.actor_id ().value ())),
       [this, &target, kind, &parts, operation,
        bound_session_source = std::move (bound_session_source), timeout, authority_owner_generation,
-       owner_lease_generation] (
+       owner_lease_generation, stream_reply_submission = std::move (stream_reply_submission)] (
         std::optional<stateful::object_ref_t> current) mutable -> task_t<zlink::submit_result_t> {
           if (!current)
               return local_enqueue_result (zlink::submit_result_t::not_found);
@@ -1349,7 +1352,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                           : nullptr;
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
-             owner_lease_generation, current = std::move (*current), actor = std::move (actor),
+             owner_lease_generation, stream_reply_submission = std::move (stream_reply_submission),
+             current = std::move (*current), actor = std::move (actor),
              source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
              source_session_sequence, waiter = std::move (waiter)] (
@@ -1362,6 +1366,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                   return _lifecycle_configuration_lane.run_task (
                     [this, &parts, operation, kind, reservation = std::move (reservation), timeout,
                      authority_owner_generation, owner_lease_generation,
+                     stream_reply_submission = std::move (stream_reply_submission),
                      current = std::move (current), actor = std::move (actor),
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
@@ -1381,6 +1386,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
+                            reply_token.stream_reply_submission = stream_reply_submission;
                             reply_token.local_reply =
                               [weak, operation =
                                        *operation] (const std::vector<zlink::message_t> &reply) {

@@ -45,6 +45,7 @@ result_t<void> drain_bound_session_sends (
   const detail::actor_gateway_state_t::bound_session_send_queue_key_t &queue_key)
 {
     using pending_t = detail::actor_gateway_state_t::pending_bound_session_send_t;
+    using mode_t = pending_t::dispatch_mode_t;
     using work_t = pending_t::dispatch_t;
     using selection_t = std::pair<std::shared_ptr<pending_t>, std::shared_ptr<work_t>>;
     // Own the drain through inline completions, including callbacks that submit
@@ -70,12 +71,13 @@ result_t<void> drain_bound_session_sends (
                 if (queue.suspended_by == 0) {
                     for (const auto &entry : queue.entries) {
                         if (!entry->dispatch) {
-                            // A sink invocation must return before the next invocation starts.
-                            if (entry->barrier || !entry->running)
+                            // A sink invocation must return before the next invocation
+                            // starts.
+                            if (entry->mode != mode_t::pipelined || !entry->running)
                                 break;
                             continue;
                         }
-                        if (entry->barrier && entry != queue.entries.front ())
+                        if (entry->mode != mode_t::pipelined && entry != queue.entries.front ())
                             break;
                         auto work = std::make_shared<work_t> ();
                         work->swap (entry->dispatch);
@@ -127,7 +129,7 @@ result_t<void> drain_bound_session_sends (
                     complete (detail::current_exception_result<void> ());
                 }
             };
-            if (!pending->barrier) {
+            if (pending->mode != mode_t::blocking) {
                 invoke ();
             } else if (!detail::submit_blocking_call (std::move (invoke))) {
                 auto terminal =
@@ -578,6 +580,86 @@ task_t<void> complete_session_actor_disconnect_notification (
 namespace detail
 {
 
+std::function<bool ()>
+actor_gateway_runtime_t::reserve_relocation_reply (const std::string &actor_id,
+                                                   std::uint64_t object_generation,
+                                                   const zlink::routing_id_t &session_rid,
+                                                   std::uint64_t binding_generation,
+                                                   std::function<void ()> on_admission) const
+{
+    return reserve_bound_session_reply (actor_id, object_generation, session_rid,
+                                        binding_generation, std::move (on_admission));
+}
+
+std::function<bool ()>
+actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_id,
+                                                      std::uint64_t object_generation,
+                                                      const zlink::routing_id_t &session_rid,
+                                                      std::uint64_t binding_generation,
+                                                      std::function<void ()> on_admission) const
+{
+    using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
+    const auto key = _state->sync ([&] () -> std::optional<key_t> {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end () || !found->second.bound
+            || found->second.ref.object_generation () != object_generation)
+            return std::nullopt;
+        auto current = bound_session_send_queue_key (actor_id, found->second);
+        if (current.binding_generation != binding_generation
+            || current.session_rid != session_rid.to_hex ())
+            return std::nullopt;
+        return current;
+    });
+    if (!key)
+        return {};
+
+    // The terminal registration owns this barrier until first submission or
+    // retirement.
+    struct reservation_t
+    {
+        std::atomic_bool admitted{false};
+        std::function<void ()> notify;
+
+        void admit ()
+        {
+            if (!admitted.exchange (true, std::memory_order_acq_rel) && notify)
+                notify ();
+        }
+
+        task_completion_source_t<result_t<void>> released;
+        ~reservation_t ()
+        {
+            released.complete (result_t<result_t<void>>::success (result_t<void>::success ()));
+        }
+    };
+    auto reservation = std::make_shared<reservation_t> ();
+    reservation->notify = std::move (on_admission);
+    const auto accepted = enqueue_bound_session_send (
+      _state, *key, actor_id,
+      {[weak = std::weak_ptr (reservation)] (auto) -> task_t<result_t<void>> {
+           auto owner = weak.lock ();
+           if (!owner)
+               return task_t<result_t<void>> (
+                 result_t<result_t<void>>::success (result_t<void>::success ()));
+           auto task = owner->released.task ();
+           owner->admit ();
+           return task;
+       },
+       [weak = std::weak_ptr (reservation)] (result_t<void> result) {
+           // A retired queue no longer has a predecessor to wait for.
+           if (!result) {
+               if (auto owner = weak.lock ())
+                   owner->admit ();
+           }
+       },
+       actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t::barrier,
+       {}},
+      key->binding_token);
+    if (!accepted)
+        return {};
+    return [reservation] { return reservation->admitted.load (std::memory_order_acquire); };
+}
+
 namespace
 {
 // Service command correlation owns Actor replies; STREAM requires a nonzero sequence.
@@ -601,7 +683,7 @@ stream_header_t actor_relay_header (stream_message_kind_t kind,
     return header;
 }
 
-}
+} // namespace
 
 runtime::messaging::message_parts_t
 encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink::message_t body)
@@ -1180,6 +1262,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               if (after)
                   after (std::move (terminal));
           };
+          using mode_t =
+            detail::actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t;
           const auto legacy_sink = native_session ? nullptr : sink;
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, queue_key.actor_id,
@@ -1220,7 +1304,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                          framework_error_kind_t::internal_failure, error.what ())));
                  }
              },
-             std::move (complete), !local_submission},
+             std::move (complete), local_submission ? mode_t::pipelined : mode_t::blocking},
             stream_binding_token, legacy_sink, remote_route ? &*remote_route : nullptr);
           if (submitted
               && detail::message_flow_tracer_t (state->dispatch)
@@ -1644,13 +1728,37 @@ task_t<void> session_actor_t::relay_internal (
         return task_t<void> (std::move (*rejected));
 
     const auto actor_id = std::string (_ref.actor_id ().value ());
+    auto relay_guard = reply_submission ? reply_submission->begin_relay ()
+                                        : detail::stream_reply_submission_t::relay_guard_t{};
+    if (reply_submission && relay_source) {
+        const auto object_generation = _ref.object_generation ();
+        const auto session_rid = relay_source->session_rid;
+        const auto binding_generation = relay_source->binding_generation;
+        reply_submission->reply_reservation (
+          [weak_state = std::weak_ptr (_state), actor_id, object_generation, session_rid,
+           binding_generation] (std::function<void ()> on_admission) -> std::shared_ptr<void> {
+              const auto state = weak_state.lock ();
+              if (!state)
+                  return {};
+              auto reservation =
+                detail::actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                  actor_id, object_generation, session_rid, binding_generation,
+                  std::move (on_admission));
+              if (!reservation)
+                  return {};
+              return std::make_shared<std::function<bool ()>> (std::move (reservation));
+          });
+    }
+
     const auto packet_name = std::string (relay_header.packet_name ());
     auto actor_context = std::make_shared<actor_context_t> (context ());
+    auto relay_guard_owner =
+      std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (std::move (relay_guard));
     return enqueue_session_relay (
       _state, actor_id, packet_name,
       [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
        actor_context = std::move (actor_context), relay_header = std::move (relay_header), payload,
-       relay_source = std::move (relay_source)] () mutable -> task_t<void> {
+       relay_source = std::move (relay_source), relay_guard_owner] () mutable -> task_t<void> {
           bool offload_session_relay = false;
           offload_session_relay = state->sync ([&] { return state->offload_session_relay; });
           if (!offload_session_relay) {
@@ -1667,7 +1775,7 @@ task_t<void> session_actor_t::relay_internal (
           auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
             [dispatcher = std::move (dispatcher), actor = std::move (actor),
              actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-             payload,
+             payload, relay_guard_owner,
              relay_source =
                std::move (relay_source)] () mutable -> boost::asio::awaitable<result_t<void>> {
                 const auto dispatched = co_await runtime::await_task_result (
@@ -1825,16 +1933,44 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
     });
     if (rejected)
         return request_task_t<message_t> (std::move (*rejected));
+
+    const auto actor_id = std::string (_ref.actor_id ().value ());
+    auto relay_guard = reply_submission ? reply_submission->begin_relay ()
+                                        : detail::stream_reply_submission_t::relay_guard_t{};
+    if (reply_submission && relay_source) {
+        const auto object_generation = _ref.object_generation ();
+        const auto session_rid = relay_source->session_rid;
+        const auto binding_generation = relay_source->binding_generation;
+        reply_submission->reply_reservation (
+          [weak_state = std::weak_ptr (_state), actor_id, object_generation, session_rid,
+           binding_generation] (std::function<void ()> on_admission) -> std::shared_ptr<void> {
+              const auto state = weak_state.lock ();
+              if (!state)
+                  return {};
+              auto reservation =
+                detail::actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                  actor_id, object_generation, session_rid, binding_generation,
+                  std::move (on_admission));
+              if (!reservation)
+                  return {};
+              return std::make_shared<std::function<bool ()>> (std::move (reservation));
+          });
+    }
     const auto project_reply = [serializers = _state->serializers] (zlink::message_t reply) {
         return message_t::from_raw (std::move (reply), serializers);
     };
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     if (!offload_session_relay) {
-        return request_task_t<message_t> (
-          complete_session_actor_relay_request (
-            _state, std::move (dispatcher), _ref, context (), std::move (relay_header), payload,
-            std::move (relay_source), timeout, project_reply, admitted),
-          admitted);
+        auto relay_task = complete_session_actor_relay_request (
+          _state, std::move (dispatcher), _ref, context (), std::move (relay_header), payload,
+          std::move (relay_source), timeout, project_reply, admitted);
+        auto relay_guard_owner =
+          std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (
+            std::move (relay_guard));
+        detail::observe_task_terminal (
+          relay_task,
+          [relay_guard_owner] (const result_t<message_t> &) { (void) relay_guard_owner; });
+        return request_task_t<message_t> (std::move (relay_task), admitted);
     }
     auto actor_context = std::make_shared<actor_context_t> (context ());
     return request_task_t<message_t> (
@@ -1842,7 +1978,10 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
         [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
          actor_context = std::move (actor_context), relay_header = std::move (relay_header),
          payload, relay_source = std::move (relay_source), timeout, admitted,
+         relay_guard = std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (
+           std::move (relay_guard)),
          project_reply] () mutable -> boost::asio::awaitable<result_t<message_t>> {
+            (void) relay_guard;
             co_return co_await runtime::await_task_result (complete_session_actor_relay_request (
               std::move (state), std::move (dispatcher), std::move (actor),
               std::move (*actor_context), std::move (relay_header), payload,

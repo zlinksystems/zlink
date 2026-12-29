@@ -355,7 +355,8 @@ class mesh_node_runtime_t
         bound_session_source = std::nullopt,
       std::uint64_t node_generation = 0,
       runtime::foundation::operation_scope_t scope =
-        runtime::foundation::operation_scope_t::request);
+        runtime::foundation::operation_scope_t::request,
+      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {});
     zlink::context_t &native_context ();
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>

@@ -68,7 +68,8 @@ bool public_host_runtime_t::register_relocation_completion (
   relocation_completion::row_t identity,
   const protocol::request_source_fence_t &source,
   protocol::reply_relay_t relay,
-  const std::optional<protocol::application_payload_t> &reply)
+  const std::optional<protocol::application_payload_t> &reply,
+  std::function<bool ()> binding_turn)
 {
     using relocation_completion::delivery_t;
     auto saved_frames =
@@ -88,7 +89,8 @@ bool public_host_runtime_t::register_relocation_completion (
        [this, identity = std::move (identity),
         saved_frames] (const protocol::reply_relay_t &wire,
                        const std::optional<protocol::application_payload_t> &payload,
-                       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound) {
+                       std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &outbound,
+                       bool holds_binding_turn) {
            using stateful::raw_relocation_delivery_t;
            try {
                if (!*saved_frames) {
@@ -119,9 +121,17 @@ bool public_host_runtime_t::register_relocation_completion (
                    }
                    *saved_frames = std::make_shared<const std::vector<std::vector<std::uint8_t>>> (
                      std::move (frames));
+               } else if (holds_binding_turn
+                          && !infrastructure_result ([&] {
+                                  return relocation_replies ().lease_live (identity.writer);
+                              }).value ()) {
+                   // The fenced writer may no longer submit this saved reply.
+                   return raw_relocation_delivery_t::already_confirmed;
                }
                if (!infrastructure_result ([&] {
-                        return relocation_replies ().source_lease_live (identity.source);
+                        return relocation_replies ().lease_live (
+                          {identity.source.owner_id,
+                           static_cast<std::int64_t> (identity.source.lease_generation)});
                     }).value ())
                    return raw_relocation_delivery_t::source_lease_expired;
                outbound = *saved_frames;
@@ -132,7 +142,8 @@ bool public_host_runtime_t::register_relocation_completion (
                    throw;
                return raw_relocation_delivery_t::retry;
            }
-       }});
+       },
+       std::move (binding_turn)});
 }
 
 task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
@@ -233,6 +244,9 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
         auto identity = completion_identity (target, source, relay, writer);
         row = relocation_completion::accepted (identity);
         complete = [this, source = std::move (source), identity = std::move (identity), relay,
+                    session = frozen.source ().has_case_4 ()
+                                ? std::make_optional (frozen.source ().case_4 ())
+                                : std::nullopt,
                     instance_activation = frozen.body ().has_case_14 ()] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
@@ -246,8 +260,21 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
                 terminal.failure_code =
                   static_cast<protocol::pb::FrameworkErrorCode> (failure->failure_code);
             }
+            std::function<bool ()> binding_turn;
+            if (session && _bound_session_operations
+                && _bound_session_operations->reserve_relocation_reply)
+                binding_turn = _bound_session_operations->reserve_relocation_reply (
+                  session->source_actor_id (), session->source_actor_object_generation (),
+                  session->source_session_rid (), session->source_binding_generation (),
+                  [weak = weak_from_this (), operation = relay.operation,
+                   relocation = relay.relocation, source] {
+                      if (const auto host = weak.lock ())
+                          host->_relocation_wire->resume_terminal_relay (relocation, operation,
+                                                                         source);
+                  });
             return register_relocation_completion (identity, source, std::move (terminal),
-                                                   failure ? std::nullopt : reply);
+                                                   failure ? std::nullopt : reply,
+                                                   std::move (binding_turn));
         };
     } else
         complete = [] (const auto &) { return true; };

@@ -229,6 +229,11 @@ int run (int argc, char **argv)
             return local_relay_preserves_handoff_request_route (true, false, true);
         if (test == "--handoff-races")
             return native_handoff_terminal_races ();
+        if (test == "--reply-order") {
+            zlink::framework::completion_owner_t completion_owner;
+            const auto turn = local_turn_registers_reply_before_followup_push ();
+            return turn ? turn : session_actor_binding_section5_reply_slot_lifecycle ();
+        }
         if (test == "--handoff-alloc")
             return stable_actor_dispatch_skips_handoff_metadata_allocations ();
         if (test == "--native-relay-route")
