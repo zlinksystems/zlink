@@ -557,7 +557,7 @@ task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t 
     // The repository drain keeps the runtime alive until the current Store operation settles.
     std::stop_source stop;
     auto refresh = std::make_shared<const std::function<void ()>> ([this, target, stop] {
-        const auto owner = current_owner_token ();
+        const auto owner = current_owner_token_unchecked ();
         if (std::atomic_load (&_heartbeat_state)->stop.load (std::memory_order_acquire) || !owner
             || owner->owner_id != target.owner_id
             || owner->lease_generation != target.lease_generation)
@@ -566,42 +566,49 @@ task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t 
     location_store_cancellation_t cancellation{stop.get_token (), std::move (refresh)};
     struct committed_inventory_t
     {
-        location_repository_t *store;
+        const location_runtime_t *runtime;
         aggregate_fence_t fence;
-        std::string mesh;
         location_store_cancellation_t cancellation;
-        std::shared_ptr<detail::monitoring_runtime_state_t> monitoring;
-        bool warned = false;
+        std::function<void ()> first_failure;
 
         task_t<bool> operator() (location_owner_token_t)
         {
-            if (cancellation.stop_requested ())
+            if (runtime->draining () || cancellation.stop_requested ())
                 co_return true;
-            try {
-                if (co_await store->delete_relocation_inventory (fence, cancellation))
-                    co_return true;
+
+            // Only the first attempt has a reporting deadline. The Store still owns its
+            // outstanding request, so the renewal lane never submits a second one in parallel.
+            auto report = std::exchange (first_failure, {});
+            std::shared_ptr<detail::deadline_state_t> deadline;
+            if (report) {
+                deadline = std::make_shared<detail::deadline_state_t> ();
+                detail::deadline_scheduler_t::instance ().schedule (
+                  std::chrono::steady_clock::now () + runtime->_options.owner_lease_renew_timeout,
+                  deadline, report);
             }
-            catch (...) {
-                // A rejected write and a failed Store task share the next lease renewal.
-            }
-            if (cancellation.stop_requested ())
-                co_return true;
-            if (!std::exchange (warned, true) && monitoring) {
-                runtime_metrics_t metrics (monitoring);
-                metrics.counter ("zlink.relocation.publication_clear_failed", "{failure}", 1,
-                                 {{"mesh_name", mesh}});
-                detail::diagnostic_event_sink_t::log_if_configured (
-                  monitoring->diagnostics_logger, log_level_t::warn,
-                  "relocation_publication_clear_failed",
-                  {{"mesh_name", mesh}, {"inventory", aggregate_inventory::key_suffix (fence)}});
-            }
-            co_return false;
+            const auto removed = co_await await_result (
+              runtime->_store->delete_relocation_inventory (fence, cancellation));
+            const bool completed = (removed && removed.value ()) || cancellation.stop_requested ();
+            if (deadline && !deadline->cancelled.exchange (true, std::memory_order_acq_rel)
+                && !completed)
+                report ();
+            co_return completed;
         }
     };
 
+    auto report = [monitoring = _monitoring, mesh = std::move (mesh), token = stop.get_token (),
+                   inventory = aggregate_inventory::key_suffix (fence)] {
+        if (token.stop_requested () || !monitoring)
+            return;
+        runtime_metrics_t metrics (monitoring);
+        metrics.counter ("zlink.relocation.publication_clear_failed", "{failure}", 1,
+                         {{"mesh_name", mesh}});
+        detail::diagnostic_event_sink_t::log_if_configured (
+          monitoring->diagnostics_logger, log_level_t::warn, "relocation_publication_clear_failed",
+          {{"mesh_name", mesh}, {"inventory", inventory}});
+    };
     return discarded_cleanup_submission () (
-      committed_inventory_t{_store, std::move (fence), std::move (mesh), std::move (cancellation),
-                            _monitoring},
+      committed_inventory_t{this, std::move (fence), std::move (cancellation), std::move (report)},
       task_t<void> (result_t<void>::success ()), {}, [stop] { stop.request_stop (); });
 }
 
