@@ -5317,19 +5317,28 @@ final class ZLinkStreamRuntimeIngressTest {
                         RoutingId, ZLinkStreamRuntime.SessionState>();
         var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
         sessions.put("stream", peerSessions);
-        var replyRetryExecutor = ZLinkStreamRuntime.newReplyRetryExecutor();
         var fixture =
                 startReplacement(
                         stream,
                         new ZLinkStateLane(),
                         () -> true,
-                        () -> replyRetryExecutor,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
                         generation -> generation == 5,
                         System::nanoTime,
                         sessions,
                         Duration.ofMillis(25));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
+        ZLinkStreamRuntime.SessionState sessionState = peerSessions.get(PEER_A);
+        assertTrue(sessionState != null, "the Session was not registered");
+        var probeAdmission =
+                new ZLinkStreamAuthenticationAdmission(
+                        new ZLinkStreamAuthenticationAdmission.Settings("close-probe", 1, 0, null));
+        var probeLease = probeAdmission.tryAdmit();
+        assertTrue(probeLease != null, "the close probe lease was not admitted");
+        sessionState
+                .context()
+                .trackAuthenticationRequest(ZLinkStreamHeader.control("close-probe"), probeLease);
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
         fixture.actors()
                 .setDisconnectedNotifier(
@@ -5372,9 +5381,7 @@ final class ZLinkStreamRuntimeIngressTest {
                 disconnectPeerStarted.await(5, TimeUnit.SECONDS),
                 "the seal timeout must begin normal Session closure before the Send completes");
         try {
-            awaitCondition(
-                    replyRetryExecutor::isShutdown,
-                    "disconnect did not close its reply retry executor");
+            awaitCondition(probeLease::isTerminal, "disconnect did not close its reply retries");
             Thread.sleep(50);
             assertEquals(
                     1L,
