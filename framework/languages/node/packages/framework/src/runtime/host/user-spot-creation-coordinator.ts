@@ -756,6 +756,7 @@ export class ZLinkUserSpotCreationCoordinator {
           ? this.replayCreation(record, completion.terminal.terminalEnvelope)
           : { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
       }
+      const shutdownSignal = this.options.shutdownSignal?.();
       let committed;
       try {
         signal?.throwIfAborted();
@@ -791,7 +792,6 @@ export class ZLinkUserSpotCreationCoordinator {
         }
       } catch (error) {
         if (readyCommitSubmitted) {
-          const shutdownSignal = this.options.shutdownSignal?.();
           const settled = await settleCreationCommit<
             | { readonly kind: 'terminal'; readonly terminal: Uint8Array }
             | { readonly kind: 'committed'; readonly authority: ZLinkAuthoritySnapshot }

@@ -304,10 +304,14 @@ internal sealed class ZLinkUserSpotOperationTarget(
             await ConcludeAsync(committed.Snapshot).ConfigureAwait(false);
         else if (!commitSubmitted)
         {
-            await authorityStore
-                .AbortAsync(reservation, CancellationToken.None)
+            await ZLinkCreationSettlement
+                .AbortBeforeCommitAsync(
+                    authorityStore,
+                    reservation,
+                    () => catalog.DiscardReservedAsync(prepared with { Admission = null }),
+                    () => prepared.Admission?.Release()
+                )
                 .ConfigureAwait(false);
-            await ConcludeAsync(null).ConfigureAwait(false);
             failure?.Throw();
             throw Moving(operation.SpotId);
         }

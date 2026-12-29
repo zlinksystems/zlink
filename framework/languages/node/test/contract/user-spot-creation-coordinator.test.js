@@ -90,8 +90,14 @@ function local(publication) {
   };
 }
 
-test('User Spot Ready settlement stops Store calls on the host shutdown signal', async () => {
+for (const late of [false, true]) {
+test(`User Spot Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
   const shutdown = new AbortController();
+let active = shutdown.signal;
+let rejectWrite;
+const blocked = new Promise((_, reject) => {
+  rejectWrite = reject;
+});
   let authorityRow = authority('reserved');
   let terminalReads = 0;
   let aborts = 0;
@@ -101,7 +107,7 @@ test('User Spot Ready settlement stops Store calls on the host shutdown signal',
     readStarted = resolve;
   });
   const coordinator = new ZLinkUserSpotCreationCoordinator({
-    shutdownSignal: () => shutdown.signal,
+    shutdownSignal: () => active,
     store: {
       async readAuthority() {
         return authorityRow;
@@ -110,7 +116,7 @@ test('User Spot Ready settlement stops Store calls on the host shutdown signal',
         return requestPayload;
       },
       async commit() {
-        throw new Error('Ready reply lost');
+        if (late) { readStarted(); return blocked; } throw new Error('Ready reply lost');
       },
       async readCreationTerminal(_operation, signal) {
         terminalSignal = signal;
@@ -139,12 +145,15 @@ test('User Spot Ready settlement stops Store calls on the host shutdown signal',
   );
   await readPending;
   shutdown.abort(new Error('host stopped'));
+  active = undefined;
+  if (late) rejectWrite(new Error('Ready reply lost'));
   await assert.rejects(pending, /host stopped/u);
-  assert.equal(terminalSignal, shutdown.signal);
-  assert.equal(terminalReads, 1);
+  assert.equal(terminalSignal, late ? undefined : shutdown.signal);
+  assert.equal(terminalReads, late ? 0 : 1);
   assert.equal(aborts, 0);
   assert.equal(aborts, 0);
 });
+}
 
 test('User Spot non-committed Ready result aborts publication, discards, and permits recreation', async () => {
   let authorityRow = authority('reserved');

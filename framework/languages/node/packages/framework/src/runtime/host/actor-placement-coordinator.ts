@@ -626,6 +626,7 @@ export class ZLinkActorPlacementCoordinator {
       await target.onDiscarded?.();
     };
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
+    const shutdownSignal = this.options.shutdownSignal?.();
     let readyCommitSubmitted = false;
     try {
       signal.throwIfAborted();
@@ -722,9 +723,8 @@ export class ZLinkActorPlacementCoordinator {
         }
       }
     } catch (error) {
-      if (!readyCommitSubmitted) await discardLocal();
+      if (!readyCommitSubmitted) await Promise.allSettled([discardLocal()]);
       if (readyCommitSubmitted) {
-        const shutdownSignal = this.options.shutdownSignal?.();
         const settled = await settleCreationCommit<
           | {
               readonly kind: 'terminal';
@@ -852,16 +852,6 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
       throw local.error;
-    }
-    if (
-      local.result === 'created'
-        ? completion.kind !== 'created' && completion.kind !== 'alreadyCompleted'
-        : completion.kind !== 'rejected' && completion.kind !== 'alreadyCompleted'
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-        `Actor '${record.actorId}' creation completion lost its reservation.`
-      );
     }
     if (local.result === 'created') {
       if (local.onPublished !== undefined) {

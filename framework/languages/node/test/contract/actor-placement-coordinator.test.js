@@ -411,8 +411,14 @@ test('Actor creation keeps the accepted authority', async () => {
   assert.equal(snapshot.allocation.state, 'active');
 });
 
-test('Actor Ready settlement stops Store calls on the host shutdown signal', async () => {
+for (const late of [false, true]) {
+test(`Actor Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
   const shutdown = new AbortController();
+let active = shutdown.signal;
+let rejectWrite;
+const blocked = new Promise((_, reject) => {
+  rejectWrite = reject;
+});
   const readStarted = deferred();
   let terminalReads = 0;
   let terminalSignal;
@@ -425,13 +431,13 @@ test('Actor Ready settlement stops Store calls on the host shutdown signal', asy
     requestEncodedSize: BigInt(requestPayload.length)
   });
   const coordinator = createCoordinator(() => authority, {
-    shutdownSignal: () => shutdown.signal,
+    shutdownSignal: () => active,
     store: {
       async readCreationRequest() {
         return requestPayload;
       },
       async completeCreation() {
-        throw new Error('Ready reply lost');
+        if (late) { readStarted.resolve(); return blocked; } throw new Error('Ready reply lost');
       },
       async readCreationTerminal(_operation, signal) {
         terminalSignal = signal;
@@ -479,12 +485,15 @@ test('Actor Ready settlement stops Store calls on the host shutdown signal', asy
   );
   await readStarted.promise;
   shutdown.abort(new Error('host stopped'));
+  active = undefined;
+  if (late) rejectWrite(new Error('Ready reply lost'));
   await assert.rejects(pending, /host stopped/u);
-  assert.equal(terminalReads, 1);
-  assert.equal(terminalSignal, shutdown.signal);
+  assert.equal(terminalReads, late ? 0 : 1);
+  assert.equal(terminalSignal, late ? undefined : shutdown.signal);
   assert.equal(abortCalls, 0);
   assert.equal(abortSignal, undefined);
 });
+}
 
 test('Actor creation aborts an uncommitted Ready write so the same ID can be recreated', async () => {
   const requestPayload = Buffer.from('{}');

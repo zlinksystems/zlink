@@ -326,7 +326,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         await runtime
             .EnsureActorNotDestroyedInCurrentTurnAsync(actorId, createOnly)
             .ConfigureAwait(false);
-        var deadlineAt = runtime.Registration.TimeProvider.GetUtcNow().Add(timeout);
+        var deadlineAt = DateTimeOffset.UtcNow.Add(timeout);
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
@@ -670,13 +670,10 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             }
             catch (Exception error)
             {
-                if (deadlineToken.IsCancellationRequested)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        throw new OperationCanceledException(cancellationToken);
-                    throw CreateActorCreationDeadlineException(actorId, error);
-                }
-                if (creationOperation is { } operationIdentity)
+                if (
+                    !deadlineToken.IsCancellationRequested
+                    && creationOperation is { } operationIdentity
+                )
                 {
                     var retained = await ReadCreationTerminalAsync(
                             store,
@@ -701,6 +698,12 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         }
                     )
                     .ConfigureAwait(false);
+                if (deadlineToken.IsCancellationRequested)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        throw new OperationCanceledException(cancellationToken);
+                    throw CreateActorCreationDeadlineException(actorId, error);
+                }
                 if (!IsTargetHostRunUnavailable(error))
                     throw;
             }

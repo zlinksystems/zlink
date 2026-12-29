@@ -239,12 +239,11 @@ public sealed class EntrySpotGateTests
     [Fact]
     public async Task A_deadline_after_materialization_discards_the_actor_before_the_next_create()
     {
-        var time = new AdjustableWallClockTimeProvider();
         var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(Created)
         );
         var store = new AbortGateStore(new ZLinkInMemoryProviderLocationStore(), authorityKey);
-        await using var host = await StartAsync("create", store, time);
+        await using var host = await StartAsync("create", store);
         var callbackEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -255,8 +254,7 @@ public sealed class EntrySpotGateTests
             staleState = state;
             Assert.NotNull(state.Actor);
             callbackEntered.TrySetResult();
-            time.Advance(TimeSpan.FromSeconds(1));
-            return Task.CompletedTask;
+            return Task.Delay(TimeSpan.FromMilliseconds(300));
         };
 
         var first = host
@@ -300,11 +298,10 @@ public sealed class EntrySpotGateTests
 
     private static async Task<DestroyHost> StartAsync(
         string callback,
-        IZLinkLocationStore? store = null,
-        TimeProvider? timeProvider = null
+        IZLinkLocationStore? store = null
     )
     {
-        var host = await DestroyHost.StartAsync(store, timeProvider: timeProvider);
+        var host = await DestroyHost.StartAsync(store);
         try
         {
             await host.CreateAsync(DestroyHost.Target);
@@ -428,7 +425,7 @@ public sealed class EntrySpotGateTests
         return data;
     }
 
-    private sealed class AbortGateStore(IZLinkLocationStore inner, ZLinkStoreKey authorityKey)
+    internal sealed class AbortGateStore(IZLinkLocationStore inner, ZLinkStoreKey authorityKey)
         : IZLinkLocationStore
     {
         internal TaskCompletionSource AbortApplied { get; } =
@@ -462,27 +459,5 @@ public sealed class EntrySpotGateTests
             ZLinkStoreScanRequest request,
             CancellationToken cancellationToken = default
         ) => inner.ScanAsync(request, cancellationToken);
-    }
-
-    private sealed class AdjustableWallClockTimeProvider : TimeProvider
-    {
-        private long _offsetTicks;
-
-        public override DateTimeOffset GetUtcNow() =>
-            TimeProvider.System.GetUtcNow()
-            + TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
-
-        public override long GetTimestamp() => TimeProvider.System.GetTimestamp();
-
-        public override long TimestampFrequency => TimeProvider.System.TimestampFrequency;
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period
-        ) => TimeProvider.System.CreateTimer(callback, state, dueTime, period);
-
-        internal void Advance(TimeSpan amount) => Interlocked.Add(ref _offsetTicks, amount.Ticks);
     }
 }

@@ -16,6 +16,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("reject")]
     [InlineData("accept-replay")]
     [InlineData("active-without-local-spot")]
+    [InlineData("deadline-after-prepare")]
     [InlineData("late-accept")]
     [InlineData("cancel")]
     [InlineData("before-callback")]
@@ -48,21 +49,33 @@ public sealed partial class EntrySpotActorDispatchTests
                     throw callbackException;
                 if (exit == "cancel")
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                if (exit == "deadline-after-prepare")
+                    await released.Task;
                 if (exit == "late-accept")
                 {
                     await released.Task;
                     acceptedLate.SetResult();
                 }
-                return exit is "accept-replay" or "late-accept"
+                return exit is "accept-replay" or "late-accept" or "deadline-after-prepare"
                     ? ZLinkSpotCreateResponse.Accept()
                     : ZLinkSpotCreateResponse.Reject("denied");
             },
         };
+        const string spotId = "creation-terminal-spot";
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
+        EntrySpotGateTests.AbortGateStore? gate = null;
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
             userSpotType: typeof(BlockingCreateSpot),
             blockingCreateProbe: probe,
-            locationStoreCapture: repository => store = repository
+            locationStoreCapture: repository => store = repository,
+            locationStoreWrapper: inner =>
+                exit == "deadline-after-prepare"
+                    ? gate = new EntrySpotGateTests.AbortGateStore(
+                        inner,
+                        ZLinkProviderLocationRepository.AuthorityMetaKey(key)
+                    )
+                    : inner
         );
         try
         {
@@ -104,8 +117,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkLocationWriteIntent.Renew
             );
             Assert.Equal(ZLinkLocationWriteStatus.Stored, written.Status);
-            const string spotId = "creation-terminal-spot";
-            var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
             var request = new ZLinkObjectReservationRequest(
                 ZLinkPlacementObjectKind.UserSpot,
                 key,
@@ -158,7 +169,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked(
                     (ulong)
                         DateTimeOffset
-                            .UtcNow.AddSeconds(exit == "late-accept" ? 0.3 : 5)
+                            .UtcNow.AddSeconds(
+                                exit is "late-accept" or "deadline-after-prepare" ? 0.3 : 5
+                            )
                             .ToUnixTimeMilliseconds()
                 )
             );
@@ -241,6 +254,32 @@ public sealed partial class EntrySpotActorDispatchTests
                         mismatch.FrameworkFailureCode
                     );
                     return;
+                case "deadline-after-prepare":
+                    var admission = runtime.GetMeshNodeRuntime("entry").ActivationAdmission;
+                    var pending = target.CreateAsync(operation, cancellation.Token).AsTask();
+                    try
+                    {
+                        await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(
+                            (long)operation.DeadlineUnixMs
+                        );
+                        var remaining = deadline - DateTimeOffset.UtcNow;
+                        if (remaining > TimeSpan.Zero)
+                            await Task.Delay(remaining + TimeSpan.FromMilliseconds(1));
+                        released.TrySetResult();
+                        await gate!.AbortApplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
+                        Assert.Equal(1, admission.Active);
+                    }
+                    finally
+                    {
+                        released.TrySetResult();
+                        gate!.ReleaseAbort.TrySetResult();
+                    }
+                    var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
+                    Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+                    Assert.Equal(0, admission.Active);
+                    break;
                 case "late-accept":
                     await AssertDeadlineAbortsBeforeLateAcceptAsync(
                         () => target.CreateAsync(operation, cancellation.Token).AsTask(),
