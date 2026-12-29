@@ -80,6 +80,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private final ZLinkJavaSocketReceivePoller receivePoller;
     final ZLinkStateLane stateLane;
     ZLinkJavaSocketMonitor monitor;
+    private volatile MonitorReader monitorReader;
     private volatile boolean sessionServiceStarted;
 
     ZLinkJavaStreamSocket(StreamSocket socket, ZLinkJavaRawMeshNode meshNode) {
@@ -441,10 +442,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                             STREAM_LISTENER_MONITOR_HWM_BYTES,
                                             MonitorEventType.CONNECTION_READY,
                                             MonitorEventType.DISCONNECTED));
-                    ZLinkJavaSocketMonitor eventMonitor = monitor;
-                    ZLinkSocketMonitorDrainLoop.start(
-                            "zlink-stream-monitor",
-                            () -> receiveMonitorEvents(eventMonitor, handler));
+                    var reader = new MonitorReader(monitor, handler);
+                    monitorReader = reader;
+                    ZLinkSocketMonitorDrainLoop.start("zlink-stream-monitor", reader::run);
                     return null;
                 });
     }
@@ -559,34 +559,76 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      */
     CompletionStage<Void> receiveMonitorEvents(
             ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        var deliveries = new ConcurrentHashMap<RoutingId, CompletableFuture<Void>>();
-        while (!Thread.currentThread().isInterrupted()
-                && !closed.get()
-                && !eventMonitor.isClosed()) {
-            ZLinkBackendSocketMonitorEvent event;
-            MonitorEventType eventType;
-            try {
-                if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
-                    continue;
+        return new MonitorReader(eventMonitor, handler).run();
+    }
+
+    @Override
+    public CompletionStage<Void> drainMonitor(RoutingId rid) {
+        var reader = monitorReader;
+        return reader == null ? CompletableFuture.completedFuture(null) : reader.drain(rid);
+    }
+
+    @Override
+    public boolean disconnectPending(RoutingId rid) {
+        var reader = monitorReader;
+        return reader != null && reader.disconnects.contains(rid);
+    }
+
+    private final class MonitorReader {
+        private final ZLinkBackendSocketMonitor eventMonitor;
+        private final ZLinkBackendStreamErrorHandler handler;
+        private final ConcurrentHashMap<RoutingId, CompletableFuture<Void>> deliveries =
+                new ConcurrentHashMap<>();
+        private final java.util.Set<RoutingId> disconnects = ConcurrentHashMap.newKeySet();
+
+        MonitorReader(
+                ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+            this.eventMonitor = eventMonitor;
+            this.handler = handler;
+        }
+
+        CompletionStage<Void> run() {
+            while (!Thread.currentThread().isInterrupted()
+                    && !closed.get()
+                    && !eventMonitor.isClosed()) {
+                try {
+                    if (eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
+                        synchronized (this) {
+                            readOne();
+                        }
+                    }
+                } catch (RuntimeException failure) {
+                    if (!closed.get() && !eventMonitor.isClosed()) {
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                () -> "STREAM monitor receive failed",
+                                failure);
+                    }
+                    break;
                 }
-                event = eventMonitor.recvDontWait();
-                if (event == null) continue;
-                eventType = MonitorEventType.valueOf(event.event());
-                if (eventType == MonitorEventType.CONNECTION_READY && !event.isReadyEdge()) {
-                    continue;
-                }
-            } catch (RuntimeException failure) {
-                if (!closed.get() && !eventMonitor.isClosed()) {
-                    ZLinkTelemetryOwner.log(
-                            telemetryHost,
-                            LOGGER,
-                            Level.WARNING,
-                            () -> "STREAM monitor receive failed",
-                            failure);
-                }
-                break;
             }
-            if (event.routingId().isEmpty()) continue;
+            return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
+        }
+
+        // The empty read and the per-connection tail belong to one observation. Never wait
+        // for a factory here, or for deliveries on other connections.
+        synchronized CompletionStage<Void> drain(RoutingId rid) {
+            while (!closed.get() && !eventMonitor.isClosed() && readOne()) {}
+            var tail = deliveries.get(rid);
+            return tail == null ? CompletableFuture.completedFuture(null) : tail;
+        }
+
+        private boolean readOne() {
+            var event = eventMonitor.recvDontWait();
+            if (event == null) return false;
+            var eventType = MonitorEventType.valueOf(event.event());
+            if (event.routingId().isEmpty()
+                    || (eventType == MonitorEventType.CONNECTION_READY && !event.isReadyEdge()))
+                return true;
+            if (eventType == MonitorEventType.DISCONNECTED)
+                disconnects.add(event.routingId().get());
             RoutingId routingId = event.routingId().get();
             RuntimeException routeFailure =
                     eventType == MonitorEventType.CONNECTION_READY
@@ -609,9 +651,14 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                         ? CompletableFuture.runAsync(deliver, executor)
                                         : previous.thenRunAsync(deliver, executor);
                             });
-            tail.whenComplete((ignored, failure) -> deliveries.remove(routingId, tail));
+            tail.whenComplete(
+                    (ignored, failure) -> {
+                        if (eventType == MonitorEventType.DISCONNECTED)
+                            disconnects.remove(routingId);
+                        deliveries.remove(routingId, tail);
+                    });
+            return true;
         }
-        return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
     }
 
     private void deliverMonitorEvent(
@@ -1345,6 +1392,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private void closeMonitor() {
         if (monitor != null) {
+            monitorReader = null;
             monitor.close();
             monitor = null;
         }

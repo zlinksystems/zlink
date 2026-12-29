@@ -201,6 +201,7 @@ final class ZLinkStreamRuntimeIngressTest {
         binaryRemoved.get(5, TimeUnit.SECONDS);
         assertTrue(binarySession.transportClosed.isDone());
         dispatchDeterministic(runtime, RoutingId.from("123"), "surviving", false);
+        stream.advanceRetirementWindow();
         dispatchDeterministic(runtime, RoutingId.fromHex("0000007b"), "reconnected", false);
 
         assertEquals(3, TestSession.created.size());
@@ -281,7 +282,13 @@ final class ZLinkStreamRuntimeIngressTest {
         var runtime = startDeterministic(stream, new AtomicLong());
 
         try {
+            stream.manualReady = true;
             stream.enqueue(PEER_A, frame("first", "{}"));
+            stream.awaitReaderProgress();
+            assertTrue(TestSession.created.isEmpty());
+            assertEquals(
+                    1, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             var session = awaitSession();
             connectedEntered.get(5, TimeUnit.SECONDS);
             awaitCondition(
@@ -373,7 +380,10 @@ final class ZLinkStreamRuntimeIngressTest {
         startDeterministic(stream, new AtomicLong());
 
         try {
+            stream.manualReady = true;
             stream.enqueue(PEER_A, frame("first", "{}"));
+            stream.awaitReaderProgress();
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             var session = awaitSession();
             connectedEntered.get(5, TimeUnit.SECONDS);
             awaitCondition(
@@ -778,13 +788,12 @@ final class ZLinkStreamRuntimeIngressTest {
         var stream = new FakeStream();
         stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
         stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
-        // Injected delay: ConnectionReady of PEER_A is handled only when this future completes.
-        var readyA = new CompletableFuture<Void>();
-        stream.routeGates.put(PEER_A, readyA);
+        stream.manualReady = true;
         var runtime = start(stream, 0);
         runtimes.add(runtime);
         stream.enqueue(PEER_A, frame("a1", "{}"));
         stream.enqueue(PEER_A, frame("a2", "{}"));
+        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
         stream.enqueue(PEER_B, frame("b1", "{}"));
         // PEER_B is dispatched at once although PEER_A has not been reported ready.
         awaitCondition(
@@ -795,7 +804,8 @@ final class ZLinkStreamRuntimeIngressTest {
                         .noneMatch(
                                 s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
                 "a Session ran before its ConnectionReady");
-        readyA.complete(null);
+        assertEquals(1, TestSession.created.size());
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
         awaitCondition(
                 () ->
                         TestSession.created.stream()
@@ -861,10 +871,10 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
-    void ingressAfterDisconnectClosesTheLateSessionWithoutLiveness() throws Exception {
+    void streamAdmissionRetirement() throws Exception {
         try (var monitor = new ZLinkStreamRouteMonitorFixture()) {
             var rid = RoutingId.from(1L);
-            var stream =
+            FakeStream stream =
                     new FakeStream() {
                         @Override
                         public CompletionStage<Boolean> routeReady(
@@ -877,22 +887,12 @@ final class ZLinkStreamRuntimeIngressTest {
 
             monitor.deliverDisconnect(rid, stream.errorHandler);
             assertEquals(0, runtime.sessionContextCount());
-            stream.enqueue(rid, frame("late", "{}"));
-
-            awaitCondition(
-                    () -> !TestSession.created.isEmpty(), "late ingress did not create a Session");
-            var session = TestSession.created.getFirst();
-            var callbacks = session.transportClosed.get(5, TimeUnit.SECONDS);
-            assertEquals(2, callbacks.size());
-            assertEquals("disconnected", callbacks.getLast());
-            assertEquals(1, session.transportErrors.size());
-            assertEquals(
-                    systems.zlink.framework.streams.ZLinkStreamSessionError.TRANSPORT_ERROR,
-                    session.transportErrors.getFirst().error());
+            var closes = new AtomicInteger();
+            stream.enqueueTracked(rid, frame("late", "{}"), closes);
+            awaitValue(closes, 1);
+            assertTrue(TestSession.created.isEmpty());
             assertFalse(TestSession.connected.isDone());
-            assertTrue(session.packetNames.isEmpty());
-            awaitCondition(
-                    () -> runtime.sessionContextCount() == 0, "late Session remained registered");
+            assertEquals(0, runtime.sessionContextCount());
         }
     }
 
@@ -1442,8 +1442,8 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(1, stream.disconnectCalls.get());
             ZLinkTelemetryTestFence.awaitIdle();
             assertEquals(List.of(failure), failures);
-            assertEquals(packetFirst ? 2 : 1, writes.size());
-            if (packetFirst) {
+            assertEquals(2, writes.size());
+            {
                 assertEquals(1, failureTraces.size());
                 String trace = failureTraces.getFirst();
                 assertTrue(trace.contains("outcome=failed"), trace);
@@ -1461,8 +1461,6 @@ final class ZLinkStreamRuntimeIngressTest {
                 assertEquals(
                         "STREAM session creation failed",
                         ZLinkStreamErrorPayload.decode(reply.body()).message());
-            } else {
-                assertTrue(failureTraces.isEmpty());
             }
             var close = writes.getLast();
             assertEquals(ZLinkStreamMessageKind.CONTROL, close.header().kind());
@@ -1544,6 +1542,7 @@ final class ZLinkStreamRuntimeIngressTest {
                                 stream.errorHandler.handle(
                                         PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready"),
                         null);
+        var queued = new CountDownLatch(1);
         var packet =
                 new FutureTask<Void>(
                         () -> {
@@ -1558,48 +1557,130 @@ final class ZLinkStreamRuntimeIngressTest {
                                             .withCorrelationId("17");
                             try (var payload =
                                     Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
-                                runtime.dispatchToSession(
+                                var result =
+                                        runtime.dispatchToSession(
                                                 lastRegistration.streamNodes().getFirst(),
                                                 PEER_A,
                                                 header,
-                                                payload)
-                                        .toCompletableFuture()
-                                        .get(5, TimeUnit.SECONDS);
+                                                payload);
+                                queued.countDown();
+                                result.toCompletableFuture().get(5, TimeUnit.SECONDS);
                             }
                             return null;
                         });
-        var first = packetFirst ? packet : ready;
-        var second = packetFirst ? ready : packet;
-        Thread.startVirtualThread(first);
-        Thread waiter = null;
         try {
+            if (packetFirst) {
+                Thread.startVirtualThread(packet);
+                assertTrue(queued.await(5, TimeUnit.SECONDS));
+            }
+            Thread.startVirtualThread(ready);
             assertTrue(factoryEntered.await(5, TimeUnit.SECONDS));
-            waiter = Thread.startVirtualThread(second);
-            Thread ingress = waiter;
-            // Observe the second path reaching the factory on the old implementation or
-            // waiting for the first path's result on the fixed implementation.
-            awaitCondition(
-                    () -> factoryCalls.get() > 1 || waitsForSessionCreation(ingress),
-                    "the second path did not reach session creation");
+            if (!packetFirst) {
+                Thread.startVirtualThread(packet);
+                assertTrue(queued.await(5, TimeUnit.SECONDS));
+            }
             overlap.run();
         } finally {
             releaseFactory.countDown();
-            first.get(5, TimeUnit.SECONDS);
-            if (waiter != null) second.get(5, TimeUnit.SECONDS);
         }
+        ready.get(5, TimeUnit.SECONDS);
+        packet.get(5, TimeUnit.SECONDS);
         assertEquals(1, factoryCalls.get(), "factory calls for the same connection");
     }
 
-    private static boolean waitsForSessionCreation(Thread ingress) {
-        if (ingress.getState() != Thread.State.WAITING) return false;
-        var stack = Arrays.asList(ingress.getStackTrace());
-        return stack.stream()
-                        .anyMatch(frame -> frame.getMethodName().equals("getOrCreateSessionState"))
-                && stack.stream()
-                        .noneMatch(
-                                frame ->
-                                        frame.getClassName()
-                                                .equals(ZLinkStateLane.class.getName()));
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void streamAdmissionDeadline(boolean ready) throws Exception {
+        var stream = new FakeStream();
+        stream.manualReady = true;
+        var clock = new AtomicLong();
+        var runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        b -> b.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(3)),
+                        new ZLinkStateLane(),
+                        new HashMap<>(),
+                        options ->
+                                options.configureInboundDispatch().setMaxQueuedApplicationJobs(2));
+        var closes = new AtomicInteger();
+        stream.enqueueTracked(PEER_A, frame("one", "{}"), closes);
+        stream.enqueueTracked(PEER_A, frame("two", "{}"), closes);
+        awaitCondition(
+                () ->
+                        lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs()
+                                == 2);
+        assertEquals(2, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        if (ready)
+            stream.monitorDrain =
+                    () ->
+                            stream.errorHandler.handle(
+                                    PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        clock.set(Duration.ofSeconds(4).toNanos());
+        runLivenessTimers(runtime);
+        awaitCondition(() -> closes.get() == 2);
+        assertEquals(0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        if (ready) {
+            assertEquals(1, TestSession.created.size());
+            assertEquals(List.of("one", "two"), TestSession.created.getFirst().packetNames);
+            assertEquals(0, stream.disconnectCalls.get());
+        } else {
+            assertEquals(1, stream.disconnectCalls.get());
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertTrue(TestSession.created.isEmpty());
+        }
+    }
+
+    @Test
+    void streamAdmissionAccounting() throws Exception {
+        var stream = new FakeStream();
+        stream.manualReady = true;
+        startDeterministic(
+                stream,
+                new AtomicLong(),
+                b -> b.authenticationPacketName("Login").maxConcurrentAuthentications(1));
+        var closes = new AtomicInteger();
+        try (var metrics = ZLinkRuntimeMetricProbe.install()) {
+            TestSession.constructionHook =
+                    () -> {
+                        assertEquals(0, metrics.observable(AUTHENTICATION_IN_FLIGHT, Map.of()));
+                        throw new IllegalStateException("construction");
+                    };
+            for (int n = 1; n <= 2; n++)
+                stream.enqueueTracked(
+                        PEER_A,
+                        authenticationFrame(ZLinkStreamMessageKind.REQUEST, "Login", n),
+                        closes);
+            stream.awaitReaderProgress();
+            assertEquals(
+                    2, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertEquals(2, closes.get());
+            assertEquals(
+                    0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+            assertEquals(0, metrics.observable(AUTHENTICATION_IN_FLIGHT, Map.of()));
+            assertEquals(1, stream.sessionClosingSends.get());
+            assertEquals(1, stream.disconnectCalls.get());
+        }
+    }
+
+    @Test
+    void streamAdmissionDrain() throws Exception {
+        var stream = new FakeStream();
+        stream.manualReady = true;
+        var runtime = startDeterministic(stream, new AtomicLong());
+        stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, 0, "closed");
+        stream.advanceRetirementWindow();
+        var closes = new AtomicInteger();
+        stream.enqueueTracked(PEER_A, frame("one", "{}"), closes);
+        stream.awaitReaderProgress();
+        assertTrue(TestSession.created.isEmpty());
+        assertEquals(1, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        runtime.beginDrain();
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        assertEquals(1, closes.get());
+        assertEquals(0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        assertTrue(TestSession.created.isEmpty());
     }
 
     @Test
@@ -1863,10 +1944,14 @@ final class ZLinkStreamRuntimeIngressTest {
                         Map.of());
         try (Message payload =
                 Message.from(control ? new byte[0] : "{}".getBytes(StandardCharsets.UTF_8))) {
-            runtime.dispatchToSession(
-                            lastRegistration.streamNodes().getFirst(), peer, header, payload)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            var result =
+                    runtime.dispatchToSession(
+                            lastRegistration.streamNodes().getFirst(), peer, header, payload);
+            if (!control)
+                livenessFixtures.get(runtime).stream()
+                        .errorHandler
+                        .handle(peer, MonitorEventType.CONNECTION_READY, 0, "ready");
+            result.toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -2207,7 +2292,9 @@ final class ZLinkStreamRuntimeIngressTest {
                                 "{\"code\":\"unavailable\",\"message\":\"Authentication admission"
                                         + " is full.\"}"),
                         AUTHENTICATION_FIXTURE_JSON.readTree(reply.body()));
-                assertEquals(List.of(first), TestSession.created);
+                assertEquals(2, TestSession.created.size());
+                assertSame(first, TestSession.created.getFirst());
+                assertEquals(0, TestSession.created.getLast().dispatchCount.get());
                 assertEquals(1, first.dispatchCount.get());
                 awaitCondition(
                         () ->
@@ -2308,7 +2395,9 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(held.dispatchLatch.await(5, TimeUnit.SECONDS));
             second.enqueue(PEER_B, authenticationFrame(ZLinkStreamMessageKind.REQUEST, "Login", 1));
             assertEquals(ZLinkStreamMessageKind.ERROR, rejection.get(5, TimeUnit.SECONDS).kind());
-            assertEquals(List.of(held), TestSession.created);
+            assertEquals(2, TestSession.created.size());
+            assertSame(held, TestSession.created.getFirst());
+            assertEquals(0, TestSession.created.getLast().dispatchCount.get());
         } finally {
             TestSession.holdFirstDispatch = false;
             held.firstDispatch.complete(null);
@@ -5517,6 +5606,8 @@ final class ZLinkStreamRuntimeIngressTest {
         awaitCondition(
                 () -> !peerSessions.containsKey(PEER_A), "the first Session was not removed");
 
+        stream.advanceRetirementWindow();
+        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
         stream.enqueue(PEER_A, frame("reconnected-session", "{}"));
         awaitCondition(() -> TestSession.created.size() == 2, "Session 2 did not reconnect");
         TestSession reconnectedSession = TestSession.created.get(1);
@@ -6704,6 +6795,16 @@ final class ZLinkStreamRuntimeIngressTest {
         private final CompletableFuture<Void> deferredHeartbeatPong = new CompletableFuture<>();
         private final AtomicInteger closeCalls = new AtomicInteger();
         ZLinkBackendStreamErrorHandler errorHandler;
+        boolean manualReady;
+        Runnable monitorDrain = () -> {};
+        final java.util.Set<RoutingId> announced =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        @Override
+        public CompletionStage<Void> drainMonitor(RoutingId rid) {
+            monitorDrain.run();
+            return CompletableFuture.completedFuture(null);
+        }
 
         void enqueue(RoutingId routingId, byte[] bytes) {
             enqueuePacket(routingId, bytes, null);
@@ -6804,7 +6905,31 @@ final class ZLinkStreamRuntimeIngressTest {
         }
 
         @Override
-        public void setMaxMessageSize(long value) {}
+        public void setMaxMessageSize(long value) {
+            maxMessageSize = value;
+        }
+
+        private long maxMessageSize;
+
+        void advanceRetirementWindow() {
+            for (int n = 0; n < 4096; ++n)
+                errorHandler.handle(
+                        RoutingId.from("retired-" + n), MonitorEventType.DISCONNECTED, 0, "closed");
+        }
+
+        private boolean announceFor(ZLinkBackendStreamReceived frame) {
+            if (manualReady
+                    || frame.header().size() == 0
+                    || (maxMessageSize > 0
+                            && frame.header().size() + frame.body().size() > maxMessageSize))
+                return false;
+            try {
+                return ZLinkStreamHeaderCodec.decodeOrPlain(frame.header().toByteArray()).kind()
+                        != ZLinkStreamMessageKind.CONTROL;
+            } catch (RuntimeException malformed) {
+                return false;
+            }
+        }
 
         void awaitReaderProgress() throws Exception {
             int startingWaits = readinessWaits.get();
@@ -6873,6 +6998,17 @@ final class ZLinkStreamRuntimeIngressTest {
                 emptyReceiveObserver.accept(readinessClock.getAsLong());
             }
             if (next != null) {
+                if (announceFor(next))
+                    next.routingId()
+                            .ifPresent(
+                                    rid -> {
+                                        if (announced.add(rid))
+                                            errorHandler.handle(
+                                                    rid,
+                                                    MonitorEventType.CONNECTION_READY,
+                                                    0,
+                                                    "ready");
+                                    });
                 if (successfulReceives.incrementAndGet() == 2) {
                     secondSuccessfulReceive.complete(null);
                 }

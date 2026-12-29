@@ -47,6 +47,14 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
     }
 
+    default boolean disconnectPending(RoutingId rid) {
+        return false;
+    }
+
+    default CompletionStage<Void> drainMonitor(RoutingId rid) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     /** The connection's unreliable route once Core reported it; empty before that. */
     default Optional<ZLinkStreamRoute> route(RoutingId rid) {
         return Optional.empty();
