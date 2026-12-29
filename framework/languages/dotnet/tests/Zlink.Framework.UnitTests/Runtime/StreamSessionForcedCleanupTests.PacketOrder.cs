@@ -42,19 +42,61 @@ public sealed partial class StreamSessionForcedCleanupTests
         var peer = RoutingId.From("packet-order-peer");
         var other = RoutingId.From("packet-order-other");
 
-        Assert.Null(await table.TryGetOrQueuePacketAsync(peer));
+        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
         await using var session = await table.GetOrCreateAsync(peer, CancellationToken.None);
         await using var otherSession = await table.GetOrCreateAsync(other, CancellationToken.None);
         Assert.NotNull(session);
         Assert.NotNull(otherSession);
 
-        Assert.Null(await table.TryGetOrQueuePacketAsync(peer));
-        Assert.Same(otherSession, await table.TryGetOrQueuePacketAsync(other));
+        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
+        Assert.Same(otherSession, (await table.TryGetOrQueuePacketAsync(other)).Session);
         await table.CompleteQueuedPacketAsync(peer);
-        Assert.Null(await table.TryGetOrQueuePacketAsync(peer));
+        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
         await table.CompleteQueuedPacketAsync(peer);
         await table.CompleteQueuedPacketAsync(peer);
-        Assert.Same(session, await table.TryGetOrQueuePacketAsync(peer));
+        Assert.Same(session, (await table.TryGetOrQueuePacketAsync(peer)).Session);
+    }
+
+    [Fact]
+    public async Task Ready_reconnect_during_disconnected_callback_keeps_the_new_session()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-reconnect-during-close");
+        await fixture.ConnectAsync(peer);
+        await fixture.WaitCreatedAsync(peer);
+        var hold = fixture.HoldDisconnected(peer);
+
+        fixture.EmitDisconnected(peer);
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+        fixture.EmitReady(peer);
+        await fixture.WaitCreatedAsync(peer);
+        await fixture.WaitConnectedAsync(peer);
+
+        await hold.ReleaseCallbackAsync();
+        await fixture.AdmitAsync(peer, "new-session");
+        Assert.Equal(new[] { "new-session" }, await fixture.ReceiveAsync(1));
+    }
+
+    [Fact]
+    public async Task Packet_received_while_disconnected_is_not_delivered_after_ready()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-disconnected-packet");
+        await fixture.ConnectAsync(peer);
+        await fixture.WaitCreatedAsync(peer);
+        var hold = fixture.HoldDisconnected(peer);
+
+        fixture.EmitDisconnected(peer);
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+        await fixture.AdmitAsync(peer, "during-disconnect");
+        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+
+        await hold.ReleaseCallbackAsync();
+        fixture.EmitReady(peer);
+        await fixture.WaitCreatedAsync(peer);
+        await fixture.WaitConnectedAsync(peer);
+        await fixture.AdmitAsync(peer, "after-ready");
+        Assert.Equal(new[] { "after-ready" }, await fixture.ReceiveAsync(1));
     }
 
     [Fact]
@@ -92,11 +134,14 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.EmitReady(peer);
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
 
+        // AdmitAsync's unidentified sentinel wakes after dequeue, before the receive loop
+        // returns its reservation for the missing routing id.
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         var capacity = fixture.ApplicationJobQueue.GetStatus();
         Assert.Equal(1UL, capacity.QueuedApplicationJobs);
         Assert.Equal(1UL, capacity.PermitsInUse);
 
-        await hold.ReleaseConnectedAsync();
+        await hold.ReleaseCallbackAsync();
         Assert.Equal(new[] { "first" }, await fixture.ReceiveAsync(1));
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
     }
@@ -117,7 +162,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(1UL, capacity.QueuedApplicationJobs);
         Assert.Equal(1UL, capacity.PermitsInUse);
 
-        await hold.ReleaseConnectedAsync();
+        await hold.ReleaseCallbackAsync();
         Assert.Equal(new[] { "first" }, await fixture.ReceiveAsync(1));
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
     }
@@ -136,7 +181,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(1UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
 
         var close = fixture.CloseNodeAsync().AsTask();
-        await hold.ReleaseConnectedAsync();
+        await hold.ReleaseCallbackAsync();
         await close.WaitAsync(PacketOrderWait);
 
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
@@ -257,6 +302,12 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
         }
 
+        internal async Task WaitConnectedAsync(RoutingId peer) =>
+            Assert.Equal(
+                peer,
+                await _sessions.Connected.Reader.ReadAsync().AsTask().WaitAsync(PacketOrderWait)
+            );
+
         internal void EmitReady(RoutingId peer) =>
             _monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
@@ -294,6 +345,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
 
         internal PacketOrderHold HoldConnected(RoutingId peer) => _sessions.HoldConnected(peer);
+
+        internal PacketOrderHold HoldDisconnected(RoutingId peer) =>
+            _sessions.HoldDisconnected(peer);
 
         // Session creation for this peer occupies the ingress queue until the hold is disposed.
         // The fixture's disposal releases a hold that this method fails to return.
@@ -354,6 +408,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     {
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _holds = new();
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _connectedHolds = new();
+        private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _disconnectedHolds =
+            new();
         private readonly ConcurrentDictionary<RoutingId, int> _created = new();
 
         internal Channel<RoutingId> Connected { get; } = Channel.CreateUnbounded<RoutingId>();
@@ -373,6 +429,17 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal PacketOrderHold HoldConnected(RoutingId peer) =>
             _connectedHolds[peer] = new PacketOrderHold(() => { });
+
+        internal PacketOrderHold HoldDisconnected(RoutingId peer) =>
+            _disconnectedHolds[peer] = new PacketOrderHold(() => { });
+
+        internal PacketOrderHold? DisconnectedHold(RoutingId peer)
+        {
+            if (!_disconnectedHolds.TryGetValue(peer, out var hold))
+                return null;
+            hold.Entered.TrySetResult();
+            return hold;
+        }
 
         internal PacketOrderHold? ConnectedHold(RoutingId peer)
         {
@@ -401,6 +468,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                             .Values.Where(hold => !hold.Released.IsSet)
                             .Select(hold => hold.DisposeAsync().AsTask())
                     )
+                    .Concat(
+                        _disconnectedHolds
+                            .Values.Where(hold => !hold.Released.IsSet)
+                            .Select(hold => hold.DisposeAsync().AsTask())
+                    )
             );
 
         public void Dispose()
@@ -408,6 +480,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             foreach (var hold in _holds.Values)
                 hold.Released.Dispose();
             foreach (var hold in _connectedHolds.Values)
+                hold.Released.Dispose();
+            foreach (var hold in _disconnectedHolds.Values)
                 hold.Released.Dispose();
         }
     }
@@ -426,7 +500,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         internal Task WaitConnectedAsync(CancellationToken cancellationToken) =>
             _releaseConnected.Task.WaitAsync(cancellationToken);
 
-        internal async Task ReleaseConnectedAsync()
+        internal async Task ReleaseCallbackAsync()
         {
             _releaseConnected.TrySetResult();
             await Connected.Task.WaitAsync(PacketOrderWait);
@@ -471,8 +545,14 @@ public sealed partial class StreamSessionForcedCleanupTests
                 _sessions.Connected.Writer.TryWrite(Context.RoutingId!.Value);
         }
 
-        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public async ValueTask OnDisconnectedAsync(CancellationToken cancellationToken)
+        {
+            var hold = _sessions.DisconnectedHold(Context.RoutingId!.Value);
+            if (hold is null)
+                return;
+            hold.Connected.TrySetResult();
+            await hold.WaitConnectedAsync(cancellationToken);
+        }
 
         public ValueTask OnErrorAsync(
             ZLinkStreamError error,

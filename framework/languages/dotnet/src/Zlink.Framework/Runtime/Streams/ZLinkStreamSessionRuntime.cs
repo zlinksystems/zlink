@@ -23,7 +23,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private LivenessTimer? _livenessTimer;
     private readonly ZLinkScopedHandlerInstanceOwner _handlerInstances;
     private IZLinkSession _handler = null!;
-    private readonly Action<string> _removeSession;
+    private readonly Action<ZLinkStreamSessionRuntime> _removeSession;
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly AsyncServiceScope _scope;
     private readonly ZLinkSessionSerialExecutor _serial;
@@ -65,7 +65,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
         Type? headerSessionType,
-        Action<string> removeSession,
+        Action<ZLinkStreamSessionRuntime> removeSession,
         string transport,
         TimeProvider timeProvider,
         bool actorDispatchEnabled = true,
@@ -122,7 +122,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         AsyncServiceScope scope,
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
-        Action<string> removeSession,
+        Action<ZLinkStreamSessionRuntime> removeSession,
         string transport,
         TimeProvider timeProvider,
         bool actorDispatchEnabled,
@@ -260,7 +260,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
         await CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
         await CaptureAsync(() => new ValueTask(cleanup)).ConfigureAwait(false);
-        Capture(() => _removeSession(Stream.SessionId));
+        Capture(() => _removeSession(this));
         if (_enqueuedForAdmission)
             await CaptureAsync(() =>
                     _admissionQueue!.EndedAsync(_streamName!, Stream.RoutingId!.Value)

@@ -872,10 +872,17 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     )
     {
         applicationJobAdmission?.MarkQueued();
-        if (
-            await _sessions.TryGetOrQueuePacketAsync(routingId).ConfigureAwait(false) is
-            { } existing
-        )
+        var packetAdmission = await _sessions
+            .TryGetOrQueuePacketAsync(routingId)
+            .ConfigureAwait(false);
+        if (!packetAdmission.Accepted)
+        {
+            DisposeRejectedPacket(header, payload);
+            applicationJobAdmission?.Dispose();
+            authentication?.Release();
+            return false;
+        }
+        if (packetAdmission.Session is { } existing)
         {
             existing.EnqueuePacket(
                 header,
