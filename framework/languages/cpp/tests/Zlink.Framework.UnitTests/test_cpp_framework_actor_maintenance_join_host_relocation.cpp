@@ -179,6 +179,75 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionFourMember)
     verify_local_policy (policy_subject_t::member);
 }
 
+class shutdown_order_t final : public fw::hosted_service_t,
+                               public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    explicit shutdown_order_t (bool expire) : expire (expire) {}
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        if (cancelled.load ()) {
+            observed.store (closed.load ());
+            return true;
+        }
+        if (expire)
+            std::this_thread::sleep_until (deadline);
+        return false;
+    }
+    void cancel_execution_waits () noexcept override { cancelled.store (true); }
+    const bool expire;
+    std::atomic_bool cancelled{false};
+    std::atomic_bool closed{false};
+    std::atomic_bool observed{false};
+};
+
+void verify_shutdown_order (bool expire)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto service = std::make_unique<shutdown_order_t> (expire);
+    auto &order = *service;
+    evidence->closing_hook = [&order] () -> fw::task_t<void> {
+        order.closed.store (order.cancelled.load ());
+        co_return;
+    };
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.app.add_hosted_service (std::move (service));
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .timeout (wait_budget)
+                   .async ()
+                   .result ());
+    const auto stopped = host.app.shutdown (expire ? 1s : wait_budget).result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::force_stopped);
+    EXPECT_EQ (stopped.value ().reason, expire ? fw::termination_reason_t::deadline_exceeded
+                                               : fw::termination_reason_t::teardown_failed);
+    EXPECT_TRUE (order.closed.load ());
+    EXPECT_TRUE (order.observed.load ());
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->closings.size (), 1);
+    EXPECT_EQ (evidence->closings.front ().first, fw::spot_close_reason_t::host_shutdown);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenDeadline)
+{
+    verify_shutdown_order (true);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenTeardown)
+{
+    verify_shutdown_order (false);
+}
+
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
     auto evidence_owner = std::make_shared<observations_t> ();

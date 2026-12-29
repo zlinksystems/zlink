@@ -126,7 +126,10 @@ inline task_t<void> invoke_spot_closing (
   spot_closing_context_t context,
   std::stop_token cleanup_cancellation)
 {
-    if (cleanup_cancellation.stop_requested ())
+    // Host relocation §14 delivers HostShutdown even after the deadline.
+    // The callback still observes the original deadline and cancellation.
+    if (cleanup_cancellation.stop_requested ()
+        && context.reason != spot_close_reason_t::host_shutdown)
         std::rethrow_exception (make_cancellation_exception (
           "The SPOT closing cleanup was cancelled before the lifecycle callback started."));
     auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));

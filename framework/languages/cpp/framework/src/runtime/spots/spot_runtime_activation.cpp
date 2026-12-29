@@ -300,9 +300,11 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
     // the shutdown Close retires its Actor only after that move closes.
     // The Join barrier releases its reservation when the operation settles.
     _state->actor_transfer_coordinator->seal_source_admission ();
+    // The coordinator applies the deadline to actual moves. An expired
+    // timer must not skip a lane turn that finds no remaining moves.
     const auto moves_closed =
-      _state->actor_transfer_coordinator->wait_for_source_completions ().result_for (remaining ());
-    if (!moves_closed || !*moves_closed)
+      _state->actor_transfer_coordinator->wait_for_source_completions (deadline_at).result ();
+    if (!moves_closed)
         return false;
     std::vector<spot_id_t> spots;
     std::vector<std::pair<std::string, task_t<bool>>> running_closes;

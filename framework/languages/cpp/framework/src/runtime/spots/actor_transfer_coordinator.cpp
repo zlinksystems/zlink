@@ -176,9 +176,6 @@ task_t<void> actor_transfer_coordinator_t::wait_for_source_completions (
         if (!waited)
             waited.value ();
     }
-    if (std::chrono::steady_clock::now () >= deadline_at)
-        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                     "Actor maintenance inventory drain timed out");
 }
 
 std::shared_ptr<lane_completion_waiter_t>
@@ -222,6 +219,11 @@ task_t<bool> actor_transfer_coordinator_t::try_seal_maintenance_inventory (
     std::exception_ptr failure;
     try {
         co_await wait_for_source_completions (deadline_at);
+        // Admission to relocation needs time remaining. Shutdown must still
+        // close Spots when the last accepted move has already finished.
+        if (std::chrono::steady_clock::now () >= deadline_at)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Actor maintenance inventory drain timed out");
         co_return true;
     }
     catch (...) {

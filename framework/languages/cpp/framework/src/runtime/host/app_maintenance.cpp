@@ -1424,7 +1424,27 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     if (std::holds_alternative<shutdown_completed_t> (result) && !accepted_work_settled ())
         force ();
 
-    if (std::holds_alternative<shutdown_completed_t> (result)) {
+    bool waits_cancelled = false;
+    const auto cancel_waits = [&] {
+        if (std::exchange (waits_cancelled, true))
+            return;
+        detail::cancel_handler_waits (state.handlers);
+        for (const auto &service : state.hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
+                lifecycle->cancel_execution_waits ();
+                lifecycle->visit_relocation_nodes ([] (const auto &node) {
+                    if (node)
+                        node->cancel_pending_dispatch_waits ();
+                });
+            }
+        }
+    };
+    if (deadline_expired ())
+        force ();
+    if (std::holds_alternative<shutdown_forced_t> (result))
+        cancel_waits ();
+
+    {
         bool spots_closed = true;
         try {
             for (const auto &snapshot : detail::spot_node_runtime_t::snapshots (state.zlink)) {
@@ -1436,9 +1456,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                     spots_closed = false;
                     state.monitoring->diagnostics_logger.error (
                       "Host shutdown Spot teardown did not complete");
-                    // A failed callback leaves the other MeshNodes' Spots to close.
-                    if (deadline_expired ())
-                        break;
+                    cancel_waits ();
                 }
             }
         }
@@ -1449,6 +1467,14 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         }
         if (!spots_closed)
             force ();
+    }
+
+    if (std::holds_alternative<shutdown_forced_t> (result)) {
+        cancel_waits ();
+        for (const auto &service : state.hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                (void) lifecycle->wait_for_accepted_callbacks_until (deadline_at);
+        }
     }
 
     {
@@ -1467,18 +1493,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
 
     const bool force_stopped = std::holds_alternative<shutdown_forced_t> (result);
     if (force_stopped) {
-        // User cleanup returns cooperatively: framework/doc/framework/common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#2-execution-gate--owner-처리-순서
-        detail::cancel_handler_waits (state.handlers);
-        for (const auto &service : state.hosted_services) {
-            if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
-                lifecycle->cancel_execution_waits ();
-                lifecycle->visit_relocation_nodes ([] (const auto &node) {
-                    if (node)
-                        node->cancel_pending_dispatch_waits ();
-                });
-                (void) lifecycle->wait_for_accepted_callbacks_until (deadline_at);
-            }
-        }
+        cancel_waits ();
         /* graceful-drain-handoff §7: active sessions receive the reason code
          * before forced teardown; the notification is bounded and never
          * blocks the terminal result indefinitely. */
