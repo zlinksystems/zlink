@@ -327,6 +327,12 @@ internal interface IActorCreateOperationTarget
         ActorCreateOperation operation,
         CancellationToken cancellationToken
     );
+
+    ValueTask<ActorCreateOperationTerminal> CreateAsync(
+        ActorCreateOperation operation,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
+    ) => CreateAsync(operation, cancellationToken);
 }
 
 internal readonly record struct ActorDestroyOperation(
@@ -456,6 +462,12 @@ internal interface IUserSpotOperationTarget
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken
     );
+
+    ValueTask<UserSpotOperationTerminal> CreateAsync(
+        UserSpotCreateOperation operation,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
+    ) => CreateAsync(operation, cancellationToken);
 
     ValueTask<UserSpotOperationTerminal> CloseAsync(
         UserSpotCloseOperation operation,

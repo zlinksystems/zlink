@@ -74,6 +74,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<CancellationToken>? _getOutboundDrainingToken;
+    private readonly ZLinkDrainAdmissionGate? _drainAdmission;
     internal readonly TimeProvider _deadlineTimeProvider;
     internal readonly ZLinkReceiveClock _receiveClock;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
@@ -303,7 +304,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Dictionary<RoutingId, Peer>? peersByRid = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
         TimeSpan? relocationStateAssemblyTimeout = null,
-        Func<CancellationToken>? getOutboundDrainingToken = null
+        Func<CancellationToken>? getOutboundDrainingToken = null,
+        ZLinkDrainAdmissionGate? drainAdmission = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -334,6 +336,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         _expireOperations = ExpireOperationsUnderOwner;
         _applicationJobQueue = applicationJobQueue;
         _getOutboundDrainingToken = getOutboundDrainingToken;
+        _drainAdmission = drainAdmission;
         NativeTerminalReplySubmitOverride = nativeTerminalReplySubmitOverride is null
             ? null
             : (reply, _) => nativeTerminalReplySubmitOverride(reply);
@@ -10721,6 +10724,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     return;
                 }
                 replyOwnershipTransferred = true;
+                var retainedReplyLease = TryAcquireRemoteReplyLease();
                 if (
                     !RunInboundOperation(() =>
                         ReplyUserSpotOperationAsync(
@@ -10730,11 +10734,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                             correlation,
                             record.Command,
                             key,
-                            retained
+                            retained,
+                            retainedReplyLease
                         )
                     )
                 )
+                {
+                    retainedReplyLease?.Dispose();
                     ingressOwner.Dispose();
+                }
                 return;
             }
             var localDeadline = RunOperation(() =>
@@ -10767,24 +10775,40 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
             RemoteUserSpotInvocation invocation;
             RemoteUserSpotInvocation? candidate = null;
+            var candidateReplyLease = TryAcquireRemoteReplyLease();
             candidate = new RemoteUserSpotInvocation(
                 record,
                 localDeadline,
-                () => ExecuteUserSpotOperationAsync(target, record, localDeadline, key, candidate!)
+                () =>
+                    ExecuteUserSpotOperationAsync(
+                        target,
+                        record,
+                        localDeadline,
+                        key,
+                        candidate!,
+                        candidateReplyLease
+                    )
             );
             RegisterRemoteUserSpotOperation(key, candidate, out invocation);
             if (!ReferenceEquals(invocation, candidate))
             {
                 if (!SameUserSpotOperation(invocation.Record, record))
                 {
-                    SendUserSpotFailure(
-                        sourceRid,
-                        nativeReply,
-                        correlation,
-                        record.Command,
-                        RequestResult.ProtocolError,
-                        Pb.FrameworkErrorCode.RequestProtocolError
-                    );
+                    try
+                    {
+                        SendUserSpotFailure(
+                            sourceRid,
+                            nativeReply,
+                            correlation,
+                            record.Command,
+                            RequestResult.ProtocolError,
+                            Pb.FrameworkErrorCode.RequestProtocolError
+                        );
+                    }
+                    finally
+                    {
+                        candidateReplyLease?.Dispose();
+                    }
                     return;
                 }
             }
@@ -10799,11 +10823,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         correlation,
                         record.Command,
                         key,
-                        invocation
+                        invocation,
+                        candidateReplyLease
                     )
                 )
             )
+            {
+                candidateReplyLease?.Dispose();
                 ingressOwner.Dispose();
+            }
         }
         finally
         {
@@ -10812,16 +10840,25 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
+    private ZLinkDrainAdmissionGate.ActorAdmissionLease? TryAcquireRemoteReplyLease()
+    {
+        var gate = _drainAdmission;
+        return gate is not null && gate.TryEnterActorAdmission(out var lease) ? lease : null;
+    }
+
     private async Task<UserSpotOperationTerminal?> ExecuteUserSpotOperationAsync(
         IUserSpotOperationTarget target,
         ZLinkServiceWireCodec.UserSpotOperationRecord record,
         TimeSpan localDeadline,
         RemoteUserSpotOperationKey key,
-        RemoteUserSpotInvocation invocation
+        RemoteUserSpotInvocation invocation,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
 
+        // An admitted User Spot creation owns a drain admission lease. Let it
+        // finish under its request deadline so shutdown can wait for its reply.
         var stop = _stop?.Token ?? CancellationToken.None;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
@@ -10829,7 +10866,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             var terminal =
                 record.Command == WireCommand.UserSpotCreate
-                    ? await target.CreateAsync(record.Create, deadline.Token).ConfigureAwait(false)
+                    ? await target
+                        .CreateAsync(record.Create, deadline.Token, replyAdmissionLease)
+                        .ConfigureAwait(false)
                     : await target.CloseAsync(record.Close, deadline.Token).ConfigureAwait(false);
             return ValidateUserSpotTerminal(record, terminal);
         }
@@ -10946,7 +10985,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ulong correlation,
         WireCommand command,
         RemoteUserSpotOperationKey key,
-        RemoteUserSpotInvocation invocation
+        RemoteUserSpotInvocation invocation,
+        IDisposable? replyLease
     )
     {
         try
@@ -10987,6 +11027,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         finally
         {
+            replyLease?.Dispose();
             ingressOwner.Dispose();
         }
     }
@@ -11193,6 +11234,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     return;
                 }
                 replyOwnershipTransferred = true;
+                var retainedReplyLease = TryAcquireRemoteReplyLease();
                 if (
                     !RunInboundOperation(() =>
                         ReplyActorCreateOperationAsync(
@@ -11201,11 +11243,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                             ingressOwner,
                             operation.Correlation,
                             key,
-                            retained
+                            retained,
+                            retainedReplyLease
                         )
                     )
                 )
+                {
+                    retainedReplyLease?.Dispose();
                     ingressOwner.Dispose();
+                }
                 return;
             }
             var localDeadline = RunOperation(() =>
@@ -11236,6 +11282,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
             RemoteActorCreateInvocation invocation;
             RemoteActorCreateInvocation? candidate = null;
+            var candidateReplyLease = TryAcquireRemoteReplyLease();
             candidate = new RemoteActorCreateInvocation(
                 record,
                 localDeadline,
@@ -11245,23 +11292,31 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         operation,
                         localDeadline,
                         key,
-                        candidate!
+                        candidate!,
+                        candidateReplyLease
                     )
             );
             RegisterRemoteActorCreateOperation(key, candidate, out invocation);
-            if (
-                !ReferenceEquals(invocation, candidate)
-                && !SameActorCreateOperation(invocation.Record, record)
-            )
+            if (!ReferenceEquals(invocation, candidate))
             {
-                SendActorCreateFailure(
-                    sourceRid,
-                    nativeReply,
-                    operation.Correlation,
-                    RequestResult.ProtocolError,
-                    Pb.FrameworkErrorCode.RequestProtocolError
-                );
-                return;
+                if (!SameActorCreateOperation(invocation.Record, record))
+                {
+                    try
+                    {
+                        SendActorCreateFailure(
+                            sourceRid,
+                            nativeReply,
+                            operation.Correlation,
+                            RequestResult.ProtocolError,
+                            Pb.FrameworkErrorCode.RequestProtocolError
+                        );
+                    }
+                    finally
+                    {
+                        candidateReplyLease?.Dispose();
+                    }
+                    return;
+                }
             }
 
             replyOwnershipTransferred = true;
@@ -11273,11 +11328,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         ingressOwner,
                         operation.Correlation,
                         key,
-                        invocation
+                        invocation,
+                        candidateReplyLease
                     )
                 )
             )
+            {
+                candidateReplyLease?.Dispose();
                 ingressOwner.Dispose();
+            }
         }
         finally
         {
@@ -11329,18 +11388,21 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ActorCreateOperation operation,
         TimeSpan localDeadline,
         RemoteActorCreateOperationKey key,
-        RemoteActorCreateInvocation invocation
+        RemoteActorCreateInvocation invocation,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
 
+        // An admitted Actor creation owns a drain admission lease. Let it finish
+        // under its request deadline so shutdown can wait for its terminal reply.
         var stop = _stop?.Token ?? CancellationToken.None;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal = await target
-                .CreateAsync(operation, deadline.Token)
+                .CreateAsync(operation, deadline.Token, replyAdmissionLease)
                 .ConfigureAwait(false);
             return ValidateActorCreateTerminal(operation, terminal);
         }
@@ -11439,7 +11501,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         IDisposable ingressOwner,
         ulong correlation,
         RemoteActorCreateOperationKey key,
-        RemoteActorCreateInvocation invocation
+        RemoteActorCreateInvocation invocation,
+        IDisposable? replyLease
     )
     {
         try
@@ -11481,6 +11544,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         finally
         {
+            replyLease?.Dispose();
             ingressOwner.Dispose();
         }
     }
