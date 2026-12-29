@@ -29,7 +29,8 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                 new ZLinkCanonicalRelocationTargetOwner(
                     recipient.RoutingId,
                     recipient.Status().LifecycleGeneration,
-                    new ZLinkDrainAdmissionGate()
+                    new ZLinkDrainAdmissionGate(),
+                    new()
                 )
             );
         }

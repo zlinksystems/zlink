@@ -166,7 +166,7 @@ public sealed class SpotWideMemberSealCaptureTests
     {
         private readonly object _gate = new();
         private readonly List<string> _lines = [];
-        private readonly List<(string Actor, TaskCompletionSource Signal)> _waiters = [];
+        private readonly List<(string Actor, int Count, TaskCompletionSource Signal)> _waiters = [];
 
         public IReadOnlyList<string> Lines
         {
@@ -177,17 +177,25 @@ public sealed class SpotWideMemberSealCaptureTests
             }
         }
 
-        public Task WaitForBacklogAsync(string actorId)
+        public Task WaitForBacklogAsync(string actorId) => WaitForBacklogCountAsync(actorId, 1);
+
+        public int BacklogCount(string actorId)
+        {
+            lock (_gate)
+                return _lines.Count(line => Matches(line, actorId));
+        }
+
+        public Task WaitForBacklogCountAsync(string actorId, int count)
         {
             lock (_gate)
             {
                 var signal = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                if (_lines.Any(line => Matches(line, actorId)))
+                if (_lines.Count(line => Matches(line, actorId)) >= count)
                     signal.TrySetResult();
                 else
-                    _waiters.Add((actorId, signal));
+                    _waiters.Add((actorId, count, signal));
                 return signal.Task;
             }
         }
@@ -207,7 +215,12 @@ public sealed class SpotWideMemberSealCaptureTests
             lock (_gate)
             {
                 _lines.Add(line);
-                foreach (var waiter in _waiters.Where(waiter => Matches(line, waiter.Actor)))
+                foreach (
+                    var waiter in _waiters.Where(waiter =>
+                        Matches(line, waiter.Actor)
+                        && _lines.Count(existing => Matches(existing, waiter.Actor)) >= waiter.Count
+                    )
+                )
                     waiter.Signal.TrySetResult();
             }
         }

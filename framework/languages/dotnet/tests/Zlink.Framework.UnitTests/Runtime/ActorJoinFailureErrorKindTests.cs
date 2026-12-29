@@ -201,7 +201,8 @@ public sealed class ActorJoinFailureErrorKindTests
         var owner = new ZLinkCanonicalRelocationTargetOwner(
             targetRid,
             targetGeneration,
-            drainAdmission
+            drainAdmission,
+            new()
         );
         var prepare = CreateSamplePrepare(sourceRid, sourceGeneration, targetRid, targetGeneration);
         var envelope = new ZLinkRelocationEnvelope(

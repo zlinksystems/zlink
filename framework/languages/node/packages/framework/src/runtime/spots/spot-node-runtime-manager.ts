@@ -210,6 +210,7 @@ export class ZLinkSpotNodeRuntimeManager {
   >();
   private readonly disposal = new RuntimeDisposal();
   private readonly autoConnectLoops: ZLinkAutoConnectLoop[] = [];
+  private readonly unsubscribeTargetCandidateChanges: (() => void)[] = [];
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
   private unsubscribeStallConfirmation?: () => void;
   private unsubscribeStoreReplaced?: () => void;
@@ -322,7 +323,14 @@ export class ZLinkSpotNodeRuntimeManager {
         if (node === undefined) {
           continue;
         }
-        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node);
+        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node, (target) =>
+          location.requestSources.forgetTargetCandidate(
+            spotNodeName,
+            target.nodeRid,
+            target.lifecycleGeneration,
+            target.endpoint
+          )
+        );
         if (capability === undefined) continue;
         node.setRequestSourceAcceptance?.(
           (nodeRid, nodeGeneration, nodeRidStorageHex, sourceSignal) =>
@@ -344,12 +352,41 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           errorSink: this.options.errorSink
         });
+        node.setTargetCandidateEligibility?.((nodeRoutingId, nodeGeneration) =>
+          location.requestSources.isTargetCandidateEligible(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            reconciler.shouldDeferMissingTarget()
+          )
+        );
+        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) => {
+          location.requestSources.forgetTargetCandidate(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            endpoint
+          );
+        });
+        this.unsubscribeTargetCandidateChanges.push(
+          location.requestSources.onPlacementChanged(capability.local.meshName, () =>
+            node.refreshTargetCandidates?.()
+          )
+        );
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
           local: capability.local,
           options: location.options,
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
+          onReconciled: () => {
+            location.requestSources.pruneDisconnectedTargetCandidates(
+              capability.local.meshName,
+              (nodeRoutingId, nodeGeneration) =>
+                node.isPeerRouteReady?.(nodeRoutingId, nodeGeneration) === true
+            );
+            node.refreshTargetCandidates?.();
+          },
           shutdownSignal: this.options.shutdownSignal
         });
         this.autoConnectLoops.push(loop);
@@ -358,6 +395,7 @@ export class ZLinkSpotNodeRuntimeManager {
     } catch (error) {
       await Promise.allSettled(this.autoConnectLoops.map((loop) => loop.stop(signal)));
       this.autoConnectLoops.length = 0;
+      this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
       throw error;
     }
   }
@@ -1153,6 +1191,7 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   private releaseLocationAutoConnectBindings(): void {
+    this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
     this.unsubscribeStallConfirmation?.();
     this.unsubscribeStallConfirmation = undefined;
     this.unsubscribeStoreReplaced?.();

@@ -157,6 +157,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 sourceRid,
                 source.Status().LifecycleGeneration,
                 new ZLinkDrainAdmissionGate(),
+                new(),
                 submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
                 retireSourceMembershipNotices: sessions._actorSessions.RetireSourceMembershipNotices
             )
