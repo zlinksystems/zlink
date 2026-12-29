@@ -3637,14 +3637,26 @@ void raw_mesh_node_owner_t::confirm_peer (const std::vector<std::uint8_t> &node_
                                           std::uint64_t confirmation,
                                           service_liveness_registry_t::clock_t::time_point now)
 {
-    _lane.run_sync ([&] {
-        const auto probe =
-          _liveness.confirm_owned (node_routing_id, connection_id, confirmation, now);
+    // The location lane submits confirmations in order. Only the matching
+    // probe acknowledgment completes one, not submission to the transport.
+    auto submit = [this, node_routing_id,
+                   connection =
+                     std::vector<std::uint8_t> (connection_id.begin (), connection_id.end ()),
+                   confirmation, now] {
+        if (!_port)
+            return;
+        const auto probe = _liveness.confirm_owned (node_routing_id, connection, confirmation, now);
         if (probe)
             (void) submit_header_only_on_lane (
               node_routing_id, protocol::encode_liveness (
                                  protocol::service_command_t::kLivenessProbe, probe->probe_id));
-    });
+    };
+    if (_lane.is_on_lane ())
+        submit ();
+    else
+        (void) _lane.try_post ([failures = _options.runtime_failures, submit = std::move (submit)] {
+            (void) failures->capture (submit);
+        });
 }
 
 std::string raw_mesh_node_owner_t::owner_key (const std::vector<std::uint8_t> &routing_id)
