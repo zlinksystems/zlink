@@ -361,13 +361,13 @@ private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private fun <T> coroutineStage(block: suspend () -> T): CompletionStage<T> =
     bridgeScope.applicationStage(Dispatchers.Default, block = block)
 
+// Keep the original future so explicit stage cancellation reaches the coroutine.
+@Suppress("UNCHECKED_CAST")
 private fun coroutineVoidStage(
     closing: Boolean = false,
     block: suspend () -> Unit,
 ): CompletionStage<Void> =
-    bridgeScope
-        .applicationStage<Void?>(Dispatchers.Default, closing) {
-            block()
-            null
-        }
-        .thenApply { null }
+    bridgeScope.applicationStage<Void?>(Dispatchers.Default, closing) {
+        block()
+        null
+    } as CompletionStage<Void>

@@ -579,8 +579,11 @@ final class SessionShutdownLivePeerIntegrationTest {
                 await(connector.send("LivePeerRelay", new LivePeerRelayMessage("held")).submit());
                 await(sessionObs.relayEntered);
 
-                ZLinkFrameworkTerminationResult result =
-                        await(sessionHost.shutdown(FORCED_SHUTDOWN_DEADLINE));
+                var stopping = sessionHost.shutdown(FORCED_SHUTDOWN_DEADLINE).toCompletableFuture();
+                await(ZLinkFrameworkRuntimeTestAccess.forcedStopStarted(sessionHost));
+                assertFalse(stopping.isDone());
+                sessionObs.releaseRelay.complete(null);
+                ZLinkFrameworkTerminationResult result = await(stopping);
 
                 assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
                 assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
