@@ -7895,7 +7895,7 @@ function requestSourceUnavailable(nodeRid: string): ZLinkFrameworkException {
 }
 
 function requireInstanceCreationOpen(authority: ServiceAsyncInstanceActivationAuthority): void {
-  if (authority.shutdownSignal?.aborted) {
+  if (authority.shutdownSignal?.aborted === true) {
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Runtime stopped during Instance activation.'
