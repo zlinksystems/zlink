@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "join_settlement_test_probe.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -280,8 +281,8 @@ task_t<bool> spot_node_runtime_t::close_spot (spot_id_t spot_id,
               }
           });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        if (_state->join_delivery_drain_wait_probe)
-            _state->join_delivery_drain_wait_probe ();
+        if (host_close_waiting_for_callbacks)
+            host_close_waiting_for_callbacks (spot_id);
 #endif
     } else {
         submit ();
