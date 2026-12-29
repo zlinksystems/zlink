@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.ReadyRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.ReceiveRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -463,10 +464,11 @@ final class ZLinkMeshApplicationDispatcherTest {
                             parts -> {
                                 atReply.set(queue.snapshot());
                                 reply.complete(ZLinkFrameworkErrorReply.kind(parts));
-                            },
-                            permit::close);
+                            });
 
-            dispatcher(mesh).accept(record);
+            try (var ignored = ZLinkApplicationJobContext.enterQueued(permit)) {
+                dispatcher(mesh).accept(record);
+            }
 
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, reply.get(2, TimeUnit.SECONDS));
             assertEquals(0, atReply.get().permitsInUse());
@@ -490,8 +492,7 @@ final class ZLinkMeshApplicationDispatcherTest {
             var reply = new CompletableFuture<ZLinkFrameworkErrorKind>();
             var token =
                     systems.zlink.framework.runtime.internal.binding.spot.ReplyTokenTesting.token();
-            var record =
-                    recordWithReplyToken(RecordKind.NODE_REQUEST, "missing", token, permit::close);
+            var record = recordWithReplyToken(RecordKind.NODE_REQUEST, "missing", token, () -> {});
             var dispatcher =
                     new ZLinkMeshApplicationDispatcher(
                             mesh,
@@ -504,7 +505,9 @@ final class ZLinkMeshApplicationDispatcherTest {
                                 reply.complete(ZLinkFrameworkErrorReply.kind(parts));
                             });
 
-            dispatcher.accept(record);
+            try (var ignored = ZLinkApplicationJobContext.enterQueued(permit)) {
+                dispatcher.accept(record);
+            }
 
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, reply.get(2, TimeUnit.SECONDS));
             assertEquals(0, atReply.get().permitsInUse());

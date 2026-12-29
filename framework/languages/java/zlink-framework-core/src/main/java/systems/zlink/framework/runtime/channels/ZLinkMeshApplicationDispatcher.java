@@ -792,7 +792,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
     private void replyAndClose(
             ZLinkMeshDispatchRecord record, ReplyToken token, List<Message> parts) {
         try {
-            record.terminalRelease().run();
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             if (record.canReply()) {
                 record.reply(parts);
             } else {

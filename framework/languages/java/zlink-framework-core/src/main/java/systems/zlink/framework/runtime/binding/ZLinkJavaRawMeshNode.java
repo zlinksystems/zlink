@@ -930,7 +930,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                        + " descriptor is not live"))));
+                                                                    + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -6958,6 +6958,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         } else if (correlation != null
                 && inbound.requestSequence() != null
                 && (replied == null || replied.compareAndSet(false, true))) {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             int[] terminal = ZLinkRequestFailureMapping.outgoing(failure);
             byte[] head =
                     ZLinkServiceM6AWireCodec.encodeGenericReply(
@@ -7135,6 +7136,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         observeProtocolError(inbound);
         if (inbound.requestSequence() != null && correlation > 0) {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             port.reply(
                     requireStarted(),
                     inbound.source(),
@@ -7784,6 +7786,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (inbound.requestSequence() == null) {
             return;
         }
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         port.reply(
                 requireStarted(),
                 inbound.source(),
