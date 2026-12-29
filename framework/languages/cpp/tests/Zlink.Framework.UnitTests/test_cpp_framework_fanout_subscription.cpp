@@ -9,6 +9,7 @@
 #include <zlink.hpp>
 
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/fanout/publish_test_probe.hpp"
 #include "runtime/channels/channel_host_service.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/utils/available_processor_count.hpp"
@@ -1520,9 +1521,10 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
     gate_publish_client_t client (app);
     client.prepare_from_beacon (provider);
     const auto observed = client.start ().result_for (5s);
-    ASSERT_TRUE (observed && *observed);
     fw::test::scope_exit_t release (
       [] { gate_state->first_terminal.complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (observed && *observed);
+    ASSERT_TRUE (client.first_received);
     const auto listener = provider.get_required<fw::framework_runtime_t> ().listener_status (
       fw::listener_kind_t::fanout, "blocked");
     zlink::context_t context;
@@ -1533,8 +1535,15 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
     slow.set_subscription ("blocked");
     slow.connect (listener.endpoint);
     std::atomic_int submitted{0};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::atomic_int started{0};
+#endif
     std::atomic_bool stop{false};
     auto sending = std::async (std::launch::async, [&] {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        fw::detail::native_publish_started = &started;
+        fw::test::scope_exit_t reset ([] { fw::detail::native_publish_started = nullptr; });
+#endif
         const sized_event_t event{1, sized_body (64 * 1024)};
         for (;;) {
             auto result = app.advanced ()
@@ -1549,16 +1558,22 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
         }
     });
     fw::test::scope_exit_t stop_sender ([&] { stop = true; });
+    int completed = 0;
     ASSERT_TRUE (fw::test::host_lifecycle::wait_until (
       [&] {
-          const auto count = submitted.load ();
-          return count > 0 && sending.wait_for (150ms) == std::future_status::timeout
-                 && submitted.load () == count;
+          completed = submitted.load ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+          if (started.load () != completed + 1)
+              return false;
+#endif
+          return completed > 0 && sending.wait_for (150ms) == std::future_status::timeout
+                 && submitted.load () == completed;
       },
       5s));
     auto shutdown = app.shutdown (100ms);
     EXPECT_EQ (sending.wait_for (3s), std::future_status::ready);
     const auto result = sending.get ();
+    EXPECT_EQ (submitted.load (), completed);
     ASSERT_FALSE (result);
     EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::shutting_down);
     const auto terminal = shutdown.result_for (5s);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/fanout/raw_fanout_owner.hpp"
+#include "runtime/fanout/publish_test_probe.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
@@ -126,6 +127,10 @@ task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
                                          "fanout publisher is stopped");
         }
         auto operation = std::move (_socket->publish (topic)).message (items[0]).message (items[1]);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (detail::native_publish_started)
+            ++*detail::native_publish_started;
+#endif
         (void) std::move (operation).submit ();
     }
     co_return;
