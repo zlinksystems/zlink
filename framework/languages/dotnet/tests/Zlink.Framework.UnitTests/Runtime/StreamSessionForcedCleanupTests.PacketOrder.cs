@@ -228,6 +228,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-ready-first-gate");
         var hold = fixture.HoldConnected(peer);
+        var handler = fixture.HoldDispatch(peer);
 
         fixture.EmitReady(peer);
         await fixture.WaitCreatedAsync(peer);
@@ -240,6 +241,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(1UL, capacity.PermitsInUse);
 
         await hold.ReleaseCallbackAsync();
+        await handler.Entered.Task.WaitAsync(PacketOrderWait);
+        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+        await handler.ReleaseCallbackAsync();
         Assert.Equal(new[] { "first" }, await fixture.ReceiveAsync(1));
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
     }
@@ -258,9 +262,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         Assert.Equal(1UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
 
-        var close = fixture.CloseNodeAsync().AsTask();
-        await hold.ReleaseCallbackAsync();
-        await close.WaitAsync(PacketOrderWait);
+        await fixture.ForceCloseNodeAsync().AsTask().WaitAsync(PacketOrderWait);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        Assert.False(fixture.HasReceivedPacket);
 
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
     }
@@ -344,7 +348,12 @@ public sealed partial class StreamSessionForcedCleanupTests
                 )
             );
 
-        internal ValueTask CloseNodeAsync() => _node.DisposeAsync();
+        internal ValueTask ForceCloseNodeAsync() =>
+            _node.DisposeAsync(new CancellationToken(canceled: true));
+
+        internal bool HasReceivedPacket => _sessions.Received.Reader.TryPeek(out _);
+
+        internal PacketOrderHold HoldDispatch(RoutingId peer) => _sessions.HoldDispatch(peer);
 
         // The reader admits one packet before it takes the next one, so the packet without a
         // peer behind this one marks the end of its admission.
@@ -491,6 +500,7 @@ public sealed partial class StreamSessionForcedCleanupTests
     private sealed class PacketOrderSessions : IDisposable
     {
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _holds = new();
+        private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _dispatchHolds = new();
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _connectedHolds = new();
         private readonly ConcurrentDictionary<RoutingId, PacketOrderHold> _disconnectedHolds =
             new();
@@ -513,6 +523,12 @@ public sealed partial class StreamSessionForcedCleanupTests
             Action released,
             bool failAfterRelease = false
         ) => _holds[peer] = new PacketOrderHold(released, failAfterRelease);
+
+        internal PacketOrderHold HoldDispatch(RoutingId peer) =>
+            _dispatchHolds[peer] = new PacketOrderHold(() => { });
+
+        internal PacketOrderHold? DispatchHold(RoutingId peer) =>
+            _dispatchHolds.GetValueOrDefault(peer);
 
         internal PacketOrderHold HoldConnected(RoutingId peer) =>
             _connectedHolds[peer] = new PacketOrderHold(() => { });
@@ -553,7 +569,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         internal Task ReleaseHoldsAsync() =>
             Task.WhenAll(
                 _holds
-                    .Values.Where(hold => !hold.Released.IsSet)
+                    .Values.Concat(_dispatchHolds.Values)
+                    .Where(hold => !hold.Released.IsSet)
                     .Select(hold => hold.DisposeAsync().AsTask())
                     .Concat(
                         _connectedHolds
@@ -569,7 +586,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void Dispose()
         {
-            foreach (var hold in _holds.Values)
+            foreach (var hold in _holds.Values.Concat(_dispatchHolds.Values))
                 hold.Released.Dispose();
             foreach (var hold in _connectedHolds.Values)
                 hold.Released.Dispose();
@@ -655,15 +672,21 @@ public sealed partial class StreamSessionForcedCleanupTests
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
 
-        public ValueTask OnDispatchAsync(
+        public async ValueTask OnDispatchAsync(
             ZLinkSessionDispatchContext dispatch,
             ZLinkMessage payload,
             CancellationToken cancellationToken
         )
         {
-            if (_hold is null)
-                _sessions.Received.Writer.TryWrite(dispatch.PacketName);
-            return ValueTask.CompletedTask;
+            if (_hold is not null)
+                return;
+            if (_sessions.DispatchHold(Context.RoutingId!.Value) is { } dispatchHold)
+            {
+                dispatchHold.Entered.TrySetResult();
+                dispatchHold.Connected.TrySetResult();
+                await dispatchHold.WaitConnectedAsync(cancellationToken);
+            }
+            _sessions.Received.Writer.TryWrite(dispatch.PacketName);
         }
     }
 }

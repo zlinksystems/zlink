@@ -1159,6 +1159,26 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         var routingId = RoutingId.From("disconnect-contract");
         node.Start();
+        var failedPeer = RoutingId.From("failed-handshake");
+        // A handshake failure and disconnect before session creation have no callback target.
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.HandshakeFailedProtocol,
+                failedPeer,
+                "tcp://local",
+                "remote",
+                3
+            )
+        );
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                failedPeer,
+                "tcp://local",
+                "remote",
+                reason
+            )
+        );
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
@@ -1193,7 +1213,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 reason
             )
         );
-        await monitor.WaitReceivedAsync(3);
+        await monitor.WaitReceivedAsync(5);
         await node.DisposeAsync();
         Assert.Equal(new[] { "connected", "error", "disconnected" }, lifetime.Events(routingId));
         var error = Assert.Single(lifetime.Errors);

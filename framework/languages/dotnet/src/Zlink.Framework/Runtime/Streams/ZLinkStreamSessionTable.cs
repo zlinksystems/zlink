@@ -36,8 +36,8 @@ internal sealed class ZLinkStreamSessionTable(
     private readonly Dictionary<RoutingId, QueuedPacketState> _queuedPackets = [];
     private readonly HashSet<RoutingId> _rejectedCreations = [];
     private readonly Queue<RoutingId> _rejectedCreationOrder = [];
-    private readonly Dictionary<RoutingId, LinkedListNode<RoutingId>> _disconnected = [];
-    private readonly LinkedList<RoutingId> _disconnectedOrder = [];
+    private readonly HashSet<RoutingId> _disconnected = [];
+    private readonly Queue<RoutingId> _disconnectedOrder = [];
     private CancellationToken? _rejectionCancellationToken;
     private bool _stopping;
 
@@ -286,7 +286,7 @@ internal sealed class ZLinkStreamSessionTable(
         _lane.RunAsync(() =>
         {
             if (
-                _disconnected.ContainsKey(routingId)
+                _disconnected.Contains(routingId)
                 || _rejectedCreations.Contains(routingId)
                 || _queuedPackets.GetValueOrDefault(routingId)?.Disconnected == true
             )
@@ -320,18 +320,11 @@ internal sealed class ZLinkStreamSessionTable(
         _lane.RunAsync(() =>
         {
             var queued = _queuedPackets[routingId];
-            if (queued.Count == 1)
-            {
-                if (queued.Disconnected)
-                {
-                    _queuedPackets.Remove(routingId);
-                    RememberDisconnected(routingId);
-                }
-                else
-                    _queuedPackets.Remove(routingId);
-            }
-            else
-                queued.Count--;
+            if (--queued.Count > 0)
+                return;
+            _queuedPackets.Remove(routingId);
+            if (queued.Disconnected)
+                RememberDisconnected(routingId);
         });
 
     private void MarkLivenessDue(ZLinkStreamSessionRuntime.LivenessTimer timer) =>
@@ -441,12 +434,11 @@ internal sealed class ZLinkStreamSessionTable(
         CancellationToken cancellationToken
     )
     {
-        if (_queuedPackets.GetValueOrDefault(routingId)?.Disconnected == true)
-            return new(null, null, false, false, true, cancellationToken);
         if (
             _stopping
+            || _queuedPackets.GetValueOrDefault(routingId)?.Disconnected == true
             || _rejectedCreations.Contains(routingId)
-            || _disconnected.ContainsKey(routingId)
+            || _disconnected.Contains(routingId)
         )
             return new(null, null, false, false, true, cancellationToken);
 
@@ -486,7 +478,7 @@ internal sealed class ZLinkStreamSessionTable(
         if (_stopping)
             return new(null, true, false, CancellationToken.None);
         if (
-            _disconnected.ContainsKey(routingId)
+            _disconnected.Contains(routingId)
             || _queuedPackets.GetValueOrDefault(routingId)?.Disconnected == true
         )
             return new(null, true, false, CancellationToken.None);
@@ -511,21 +503,16 @@ internal sealed class ZLinkStreamSessionTable(
 
     private void RememberDisconnected(RoutingId routingId)
     {
-        if (_queuedPackets.TryGetValue(routingId, out var queued) && queued.Count > 0)
+        if (_queuedPackets.TryGetValue(routingId, out var queued))
         {
             queued.Disconnected = true;
             return;
         }
-        if (_disconnected.ContainsKey(routingId))
+        if (!_disconnected.Add(routingId))
             return;
-        var node = _disconnectedOrder.AddLast(routingId);
-        _disconnected.Add(routingId, node);
-        while (_disconnected.Count > DisconnectedRoutingIdLimit)
-        {
-            var oldest = _disconnectedOrder.First!;
-            _disconnectedOrder.Remove(oldest);
-            _disconnected.Remove(oldest.Value);
-        }
+        if (_disconnectedOrder.Count == DisconnectedRoutingIdLimit)
+            _disconnected.Remove(_disconnectedOrder.Dequeue());
+        _disconnectedOrder.Enqueue(routingId);
     }
 
     private readonly record struct SessionCreationAdmission(

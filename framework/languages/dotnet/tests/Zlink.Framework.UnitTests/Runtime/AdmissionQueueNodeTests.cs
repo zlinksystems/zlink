@@ -100,13 +100,10 @@ public sealed class AdmissionQueueNodeTests
             var node = await QueueAsync(host, token);
             var requests = Submit(node, "session", token);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-            using var sessionEnded = CancellationTokenSource.CreateLinkedTokenSource(token);
             var canceled = node.EnqueueAsync("login", RoutingId.From("cancel"), cancel.Token)
                 .AsTask();
-            var ended = node.EnqueueAsync("login", RoutingId.From("end"), sessionEnded.Token)
-                .AsTask();
+            var ended = node.EnqueueAsync("login", RoutingId.From("end"), token).AsTask();
             var repeat = node.EnqueueAsync("login", RoutingId.From("session-0"), token).AsTask();
-            sessionEnded.Cancel();
             await node.EndedAsync("login", RoutingId.From("end"));
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -418,7 +415,6 @@ public sealed class AdmissionQueueNodeTests
         var clock = new ControllableTimeProvider();
         var spot = new ScriptedSpotClient(42, null);
         using var host = CreateNodeHost(spot, clock);
-        var sessionStops = new Dictionary<int, CancellationTokenSource>();
         await host.StartAsync(token);
         try
         {
@@ -473,21 +469,11 @@ public sealed class AdmissionQueueNodeTests
             Assert.Equal(0, spot.Enqueues.Reader.Count);
 
             Task<AdmissionDelivery> Join(int i) =>
-                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token, SessionStop(i))
-                    .AsTask();
+                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token).AsTask();
         }
         finally
         {
-            foreach (var sessionStop in sessionStops.Values)
-                sessionStop.Dispose();
             await host.StopAsync(CancellationToken.None);
-        }
-
-        CancellationToken SessionStop(int i)
-        {
-            if (!sessionStops.TryGetValue(i, out var stop))
-                sessionStops.Add(i, stop = CancellationTokenSource.CreateLinkedTokenSource(token));
-            return stop.Token;
         }
     }
 
