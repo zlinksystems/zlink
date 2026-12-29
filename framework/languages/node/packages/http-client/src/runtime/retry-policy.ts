@@ -38,13 +38,27 @@ export class RetryPolicy {
 
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();
+      const timeoutError = new DOMException('HTTP request exceeded timeout', 'TimeoutError');
+      let rejectTimeout: (reason: DOMException) => void = () => {};
+      const timeout = new Promise<never>((_resolve, reject) => {
+        rejectTimeout = reject;
+      });
       const timer = setTimeout(() => {
-        controller.abort();
+        rejectTimeout(timeoutError);
+        controller.abort(timeoutError);
       }, timeoutMs);
       try {
-        return await perform(spec, controller);
+        // The timeout must also settle a request whose socket is still connecting.
+        return await Promise.race([perform(spec, controller), timeout]);
       } catch (error) {
-        const failure = mapFailure(error, controller.signal.aborted, HttpFailureStage.Application);
+        const failure =
+          controller.signal.reason === timeoutError
+            ? new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                timeoutError.message,
+                timeoutError
+              )
+            : mapFailure(error, false, HttpFailureStage.Application);
         if (isRetriableHttpFailure(failure) && attempt < maxRetries) {
           await delay(delayMsFor(attempt));
           continue;

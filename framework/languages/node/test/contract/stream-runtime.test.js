@@ -9589,9 +9589,14 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   assert.equal(contexts.length, 1);
 
   runtime.markDisconnected('rid-reused', new Error('old session disconnected'));
+  socket.emitFrame('rid-reused', streamHeader('LatePacket'), bindingMessage('{}'));
+  await waitForCondition(() => socket.received.length === 0, 'late packet before replacement Ready');
+  assert.equal(contexts.length, 1);
+  assert.equal(dispatched.length, 1);
+
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   socket.emitFrame('rid-reused', streamHeader('SecondPacket'), bindingMessage('{}'));
   await waitForCondition(() => contexts.length === 2, 'second ingress created a new session');
-  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   await waitForCondition(() => dispatched.length === 2, 'second stream dispatch');
 
   assert.equal(contexts.length, 2);
