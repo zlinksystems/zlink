@@ -606,7 +606,7 @@ TEST_F (RelocationPublishReceive, HostRelocationSectionSevenReceive)
 
     std::atomic<bool> delivered{false};
     std::thread receiver ([&] {
-        auto first = target->dispatch_hosted_ready (dispatch);
+        auto first = target->dispatch_ready (dispatch);
         const auto worker = std::this_thread::get_id ();
         const auto receive = [&] (const auto &, const auto &, auto parts, auto) {
             if (parts.size () == 1 && parts.front ().to_string () == "following")
@@ -614,7 +614,7 @@ TEST_F (RelocationPublishReceive, HostRelocationSectionSevenReceive)
         };
         (void) m6c_test::wait_until_bounded (
           [&] {
-              (void) await_task (target->dispatch_hosted_ready (receive));
+              (void) await_task (target->dispatch_ready (receive));
               return delivered.load () || first.await_ready ();
           },
           wait_budget);
