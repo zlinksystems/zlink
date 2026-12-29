@@ -572,19 +572,24 @@ async function completeRelayedJoin(
   releaseClaim: () => void
 ): Promise<void> {
   try {
-    const cleanup = sourceCleanup();
-    await (turn === undefined ? cleanup : turn.yieldFrameworkPromise(cleanup));
+    await sourceCleanup();
   } catch (error) {
     if (isActorJoinSourcePreserved(error)) {
       return;
     }
     if (error instanceof ServiceRelocationAuthorityUnsettledAtStopError) {
       await notifyJoinFailure(actor, operationId, error, coordinator, releaseClaim);
-      return;
+    } else {
+      traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop);
+      throw error;
     }
-    traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop);
-    throw error;
+  } finally {
+    releaseClaim();
   }
+  // Cleanup settles the source authority before this turn yields. That lets a
+  // stop failure notify under the claim, then lets queued Actor work resume
+  // only after the claim has been released.
+  if (turn !== undefined) await turn.yieldFrameworkPromise(Promise.resolve());
 }
 
 async function notifyJoinFailure(

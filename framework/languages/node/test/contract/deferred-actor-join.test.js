@@ -57,6 +57,9 @@ const {
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+const {
+  ServiceRelocationAuthorityUnsettledAtStopError
+} = require('../../packages/framework/dist/runtime/foundation/service-relocation-coordinator');
 
 function gate() {
   let open;
@@ -525,6 +528,61 @@ test('accepted remote Join releases its claim before finalization yields the tur
 
   await runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer());
   assert.deepEqual(events, ['join:alice:alice:room-a::5000', 'finalize:false']);
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('relayed Join cleanup releases its claim before queued work resumes', async () => {
+  const events = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  let state;
+  const { context, state: runtimeState } = actorHarness(events, {
+    accepted: false,
+    sourceCleanup: async () => {
+      events.push('cleanup');
+      void serial.post(() => {
+        events.push(`backlog:${state.hasPendingMembershipTransition}`);
+      });
+    }
+  });
+  state = runtimeState;
+
+  await serial.executeForMember(() =>
+    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  );
+
+  assert.deepEqual(events, ['join:alice:alice:room-a::5000', 'cleanup', 'backlog:false']);
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('relayed Join cleanup failure notifies before releasing its claim and resuming queued work', async () => {
+  const events = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  let state;
+  const { actor, context, state: runtimeState } = actorHarness(events, {
+    accepted: false,
+    sourceCleanup: async () => {
+      events.push('cleanup');
+      void serial.post(() => {
+        events.push(`backlog:${state.hasPendingMembershipTransition}`);
+      });
+      throw new ServiceRelocationAuthorityUnsettledAtStopError(new Error('stopping'));
+    }
+  });
+  state = runtimeState;
+  actor.onJoinCompleted = (completion) => {
+    events.push(`completion:${completion.status}:${state.hasPendingMembershipTransition}`);
+  };
+
+  await serial.executeForMember(() =>
+    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  );
+
+  assert.deepEqual(events, [
+    'join:alice:alice:room-a::5000',
+    'cleanup',
+    'completion:failed:true',
+    'backlog:false'
+  ]);
   assert.equal(state.hasPendingMembershipTransition, false);
 });
 
