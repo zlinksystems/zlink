@@ -3320,7 +3320,7 @@ public sealed class ServiceRuntimeFoundationTests
             ),
             jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(capacity)
         );
-        var resumePermitCount = applicationJobQueue.GetStatus().ResumePermitCount;
+        var pausePermitCount = applicationJobQueue.GetStatus().PausePermitCount;
         await using var source = new ZLinkManagedMeshNode(context, "orders");
         await using var target = new ZLinkManagedMeshNode(
             context,
@@ -3401,7 +3401,7 @@ public sealed class ServiceRuntimeFoundationTests
             lease.Dispose();
         Assert.Equal(0UL, target.Status().PendingApplicationMessages);
         var batchReady = WaitUntilAsync(() =>
-            target.Status().PendingApplicationMessages > resumePermitCount
+            target.Status().PendingApplicationMessages >= pausePermitCount
         );
         await resumedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var resumed = applicationJobQueue.GetStatus();
@@ -3494,18 +3494,18 @@ public sealed class ServiceRuntimeFoundationTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var receivedSubscriptions = 0;
         pump.SetDispatchHandler(
             spot.SpotId,
             _ =>
             {
                 if (state.Subscriptions.TryDequeue(out var message))
                 {
+                    var marker = message.Parts[0].AsSpan()[0];
                     message.ApplicationJobAdmission?.Dispose();
                     message.Dispose();
-                    if (Interlocked.Increment(ref receivedSubscriptions) == 1)
+                    if (marker == 8)
                         subscriptionObserved.TrySetResult();
-                    else
+                    else if (marker == 9)
                         other.TrySetResult();
                 }
                 return (ValueTask.CompletedTask, null);
