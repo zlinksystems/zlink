@@ -3769,7 +3769,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                             ? forcedStop
                                             : Objects.requireNonNull(
                                                     operation.get(), "handler result"));
-                        } catch (RuntimeException ex) {
+                        } catch (RuntimeException | Error ex) {
                             entered.completeExceptionally(ex);
                         } finally {
                             if (applicationJob != null) {
@@ -3777,7 +3777,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             }
                         }
                     });
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | Error ex) {
             if (applicationJob != null) {
                 applicationJob.close();
             }

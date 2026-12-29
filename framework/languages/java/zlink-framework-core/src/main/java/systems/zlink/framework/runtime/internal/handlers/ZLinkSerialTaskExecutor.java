@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.internal.handlers;
 
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -10,32 +9,44 @@ import java.util.concurrent.TimeUnit;
 public final class ZLinkSerialTaskExecutor extends AbstractExecutorService
         implements ZLinkSuspendInvocationContext.ShutdownSource {
     private final ExecutorService delegate;
-    private final CompletableFuture<Void> expired = new CompletableFuture<>();
+    private volatile ZLinkSuspendInvocationContext.ShutdownSignal signal;
+    private volatile boolean expired;
 
     public ZLinkSerialTaskExecutor(ExecutorService delegate) {
         this.delegate = delegate;
     }
 
     public void expire() {
-        expired.complete(null);
+        ZLinkSuspendInvocationContext.ShutdownSignal current;
+        synchronized (this) {
+            if (expired) return;
+            expired = true;
+            current = signal;
+        }
+        if (current != null) current.expire();
     }
 
     @Override
     public boolean shutdownStarted() {
-        return expired.isDone();
+        return expired;
     }
 
     @Override
-    public ZLinkSuspendInvocationContext.Scope onShutdown(Runnable cancel) {
-        // Completing either input detaches anyOf from the other one. No completed coroutine
-        // remains reachable from the host, even if it runs for the lifetime of the process.
-        var detached = new CompletableFuture<Boolean>();
-        CompletableFuture.anyOf(expired, detached)
-                .thenAccept(
-                        value -> {
-                            if (value == null) Thread.startVirtualThread(cancel);
-                        });
-        return () -> detached.complete(true);
+    public ZLinkSuspendInvocationContext.Scope onShutdown(
+            Runnable cancel,
+            java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> factory) {
+        var current = signal;
+        if (current == null) {
+            synchronized (this) {
+                current = signal;
+                if (current == null && !expired) signal = current = factory.get();
+            }
+            if (current == null) {
+                Thread.startVirtualThread(cancel);
+                return () -> {};
+            }
+        }
+        return current.register(cancel);
     }
 
     @Override

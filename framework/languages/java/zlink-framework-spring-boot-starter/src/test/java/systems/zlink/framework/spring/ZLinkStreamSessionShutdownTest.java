@@ -80,6 +80,15 @@ final class ZLinkStreamSessionShutdownTest {
     }
 
     @Test
+    void connectedErrorReleasesItsTurn() throws Exception {
+        try (var fixture = new Fixture(false, "ws", true)) {
+            fixture.probe.release.complete(null);
+            await(fixture.probe.finished);
+            await(fixture.host.shutdown(DEADLINE));
+        }
+    }
+
+    @Test
     void hostDrainsWhenConnectedCallbackFinishesBeforeDeadline() throws Exception {
         try (var fixture = new Fixture(true)) {
             var shutdown = fixture.host.shutdown(DEADLINE);
@@ -126,6 +135,7 @@ final class ZLinkStreamSessionShutdownTest {
     public record ProbePacket(String value) {}
 
     public static final class Probe {
+        boolean failConnected;
         final CompletableFuture<ZLinkSessionContext> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
         final CompletableFuture<Void> finished = new CompletableFuture<>();
@@ -152,6 +162,11 @@ final class ZLinkStreamSessionShutdownTest {
         @Override
         public CompletionStage<Void> onConnected() {
             probe.entered.complete(context);
+            if (probe.failConnected) {
+                probe.release.join();
+                probe.finished.complete(null);
+                throw new AssertionError("connected failed");
+            }
             return probe.release.thenRun(
                     () -> {
                         probe.callbacks.add("connected");
@@ -215,6 +230,11 @@ final class ZLinkStreamSessionShutdownTest {
         }
 
         Fixture(boolean registerSpot, String scheme) throws Exception {
+            this(registerSpot, scheme, false);
+        }
+
+        Fixture(boolean registerSpot, String scheme, boolean failConnected) throws Exception {
+            probe.failConnected = failConnected;
             try {
                 app.registerBean(Probe.class, () -> probe);
                 app.registerBean(

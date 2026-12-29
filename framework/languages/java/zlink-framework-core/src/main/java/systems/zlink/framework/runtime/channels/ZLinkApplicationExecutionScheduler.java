@@ -371,7 +371,9 @@ final class ZLinkApplicationExecutionScheduler {
             execution = executor;
         }
 
-        public final ZLinkSuspendInvocationContext.Scope onShutdown(Runnable cancel) {
+        public final ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
             return execution instanceof RunningCalls.Call call
                     ? call.onShutdown(this, cancel)
                     : () -> {};

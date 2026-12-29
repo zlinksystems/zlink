@@ -134,8 +134,17 @@ public final class ZLinkSuspendInvocationContext {
         void requireYieldAllowed(String operation);
     }
 
+    /** A coroutine adapter owns its cancellable links and removes each one at completion. */
+    public interface ShutdownSignal {
+        Scope register(Runnable cancel);
+
+        void expire();
+    }
+
     public interface ShutdownSource {
-        Scope onShutdown(Runnable cancel);
+        Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal);
 
         default boolean shutdownStarted() {
             return false;
@@ -144,7 +153,9 @@ public final class ZLinkSuspendInvocationContext {
 
     /** Gate-free record context, also carried by coroutine resumes and managed completions. */
     public interface ApplicationTurn extends ShutdownSource {
-        default Scope onShutdown(Runnable cancel) {
+        default Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
             return () -> {};
         }
 

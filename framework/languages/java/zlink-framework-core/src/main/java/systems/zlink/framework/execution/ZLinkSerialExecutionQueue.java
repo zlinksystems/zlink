@@ -3712,9 +3712,11 @@ public final class ZLinkSerialExecutionQueue {
         }
 
         @Override
-        public ZLinkSuspendInvocationContext.Scope onShutdown(Runnable cancel) {
+        public ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
             var source = shutdownSource();
-            return source == null ? () -> {} : source.onShutdown(cancel);
+            return source == null ? () -> {} : source.onShutdown(cancel, signal);
         }
 
         @Override

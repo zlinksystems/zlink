@@ -76,6 +76,19 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
     }
 }
 
+private class SerialShutdownSignal : ZLinkSuspendInvocationContext.ShutdownSignal {
+    private val expired = kotlinx.coroutines.Job()
+
+    override fun register(cancel: Runnable): ZLinkSuspendInvocationContext.Scope {
+        val handle = expired.invokeOnCompletion { Thread.startVirtualThread(cancel) }
+        return ZLinkSuspendInvocationContext.Scope { handle.dispose() }
+    }
+
+    override fun expire() {
+        expired.complete()
+    }
+}
+
 internal fun <T> CoroutineScope.applicationStage(
     dispatcher: CoroutineDispatcher,
     closing: Boolean = false,
@@ -92,11 +105,19 @@ internal fun <T> CoroutineScope.applicationStage(
     // body outcome. Only this turn's host cancellation may recover a normal reply.
     var body: Result<T>? = null
     var registration: ZLinkSuspendInvocationContext.Scope? = null
-    val shutdown = CancellationException("Host shutdown deadline expired")
+    var shutdown: CancellationException? = null
     val completed =
         future(context) {
             val job = coroutineContext.job
-            registration = turn.onShutdown { job.cancel(shutdown) }
+            registration =
+                turn.onShutdown(
+                    {
+                        val cause = CancellationException("Host shutdown deadline expired")
+                        shutdown = cause
+                        job.cancel(cause)
+                    },
+                    ::SerialShutdownSignal,
+                )
             val outcome = runCatching { block() }
             body = outcome
             outcome.getOrThrow()
