@@ -1221,6 +1221,12 @@ this section covers only items observable at the host level. Each item maps to o
   relocation resumption after process termination isn't a verification target.
 - Lease keeps renewing until the barrier finishes, and an accepted request completes
   exactly once.
+- When a handler returns late despite the cancellation request, `Shutdown` doesn't end at the deadline. After the
+  handler returns, the runtime calls that Spot's closing callback and returns `ForceStopped/DeadlineExceeded`. Meanwhile,
+  the closing callbacks of other Spots are called, a new Framework call made by that handler ends with `ShuttingDown`,
+  the owner lease is kept, and all code that hasn't returned appears in one diagnostic record.
+- When a connection has a peer that doesn't read, cleanup after all application code has returned ends without waiting
+  for that peer.
 - Callback failure is classified with a defined reason, and state, outcome, reason,
   event, and metric match the wire values.
 - Topology cleanup doesn't change a different authority.
