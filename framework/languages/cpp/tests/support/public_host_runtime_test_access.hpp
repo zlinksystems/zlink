@@ -11,6 +11,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -129,6 +130,34 @@ struct public_host_runtime_test_access_t
                                                      mesh::service_mailbox_record_t &record)
     {
         return host.dispatch_bound_session_send (record);
+    }
+
+    static std::shared_ptr<void> reserve_owned_infrastructure_task (public_host_runtime_t &host)
+    {
+        return host.reserve_owned_infrastructure_task ();
+    }
+
+    static void observe_owned_infrastructure_task (public_host_runtime_t &host, task_t<void> task)
+    {
+        host.observe_owned_infrastructure_task (std::move (task));
+    }
+
+    static void drain_owned_infrastructure_tasks (public_host_runtime_t &host)
+    {
+        host.drain_owned_infrastructure_tasks ();
+    }
+
+    static std::size_t owned_infrastructure_tasks (public_host_runtime_t &host)
+    {
+        const std::lock_guard lock (host._owned_infrastructure_mutex);
+        return host._owned_infrastructure_task_count;
+    }
+
+    static void wait_for_infrastructure_closing (public_host_runtime_t &host)
+    {
+        std::unique_lock lock (host._owned_infrastructure_mutex);
+        host._owned_infrastructure_changed.wait (
+          lock, [&host] { return host._owned_infrastructure_closing; });
     }
 
     static void admit_local (public_host_runtime_t &host,

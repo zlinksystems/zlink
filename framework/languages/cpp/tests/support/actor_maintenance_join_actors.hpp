@@ -19,6 +19,10 @@ class actor_t final : public fw::actor_t
     fw::actor_context_t &context () noexcept override;
     const fw::actor_context_t &context () const noexcept override;
     fw::task_t<void> on_join_completed (const fw::actor_join_completion_t &completion) override;
+    fw::task_t<std::optional<std::string>>
+    on_duplicate_bind (const fw::actor_session_binding_identity_t &current,
+                       const fw::actor_session_binding_identity_t &incoming,
+                       std::stop_token cancellation) override;
 
   private:
     friend class consecutive_join_state_t;
