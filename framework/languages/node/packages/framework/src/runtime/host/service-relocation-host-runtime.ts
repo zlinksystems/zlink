@@ -3405,7 +3405,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const canonicalEnvelope = canonicalizeCapturedHandoffBacklog(
       captured.envelope,
       coordinator,
-      targetFence
+      targetFence,
+      meshName
     );
     const actorJoinProfile = this.sourceActorJoinProfiles.get(captured.envelope.aggregateId);
     const transportEnvelope =
@@ -3551,7 +3552,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               participant,
               packet,
               coordinator,
-              targetFence
+              targetFence,
+              meshName
             );
             appendRelay(relocationObjectForParticipant(participant), frozenRecord);
           }
@@ -8014,12 +8016,13 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       message.sequence === 0n
         ? BigInt((hidden.replayPackets.at(-1)?.index ?? -1) + 2)
         : message.sequence;
-    const packet = decodeQueuedHandoffPacket(
-      { sequence, payload: message.payload },
-      this.source?.ownerId
-    );
     const state = this.requireActorManager().getState(hidden.actor.context.actorId);
     if (state === undefined) throw new Error('Relocated Actor state is not staged.');
+    const packet = decodeQueuedHandoffPacket(
+      { sequence, payload: message.payload },
+      this.source?.ownerId,
+      state.meshName
+    );
     hidden.replayPackets.push(packet);
   }
 
@@ -8358,11 +8361,12 @@ interface RelocationTerminalCompletion {
 
 export function decodeQueuedHandoffPacket(
   message: ServiceRelocationQueuedMessage,
-  sourceOwnerId?: string
+  sourceOwnerId?: string,
+  meshName?: string
 ): ZLinkActorHandoffPacket {
   const frozen = message.payload instanceof Uint8Array ? undefined : message.payload;
   if (frozen?.applicationPayload?.packetName === SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME) {
-    return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId);
+    return decodeMultipartHandoffPacket(frozen, message.sequence, sourceOwnerId, meshName);
   }
   const value = JSON.parse(
     Buffer.from(frozen?.applicationPayload?.bytes ?? (message.payload as Uint8Array)).toString(
@@ -8403,7 +8407,8 @@ export function decodeQueuedHandoffPacket(
 function decodeMultipartHandoffPacket(
   frozen: ServiceWireFrozenRecord,
   sequence: bigint,
-  sourceOwnerId: string | undefined
+  sourceOwnerId: string | undefined,
+  meshName: string | undefined
 ): ZLinkActorHandoffPacket {
   const { applicationPayload, target, operationId, replyRouteId } = frozen;
   if (
@@ -8451,6 +8456,7 @@ function decodeMultipartHandoffPacket(
     messageFollowOrigin,
     messageFollowContext: createInitialActorMessageFollowContext(
       {
+        meshName: meshName ?? '',
         actorRef: { nodeRid: target.targetNodeRid, objectGeneration: target.generation },
         ownerId: sourceOwnerId,
         ownerLeaseGeneration: target.ownerLeaseGeneration,
@@ -8477,7 +8483,8 @@ function decodeMultipartHandoffPacket(
 function canonicalizeCapturedHandoffBacklog(
   envelope: ServiceRelocationEnvelope,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ): ServiceRelocationEnvelope {
   return {
     ...envelope,
@@ -8488,7 +8495,13 @@ function canonicalizeCapturedHandoffBacklog(
             ...participant,
             queuedMessages: participant.queuedMessages.map((message) => ({
               ...message,
-              payload: canonicalQueuedFrozenRecord(participant, message, coordinator, target)
+              payload: canonicalQueuedFrozenRecord(
+                participant,
+                message,
+                coordinator,
+                target,
+                meshName
+              )
             }))
           }
     )
@@ -9075,10 +9088,11 @@ function canonicalRelayFrozenRecord(
   participant: ServiceRelocationParticipant,
   packet: ZLinkActorHandoffPacket,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ) {
   const message = encodeHandoffQueuedMessages([packet])[0]!;
-  return canonicalQueuedFrozenRecord(participant, message, coordinator, target);
+  return canonicalQueuedFrozenRecord(participant, message, coordinator, target, meshName);
 }
 
 function combineAbortSignals(signals: readonly AbortSignal[]): {
@@ -9128,13 +9142,14 @@ function canonicalQueuedFrozenRecord(
   participant: ServiceRelocationParticipant,
   message: ServiceRelocationQueuedMessage,
   coordinator: ServiceWireRelocationCoordinatorFence,
-  target: ServiceWireRelocationTarget
+  target: ServiceWireRelocationTarget,
+  meshName: string
 ) {
   if (participant.objectKind !== 'actor') {
     throw new Error('Only Actor object-mailbox participants can contain accepted packets.');
   }
   if (!(message.payload instanceof Uint8Array)) return message.payload;
-  const packet = decodeQueuedHandoffPacket(message);
+  const packet = decodeQueuedHandoffPacket(message, undefined, meshName);
   const identity = decodeAuthorityKey({ value: participant.key } as ZLinkAuthorityKey).globalId;
   const source =
     packet.source === undefined

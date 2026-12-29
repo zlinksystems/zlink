@@ -7,6 +7,7 @@ import type { ZLinkResolvedActorRoute } from '../locations';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 
 export interface ZLinkActorMessageFollowOwnerFence {
+  readonly meshName?: string;
   readonly ownerId: string;
   readonly ownerLeaseGeneration: string;
   readonly nodeRid: string;
@@ -47,7 +48,11 @@ export function createMessageFollowId(): string {
 export function createInitialActorMessageFollowContext<
   Route extends Pick<
     ZLinkResolvedActorRoute,
-    'ownerId' | 'ownerLeaseGeneration' | 'ownerNodeGeneration' | 'authorityOwnerGeneration'
+    | 'meshName'
+    | 'ownerId'
+    | 'ownerLeaseGeneration'
+    | 'ownerNodeGeneration'
+    | 'authorityOwnerGeneration'
   > & { readonly actorRef: Pick<ActorRef, 'nodeRid' | 'objectGeneration'> }
 >(
   route: Route,
@@ -60,6 +65,7 @@ export function createInitialActorMessageFollowContext<
   hopCount = 0
 ): ZLinkActorMessageFollowContext {
   const owner = ownerFence({
+    meshName: route.meshName,
     ownerId: route.ownerId,
     ownerLeaseGeneration: route.ownerLeaseGeneration,
     nodeRid: String(route.actorRef.nodeRid),
@@ -239,6 +245,7 @@ export function messageFollowOwnerNodeRid(
 }
 
 export function ownerFence(input: {
+  readonly meshName?: string;
   readonly ownerId: string;
   readonly ownerLeaseGeneration: bigint | string;
   readonly nodeRid: string;
@@ -248,6 +255,7 @@ export function ownerFence(input: {
 }): ZLinkActorMessageFollowOwnerFence {
   const nodeRidHex = optionalNodeRidHex(input.nodeRidHex, 'nodeRidHex');
   const value = {
+    meshName: input.meshName ?? '',
     ownerId: requireText(input.ownerId, 'ownerId'),
     ownerLeaseGeneration: requirePositiveBigInt(
       String(input.ownerLeaseGeneration),
@@ -270,6 +278,10 @@ function decodeOwnerFence(value: unknown, name: string): ZLinkActorMessageFollow
   }
   const input = value as Record<string, unknown>;
   return ownerFence({
+    meshName:
+      input.meshName === undefined || input.meshName === ''
+        ? ''
+        : requireText(input.meshName, `${name}.meshName`),
     ownerId: requireText(input.ownerId, `${name}.ownerId`),
     ownerLeaseGeneration: requirePositiveBigInt(
       input.ownerLeaseGeneration,
