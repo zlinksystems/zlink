@@ -222,15 +222,10 @@ auto apply_packet_payload (TMessage &message,
 
 template <typename TMessage>
 bool apply_packet_payload (TMessage &message,
-                           zlink::stream_connector::codec_t codec,
+                           zlink::stream_connector::codec_t,
                            const std::vector<std::uint8_t> &payload,
                            ...)
 {
-    if (codec == codec_t::message_pack) {
-        if constexpr (zlink::detail::messagepack_profile::supported<TMessage> ())
-            return zlink::detail::messagepack_profile::try_decode (payload, message);
-        return false;
-    }
     return apply_packet_payload (message, payload, 0);
 }
 
@@ -254,6 +249,14 @@ bool apply_packet_payload (TMessage &message, const std::vector<std::uint8_t> &p
     return true;
 }
 
+template <typename T>
+bool decode_message_pack_if_supported (const std::vector<std::uint8_t> &payload, T &message)
+{
+    if constexpr (zlink::detail::messagepack_profile::supported<T> ())
+        return zlink::detail::messagepack_profile::try_decode (payload, message);
+    return false;
+}
+
 /* Decodes a wire payload into TMessage and reports a failure by value. A
  * user-supplied from_stream_payload may still throw where exceptions are
  * enabled, so the throwing form is caught here and turned into
@@ -265,8 +268,12 @@ result_t<TMessage> decode_typed_message (codec_t codec, const std::vector<std::u
     try {
 #endif
         TMessage message{};
-        if ((codec == codec_t::protobuf && !zlink::detail::protobuf_message<TMessage>)
-            || !apply_packet_payload (message, codec, payload, 0)) {
+        const bool decoded =
+          codec == codec_t::message_pack
+            ? decode_message_pack_if_supported (payload, message)
+            : (codec != codec_t::protobuf || zlink::detail::protobuf_message<TMessage>)
+                && apply_packet_payload (message, codec, payload, 0);
+        if (!decoded) {
             return result_t<TMessage>::failure (error_code_t::frame_decode_failed,
                                                 "stream connector payload decode failed");
         }

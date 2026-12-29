@@ -87,8 +87,95 @@ void check (fw::serializer_registry_t &registry, const bytes &wire, const T &exp
     assert (output == expected);
 }
 
+namespace app
+{
+struct wrapped
+{
+    google::protobuf::StringValue nested;
+};
+int conversions = 0;
+bytes to_stream_payload (const wrapped &value)
+{
+    ++conversions;
+    const auto json = nlohmann::json (value.nested.value ()).dump ();
+    return {json.begin (), json.end ()};
+}
+bool from_stream_payload (sc::codec_t, const bytes &payload, wrapped &value)
+{
+    ++conversions;
+    value.nested.set_value (nlohmann::json::parse (payload).get<std::string> ());
+    return true;
+}
+struct custom
+{
+    void register_framework_codecs (fw::codec_registration_context_t &context) const
+    {
+        context.add_serializer<wrapped> (
+          [] (const wrapped &value) {
+              return fw::encoded_payload_t::from_bytes (to_stream_payload (value));
+          },
+          [] (const fw::encoded_payload_t &payload) {
+              wrapped value;
+              from_stream_payload (sc::codec_t::json, payload.to_bytes (), value);
+              return value;
+          },
+          "application/custom");
+    }
+};
+void check_runtime_selection ()
+{
+    wrapped input;
+    input.nested.set_value ("hello");
+    const auto json = sc::detail::encode_packet_payload (sc::codec_t::json, input);
+    assert (json);
+    auto decoded = sc::detail::decode_typed_message<wrapped> (sc::codec_t::json, json.value ());
+    assert (decoded && decoded.value ().nested.value () == "hello" && conversions == 2);
+
+    sc::connector_options_t config;
+    config.typed_codec =
+      std::make_shared<zlink::framework_codecs::messagepack_codec_extension_t> ();
+    auto connector = sc::connector_factory_t::create (config);
+    std::vector<sc::error_code_t> errors;
+    auto subscription =
+      connector.on_error ([&] (const sc::error_t &error) { errors.push_back (error.code); });
+    connector.send (input).submit ();
+    (void) connector.dispatch ();
+    assert (errors == std::vector<sc::error_code_t>{sc::error_code_t::validation_failed});
+    const auto refused = connector.request (input).submit<wrapped> ();
+    assert (!refused && refused.error_code () == sc::error_code_t::validation_failed);
+    connector.close ();
+    const auto rejected =
+      sc::detail::decode_typed_message<wrapped> (sc::codec_t::message_pack, json.value ());
+    assert (!rejected && rejected.error_code () == sc::error_code_t::frame_decode_failed);
+    assert (conversions == 2);
+
+    for (bool first : {true, false}) {
+        fw::serializer_registry_t registry;
+        fw::codec_options_builder_t options (registry);
+        if (first)
+            options.use (custom{});
+        options.use (zlink::framework_codecs::messagepack ());
+        if (!first) {
+            try {
+                (void) registry.get<wrapped> ();
+                assert (false);
+            }
+            catch (const fw::framework_exception_t &error) {
+                assert (error.kind () == fw::framework_error_kind_t::protocol_error);
+                assert (std::string (error.what ()).find ("wrapped") != std::string::npos);
+            }
+            options.use (custom{});
+        }
+        auto codec = registry.get<wrapped> ();
+        assert (codec.content_type () == "application/custom");
+        assert (codec.deserialize (codec.serialize (input)).nested.value () == "hello");
+    }
+}
+} // namespace app
+
 int main ()
 {
+    app::check_runtime_selection ();
     dto plain;
     const bytes json{'{', '}'};
     assert (!sc::from_stream_payload (sc::codec_t::protobuf, json, plain));

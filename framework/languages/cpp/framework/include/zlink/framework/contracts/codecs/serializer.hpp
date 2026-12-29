@@ -458,7 +458,7 @@ class serializer_registry_t
                 if (registration && (!registered || *registration > registered->registration)) {
                     if constexpr (zlink::detail::messagepack_profile::supported<T> ())
                         return detail::messagepack_serializer<T> ();
-                    else
+                    else if (!registered)
                         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                      "Unsupported MessagePack type: "
                                                        + detail::message_name<T> ());

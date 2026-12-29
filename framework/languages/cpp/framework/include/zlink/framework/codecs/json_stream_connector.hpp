@@ -78,7 +78,17 @@ void decode_payload (codec_t codec, const std::vector<std::uint8_t> &payload, T 
         case codec_t::raw:
             return;
         case codec_t::message_pack:
-            value = codec_traits<T>::decode_message_pack (payload);
+            if constexpr (zlink::detail::messagepack_profile::supported<T> ()) {
+                value = codec_traits<T>::decode_message_pack (payload);
+            } else {
+#if ZLINK_HAS_EXCEPTIONS
+                throw std::invalid_argument ("Unsupported MessagePack type: "
+                                             + detail::message_packet_name<T> ());
+#else
+                static_assert (zlink::detail::messagepack_profile::supported<T> (),
+                               "Use from_stream_payload for checked no-exception decoding");
+#endif
+            }
             return;
     }
     value = codec_traits<T>::decode (payload);
@@ -134,7 +144,7 @@ bool from_stream_payload (codec_t codec, const std::vector<std::uint8_t> &payloa
     if (codec == codec_t::raw)
         return true;
     if (codec == codec_t::message_pack)
-        return codecs::codec_traits<T>::try_decode_message_pack (payload, value);
+        return detail::decode_message_pack_if_supported (payload, value);
     auto decoded = zlink::detail::json_profile::try_decode<T> (payload.begin (), payload.end ());
     if (!decoded)
         return false;
