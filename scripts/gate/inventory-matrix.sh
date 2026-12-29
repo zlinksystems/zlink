@@ -86,7 +86,7 @@ run() {
                     --gtest_output="xml:$report"
                 ;;
             dotnet)
-                nice -n 10 dotnet test "$dotnet_tests" --no-build -f net8.0 -m:2 \
+                nice -n 10 dotnet test "$dotnet_tests" --no-build -c Release -f net10.0 -m:2 \
                     --filter 'FullyQualifiedName~EtcdAggregateInventoryMatrixTests.SharedInventory' \
                     --logger 'console;verbosity=normal' --results-directory "$logs" \
                     --logger "trx;LogFileName=$name.trx" -- RunConfiguration.TreatNoTestsAsError=true
@@ -97,7 +97,7 @@ run() {
                 rm -f -- "$xml" || exit "$?"
                 java_status=0
                 ZLINK_CI_TEST_PROGRESS=true nice -n 10 bash gradlew --no-daemon --max-workers=4 \
-                    :zlink-framework-core:integrationTest --tests '*ZLinkAggregateInventoryMatrixTest' || java_status=$?
+                    :zlink-framework-core:integrationTest --rerun --tests '*ZLinkAggregateInventoryMatrixTest' || java_status=$?
                 if [[ -f "$xml" ]]; then cp "$xml" "$report" || exit "$?"; fi
                 exit "$java_status"
                 ;;
