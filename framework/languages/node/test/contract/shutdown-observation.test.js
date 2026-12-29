@@ -138,19 +138,36 @@ test('Host relocation section 14 mesh dispatch diagnostics', async () => {
   const {
     ZLinkChannelDispatchPipeline
   } = require('../../packages/framework/dist/runtime/channels/channel-dispatch-pipeline');
-  const pipeline = new ZLinkChannelDispatchPipeline({});
-  pipeline.trace = () => {};
-  pipeline.failOneWay = () => {};
-  pipeline.completeRequest = () => {};
+  const errors = [];
+  const replies = [];
+  const pipeline = new ZLinkChannelDispatchPipeline({
+    surface: 'channel',
+    channelName: 'mesh',
+    dispatchErrors: {
+      flow: { flowCreationEnabled: () => false, begin: () => undefined },
+      report: (record) => errors.push(record.error)
+    }
+  });
   const calls = [Promise.withResolvers(), Promise.withResolvers()];
-  pipeline.invokeInFlow = (record) => calls[record.index].promise;
   const admit = (run, _, target, record) => run.call(target, record);
   const first = pipeline.dispatchOneWay(
-    { index: 0, fields: { packetName: 'one' }, handler: {} },
+    {
+      fields: { messageKind: 'send', packetName: 'one' },
+      decodePayload: () => null,
+      handler: { handle: () => calls[0].promise }
+    },
     admit
   );
   const second = pipeline.dispatchRequest(
-    { index: 1, fields: { packetName: 'two' }, handler: {} },
+    {
+      fields: { messageKind: 'request', packetName: 'two' },
+      decodePayload: () => null,
+      handler: { handle: () => calls[1].promise },
+      encodeReply: (reply) => [reply],
+      submitReply: (parts) => {
+        replies.push(...parts);
+      }
+    },
     admit
   );
   const names = () => {
@@ -159,11 +176,15 @@ test('Host relocation section 14 mesh dispatch diagnostics', async () => {
     return items.map((item) => item.name).sort();
   };
   assert.deepEqual(names(), ['one', 'two']);
-  calls[0].reject(new Error('finished'));
+  const failure = new Error('finished');
+  calls[0].reject(failure);
   await first;
+  assert.deepEqual(errors, [failure]);
   assert.deepEqual(names(), ['two']);
-  calls[1].resolve();
+  const reply = Buffer.from('done');
+  calls[1].resolve(reply);
   await second;
+  assert.deepEqual(replies, [reply]);
   assert.deepEqual(names(), []);
 });
 

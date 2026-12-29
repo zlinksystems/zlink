@@ -827,7 +827,7 @@ final class ZLinkJavaDurableRequestTest {
                                 (frames, remaining) -> CompletableFuture.failedFuture(failure),
                                 () -> false,
                                 Duration.ofSeconds(1));
-        // Spec: 07-framework-error-model.ko.md:84; 01-submit-and-completion.ko.md:191.
+        // Spec: 07-framework-error-model.ko.md:84; 01-submit-and-completion.ko.md:220.
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.SHUTTING_DOWN, failure);
     }

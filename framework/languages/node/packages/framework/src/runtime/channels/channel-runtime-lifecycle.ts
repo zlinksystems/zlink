@@ -450,6 +450,7 @@ export class ZLinkChannelRuntimeLifecycle {
     for (const loop of this.channelReceiveLoops) loop.expireApplication();
     for (const loop of this.routeReceiveLoops) loop.expireApplication();
     for (const loop of this.subscriberReceiveLoops) loop.expireApplication();
+    this.options.dispatchServices.cancelHandlers();
   }
 
   collectRunning(items: RunningApplication[]): void {
