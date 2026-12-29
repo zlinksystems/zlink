@@ -6,9 +6,11 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const tls = require('node:tls');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const protobuf = require('protobufjs');
 
 const { ZLinkHttpClient } = require('../../packages/http-client/dist');
@@ -139,7 +141,10 @@ function startServer(handler) {
       }
     });
   });
-  return listen(server);
+  return listen(server).then((result) => ({
+    ...result,
+    onConnection(handler) { server.on('connection', handler); }
+  }));
 }
 
 function startTlsServer(handler, { requireClientCert = false } = {}) {
@@ -153,6 +158,23 @@ function startTlsServer(handler, { requireClientCert = false } = {}) {
     (req, res) => {
       handler(req, res);
     },
+  );
+  return listen(server, true);
+}
+
+function startDelayedTlsServer(delayMs) {
+  const certificate = fs.readFileSync(tlsPath('server-cert.pem'));
+  const key = fs.readFileSync(tlsPath('server-key.pem'));
+  const context = tls.createSecureContext({ cert: certificate, key });
+  const server = https.createServer(
+    {
+      cert: certificate,
+      key,
+      SNICallback: (_serverName, callback) => {
+        setTimeout(() => callback(null, context), delayMs);
+      },
+    },
+    (_req, res) => res.end('ok'),
   );
   return listen(server, true);
 }
@@ -732,6 +754,403 @@ test('timeout throws a retriable failure', async () => {
       (e) => e instanceof ZLinkFrameworkException
         && e.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
         && !('isRetriable' in e),
+    );
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+// One attempt must end by its own timeout in every stage, and the elapsed
+// time must show the deadline was the attempt budget rather than a hang.
+async function expectAttemptDeadlineExceeded(run, timeoutMs) {
+  const startedAt = Date.now();
+  let hardTimer;
+  const hardLimit = new Promise((_resolve, reject) => {
+    hardTimer = setTimeout(
+      () => reject(new Error(`request did not finish within ${timeoutMs + 2000}ms`)),
+      timeoutMs + 2000,
+    );
+  });
+  try {
+    await assert.rejects(
+      () => Promise.race([run(), hardLimit]),
+      (e) =>
+        e instanceof ZLinkFrameworkException &&
+        e.kind === ZLinkFrameworkErrorKind.DeadlineExceeded &&
+        e.cause &&
+        e.cause.name === 'TimeoutError',
+    );
+  } finally {
+    clearTimeout(hardTimer);
+  }
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs >= timeoutMs - 25, `elapsed=${elapsedMs}ms is below timeout ${timeoutMs}ms`);
+  assert.ok(elapsedMs < timeoutMs + 2000, `elapsed=${elapsedMs}ms exceeds timeout ${timeoutMs}ms`);
+}
+
+function startRawStalledServer(onRequest) {
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let received = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      onRequest(socket, received);
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        close: () =>
+          new Promise((done) => {
+            for (const socket of sockets) socket.destroy();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test('request timeout follows HTTP client spec 6.2 case 1', { timeout: 15000 }, async () => {
+  const server = await startRawStalledServer((socket, received) => {
+    if (received.includes('\r\n\r\n') && !socket.writableEnded) {
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1024\r\nConnection: keep-alive\r\n\r\nx',
+      );
+    }
+  });
+  const client = ZLinkHttpClient.create(`http://127.0.0.1:${server.port}`).timeout(150).build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/stalled').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout covers redirect hops within one attempt', { timeout: 15000 }, async () => {
+  let hops = 0;
+  const server = await startServer(async (_req, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    hops += 1;
+    if (hops === 1) {
+      res.setHeader('location', '/second');
+      res.statusCode = 302;
+      res.end('');
+    } else {
+      res.end('{}');
+    }
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl)
+    .timeout(200)
+    .followRedirects(2)
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/first').submitRaw(), 200);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout follows HTTP client spec 6.2 case 2', { timeout: 15000 }, async () => {
+  const server = await startRawStalledServer(() => {});
+  const client = ZLinkHttpClient.create(`https://127.0.0.1:${server.port}`)
+    .timeout(150)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/secure').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout follows HTTP client spec 6.2 case 3', { timeout: 15000 }, async () => {
+  const target = await startTlsServer((_req, res) => {
+    res.end('{}');
+  });
+  const proxy = await startRawStalledServer(() => {});
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .timeout(150)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/secure').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('HTTPS proxy tunnel preserves proxy authorization and keeps it away from the target', async () => {
+  let proxyAuthorization;
+  let targetProxyAuthorization;
+  const target = await startTlsServer((req, res) => {
+    targetProxyAuthorization = req.headers['proxy-authorization'];
+    res.end('{}');
+  });
+  const proxy = await startConnectProxy((request) => {
+    proxyAuthorization = request.headers['proxy-authorization'];
+    return 200;
+  });
+  const token = `Basic ${Buffer.from('proxy-user:proxy-password').toString('base64')}`;
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .proxyBasicAuth('proxy-user', 'proxy-password')
+    .build();
+  try {
+    const response = await client.get('/through-proxy').submitRaw();
+    assert.equal(response.status, 200);
+    assert.equal(proxyAuthorization, token);
+    assert.equal(targetProxyAuthorization, undefined);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('HTTP target traffic traverses the configured proxy with proxy authentication', async () => {
+  let targetProxyAuthorization;
+  const target = await startServer((req, res) => {
+    targetProxyAuthorization = req.headers['proxy-authorization'];
+    res.end('{}');
+  });
+  const proxy = await startConnectProxy(() => 200);
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .proxyBasicAuth('proxy-user', 'proxy-password')
+    .build();
+  try {
+    const response = await client.get('/through-proxy').submitRaw();
+    assert.equal(response.status, 200);
+    assert.equal(targetProxyAuthorization, undefined);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('HTTPS proxy CONNECT rejection remains Unavailable with the undici cause', async () => {
+  const target = await startTlsServer((_req, res) => res.end('{}'));
+  const proxy = await startConnectProxy(() => 407);
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    await assert.rejects(client.get('/rejected').submitRaw(), (error) => {
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.match(error.cause?.message ?? '', /Proxy response \(407\) !== 200 when HTTP Tunneling/);
+      return true;
+    });
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('each retry receives its own timeout budget', { timeout: 60000 }, async () => {
+  const target = await startRawStalledServer(() => {});
+  const proxy = await startConnectProxy(() => 200);
+  const directClient = ZLinkHttpClient.create(`https://127.0.0.1:${target.port}`)
+    .timeout(900)
+    .retry(2)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  const proxiedClient = ZLinkHttpClient.create(`https://127.0.0.1:${target.port}`)
+    .timeout(900)
+    .retry(2)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    for (const [name, client] of [['direct', directClient], ['proxy', proxiedClient]]) {
+      for (let repetition = 0; repetition < 3; repetition++) {
+        const startedAt = Date.now();
+        await assert.rejects(client.get('/stalled-tls').submitRaw(), (error) => {
+          assert.equal(error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+          return true;
+        }, `${name} repetition ${repetition + 1}`);
+        assert.ok(Date.now() - startedAt >= 2700, `${name} ended before all three attempt budgets`);
+      }
+    }
+  } finally {
+    await directClient.close();
+    await proxiedClient.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('request timeout overrides preserve connection reuse', async () => {
+  let connections = 0;
+  const server = await startServer((_req, res) => res.end('{}'));
+  server.onConnection(() => { connections++; });
+  const client = ZLinkHttpClient.create(server.baseUrl).timeout(1000).build();
+  try {
+    for (let i = 0; i < 10; i++) {
+      await client.get(`/reuse-${i}`).timeout(1200 + i).submitRaw();
+      await new Promise(setImmediate);
+    }
+    assert.equal(connections, 1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout follows HTTP client spec 6.2 case 4', async () => {
+  const { ConnectionTracker } = require('../../packages/http-client/dist/runtime/connection-tracker');
+  const { buildConnector } = require('undici');
+  const tracker = new ConnectionTracker();
+  const first = new AbortController();
+  let original;
+  const server = await startServer((req, res) => {
+    if (req.url === '/first') {
+      original = req.socket;
+      res.end('first');
+      return;
+    }
+    first.abort();
+    setTimeout(() => res.end(req.socket === original ? 'reused' : 'new'), 50);
+  });
+  const dispatcher = tracker.client(server.baseUrl, { connect: buildConnector({}) });
+  try {
+    const response = await dispatcher.request({
+      origin: server.baseUrl, path: '/first', method: 'GET', signal: first.signal
+    });
+    await response.body.text();
+    const next = await dispatcher.request({
+      origin: server.baseUrl, path: '/next', method: 'GET', signal: new AbortController().signal
+    });
+    assert.equal(await next.body.text(), 'reused');
+  } finally {
+    await dispatcher.destroy();
+    await server.close();
+  }
+});
+
+test('close releases pending connections', { timeout: 10000 }, () => {
+  const clientPath = path.resolve(__dirname, '../../packages/http-client/dist');
+  const certificatePath = tlsPath('server-cert.pem');
+  const child = `
+    const net = require('node:net');
+    const { ZLinkHttpClient } = require(${JSON.stringify(clientPath)});
+    (async () => {
+      const server = net.createServer();
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const client = ZLinkHttpClient.create('https://127.0.0.1:' + server.address().port)
+        .timeout(5000).trustCertificateFile(${JSON.stringify(certificatePath)}).build();
+      const request = client.get('/stalled').submitRaw().catch(() => {});
+      await new Promise((resolve) => server.once('connection', resolve));
+      await client.close();
+      await request;
+      await new Promise((resolve) => server.close(resolve));
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `;
+  execFileSync(process.execPath, ['-e', child], { timeout: 5000, stdio: 'pipe' });
+});
+
+test('close makes default and per-request timeout submissions Unavailable', async () => {
+  const server = await startServer((_req, res) => res.end('{}'));
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  await client.close();
+  try {
+    for (const request of [client.get('/default'), client.get('/override').timeout(2000)]) {
+      await assert.rejects(request.submitRaw(), (error) => {
+        assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+        return true;
+      });
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+function startConnectProxy(onConnect) {
+  const sockets = new Set();
+  const server = net.createServer((clientSocket) => {
+    sockets.add(clientSocket);
+    clientSocket.on('close', () => sockets.delete(clientSocket));
+    clientSocket.on('error', () => {});
+    let buffered = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buffered = Buffer.concat([buffered, chunk]);
+      const end = buffered.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      clientSocket.off('data', onData);
+      const [requestLine, ...headerLines] = buffered.subarray(0, end).toString('latin1').split('\r\n');
+      const headers = Object.fromEntries(headerLines.map((line) => {
+        const separator = line.indexOf(':');
+        return [line.slice(0, separator).toLowerCase(), line.slice(separator + 1).trim()];
+      }));
+      const statusCode = onConnect({ requestLine, headers });
+      if (statusCode !== 200) {
+        clientSocket.end(`HTTP/1.1 ${statusCode} Proxy Rejected\r\nContent-Length: 0\r\n\r\n`);
+        return;
+      }
+      const targetProtocol = requestLine.startsWith('CONNECT ') ? 'https' : 'http';
+      const target = new URL(`${targetProtocol}://${requestLine.split(' ')[1]}`);
+      const upstream = net.connect(Number(target.port || 443), target.hostname, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const remaining = buffered.subarray(end + 4);
+        if (remaining.length > 0) upstream.write(remaining);
+        clientSocket.pipe(upstream).pipe(clientSocket);
+      });
+      sockets.add(upstream);
+      upstream.on('close', () => sockets.delete(upstream));
+      upstream.on('error', () => {});
+    };
+    clientSocket.on('data', onData);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port,
+      close: () => new Promise((done) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(done);
+      })
+    }));
+  });
+}
+
+test('request timeout follows HTTP client spec 6.2 case 5', { timeout: 15000 }, async () => {
+  const server = await startDelayedTlsServer(1200);
+  const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
+    .timeout(120)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    const response = await client.get('/delayed-tls').timeout(1500).submitRaw();
+    assert.equal(response.status, 200);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout follows HTTP client spec 6.2 case 6', { timeout: 15000 }, async () => {
+  const server = await startDelayedTlsServer(300);
+  const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
+    .timeout(5000)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(
+      () => client.get('/delayed-tls').timeout(120).submitRaw(),
+      120,
     );
   } finally {
     await client.close();

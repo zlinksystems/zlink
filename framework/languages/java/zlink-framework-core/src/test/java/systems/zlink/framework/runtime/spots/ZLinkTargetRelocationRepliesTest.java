@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,11 +12,12 @@ import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFix
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -64,8 +65,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ZLinkTargetRelocationRepliesTest {
     private static final ZLinkStoreCancellation OPEN = () -> false;
 
-    @Test
-    void earlierRequesterLeaseKeepsAlreadyTerminalReplyRowPending() {
+    @ParameterizedTest
+    @CsvSource({"UNAVAILABLE, true", "DEADLINE_EXCEEDED, true", "INVALID_OPERATION, false"})
+    void relayFailuresRetryTransientAndRetirePermanentRows(
+            ZLinkFrameworkErrorKind kind, boolean retry) {
         var timeout = Duration.ofSeconds(1);
         var factory = new ZLinkJavaBackendAdapterFactory();
         var options = new ZLinkBackendAdapterOptions(timeout);
@@ -145,9 +148,10 @@ final class ZLinkTargetRelocationRepliesTest {
                             State.PENDING,
                             codec.encodeStoredReply(reply));
             authority.replyRows.put(row.key(), row.accepted());
+            List<Runnable> resubmits = new CopyOnWriteArrayList<>();
             var replies =
                     new ZLinkTargetRelocationReplies(
-                            stage, coordinator, store, Runnable::run, List.of(row.accepted()));
+                            stage, coordinator, store, resubmits::add, List.of(row.accepted()));
             var client = ZLinkSpotRetireControl.client(node);
 
             var current =
@@ -160,27 +164,24 @@ final class ZLinkTargetRelocationRepliesTest {
             assertEquals(2, ack.status());
             assertEquals(current, ack.requestSource());
 
-            var earlier = new RequestSourceFence(writer.ownerId(), 1, rid, generation);
-            var failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    replies.complete(
-                                                    row,
-                                                    () -> row,
-                                                    ignored ->
-                                                            client.relayCanonicalReply(
-                                                                            rid, earlier, reply,
-                                                                            timeout)
-                                                                    .thenApply(
-                                                                            encoded ->
-                                                                                    State
-                                                                                            .ALREADY_TERMINAL))
-                                            .toCompletableFuture()
-                                            .join());
-            assertInstanceOf(IllegalArgumentException.class, failure.getCause());
-            assertEquals(State.PENDING, authority.replyRows.get(row.key()).state());
-            assertEquals(List.of("pending-cas"), authority.completionTrace);
+            var failure = new ZLinkFrameworkException(kind, "relay failed");
+            var completion =
+                    replies.complete(
+                                    row,
+                                    () -> row,
+                                    ignored -> CompletableFuture.failedFuture(failure))
+                            .toCompletableFuture();
+            if (retry) {
+                assertTrue(!completion.isDone());
+                assertEquals(1, resubmits.size());
+                assertEquals(State.PENDING, authority.replyRows.get(row.key()).state());
+                assertEquals(List.of("pending-cas"), authority.completionTrace);
+            } else {
+                var thrown = assertThrows(CompletionException.class, completion::join);
+                assertSame(failure, thrown.getCause());
+                assertEquals(State.ALREADY_TERMINAL, authority.replyRows.get(row.key()).state());
+                assertEquals(List.of("pending-cas", "ack-cas"), authority.completionTrace);
+            }
         }
     }
 
@@ -367,7 +368,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         verified,
                         operation -> {
                             resubmissions.incrementAndGet();
-                            operation.run();
+                            if (acknowledge) operation.run();
                         });
         coordinator
                 .commit(finalPrepared, completion.acceptedRows(), OPEN)
@@ -389,7 +390,12 @@ final class ZLinkTargetRelocationRepliesTest {
             releaseFirstPut.complete(null);
         }
 
-        assertEquals(0, resubmissions.get(), "independent rows do not conflict");
+        assertEquals(
+                acknowledge ? 0 : requests,
+                resubmissions.get(),
+                acknowledge
+                        ? "independent rows do not conflict"
+                        : "transient ACK timeout schedules retry");
         assertEquals(requests, trace.stream().filter("pending-cas"::equals).count());
         assertEquals(acknowledge ? requests : 0, trace.stream().filter("ack-cas"::equals).count());
         if (requests == 2) {
@@ -403,10 +409,10 @@ final class ZLinkTargetRelocationRepliesTest {
                         .sorted()
                         .toList();
         var expectedStates =
-                !acknowledge
-                        ? List.of(State.PENDING)
-                        : sourceExpired
-                                ? List.of(State.SOURCE_LEASE_EXPIRED)
+                sourceExpired
+                        ? List.of(State.SOURCE_LEASE_EXPIRED)
+                        : !acknowledge
+                                ? List.of(State.PENDING)
                                 : requests == 1
                                         ? List.of(State.TERMINAL_RECEIVED)
                                         : List.of(State.TERMINAL_RECEIVED, State.ALREADY_TERMINAL);
