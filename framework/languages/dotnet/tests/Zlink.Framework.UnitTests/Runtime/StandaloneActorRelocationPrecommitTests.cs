@@ -1359,6 +1359,23 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     }
 
     [Fact]
+    public async Task Target_fence_follows_relocation_flow_section_nine()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey("target");
+        Assert.Equal(
+            ZLinkRelocationTargetFenceReading.FenceChanged,
+            await ZLinkRelocationTargetFence.ReadAsync(
+                store,
+                key,
+                static _ => true,
+                static _ => false,
+                CancellationToken.None
+            )
+        );
+    }
+
+    [Fact]
     public async Task Target_fence_reading_propagates_public_store_invalid_key()
     {
         var store = new ZLinkInMemoryLocationStore();

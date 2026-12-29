@@ -12,7 +12,10 @@ function overlappingPrepare() {
   const inventory = f.runtime.resolveTargetParticipantInventory.bind(f.runtime);
   const entered = deferred();
   const cleaned = deferred();
-  const stage = { lane: Promise.resolve(), phase: 'ready', cutoverReceived: false };
+  const stage = {
+    lane: Promise.resolve(), phase: 'ready', cutoverReceived: false,
+    offer: { prepare: { ...f.prepare, relocation: { high: 6n, low: 9n } } }
+  };
   f.runtime.resolveTargetParticipantInventory = async (...args) => {
     const result = await inventory(...args);
     if (!stage.staging) {
@@ -85,7 +88,7 @@ for (const [name, relocation, outcome] of [
       targetOwner: { ownerId: 'target', leaseGeneration: 2n }
     };
     const prepared = { plan, actor: { key: { value: 'actor:a' }, expected, targetAuthorityPayload: Buffer.from('published') } };
-    f.stage.offer = { reservation: { plan, prepared } };
+    f.stage.offer.reservation = { plan, prepared };
     f.runtime.options.locationStore = () => ({
       async readAuthority() {
         reading.resolve();
@@ -126,7 +129,7 @@ for (const [name, relocation, outcome] of [
 test('an indeterminate read keeps the prior target intact until the new deadline', async (t) => {
   const f = overlappingPrepare();
   const reading = deferred();
-  f.stage.offer = { reservation: { prepared: { actor: { expected: {} } } } };
+  f.stage.offer.reservation = { prepared: { actor: { expected: {} } } };
   f.runtime.options.locationStore = () => ({
     async readAuthority() {
       reading.resolve();
@@ -195,3 +198,94 @@ test('overlapping Prepare waits for Actor Restore and holds no participants whil
   await Promise.all([first, second, third]);
   assert.deepEqual(events, ['restore', 'discard']);
 });
+
+for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence', 'rollback']) {
+  test('relocation flow section 4.4 target attempt ' + outcome, async (t) => {
+    const f = fixture();
+    f.connect();
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const assembly = f.runtime.targetAssemblies.get('attempt');
+    const expected = {
+      kind: 'snapshot', storeVersion: { value: 'v2' },
+      objectGeneration: 5n, authorityOwnerGeneration: 11n,
+      ownerId: f.prepare.coordinator.ownerId,
+      ownerLeaseGeneration: f.prepare.coordinator.leaseGeneration,
+      allocation: {
+        state: 'active', objectKind: 'actor', stableType: 'Player',
+        descriptor: { rid: 'source' }, descriptorLifecycleGeneration: f.prepare.coordinator.nodeGeneration
+      },
+      relocation: { phase: 'prepared', target: { attemptGeneration: 1n } }
+    };
+    f.runtime.reserveTargetForPrepare = async () => ({ prepared: { actor: { expected } } });
+    f.runtime.options.locationStore = () => ({ async readAuthority() { return expected; } });
+    assert.equal((await f.prepareTarget()).targetAttemptGeneration, 1n);
+    const prior = f.runtime.targetStages.get('attempt');
+    if (outcome === 'aggregate') prior.offer.reservation.prepared = { fence: {} };
+    const release = deferred();
+    const abort = prior.owner.abort.bind(prior.owner);
+    prior.owner.abort = async (...args) => {
+      await release.promise;
+      if (outcome === 'rollback') throw new Error('rollback failed');
+      return abort(...args);
+    };
+    if (outcome === 'verified') prior.cutoverReceived = true;
+    if (outcome === 'closing') prior.phase = 'finalizing';
+    f.runtime.targetAssemblies.set('next', assembly);
+    const next = f.runtime.handlePrepareControl('mesh', 'next', {
+      ...f.prepare, targetAttemptGeneration: outcome === 'sequence' ? 3n : 2n
+    }, 'source');
+    const operation = { promise: next };
+    f.runtime.targetPrepareOperations.set('next', operation);
+    const result = next.catch(error => error);
+    await turn();
+    const replacing = outcome === 'ready' || outcome === 'aggregate';
+    if (replacing) {
+      assert.deepEqual(operation.participants.map(p => p.key), [...prior.staging.hidden.keys()]);
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    }
+    release.resolve();
+    await turn();
+    t.mock.timers.tick(Number(f.prepare.deadlineUnixMs) - Date.now());
+    if (outcome === 'rollback') {
+      assert.match((await result).message, /rollback failed/);
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      assert.equal(prior.phase, 'failed');
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    } else if (replacing) {
+      assert.equal((await result).targetAttemptGeneration, 2n);
+      assert.equal(f.runtime.targetStages.has('attempt'), false);
+      assert.equal(f.runtime.targetStages.get('next').phase, 'ready');
+      assert.deepEqual(f.events, ['abort']);
+    } else {
+      assert.equal((await result).kind, outcome === 'sequence'
+        ? ZLinkFrameworkErrorKind.AlreadyExists : ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    }
+  });
+}
+
+for (const source of ['local', 'store']) {
+  test('relocation flow section 4.4 target disposal ' + source, async () => {
+    const f = fixture();
+    f.connect();
+    f.runtime.reserveTargetForPrepare = async () => ({ prepared: { actor: {} } });
+    await f.prepareTarget();
+    const prior = f.runtime.targetStages.get('attempt');
+    const fail = async () => { throw new Error('rollback failed'); };
+    if (source === 'local') prior.owner.abort = fail;
+    else {
+      prior.offer.reservation.prepared = { fence: {} };
+      f.runtime.options.locationStore = () => ({ abortAggregate: fail });
+    }
+    f.runtime.options.shutdownRequested = () => AbortSignal.abort();
+    await assert.rejects(f.runtime.drainTargetAttempts(), /rollback failed/);
+    if (source === 'local') {
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      assert.equal(prior.phase, 'failed');
+    } else {
+      assert.equal(f.runtime.targetStages.has('attempt'), false);
+      assert.deepEqual(f.events, ['abort']);
+    }
+  });
+}

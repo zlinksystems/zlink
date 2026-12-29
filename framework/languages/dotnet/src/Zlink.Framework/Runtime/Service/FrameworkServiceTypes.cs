@@ -514,8 +514,10 @@ internal readonly record struct ZLinkRelocationReplyCompletion(
     Task? Completion = null
 );
 
-internal sealed class ZLinkCanonicalRelocationPreparationLease
+internal sealed class ZLinkCanonicalRelocationPreparationLease(TimeProvider? clock = null)
 {
+    internal TimeProvider Clock { get; } = clock ?? TimeProvider.System;
+
     private int _prepared;
 
     internal bool IsPrepared => Volatile.Read(ref _prepared) != 0;
