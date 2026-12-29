@@ -640,6 +640,11 @@ Actor queue에 들어간 relay는 정리 전에 처리되고, Actor가 옮겨 �
 보내지 않는다. 이 tombstone은 bind가 Actor owner에 등록됐지만 Session owner가 current binding으로
 공개하지 못한 경우처럼 통지를 낼 수 없는 binding에만 쓴다.
 
+통지가 Actor queue에 이르지 못하고 유실되면, Session owner process가 갑자기 종료된 때와 같이 옛 binding이
+Actor owner에 남을 수 있다. Session owner는 통지를 다시 제출하거나 다른 정리 요청을 보내지 않는다. 남은
+binding은 다음 bind가 §6대로 교체하거나 Actor가 destroy될 때 정리한다. 그때까지 이 binding으로 보낸 push와
+close는 이미 끝난 connection의 것이므로 새 connection에 적용되지 않는다.
+
 한 Actor의 제출이나 callback이 실패해도 나머지 Actor 통지와 Session cleanup을 계속하는
 all-settled 규칙을 사용한다. Automatic 통지와 public `NotifyDisconnectedAsync(...)`
 논리 통지가 경쟁하면 같은 binding identity로 중복을 제거하고 current Spot의 callback은

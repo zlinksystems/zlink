@@ -785,6 +785,12 @@ doesn't send a `boundSessionBind(38)` tombstone for a binding whose notification
 tombstone is used only for a binding that can't be notified, such as one that was registered at the
 Actor owner but that the Session owner couldn't publish as its current binding.
 
+If the notification is lost before it reaches the Actor queue, the old binding can remain at the Actor
+owner, as it can when the Session owner process ends abruptly. The Session owner neither resubmits the
+notification nor sends another cleanup request. The remaining binding is cleaned up when the next bind
+replaces it under §6 or when the Actor is destroyed. Until then, a push or close sent through that
+binding belongs to a connection that has already ended and isn't applied to a new connection.
+
 Even if one Actor's submission or callback fails, the framework uses an
 all-settled rule that continues notifying the remaining Actors and session
 cleanup. When the automatic notification and a public

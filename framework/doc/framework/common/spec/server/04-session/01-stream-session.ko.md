@@ -334,7 +334,7 @@ sequenceDiagram
     S-->>C: push 전달
     Note over A: 다른 session의 중복 bind가 §6에서 받아들여지면<br/>이전 session owner node에 command 51 boundSessionReplaced를 보낸다
     C-xS: connection 종료
-    S->>A: disconnect 통지 · current binding generation의 tombstone (command 38 transition)
+    S->>A: disconnect 통지 · Actor turn이 callback 뒤 그 binding을 정리
 ```
 
 Actor가 다른 node로 이동하는 동안에는 relocation coordinator와 target runtime이 Session
@@ -345,7 +345,7 @@ owner node에 command 42·43·44를 보낸다. 그 순서와 Session owner의 �
 Framework는 이 record들만 MeshNode 사이로 전달하고 target Node RID,
 [binding generation](../00-foundation/02-glossary.ko.md#binding-generation)(같은 session owner process
 lifecycle 안에서 binding이 교체된 순서), authority fence와 이 command들의 codec을 application에
-노출하지 않는다. Session을 닫을 때는 current binding generation의 tombstone을 제출하므로 이전
+노출하지 않는다. Session을 닫을 때의 disconnect 통지는 current binding의 identity를 담으므로 이전
 bind에서 늦게 도착한 close가 새 binding을 해제하지 못한다.
 
 Session이 받은 packet을 Actor로 넘기는 계약, rebind와 이전 연결 교체, Actor relocation 중
