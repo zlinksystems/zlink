@@ -39,6 +39,10 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::optional<message_t> request,
   std::chrono::milliseconds timeout)
 {
+    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+          _services->get_required<::zlink::framework::framework_runtime_t> ().status ().state))
+        co_return result_t<spot_create_result_t>::failure (
+          *admission, "User Spot creation is unavailable in the current host state");
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     if (!_location_store || stable_type.empty ())
         co_return result_t<spot_create_result_t>::failure (
