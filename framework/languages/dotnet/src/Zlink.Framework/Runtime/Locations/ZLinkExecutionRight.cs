@@ -65,6 +65,8 @@ internal sealed class ZLinkExecutionRight
     private readonly Action _changed;
 
     private readonly object _gate = new();
+    private readonly HashSet<TaskCompletionSource> _decisionWaiters = [];
+    private bool _stoppingWaiters;
     private volatile Judgment _judgment = new(IsOpen: false, Term: 0, ValidUntil: null);
     private volatile StoreNews? _directNews;
     private long _confirmedStoreTicks = NoStoreTime;
@@ -129,6 +131,70 @@ internal sealed class ZLinkExecutionRight
         return judgment.IsOpen
             ? ZLinkObjectExecutionStatus.Allowed
             : ZLinkObjectExecutionStatus.Paused;
+    }
+
+    internal async ValueTask<ZLinkObjectExecutionStatus> WaitForOpenAsync(
+        long term,
+        CancellationToken cancellationToken
+    )
+    {
+        while (true)
+        {
+            lock (_gate)
+                if (_stoppingWaiters)
+                    return ZLinkObjectExecutionStatus.OwnershipLost;
+            cancellationToken.ThrowIfCancellationRequested();
+            var status = Check(term);
+            if (status != ZLinkObjectExecutionStatus.Paused)
+                return status;
+
+            var waiter = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            lock (_gate)
+            {
+                if (_stoppingWaiters)
+                    return ZLinkObjectExecutionStatus.OwnershipLost;
+                _decisionWaiters.Add(waiter);
+            }
+            try
+            {
+                if (Check(term) != ZLinkObjectExecutionStatus.Paused)
+                    waiter.TrySetResult();
+                await waiter.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_gate)
+                    if (_stoppingWaiters)
+                        return ZLinkObjectExecutionStatus.OwnershipLost;
+                throw;
+            }
+            finally
+            {
+                lock (_gate)
+                    _decisionWaiters.Remove(waiter);
+            }
+        }
+    }
+
+    internal void StopWaiters()
+    {
+        TaskCompletionSource[] waiters;
+        lock (_gate)
+        {
+            _stoppingWaiters = true;
+            waiters = [.. _decisionWaiters];
+            _decisionWaiters.Clear();
+        }
+        foreach (var waiter in waiters)
+            waiter.TrySetCanceled(new CancellationToken(canceled: true));
+    }
+
+    internal void StartWaiters()
+    {
+        lock (_gate)
+            _stoppingWaiters = false;
     }
 
     /// <summary>The judgment now, made again if its <see cref="Judgment.ValidUntil"/> passed.</summary>
@@ -429,7 +495,17 @@ internal sealed class ZLinkExecutionRight
                 || IsSooner(after.ValidUntil, before.ValidUntil);
         }
         if (changed)
+        {
+            TaskCompletionSource[] waiters;
+            lock (_gate)
+            {
+                waiters = [.. _decisionWaiters];
+                _decisionWaiters.Clear();
+            }
+            foreach (var waiter in waiters)
+                waiter.TrySetResult();
             _changed();
+        }
     }
 
     private bool IsDue(Judgment judgment) =>

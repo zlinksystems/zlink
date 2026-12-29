@@ -394,6 +394,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         string stableType,
         ObjectReservationFence reservation,
         ulong deadlineUnixMs,
+        long acceptedCreationTerm,
         CancellationToken cancellationToken
     )
     {
@@ -424,7 +425,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     deadlineUnixMs
                 ),
                 stop.Token,
-                preserveApplicationException: true
+                preserveApplicationException: true,
+                acceptedCreationTerm: acceptedCreationTerm
             )
             .ConfigureAwait(false);
         if (
@@ -554,6 +556,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         ObjectReservationFence reservation,
         ZLinkCreationOperationId creationOperation,
         ulong deadlineUnixMs,
+        long acceptedCreationTerm,
         CancellationToken cancellationToken
     )
     {
@@ -580,7 +583,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             _stopSource.Token
         );
         var terminal = await target
-            .CreateAsync(
+            .CreateAcceptedAsync(
                 new ActorCreateOperation(
                     correlation,
                     new MeshOperationId(
@@ -594,6 +597,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
+                acceptedCreationTerm,
                 stop.Token
             )
             .ConfigureAwait(false);
