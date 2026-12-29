@@ -173,7 +173,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
-    releaseClaim?: () => void
+    releaseClaim?: () => void,
+    committed?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
@@ -236,7 +237,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         signal,
         completionOperationId,
         deadlineAtMs,
-        releaseClaim
+        releaseClaim,
+        committed
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,

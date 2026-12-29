@@ -1858,10 +1858,11 @@ export class DefaultZLinkSpotManager {
   async notifyActorLeftAfterTransfer(
     spotId: RoutingId,
     actor: ZLinkActor,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    joined?: Promise<void>
   ): Promise<void> {
     try {
-      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
     } finally {
       this.completeRelocationSource(actor.context.meshName, spotId);
     }

@@ -24,6 +24,7 @@ import {
   ZLinkRuntimeDispatchErrorReason
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
+import { routingIdsEqual } from '../routing-id';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '../actors';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
@@ -177,11 +178,24 @@ export class ZLinkSpotActorMembership {
           `Spot '${String(spotId)}' LeaveActor was rejected because execution right is closed.`
         );
       }
-      await this.runLifecycleOperation(
-        activation,
-        () => this.leaveActorCore(activation, actor, undefined, meshName),
-        signal
-      );
+      const inline = activation.serial.ownsLifecycleTurn;
+      const leave = () => {
+        const source = actor.context.spotId;
+        if (source !== undefined && !routingIdsEqual(source, spotId)) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.NotFound,
+            'Actor belongs to another Spot.'
+          );
+        }
+        return this.leaveActorCore(activation, actor, inline ? signal : undefined, meshName);
+      };
+      // A lifecycle callback owns the FIFO until it returns. Only its commit
+      // may run inline, never the subsequent departure callback.
+      if (inline) {
+        await leave();
+      } else {
+        await this.runLifecycleOperation(activation, leave, signal);
+      }
     };
     if (this.options.admission !== undefined) {
       await this.options.admission.runMembershipOperation('LeaveActor', run);
@@ -206,7 +220,7 @@ export class ZLinkSpotActorMembership {
     const resolvedEntry =
       entrySpotId === undefined
         ? undefined
-        : await this.options.spotRouteResolver?.resolve(entrySpotId, signal);
+        : await this.options.spotRouteResolver?.resolve(entrySpotId);
     const entryNodeRid =
       resolvedEntry?.targetNodeRid ??
       this.options.actorTransferRuntime?.actorEntryNodeRid(actor) ??
@@ -227,18 +241,18 @@ export class ZLinkSpotActorMembership {
       };
       const joinEntry = context[ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
         entryNodeRid,
-        ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(request.data())),
-        signal
+        ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(request.data()))
       );
       // An Actor request may leave its Spot before producing its terminal
       // response.  Rejoining Entry can require control work that is queued
       // behind this Spot turn, so retain the request's turn identity but yield
       // the gate while that Framework operation is in flight.
       const turn = activation.serial.currentTurn;
+      const pending = awaitWithAbort(joinEntry, signal);
       if (turn !== undefined) {
-        await turn.yieldFrameworkPromise(joinEntry);
+        await turn.yieldFrameworkPromise(pending);
       } else {
-        await joinEntry;
+        await pending;
       }
     } finally {
       request.close();
@@ -248,18 +262,24 @@ export class ZLinkSpotActorMembership {
   async notifyActorLeftAfterTransfer(
     spotId: RoutingId,
     actor: ZLinkActor,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    joined?: Promise<void>
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId);
-    await this.runDeparture(activation, async () => {
+    const notify = async () => {
       activation.beginActorTransfer(actor.context.actorId);
       try {
         await activation.spot.onLeaveActor(actor);
       } finally {
         activation.commitActorDeparture(actor.context.actorId);
       }
-    });
+    };
+    if (joined === undefined) return this.runDeparture(activation, notify);
+    await activation.serial.executeLifecycleOperation(async () => {
+      await joined;
+      return activation.serial.executeForMember(notify);
+    }, true);
   }
 
   async prepareActorLeaveForTransfer(

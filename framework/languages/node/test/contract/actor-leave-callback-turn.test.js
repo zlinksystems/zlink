@@ -61,11 +61,11 @@ async function flushTurns() {
   }
 }
 
-function createFixture({ onTimer }) {
+function createFixture({ onTimer, onJoined, onCommit, owner, actorId = 'alice' }) {
   const events = [];
-  const actorRef = { actorId: 'alice', nodeRid: 'node-a', generation: 1n };
+  const actorRef = { actorId, nodeRid: 'node-a', generation: 1n };
   let location = { actor: actorRef, spotId: 'room', spotGeneration: 1n, membershipEpoch: 1n };
-  const state = new ZLinkActorRuntimeState('alice');
+  const state = new ZLinkActorRuntimeState(actorId);
   state.rememberMeshName('game');
   state.setNativeActorRef(actorRef);
   state.setJoinedSpot('room', undefined, 1n, 1n);
@@ -75,7 +75,7 @@ function createFixture({ onTimer }) {
     spotId: 'room'
   });
 
-  const serial = new framework.ZLinkSpotSerialTurnExecutor();
+  const serial = owner ?? new framework.ZLinkSpotSerialTurnExecutor();
   const originalExecute = serial.execute.bind(serial);
   const timerAdmitted = deferred();
   const handlerAdmitted = deferred();
@@ -214,15 +214,17 @@ function createFixture({ onTimer }) {
     locationLifecycle: {
       async commitActorMembership() {
         events.push('store');
+        await onCommit?.();
       }
     },
     localEntryJoin: (actor) =>
       entryRuntime.commitActorTransaction(actor, async () => {
         events.push('joined');
+        await onJoined?.();
       }),
-    localSourceLeave: (actor, spotId) => {
+    localSourceLeave: (actor, spotId, signal, joined) => {
       assert.equal(spotId, 'room', 'canonical Join retains the source membership');
-      return membership.notifyActorLeftAfterTransfer(spotId, actor);
+      return membership.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
     },
     reportSourceLeaveError(error) {
       leaveFailed.reject(error);
@@ -272,6 +274,7 @@ function createFixture({ onTimer }) {
     timerDone,
     location: () => location,
     leave: () => spotContext.leaveActor(actor),
+    leaveFrom: (id) => membership.leaveActor(id, actor),
     addTimer: () => timers.add('tick', 10, undefined, TickTimerHandler, serial, source.spot),
     submitTimerTick() {
       markNextAdmitted = timerAdmitted;
@@ -311,9 +314,7 @@ for (const afterWait of [false, true]) {
     });
     const entered = deferred();
     const go = deferred();
-    const returned = deferred();
     let callingTurn;
-    let callingTurnWasSuspendedDuringLeave = false;
     let returnedSettled = false;
     let leaveFinishedAtReturn = false;
     let nextHandlerStarted = false;
@@ -336,7 +337,6 @@ for (const afterWait of [false, true]) {
         await f.leave();
         leaveFinishedAtReturn = f.state().leaveFinished;
         returnedSettled = true;
-        returned.resolve();
       });
       callingDone.catch((error) => {
         f.leaveFailed.reject(error);
@@ -353,17 +353,8 @@ for (const afterWait of [false, true]) {
         callingTurn,
         'onLeaveActor must run in a distinct turn rather than inside the calling turn'
       );
-      callingTurnWasSuspendedDuringLeave = callingTurn.isSuspended;
-      assert.equal(
-        callingTurnWasSuspendedDuringLeave,
-        true,
-        'calling Spot turn must have yielded its gate before onLeaveActor entered'
-      );
-      assert.equal(
-        returnedSettled,
-        false,
-        'calling handler continuation must not resume while onLeaveActor holds the Spot turn'
-      );
+      const returnedBeforeLeave = returnedSettled;
+      assert.ok(returnedBeforeLeave || callingTurn.isSuspended);
 
       nextHandlerDone = f.submitNextHandler(() => {
         nextHandlerStarted = true;
@@ -385,7 +376,7 @@ for (const afterWait of [false, true]) {
         false,
         'a Spot timer ran while onLeaveActor was waiting'
       );
-      assert.equal(returnedSettled, false, 'calling turn resumed while onLeaveActor was waiting');
+      assert.equal(returnedSettled, returnedBeforeLeave, 'calling turn resumed while onLeaveActor was waiting');
       assert.equal(f.state().overlapCount, 0, 'callbacks overlapped during onLeaveActor');
 
       f.leaveRelease.resolve();
@@ -393,7 +384,7 @@ for (const afterWait of [false, true]) {
 
       const snapshot = f.state();
       assert.equal(snapshot.leaveFinished, true);
-      assert.equal(leaveFinishedAtReturn, true);
+      assert.equal(leaveFinishedAtReturn, !returnedBeforeLeave);
       assert.equal(nextHandlerStarted, true);
       assert.equal(nextHandlerFollowedLeave, true, 'subsequent handler must run after onLeaveActor');
       assert.equal(snapshot.timerStarted, true);
@@ -418,5 +409,111 @@ for (const afterWait of [false, true]) {
       await f.timers.dispose();
       await Promise.allSettled([callingDone, nextHandlerDone]);
     }
+  });
+}
+
+for (const lifecycle of [false, true]) {
+  test(`Actor membership §4.1 completion (${lifecycle ? 'lifecycle' : 'handler'})`, async () => {
+    const entered = deferred();
+    const release = deferred();
+    const f = createFixture({
+      onJoined() {
+        entered.resolve();
+        return release.promise;
+      }
+    });
+    let returned = false;
+    const call = () => f.serial.execute(async () => {
+      await f.leave();
+      returned = true;
+    });
+    const result = lifecycle ? f.serial.executeLifecycleOperation(call) : call();
+    try {
+      await new Promise(setImmediate);
+      assert.ok(f.events.includes('joined'));
+      await entered.promise;
+      assert.equal(f.location().spotId, 'node-a');
+      assert.equal(returned, true);
+      await result;
+    } finally {
+      release.resolve();
+      f.leaveRelease.resolve();
+    }
+    await f.leaveEntered.promise;
+    await f.serial.whenIdle();
+    const events = [...f.events];
+    await f.leave();
+    assert.deepEqual(f.events, events);
+  });
+}
+
+for (const mode of ['SpotWide', 'PerActor']) {
+  async function runMember(f, action) {
+    const turns = new framework.ZLinkSpotSerialExecutor(
+      f.serial, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+    );
+    return turns.executeActor('alice', (serial) => serial.execute(action));
+  }
+
+  test(`Actor membership §4.1 source ownership (${mode})`, async () => {
+    const failure = new Error('membership unavailable');
+    const f = createFixture({ onCommit() { throw failure; } });
+    await runMember(f, async () => {
+      await assert.rejects(f.leaveFrom('other'), (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.NotFound);
+      assert.deepEqual(f.events, []);
+      await assert.rejects(f.leave(), failure);
+    });
+    assert.equal(f.location().spotId, 'room');
+    assert.deepEqual(f.events, ['store']);
+  });
+
+  test(`Actor membership §4.1 source lifecycle order (${mode})`, async () => {
+    const release = deferred();
+    const f = createFixture({ onJoined: () => release.promise });
+    const leaving = runMember(f, f.leave);
+    try {
+      await leaving;
+      const close = f.serial.executeControlLifecycleOperation(() => f.events.push('closing'));
+      release.resolve();
+      await f.leaveEntered.promise;
+      assert.ok(!f.events.includes('closing'));
+      f.leaveRelease.resolve();
+      await close;
+      assert.ok(f.events.indexOf('leave:end') < f.events.indexOf('closing'));
+    } finally {
+      release.resolve();
+      f.leaveRelease.resolve();
+    }
+  });
+
+  test(`Actor membership §4.1 lifecycle members (${mode})`, async () => {
+    const owner = new framework.ZLinkSpotSerialTurnExecutor();
+    const turns = new framework.ZLinkSpotSerialExecutor(
+      owner, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+    );
+    const first = createFixture({ owner });
+    const second = createFixture({ owner, actorId: 'bob' });
+    const callback = owner.executeLifecycleOperation(() =>
+      turns.executeSpot(async () => {
+        await second.leave();
+        await first.leave();
+        const committed = [...first.events];
+        await first.leave();
+        assert.deepEqual(first.events, committed);
+        assert.equal(second.location().spotId, 'node-a');
+        assert.equal(first.location().spotId, 'node-a');
+        assert.ok(!first.events.includes('leave:start'));
+        assert.ok(!second.events.includes('leave:start'));
+      })
+    );
+    try {
+      await callback;
+    } finally {
+      second.leaveRelease.resolve();
+      first.leaveRelease.resolve();
+    }
+    await turns.close();
+    for (const member of [first, second]) assert.equal(member.state().leaveFinished, true);
   });
 }

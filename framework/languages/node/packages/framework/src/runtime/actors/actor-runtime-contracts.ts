@@ -153,6 +153,7 @@ export interface ZLinkActorJoinCoordinator {
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
-    releaseClaim?: () => void
+    releaseClaim?: () => void,
+    committed?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
 }

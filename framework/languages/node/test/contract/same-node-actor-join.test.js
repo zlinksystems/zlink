@@ -27,7 +27,8 @@ function fixture({
   admissionWaitForAbort = false,
   entrySpotId = 'node-a',
   destroyAfterJoined = false,
-  postCommitBinder
+  postCommitBinder,
+  leaveWhenJoined = false
 } = {}) {
   const events = [];
   let admissionEntered;
@@ -126,11 +127,15 @@ function fixture({
         }
         return { accepted: !rejected };
       },
-      onJoinedActor: joined
+      async onJoinedActor(member) {
+        await joined();
+        if (leaveWhenJoined) await membership.leaveActor('room', member);
+      }
     }
   };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => activation,
+    entryNodeRid: entrySpotId,
     closeErrorSink: {
       reportRuntimeTaskException(taskName, error) {
         events.push(`reported:${taskName}:${error.message}`);
@@ -156,7 +161,9 @@ function fixture({
       }
     }),
     spotRouteResolver: {
-      async resolve() {
+      async resolve(id) {
+        if (leaveWhenJoined && id === entrySpotId)
+          return { ...target, spotId: id, spotKind: framework.ZLinkSpotKind.Entry };
         return target;
       }
     },
@@ -170,7 +177,7 @@ function fixture({
       events.push('source-left');
       await sourceLeave?.();
     },
-    localEntryJoin: joined,
+    localEntryJoin: leaveWhenJoined ? async () => { events.push('entry-joined'); } : joined,
     remoteActorBinder: postCommitBinder?.bind,
     reportSourceLeaveError(error) {
       events.push(`source-error:${error.message}`);
@@ -199,6 +206,7 @@ function fixture({
     completions,
     storeMemberships,
     admissionEntry,
+    serial: activation.serial,
     frameworkJoined: () => frameworkJoined,
     location: () => location,
     async run(timeoutMs) {
@@ -373,3 +381,19 @@ test('stateful local membership restoration preserves Session binding identity a
   registry.restoreActor(actor.ref, 'player', spot.ref, 2n, actor.authorityOwnerGeneration);
   assert.deepEqual(registry.binding(actor.ref), { ...binding, membershipEpoch: 2n });
 });
+
+for (const mode of ['SpotWide', 'PerActor']) {
+  test(`Actor membership §4.1 Join completion (${mode})`, async () => {
+    const f = fixture({ leaveWhenJoined: true });
+    const turns = new framework.ZLinkSpotSerialExecutor(
+      f.serial, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+    );
+    await turns.executeActor('alice', () => f.run());
+    await turns.close();
+    assert.equal(f.location().spotId, 'node-a');
+    assert.equal(f.location().membershipEpoch, 3n);
+    assert.equal(f.completions.length, 1);
+    assert.equal(f.completions[0].status, 'accepted');
+    assert.ok(f.events.includes('entry-joined'));
+  });
+}
