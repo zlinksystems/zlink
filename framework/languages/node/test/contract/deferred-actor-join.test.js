@@ -58,6 +58,7 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
+  markActorJoinSourcePreserved,
   ServiceRelocationAuthorityUnsettledAtStopError
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-coordinator');
 
@@ -534,21 +535,26 @@ test('accepted remote Join releases its claim before finalization yields the tur
 test('relayed Join cleanup releases its claim before queued work resumes', async () => {
   const events = [];
   const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  const mailbox = new ZLinkActorSerialExecutor('alice', 'spot-a');
+  let backlog;
   let state;
   const { context, state: runtimeState } = actorHarness(events, {
     accepted: false,
     sourceCleanup: async () => {
       events.push('cleanup');
-      void serial.post(() => {
+      backlog = mailbox.execute(() => {
         events.push(`backlog:${state.hasPendingMembershipTransition}`);
       });
     }
   });
   state = runtimeState;
 
-  await serial.executeForMember(() =>
-    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  await mailbox.execute(() =>
+    serial.executeForMember(() =>
+      runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+    )
   );
+  await backlog;
 
   assert.deepEqual(events, ['join:alice:alice:room-a::5000', 'cleanup', 'backlog:false']);
   assert.equal(state.hasPendingMembershipTransition, false);
@@ -557,12 +563,14 @@ test('relayed Join cleanup releases its claim before queued work resumes', async
 test('relayed Join cleanup failure notifies before releasing its claim and resuming queued work', async () => {
   const events = [];
   const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  const mailbox = new ZLinkActorSerialExecutor('alice', 'spot-a');
+  let backlog;
   let state;
   const { actor, context, state: runtimeState } = actorHarness(events, {
     accepted: false,
     sourceCleanup: async () => {
       events.push('cleanup');
-      void serial.post(() => {
+      backlog = mailbox.execute(() => {
         events.push(`backlog:${state.hasPendingMembershipTransition}`);
       });
       throw new ServiceRelocationAuthorityUnsettledAtStopError(new Error('stopping'));
@@ -573,9 +581,12 @@ test('relayed Join cleanup failure notifies before releasing its claim and resum
     events.push(`completion:${completion.status}:${state.hasPendingMembershipTransition}`);
   };
 
-  await serial.executeForMember(() =>
-    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  await mailbox.execute(() =>
+    serial.executeForMember(() =>
+      runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+    )
   );
+  await backlog;
 
   assert.deepEqual(events, [
     'join:alice:alice:room-a::5000',
@@ -1827,3 +1838,68 @@ for (const entry of [false, true]) {
     });
   }
 }
+
+test('other Spot work runs while relayed cleanup is pending', async () => {
+  const events = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  let open;
+  const pending = new Promise((r) => {
+    open = r;
+  });
+  let started;
+  const cleanupStarted = new Promise((r) => {
+    started = r;
+  });
+  const { context } = actorHarness(events, {
+    accepted: false,
+    sourceCleanup: async () => {
+      started();
+      await pending;
+    }
+  });
+  const op = serial.executeForMember(() =>
+    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  );
+  await cleanupStarted;
+  let ran = false;
+  const other = serial.post(() => {
+    ran = true;
+  });
+  await new Promise((r) => setImmediate(r));
+  const during = ran;
+  open();
+  await op;
+  await other;
+  assert.equal(during, true);
+});
+
+test('restored Actor backlog can defer another Join before cleanup settles', async () => {
+  const events = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  const result = {
+    accepted: false,
+    async sourceCleanup(releaseClaim) {
+      await actor.onJoinCompleted({ status: 'failed' });
+      releaseClaim();
+      delete result.sourceCleanup;
+      result.accepted = true;
+      await serial.executeForMember(() =>
+        runActorHandlerWithDeferredJoins(() => context.joinSpot('room-b').defer())
+      );
+      const error = new Error('source preserved');
+      markActorJoinSourcePreserved(error);
+      throw error;
+    }
+  };
+  const { actor, context, state } = actorHarness(events, result);
+  await serial.executeForMember(() =>
+    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  );
+  assert.deepEqual(events, [
+    'join:alice:alice:room-a::5000',
+    'completion:failed:-',
+    'join:alice:alice:room-b::5000',
+    'completion:accepted:7'
+  ]);
+  assert.equal(state.hasPendingMembershipTransition, false);
+});

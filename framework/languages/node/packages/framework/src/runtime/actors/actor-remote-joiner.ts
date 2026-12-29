@@ -146,9 +146,9 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         const originalCleanup = wrapped.sourceCleanup;
         return {
           ...wrapped,
-          sourceCleanup: async () => {
+          sourceCleanup: async (releaseClaim) => {
             try {
-              await originalCleanup();
+              await originalCleanup(releaseClaim);
             } finally {
               release();
             }
@@ -236,9 +236,9 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         const originalCleanup = wrapped.sourceCleanup;
         return {
           ...wrapped,
-          sourceCleanup: async () => {
+          sourceCleanup: async (releaseClaim) => {
             try {
-              await originalCleanup();
+              await originalCleanup(releaseClaim);
             } finally {
               release();
             }

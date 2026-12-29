@@ -34,7 +34,7 @@ export interface ZLinkActorJoinRelocation {
     readonly signal?: AbortSignal;
   }): Promise<{
     /** Source-only terminal after relay readiness transferred public completion. */
-    readonly sourceCleanup?: () => Promise<void>;
+    readonly sourceCleanup?: (releaseClaim?: () => void) => Promise<void>;
     readonly actorRef: ZLinkBackendActorRef;
     readonly membershipEpoch: bigint;
     readonly spotGeneration: bigint;

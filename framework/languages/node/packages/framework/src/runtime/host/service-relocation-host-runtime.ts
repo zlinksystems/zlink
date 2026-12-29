@@ -548,6 +548,7 @@ interface SourceActorJoinProfile {
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
   relayAccepted?: boolean;
+  releaseClaim?: () => void;
   sourcePreservedNotified?: boolean;
   sourceMembership?: PreviousActorMembership;
   sourceAuthorityOwnerGeneration?: bigint;
@@ -831,7 +832,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const settledCleanup = Promise.allSettled([cleanup]);
     await Promise.race([relayReady, cleanup]);
     return {
-      sourceCleanup: async () => {
+      sourceCleanup: async (releaseClaim) => {
+        profile.releaseClaim = releaseClaim;
         const [outcome] = await settledCleanup;
         if (outcome.status === 'rejected') throw outcome.reason;
       },
@@ -3650,6 +3652,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                     }
                   );
                 }
+                actorJoinProfile.releaseClaim?.();
               }
               // Source restoration is authorized: captured queue, timers and held records
               // return in their accepted order, and source dispatch reopens.

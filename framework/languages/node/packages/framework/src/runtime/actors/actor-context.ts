@@ -461,18 +461,14 @@ async function settleDeferredJoin(
   releaseClaim: () => void
 ): Promise<void> {
   if (result.sourceCleanup !== undefined) {
-    try {
-      await completeRelayedJoin(
-        result.sourceCleanup,
-        turn,
-        actor,
-        operationId,
-        coordinator,
-        releaseClaim
-      );
-    } finally {
-      releaseClaim();
-    }
+    await completeRelayedJoin(
+      result.sourceCleanup,
+      turn,
+      actor,
+      operationId,
+      coordinator,
+      releaseClaim
+    );
     return;
   }
   try {
@@ -564,7 +560,7 @@ function joinReply(
 }
 
 async function completeRelayedJoin(
-  sourceCleanup: () => Promise<void>,
+  sourceCleanup: (releaseClaim?: () => void) => Promise<void>,
   turn: ZLinkSpotSerialTurn | undefined,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
@@ -572,7 +568,8 @@ async function completeRelayedJoin(
   releaseClaim: () => void
 ): Promise<void> {
   try {
-    await sourceCleanup();
+    const cleanup = sourceCleanup(releaseClaim);
+    await (turn === undefined ? cleanup : turn.yieldFrameworkPromise(cleanup));
   } catch (error) {
     if (isActorJoinSourcePreserved(error)) {
       return;
@@ -586,10 +583,6 @@ async function completeRelayedJoin(
   } finally {
     releaseClaim();
   }
-  // Cleanup settles the source authority before this turn yields. That lets a
-  // stop failure notify under the claim, then lets queued Actor work resume
-  // only after the claim has been released.
-  if (turn !== undefined) await turn.yieldFrameworkPromise(Promise.resolve());
 }
 
 async function notifyJoinFailure(
