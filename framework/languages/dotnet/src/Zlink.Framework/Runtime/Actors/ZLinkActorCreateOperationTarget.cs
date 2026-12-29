@@ -177,6 +177,7 @@ internal sealed class ZLinkActorOperationTarget(
                     await locationLifecycle
                         .WaitForExecutionTermAsync(creationTerm, cancellationToken)
                         .ConfigureAwait(false);
+                ThrowIfDeadlineElapsed(operation, "local activation");
                 admission = runtime
                     .GetMeshNodeRuntime(meshName)
                     .ActivationAdmission.Acquire("ACTOR '" + operation.ActorId + "'");
@@ -305,6 +306,19 @@ internal sealed class ZLinkActorOperationTarget(
         }
     }
 
+    private static void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
+    {
+        if (
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            >= checked((long)operation.DeadlineUnixMs)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                $"Actor '{operation.ActorId}' creation deadline elapsed before {phase}.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+    }
+
     private async ValueTask<ActorCreateOperationTerminal> CommitReadyAsync(
         ActorCreateOperation operation,
         ZLinkCreationOperationId operationId,
@@ -338,15 +352,7 @@ internal sealed class ZLinkActorOperationTarget(
                     $"Actor '{operation.ActorId}' execution right changed before Ready write."
                 );
             cancellationToken.ThrowIfCancellationRequested();
-            if (
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-                >= checked((long)operation.DeadlineUnixMs)
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
-                    $"Actor '{operation.ActorId}' creation deadline elapsed before Ready commit.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
+            ThrowIfDeadlineElapsed(operation, "Ready commit");
             commitSubmitted = true;
             committed =
                 await authorityStore
