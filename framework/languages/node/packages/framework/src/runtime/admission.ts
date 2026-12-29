@@ -193,8 +193,9 @@ export class ZLinkRuntimeAdmissionGate {
   private executionRuntime?: () =>
     | {
         readonly boundExecutionUsable: boolean;
-        captureExecutionTerm?(): number;
+        captureExecutionTerm?(): number | undefined;
         checkExecutionTerm?(createdIn: number): ZLinkExecutionDecision;
+        waitForExecutionTerm?(createdIn: number, signal?: AbortSignal): Promise<void>;
         executionAllowed(owner: object | undefined): boolean;
         executionDecision(owner: object | undefined, wake?: () => void): ZLinkExecutionDecision;
         executionFailure(): Error;
@@ -212,6 +213,13 @@ export class ZLinkRuntimeAdmissionGate {
   checkExecutionTerm(createdIn: number | undefined): ZLinkExecutionDecision | undefined {
     if (createdIn === undefined) return undefined;
     return this.executionRuntime?.()?.checkExecutionTerm?.(createdIn);
+  }
+
+  waitForExecutionTerm(createdIn: number | undefined, signal?: AbortSignal): Promise<void> {
+    if (createdIn === undefined) return Promise.resolve();
+    return (
+      this.executionRuntime?.()?.waitForExecutionTerm?.(createdIn, signal) ?? Promise.resolve()
+    );
   }
 
   executionAllowed(owner: object | undefined): boolean | undefined {

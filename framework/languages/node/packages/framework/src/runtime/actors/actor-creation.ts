@@ -44,10 +44,11 @@ export class ZLinkActorCreationCoordinator {
     state: ZLinkActorRuntimeState,
     createRequest: ZLinkActorCreateRequest,
     claimLocation: boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    createdInTerm?: number
   ): Promise<ZLinkActorCreationAttemptResult> {
     const lifecycle = this.options.locationLifecycle;
-    state.createdInTerm = captureLifecycleExecutionTerm(lifecycle);
+    state.createdInTerm = createdInTerm ?? captureLifecycleExecutionTerm(lifecycle);
     if (lifecycle !== undefined && claimLocation) {
       const nodeRid = this.resolveLocationNodeRid();
       const activation = await lifecycle.executeActorClaimThenActivate(
@@ -161,6 +162,7 @@ export class ZLinkActorCreationCoordinator {
       this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
     let factory: ZLinkActorFactory;
     try {
+      await this.options.admission?.waitForExecutionTerm(state.createdInTerm, signal);
       factory = await this.createFactory(actorType);
       signal?.throwIfAborted();
     } catch (error) {
@@ -232,6 +234,7 @@ export class ZLinkActorCreationCoordinator {
     try {
       signal?.throwIfAborted();
       const createdInTerm = state.createdInTerm;
+      await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
       if (
         createdInTerm !== undefined &&
         checkLifecycleExecutionTerm(this.options.locationLifecycle, createdInTerm) === 'lost'

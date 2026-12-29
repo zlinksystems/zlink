@@ -3203,87 +3203,80 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, executor.ForceReason);
     }
 
-    [Fact]
-    public async Task Deadline_Force_Stop_Continues_When_Snapshot_Owner_Does_Not_Respond()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deadline_Force_Stop_Continues_When_Runtime_State_Is_Busy(bool pendingRequest)
     {
-        var executor = new FakeDrainExecutor();
-        var snapshot = new TaskCompletionSource<IReadOnlyList<ZLinkUnfinishedOperation>>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var records = new List<string>();
-        using var coordinator = new ZLinkDrainCoordinator(
-            new ZLinkDrainAdmissionGate(),
-            executor,
-            flowCaptureEnabled: static () => true,
-            snapshotUnfinished: () =>
-                new ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>>(snapshot.Task),
-            traceUnfinished: records.Add
-        );
-
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(_ => { });
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
         try
         {
-            var result = await coordinator
-                .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, TimeSpan.FromSeconds(1))
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(1));
-
-            Assert.IsType<ForceStopped>(result);
-            Assert.Equal(1, executor.ForceCount);
-            Assert.Single(records);
-        }
-        finally
-        {
-            snapshot.TrySetResult([]);
-        }
-    }
-
-    [Fact]
-    public async Task Deadline_Force_Stop_Continues_When_Actor_Registry_Owner_Is_Busy()
-    {
-        var lane = new ZLinkStateLane();
-        var registry = new ZLinkActorSessionRegistry(lane: lane);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var owner = Task.Run(async () =>
-            await lane.RunAsync(() =>
+            using var request = (
+                await runtime.AdmitOperationAsync(countAsRequest: pendingRequest)
+            ).Enter();
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            // Keep the blocked owner off the pool that runs the deadline continuation.
+            var owner = Task
+                .Factory.StartNew(
+                    () =>
+                        state
+                            .RunStateAsync(() =>
+                            {
+                                entered.TrySetResult();
+                                release.Task.GetAwaiter().GetResult();
+                            })
+                            .AsTask(),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                )
+                .Unwrap();
+            try
             {
-                entered.TrySetResult();
-                release.Task.GetAwaiter().GetResult();
-                return 0;
-            })
-        );
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
 
-        var executor = new FakeDrainExecutor();
-        var records = new List<string>();
-        async ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>> SnapshotOwner()
-        {
-            await registry.SnapshotAsync();
-            return [];
-        }
+                var executor = new FakeDrainExecutor();
+                var records = new List<string>();
+                using var coordinator = new ZLinkDrainCoordinator(
+                    new ZLinkDrainAdmissionGate(),
+                    executor,
+                    flowCaptureEnabled: static () => true,
+                    snapshotUnfinished: runtime.SnapshotUnfinishedOperationsAsync,
+                    traceUnfinished: records.Add
+                );
+                var result = await coordinator
+                    .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, TimeSpan.FromSeconds(1))
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(1));
 
-        using var coordinator = new ZLinkDrainCoordinator(
-            new ZLinkDrainAdmissionGate(),
-            executor,
-            flowCaptureEnabled: static () => true,
-            snapshotUnfinished: SnapshotOwner,
-            traceUnfinished: records.Add
-        );
-        try
-        {
-            var result = await coordinator
-                .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, TimeSpan.FromSeconds(1))
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(1));
-
-            Assert.IsType<ForceStopped>(result);
-            Assert.Equal(1, executor.ForceCount);
-            Assert.Contains("owner snapshot pending", Assert.Single(records));
+                Assert.IsType<ForceStopped>(result);
+                Assert.Equal(1, executor.ForceCount);
+                var record = Assert.Single(records);
+                Assert.Contains("owner snapshot pending owner=runtime-state-lane", record);
+                if (pendingRequest)
+                    Assert.Contains("pending-request count=1 owner=framework-runtime", record);
+                else
+                    Assert.DoesNotContain("pending-request", record);
+            }
+            finally
+            {
+                release.TrySetResult();
+                await owner.WaitAsync(TimeSpan.FromSeconds(1));
+            }
         }
         finally
         {
-            release.TrySetResult();
-            await owner.WaitAsync(TimeSpan.FromSeconds(1));
+            await host.StopAsync();
         }
     }
 
