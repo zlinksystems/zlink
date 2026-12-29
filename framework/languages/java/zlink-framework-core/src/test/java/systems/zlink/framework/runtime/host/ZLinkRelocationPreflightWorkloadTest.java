@@ -652,18 +652,23 @@ final class ZLinkRelocationPreflightWorkloadTest {
             hosts.join(first, room);
             hosts.join(second, room);
             await(ZLinkFrameworkRuntimeTestAccess.actors(hosts.source).awaitMembershipSettled());
-            var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(first));
-            var inventory = new Gate();
-            hosts.sourceStore.held.set(new HeldCall(key, inventory));
+            var preflight = hosts.holdPreflight();
             var relocation = hosts.relocate(WAIT);
-            await(inventory.entered);
+            await(preflight.entered);
 
-            // Leaving selects a new Entry Spot. Keep the delete on the observed store.
+            // Finish the Entry Spot Join on the source before relocation closes admission (§7).
             hosts.selectSourceEntrySpot(hosts.source);
             hosts.leave(first);
             // The leave callback signals acceptance before the Join turn releases its claim.
             await(ZLinkFrameworkRuntimeTestAccess.actors(hosts.source).awaitMembershipSettled());
             assertEquals(SOURCE, hosts.owner(Kind.ACTOR, first));
+
+            // Let Closing commit before the source seals the Actor (§12).
+            var key = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(first));
+            var inventory = new Gate();
+            hosts.sourceStore.held.set(new HeldCall(key, inventory));
+            preflight.release.complete(null);
+            await(inventory.entered);
             var cleanup = gate("cleanup:" + first);
             hosts.sourceStore.heldDelete.set(new HeldCall(key, cleanup));
             assertTrue(await(hosts.beginRemove(Kind.ACTOR, first)));

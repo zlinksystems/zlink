@@ -1237,34 +1237,14 @@ internal sealed class ZLinkActorRemoteJoiner(
                         "actor-source-handoff-cleanup",
                         async shutdownToken =>
                         {
-                            var sourceCleanupRemaining =
-                                deadline.Monotonic - registration.TimeProvider.GetElapsedTime(0);
-                            CancellationTokenSource sourceCleanupCancellation;
-                            if (sourceCleanupRemaining <= TimeSpan.Zero)
-                            {
-                                sourceCleanupCancellation = new CancellationTokenSource();
-                                sourceCleanupCancellation.Cancel();
-                            }
-                            else
-                                sourceCleanupCancellation = new CancellationTokenSource(
-                                    sourceCleanupRemaining,
-                                    registration.TimeProvider
-                                );
-                            using (sourceCleanupCancellation)
-                            {
-                                using var sourceCleanupShutdown = shutdownToken.UnsafeRegister(
-                                    static state => ((CancellationTokenSource)state!).Cancel(),
-                                    sourceCleanupCancellation
-                                );
-                                await FinalizeCommittedSourceHandoffAsync(
-                                        actorState,
-                                        actorRef,
-                                        resultActorRef,
-                                        sourceAuthoritySnapshot,
-                                        sourceCleanupCancellation.Token
-                                    )
-                                    .ConfigureAwait(false);
-                            }
+                            await FinalizeCommittedSourceHandoffAsync(
+                                    actorState,
+                                    actorRef,
+                                    resultActorRef,
+                                    sourceAuthoritySnapshot,
+                                    shutdownToken
+                                )
+                                .ConfigureAwait(false);
                             runtime.LogActorHandoff(
                                 $"source_handoff_completed actor={actor.Context.ActorId}"
                             );

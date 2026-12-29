@@ -10,6 +10,8 @@ param(
     [int]$Parallel = 8,
     [string[]]$Target = @(),
     [switch]$IncludeTests,
+    # Enables the etcd provider and sample targets.
+    [switch]$WithEtcd,
     # Builds the product libraries and only the tests whose name matches this regular expression.
     [string]$OnlyTests = "",
     # In a build with tests, sources of up to this many KB compile together. 0 compiles each one alone.
@@ -141,6 +143,8 @@ if ($OnlyTests) {
 }
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
+$EtcdEnabled = if ($WithEtcd) { "ON" } else { "OFF" }
+$SamplesEnabled = if ($WithEtcd) { "ON" } else { "OFF" }
 
 $ConfigureArguments = @(
     "-S", $CppRoot, "-B", $BuildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=$Configuration",
@@ -151,6 +155,7 @@ $ConfigureArguments = @(
     "-DVCPKG_TARGET_TRIPLET=x64-windows",
     "-DVCPKG_MANIFEST_MODE=OFF",
     "-DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON",
+    "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=$EtcdEnabled",
     "-Dzlink_DIR=$CoreCMakeDir",
     "-DCMAKE_CXX_FLAGS=/EHsc /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00",
     # /Ob1 expands functions declared inline. Their copies in every object made the objects half
@@ -169,7 +174,7 @@ $ConfigureArguments = @(
     # The same for -BatchKB.
     "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=$OnlyTests",
     "-DZLINK_FRAMEWORK_CPP_BATCH_KB=$BatchKB",
-    "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
+    "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=$SamplesEnabled",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 )
 if ($IncludeTests) {
@@ -185,16 +190,19 @@ if ($Target.Count -gt 0) {
     ) + $Target
     Invoke-ZlinkCMake -FailureMessage "C++ Framework target build failed" -Arguments $BuildArguments
 } else {
-    # The default build includes every sample. Check that it leaves none out.
-    $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
-    $DefaultBuild = @(& cmake --build $BuildDir -- -t commands all) -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Listing the default build failed with exit code $LASTEXITCODE."
-    }
-    # An executable can have another name than its target, but the object folder never does.
-    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\CMakeFiles\$_.dir\") })
-    if ($MissingSamples.Count -gt 0) {
-        throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
+    $SampleTargets = @()
+    if ($WithEtcd) {
+        # The default build includes every sample. Check that it leaves none out.
+        $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
+        $DefaultBuild = @(& cmake --build $BuildDir -- -t commands all) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Listing the default build failed with exit code $LASTEXITCODE."
+        }
+        # An executable can have another name than the target, but the object folder never does.
+        $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\CMakeFiles\$_.dir\") })
+        if ($MissingSamples.Count -gt 0) {
+            throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
+        }
     }
     Invoke-ZlinkCMake -FailureMessage "C++ Framework build failed" -Arguments @(
         "--build", $BuildDir, "--parallel", "$Parallel"

@@ -2467,6 +2467,9 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
       authority->committed_target.get (), std::move (failure_terminal));
     if (!original)
         co_return std::nullopt;
+    if (accepted == stateful::stateful_error_t::unavailable)
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "Actor execution is unavailable");
     if (accepted != stateful::stateful_error_t::none)
         throw protocol::service_wire_error_t ("local accepted Actor enqueue failed");
     co_return authority->committed_target ? authority->committed_target->target

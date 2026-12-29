@@ -104,35 +104,23 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        if (services.GetService<IZLinkMeshNodeLocationResolver>() is not { } resolver)
-            return null;
-        var descriptors = await resolver
-            .ListLiveMeshNodesAsync(inventory.MeshName, cancellationToken)
+        var descriptors = await runtime
+            .ListRelocationTargetsAsync(inventory.MeshName, selection, cancellationToken)
             .ConfigureAwait(false);
         var kind = inventory.InstanceSpot
             ? ZLinkPlacementObjectKind.InstanceSpot
             : ZLinkPlacementObjectKind.UserSpot;
-        var localNodeRids = registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         var capacity = new ZLinkCapacityVector(
             plan is not null || !inventory.PerActorShell ? inventory.ActorIds.Count : 0,
             1,
             new ZLinkSpotTypeCapacityDelta(kind, inventory.StableType, 1)
         );
         var targets = descriptors
-            .Where(candidate =>
-                !localNodeRids.Contains(candidate.Rid)
-                && candidate.State == ZLinkFrameworkRuntimeState.Serving
-                && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                && candidate.PlacementWeight > 0
-                && selection.Matches(candidate)
-                && IsCompatibleTarget(candidate, registration, inventory, kind)
-            )
+            .Where(candidate => IsCompatibleTarget(candidate, registration, inventory, kind))
             .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
             .ToArray();
         var target = targets.FirstOrDefault(candidate =>
-            candidate.LeaseGeneration > 0 && (plan is null || plan.TryReserve(candidate, capacity))
+            plan is null || plan.TryReserve(candidate, capacity)
         );
         if (target is null)
             return null;
@@ -1411,8 +1399,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         return true;
     }
 
-    private static HashSet<ZLinkAuthorityKey> PendingParticipants(TargetStage stage) =>
-        stage.Envelope.Participants.Select(participant => participant.AuthorityKey).ToHashSet();
+    private static Queue<ZLinkAuthorityKey> PendingParticipants(TargetStage stage) =>
+        new(stage.Envelope.Participants.Select(participant => participant.AuthorityKey).Distinct());
 
     private static void CompleteActorReplay(
         TargetStage stage,
@@ -2271,13 +2259,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var locations = runtime.LocationLifecycle;
         if (locations is null)
         {
-            stage.WarnIncomplete();
             stage.Terminal.TrySetCanceled();
             return false;
         }
         var owner = stage.TargetOwner;
         bool Active() =>
-            !cancellationToken.IsCancellationRequested
+            !stage.NormalizationStop.IsCancellationRequested
+            && !runtime.ShutdownToken.IsCancellationRequested
             && !runtime.DrainAdmission.IsShuttingDown
             && locations.IsOwnerLeaseValid(owner);
 
@@ -2287,7 +2275,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         );
         if (markersOnly)
         {
-            var pending = stage.PendingNormalization ??= PendingParticipants(stage);
             using var deadline = new CancellationTokenSource(
                 registration.Locations.Options.OwnerLeaseRenewTimeout,
                 registration.TimeProvider
@@ -2297,32 +2284,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 deadline.Token
             );
             cancellationToken = attempt.Token;
-            var writes = pending.Select(RemoveMarkerAsync).ToArray();
-            try
-            {
-                await Task.WhenAll(writes).WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                stage.WarnIncomplete();
-            }
-            return false;
-        }
-
-        async Task RemoveMarkerAsync(ZLinkAuthorityKey key)
-        {
-            try
-            {
-                if (!await NormalizeParticipantAsync(key).ConfigureAwait(false))
-                    stage.WarnIncomplete();
-            }
-            catch (Exception error)
-                when (cancellationToken.IsCancellationRequested
-                    || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+            await RetryPendingAsync(
+                    stage,
+                    Active,
+                    NormalizeParticipantAsync,
+                    cancellationToken,
+                    ScheduleReconciliation,
+                    deadline.Token
                 )
-            {
-                stage.WarnIncomplete();
-            }
+                .ConfigureAwait(false);
+            return false;
         }
 
         await NormalizeAndSignalTerminalAsync(
@@ -2347,7 +2318,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     key,
                     fence,
                     published,
-                    Active,
+                    () => !cancellationToken.IsCancellationRequested && Active(),
                     cancellationToken,
                     markersOnly
                 )
@@ -2390,80 +2361,119 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         }
     }
 
+    private const int MaxConcurrentCleanup = 64;
+
     internal static async ValueTask RetryPendingAsync(
         TargetStage stage,
         Func<bool> active,
         Func<ZLinkAuthorityKey, ValueTask<bool>> normalize,
         CancellationToken cancellationToken,
-        Action? wake = null
+        Action? wake = null,
+        CancellationToken deadline = default
     )
     {
-        var pending = stage.PendingNormalization ??= PendingParticipants(stage);
         if (stage.Terminal.Task.IsCompleted)
             return;
-        // Only the reconciliation pass mutates pending and in-flight membership.
-        foreach (var key in pending.ToArray())
+        var markersOnly = deadline.CanBeCanceled;
+        var pending = stage.PendingNormalization ??= PendingParticipants(stage);
+        var writes = stage.InFlight;
+        // The publish gate owns both collections. A late marker still occupies its slot.
+        await CollectAsync().ConfigureAwait(false);
+        // Slot wakes continue this pass. Failed rows go to the back for the next poll.
+        if (stage.RemainingInPass == 0)
+            stage.RemainingInPass = pending.Count;
+        while (stage.RemainingInPass > 0 || (markersOnly && writes.Count > 0))
         {
-            if (stage.InFlight.TryGetValue(key, out var previous))
+            if (!active())
             {
-                if (!previous.IsCompleted)
-                    continue;
-                stage.InFlight.Remove(key);
-                if (await previous.ConfigureAwait(false))
-                {
-                    pending.Remove(key);
-                    continue;
-                }
+                stage.Terminal.TrySetCanceled();
+                return;
             }
-
-            var write = TryNormalizeAsync(key);
-            if (write.IsCompleted)
+            if (cancellationToken.IsCancellationRequested)
+                break;
+            if (writes.Count == MaxConcurrentCleanup || stage.RemainingInPass == 0)
             {
-                if (await write.ConfigureAwait(false))
-                    pending.Remove(key);
+                if (!markersOnly)
+                    break;
+                try
+                {
+                    await Task.WhenAny(writes.Values)
+                        .WaitAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                await CollectAsync().ConfigureAwait(false);
                 continue;
             }
 
-            stage.InFlight.Add(key, write);
-            _ = write.ContinueWith(
-                completed =>
-                {
-                    // Failed writes wait for the existing poll. A success may finish the stage.
-                    if (completed.IsCompletedSuccessfully && !completed.Result)
-                        return;
-                    if (!stage.Terminal.Task.IsCompleted)
-                        wake?.Invoke();
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default
-            );
+            var key = pending.Dequeue();
+            Interlocked.Decrement(ref stage.RemainingInPass);
+            var write = TryNormalizeAsync(key);
+            if (write.IsCompleted)
+            {
+                if (!await write.ConfigureAwait(false))
+                    pending.Enqueue(key);
+                continue;
+            }
+            writes.Add(key, write);
+            if (wake is not null)
+            {
+                _ = write.ContinueWith(
+                    completed =>
+                    {
+                        // Even a failed write frees a slot for an unstarted participant.
+                        if (markersOnly)
+                        {
+                            if (!deadline.IsCancellationRequested)
+                                return;
+                        }
+                        else if (
+                            completed.IsCompletedSuccessfully
+                            && !completed.Result
+                            && Volatile.Read(ref stage.RemainingInPass) == 0
+                        )
+                            return;
+                        if (!stage.Terminal.Task.IsCompleted)
+                            wake();
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            }
+        }
+        if (deadline.IsCancellationRequested)
+            stage.WarnIncomplete(active);
+
+        async ValueTask CollectAsync()
+        {
+            foreach (var (key, write) in writes.ToArray())
+            {
+                if (!write.IsCompleted)
+                    continue;
+                writes.Remove(key);
+                if (!await write.ConfigureAwait(false))
+                    pending.Enqueue(key);
+            }
         }
 
         async Task<bool> TryNormalizeAsync(ZLinkAuthorityKey key)
         {
-            if (!active())
-            {
-                stage.WarnIncomplete();
-                stage.Terminal.TrySetCanceled();
-                return false;
-            }
             try
             {
-                var cleared = await normalize(key).ConfigureAwait(false);
-                if (!cleared)
-                    stage.WarnIncomplete();
-                return cleared;
+                if (await normalize(key).ConfigureAwait(false))
+                    return !markersOnly;
             }
-            catch (Exception error)
-                when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
-                    || ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
-                )
+            catch (Exception error) when (error is not ZLinkAuthorityGenerationExhaustedException)
             {
-                stage.WarnIncomplete();
-                // An uncertain write is resolved by reading this participant on the next poll.
-                return false;
+                // Unreadable rows and uncertain writes stay pending for the next poll.
             }
+            if (!cancellationToken.IsCancellationRequested)
+                stage.WarnIncomplete(active);
+            return false;
         }
     }
 
@@ -2509,7 +2519,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     )
     {
         await normalizeAuthority().ConfigureAwait(false);
-        if (stage.PendingNormalization is { Count: > 0 })
+        if (stage.PendingNormalization is { Count: > 0 } || stage.InFlight.Count > 0)
             return;
         // Wake the next Join when Store normalization is confirmed.
         stage.Terminal.TrySetResult();
@@ -2588,7 +2598,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     {
         if (stage.Terminal.TrySetCanceled() || stage.Terminal.Task.IsCanceled)
         {
-            stage.WarnIncomplete();
             stage.NormalizationStop.Cancel();
             CompleteActorReplay(
                 stage,
@@ -3056,15 +3065,19 @@ internal sealed record TargetStage(
     internal System.Collections.Concurrent.ConcurrentBag<Task> ReplyDeliveryTasks { get; } = new();
     private int _cleanupWarning;
 
-    internal void WarnIncomplete()
+    internal void WarnIncomplete(Func<bool> active)
     {
-        if (Interlocked.Exchange(ref _cleanupWarning, 1) == 0)
+        if (active() && Interlocked.Exchange(ref _cleanupWarning, 1) == 0)
+        {
+            ZLinkRuntimeMetrics.RecordPublicationClearFailure(TargetMeshName);
             System.Diagnostics.Trace.TraceWarning(
                 $"Relocation {Envelope.AggregateId:N} target cleanup is incomplete."
             );
+        }
     }
 
-    internal HashSet<ZLinkAuthorityKey>? PendingNormalization { get; set; }
+    internal int RemainingInPass;
+    internal Queue<ZLinkAuthorityKey>? PendingNormalization { get; set; }
     internal Dictionary<ZLinkAuthorityKey, Task<bool>> InFlight { get; } = new();
     internal CancellationTokenSource NormalizationStop { get; } = new();
     internal TaskCompletionSource Terminal { get; } =

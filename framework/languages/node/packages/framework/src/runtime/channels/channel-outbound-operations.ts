@@ -59,13 +59,34 @@ const OUTBOUND_ENVELOPE_KINDS = Object.freeze({
   [ZLinkDispatchMessageKind.Publish]: ZLinkChannelMessageKind.Publish
 });
 
+interface ClientServerDrainWaiter {
+  readonly onNoServingServer: () => void;
+}
+
+interface ClientServerDrainChannelState {
+  readonly channelName: string;
+  readonly signalState: ClientServerDrainSignalState;
+  readonly waiters: Set<ClientServerDrainWaiter>;
+  observation?: ReturnType<ZLinkChannelSocketRegistry['clientServerMonitoringSource']>;
+  checking: boolean;
+  revision: number;
+}
+
+interface ClientServerDrainSignalState {
+  readonly signal: AbortSignal;
+  readonly channels: Map<string, ClientServerDrainChannelState>;
+  readonly onAbort: () => void;
+}
+
 export class ZLinkChannelOutboundOperations {
   private readonly pendingCounters = new Map<string, { count: number }>();
+  private readonly clientServerDrainStates = new Map<AbortSignal, ClientServerDrainSignalState>();
   constructor(
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
     private readonly dispatchServices: ZLinkChannelDispatchServices,
-    private readonly requests = new RequestRuntime()
+    private readonly requests = new RequestRuntime(),
+    private readonly outboundDrainingSignal?: () => AbortSignal
   ) {}
 
   private pendingCounter(channelName: string): { count: number } {
@@ -127,14 +148,26 @@ export class ZLinkChannelOutboundOperations {
       return submittedResult;
     }
     const flow = flowEnabled ? currentFlowContext() : undefined;
+    let withdrawnForDrain = false;
+    const stopWatching = this.watchClientServerDrain(
+      channelName,
+      this.outboundDrainingSignal?.(),
+      submission.admitted,
+      () => {
+        withdrawnForDrain = submission.withdraw?.() === true;
+      }
+    );
     return submission.admitted.then(
       () => {
+        stopWatching();
         if (flow !== undefined)
           runWithFlow(flow, () => this.traceSend(channelName, packetName, undefined));
         else this.traceSend(channelName, packetName, undefined);
         return submittedResult;
       },
       (error: unknown) => {
+        stopWatching();
+        if (withdrawnForDrain) throw this.drainingShutdownError();
         if (isZLinkBackendResultError(error) && error.operation === 'submit') {
           return classifyClientServerSubmitFailure(error, 'One-way send');
         }
@@ -157,6 +190,122 @@ export class ZLinkChannelOutboundOperations {
       packetName,
       correlationId: undefined
     });
+  }
+
+  private watchClientServerDrain(
+    channelName: string,
+    signal: AbortSignal | undefined,
+    admitted: Promise<unknown>,
+    onNoServingServer: () => void
+  ): () => void {
+    if (signal === undefined) return () => {};
+    let signalState = this.clientServerDrainStates.get(signal);
+    if (signalState === undefined) {
+      const channels = new Map<string, ClientServerDrainChannelState>();
+      const created: ClientServerDrainSignalState = {
+        signal,
+        channels,
+        onAbort: () => {
+          for (const channel of channels.values()) this.startClientServerDrainObservation(channel);
+          if (
+            channels.size === 0 &&
+            this.clientServerDrainStates.get(signal)?.channels === channels
+          )
+            this.clientServerDrainStates.delete(signal);
+        }
+      };
+      signalState = created;
+      this.clientServerDrainStates.set(signal, created);
+      if (!signal.aborted) signal.addEventListener('abort', created.onAbort, { once: true });
+    }
+
+    let channel = signalState.channels.get(channelName);
+    if (channel === undefined) {
+      channel = {
+        channelName,
+        signalState,
+        waiters: new Set(),
+        checking: false,
+        revision: 0
+      };
+      signalState.channels.set(channelName, channel);
+    }
+    const waiter = { onNoServingServer };
+    channel.waiters.add(waiter);
+    if (signal.aborted) signalState.onAbort();
+    const channelState = channel;
+    const dispose = () => {
+      if (!channelState.waiters.delete(waiter)) return;
+      if (channelState.waiters.size === 0) this.disposeClientServerDrainChannel(channelState);
+    };
+    void admitted.then(dispose, dispose);
+    return dispose;
+  }
+
+  private startClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
+    if (channel.waiters.size === 0) return;
+    if (channel.observation === undefined) {
+      const observation = this.sockets.clientServerMonitoringSource(channel.channelName);
+      channel.observation = observation;
+      observation.onChange(() => this.checkClientServerDrain(channel));
+    }
+    this.checkClientServerDrain(channel);
+  }
+
+  private checkClientServerDrain(channel: ClientServerDrainChannelState): void {
+    if (channel.waiters.size === 0 || channel.observation === undefined) return;
+    if (channel.checking) {
+      channel.revision += 1;
+      return;
+    }
+    channel.checking = true;
+    try {
+      for (;;) {
+        const seen = channel.revision;
+        const targets = this.sockets.clientServerActiveTargets(channel.channelName);
+        if (channel.waiters.size === 0) return;
+        if (channel.revision !== seen) continue;
+        const hasServingServer = targets.some(
+          (target) => target.state === 'serving' && target.weight > 0
+        );
+        if (!hasServingServer) {
+          const waiters = [...channel.waiters];
+          for (const waiter of waiters) {
+            if (!channel.waiters.delete(waiter)) continue;
+            if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
+            waiter.onNoServingServer();
+          }
+          if (channel.revision !== seen) continue;
+          if (channel.waiters.size === 0) this.disposeClientServerDrainChannel(channel);
+          return;
+        }
+        return;
+      }
+    } finally {
+      channel.checking = false;
+    }
+  }
+
+  private disposeClientServerDrainObservation(channel: ClientServerDrainChannelState): void {
+    const observation = channel.observation;
+    if (observation === undefined) return;
+    channel.observation = undefined;
+    void observation.dispose();
+  }
+
+  private disposeClientServerDrainChannel(channel: ClientServerDrainChannelState): void {
+    this.disposeClientServerDrainObservation(channel);
+    channel.signalState.channels.delete(channel.channelName);
+    if (channel.signalState.channels.size > 0 || !channel.signalState.signal.aborted) return;
+    channel.signalState.signal.removeEventListener('abort', channel.signalState.onAbort);
+    this.clientServerDrainStates.delete(channel.signalState.signal);
+  }
+
+  private drainingShutdownError(): ZLinkFrameworkException {
+    return new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Host is draining outbound calls.'
+    );
   }
 
   /**
@@ -383,6 +532,24 @@ export class ZLinkChannelOutboundOperations {
         },
         (error) => mapClientServerRequestError(channelName, error, signal)
       );
+      if (submission.result === SubmitResult.Backpressured) {
+        this.watchClientServerDrain(
+          channelName,
+          this.outboundDrainingSignal?.(),
+          submission.admitted,
+          () => {
+            const failure = this.drainingShutdownError();
+            if (operation.withdraw?.() === true) {
+              operation.fail(failure);
+              return;
+            }
+            void submission.admitted.then(
+              () => operation.fail(failure),
+              () => {}
+            );
+          }
+        );
+      }
       return {
         pending,
         decode: identityRequestReply<TReply>,

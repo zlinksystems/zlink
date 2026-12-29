@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -1047,7 +1048,8 @@ internal sealed class ZLinkActorInboundPipeline(
                     ZLinkFrameworkDebugLog.SpotDiscovery(
                         $"actor_canonical_replay_begin actor={actor.Context.ActorId} request_id={frame.RequestId} reply={reply is not null}"
                     );
-                    await boundSession.DrainAsync(cancellationToken).ConfigureAwait(false);
+                    await DrainBoundSessionAsync(boundSession, cancellationToken)
+                        .ConfigureAwait(false);
                     await completeCanonicalReplay(frame, reply, cancellationToken)
                         .ConfigureAwait(false);
                     ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1090,11 +1092,12 @@ internal sealed class ZLinkActorInboundPipeline(
                 }
 
                 if (acknowledgeHandledFrame is null)
-                    await boundSession.DrainAsync(cancellationToken).ConfigureAwait(false);
+                    await DrainBoundSessionAsync(boundSession, cancellationToken)
+                        .ConfigureAwait(false);
                 else
                     await ReconcileReplayFinalizationAsync(
                             "actor handoff deferred operation",
-                            boundSession.DrainAsync
+                            ct => DrainBoundSessionAsync(boundSession, ct)
                         )
                         .ConfigureAwait(false);
                 return;
@@ -1118,7 +1121,7 @@ internal sealed class ZLinkActorInboundPipeline(
                 .ConfigureAwait(false);
             if (completeCanonicalReplay is not null)
             {
-                await boundSession.DrainAsync(cancellationToken).ConfigureAwait(false);
+                await DrainBoundSessionAsync(boundSession, cancellationToken).ConfigureAwait(false);
                 await completeCanonicalReplay(frame, null, cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -1126,13 +1129,13 @@ internal sealed class ZLinkActorInboundPipeline(
             if (acknowledgeHandledFrame is not null)
                 await ReconcileReplayFinalizationAsync(
                         "actor handoff deferred operation",
-                        boundSession.DrainAsync
+                        ct => DrainBoundSessionAsync(boundSession, ct)
                     )
                     .ConfigureAwait(false);
         }
         finally
         {
-            await boundSession.DisposeAsync().ConfigureAwait(false);
+            await boundSession.DisposeAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1147,9 +1150,28 @@ internal sealed class ZLinkActorInboundPipeline(
                 finalize,
                 exception =>
                     ZLinkFrameworkDebugLog.SpotDiscovery($"{operation} retry: {exception.Message}"),
-                runtime.ShutdownToken
+                runtime.ShutdownToken,
+                exception =>
+                    !ZLinkLocationStoreFailure.IsUnavailable(exception, runtime.ShutdownToken)
             )
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask DrainBoundSessionAsync(
+        ZLinkActorBoundSessionDispatch boundSession,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await boundSession.DrainAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!ZLinkLocationStoreFailure.IsUnavailable(exception, runtime.ShutdownToken))
+        {
+            await boundSession.ReleaseDeferredAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private sealed record ScheduledFrame(

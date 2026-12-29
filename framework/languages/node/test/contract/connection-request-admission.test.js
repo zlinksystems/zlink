@@ -78,7 +78,7 @@ function attempt(state = ConnectionAttemptState.Connecting, intentId = 1n, lastF
     }
   };
 }
-function fixture(kind, source = 'source') {
+function fixture(kind, source = 'source', preSubmitAbortSignal) {
   const target = descriptor('target');
   let rows = [];
   let snapshotReads = 0;
@@ -127,7 +127,8 @@ function fixture(kind, source = 'source') {
   const raw = new RawServiceMeshRuntime({
     descriptor: descriptor(source),
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
-    bindingPort: { createHost: () => ({ createRouter: () => router, close() {} }) }
+    bindingPort: { createHost: () => ({ createRouter: () => router, close() {} }) },
+    preSubmitAbortSignal
   });
   raw.start();
   raw.connectPeerByRoutingId(target.advertisedEndpoint, target.nodeRoutingId, 'default', 7n);
@@ -140,7 +141,15 @@ function fixture(kind, source = 'source') {
     ownerLeaseGeneration: 7n,
     storeVersion: 'version'
   };
+  const actor = { nodeRid: 'target', actorId: 'player', generation: 3n };
+  const actorFence = {
+    actor,
+    targetNodeGeneration: 7n,
+    authorityOwnerGeneration: 5n,
+    ownerLeaseGeneration: 7n
+  };
   stateful.rememberSpotRoute(fence);
+  stateful.rememberActorRoute(actorFence);
   return {
     raw,
     stateful,
@@ -203,6 +212,16 @@ function fixture(kind, source = 'source') {
         });
       if (kind === 'spot')
         return stateful.requestToSpot('source-room', fence, payload, timeoutMs).promise;
+      if (kind === 'actor')
+        return stateful.requestToActor(
+          actor,
+          payload,
+          timeoutMs,
+          undefined,
+          undefined,
+          undefined,
+          actorFence
+        ).promise;
       const pending = raw.beginInfrastructureRequest(timeoutMs);
       void requestDurableService(raw, 'target', [Buffer.from('PREPARE')], pending, 'PREPARE').then(
         (value) => pending.complete(value),
@@ -215,6 +234,27 @@ function fixture(kind, source = 'source') {
       raw.close();
     }
   };
+}
+
+for (const kind of ['node', 'spot', 'actor']) {
+  test(`${kind}: Draining ends a pre-submit connection wait`, async () => {
+    const draining = new AbortController();
+    const f = fixture(kind, 'source', draining.signal);
+    try {
+      await f.snapshot([attempt()]);
+      const pending = f.start();
+      await turn();
+      assert.equal(f.submissions.length, 0);
+      draining.abort(new Error('Host is draining.'));
+      await assert.rejects(
+        pending,
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
+      );
+      assert.equal(f.submissions.length, 0, 'a canceled pre-submit request never reaches Core');
+    } finally {
+      f.close();
+    }
+  });
 }
 for (const kind of ['node', 'nodeObserved', 'spot', 'spotObserved', 'lifecycle']) {
   test(`${kind}: first remote request waits for connection and ADMIT, then submits once`, async () => {

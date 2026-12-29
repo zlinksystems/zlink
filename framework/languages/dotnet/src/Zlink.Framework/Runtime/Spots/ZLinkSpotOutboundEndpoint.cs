@@ -119,7 +119,12 @@ internal sealed class ZLinkSpotOutboundEndpoint(
             ).Enter();
             ownsRecord = false;
             return await runtime
-                .SendClientServerChannelAsync(channelName, record, cancellationToken)
+                .SendClientServerChannelAsync(
+                    channelName,
+                    record,
+                    cancellationToken,
+                    runtime.OutboundDrainingToken
+                )
                 .ConfigureAwait(false);
         }
         finally

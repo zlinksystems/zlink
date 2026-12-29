@@ -8,6 +8,8 @@ export type ZLinkRawRecordPart = Uint8Array | Message;
 export interface ZLinkRawSendSubmission {
   readonly result: typeof SubmitResult.Ok | typeof SubmitResult.Backpressured;
   readonly admitted: Promise<void>;
+  /** Withdraws a still-backpressured submission before binding retry. */
+  readonly withdraw?: () => boolean;
 }
 
 export interface ZLinkRawReceivedRecord {

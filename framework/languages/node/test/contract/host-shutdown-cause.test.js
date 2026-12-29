@@ -27,9 +27,11 @@ test('host shutdown expires at the caller deadline after wall clock moves back',
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const scheduled = t.mock.method(globalThis, 'setTimeout');
 
+  const outboundDrainSignal = host.outboundDrainingSignal;
   const shutdown = host.shutdown({ deadlineMs: 50 });
   let result;
   try {
+    assert.equal(outboundDrainSignal.aborted, true);
     assert.equal(drain.mock.callCount(), 1);
     const [deadline, signal] = drain.mock.calls[0].arguments;
     assert.equal(deadline.getTime(), 150);
@@ -61,6 +63,17 @@ test('host shutdown expires at the caller deadline after wall clock moves back',
     outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
     reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
   });
+});
+
+test('direct stop signals outbound drain at the Draining transition', async () => {
+  const host = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration()
+  });
+  const outboundDrainSignal = host.outboundDrainingSignal;
+  const stopping = host.stop();
+  assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Draining);
+  assert.equal(outboundDrainSignal.aborted, true);
+  await stopping;
 });
 
 test('host queries and observation reuse one published status and sequence', async () => {

@@ -9,6 +9,37 @@ public sealed class RequestSubmissionTurnTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
+    [Fact]
+    public async Task Owner_resolved_lifecycle_request_submits_after_the_host_drain_signal()
+    {
+        await using var pair = await Pair.CreateAsync(connect: false);
+        using var payload = Message.From("lifecycle-request");
+        var request = pair
+            .Source.RequestToOwnerNodeAsync(
+                pair.Target.RoutingId,
+                [payload],
+                Budget,
+                CancellationToken.None
+            )
+            .AsTask();
+        await Pair.UntilAsync(() => pair.Source.PendingOperationCount == 1);
+
+        pair.OutboundDraining.Cancel();
+
+        Assert.False(request.IsCompleted);
+        pair.Connect();
+        await pair.ReadyAsync();
+        using var received = new MeshReceiveBatch();
+        await pair.ReceiveAsync(received);
+        using var reply = Message.From("lifecycle-reply");
+        Assert.Equal(SubmitResult.Ok, received[0].Reply([reply]));
+        using var result = await request.WaitAsync(Budget);
+        Assert.Equal(
+            "lifecycle-reply",
+            System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView!.Value.GetSpan(0))
+        );
+    }
+
 #if DEBUG
     [Fact]
     public async Task Queued_selector_carries_only_its_counter_observer_into_nested_turns()
@@ -206,8 +237,8 @@ public sealed class RequestSubmissionTurnTests
                     );
                 else if (winner == "intent")
                     Assert.Equal(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        Assert.IsType<ZLinkFrameworkException>(terminal).Kind
+                        ZlinkRequestException.ErrorCode.NotConnected,
+                        Assert.IsType<ZlinkRequestException>(terminal).Result
                     );
                 else if (winner == "deadline")
                     Assert.Equal(
@@ -356,6 +387,56 @@ public sealed class RequestSubmissionTurnTests
     }
 
     [Fact]
+    public async Task Native_request_failure_follows_error_model_section_5()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        var node = new ZLinkManagedMeshNode(context, "completion-turn");
+        var registered = new TaskCompletionSource<ZLinkManagedMeshNode.PendingOperation<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = node.RunDeadlineRequestAsync(
+            Budget,
+            CancellationToken.None,
+            completion => completion.Parts.Count,
+            produce: (operation, _) =>
+            {
+                registered.SetResult(operation);
+                return observed.Task;
+            }
+        );
+        var pending = await registered.Task.WaitAsync(Budget);
+        var otherLane = new ZLinkStateLane();
+        var turn = Task.Run(() =>
+            node
+                ._lane.RunAsync(() =>
+                {
+                    _ = otherLane.RunAsync(() =>
+                    {
+                        _ = node.ObserveNativeDeadlineReplyAsync(
+                            pending,
+                            Task.FromException<IReadOnlyList<Message>>(
+                                new ZlinkRequestException(ZlinkRequestException.ErrorCode.NotFound)
+                            ),
+                            completion => completion.Parts.Count
+                        );
+                    });
+                })
+                .AsTask()
+        );
+
+        await turn.WaitAsync(Budget);
+        observed.SetResult();
+        var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+            request.WaitAsync(Budget)
+        );
+        Assert.Equal(ZlinkRequestException.ErrorCode.NotConnected, failure.Result);
+        // An unfinished turn would hold disposal, so dispose only after it has ended.
+        await otherLane.DisposeAsync();
+        await node.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Intent_retirement_follows_queued_registration_without_a_lifetime_observer()
     {
         await using var pair = await Pair.CreateAsync();
@@ -395,8 +476,8 @@ public sealed class RequestSubmissionTurnTests
             await occupied;
         }
         await removal.WaitAsync(Budget);
-        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => request);
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        var error = await Assert.ThrowsAsync<ZlinkRequestException>(() => request);
+        Assert.Equal(ZlinkRequestException.ErrorCode.NotConnected, error.Result);
         Assert.Equal(0, pair.Source.PendingOperationCount);
     }
 
@@ -426,6 +507,7 @@ public sealed class RequestSubmissionTurnTests
     private sealed class Pair : IAsyncDisposable
     {
         private readonly IContext _context = Systems.Zlink.Zlink.CreateContext();
+        internal readonly CancellationTokenSource OutboundDraining = new();
         internal readonly ControlledClock Clock = new();
         internal readonly ZLinkStateLane OperationLane = new();
         internal readonly ZLinkManagedMeshNode Source;
@@ -438,7 +520,8 @@ public sealed class RequestSubmissionTurnTests
                 _context,
                 "turn-contract",
                 deadlineTimeProvider: Clock,
-                operationLane: OperationLane
+                operationLane: OperationLane,
+                getOutboundDrainingToken: () => OutboundDraining.Token
             );
             Target = new ZLinkManagedMeshNode(_context, "turn-contract");
             Source.SetRoutingId(RoutingId.From("turn-contract-source"));
@@ -481,7 +564,7 @@ public sealed class RequestSubmissionTurnTests
                 return true;
             });
 
-        private static async Task UntilAsync(Func<bool> condition)
+        internal static async Task UntilAsync(Func<bool> condition)
         {
             using var guard = new CancellationTokenSource(Budget);
             while (!condition())
@@ -495,6 +578,7 @@ public sealed class RequestSubmissionTurnTests
         {
             await Source.DisposeAsync();
             await Target.DisposeAsync();
+            OutboundDraining.Dispose();
             _context.Dispose();
         }
     }

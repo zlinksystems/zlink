@@ -405,6 +405,97 @@ void verify_entry_spot_descriptor_mapping_survives_node_removal ()
               .status
             == location_write_status_t::stored);
 }
+
+void verify_public_spot_request_and_raw_spot_send_share_operation_sequence ()
+{
+    auto source = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor ("op-sequence-source"),
+        .runtime_failures =
+          std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()},
+      "entry",
+      {"framework.spot"}});
+    mesh::raw_mesh_node_owner_t target (mesh::raw_mesh_node_options_t{
+      .descriptor = descriptor ("op-sequence-target"),
+      .runtime_failures =
+        std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()});
+    source->configure_spot_route_fence_resolver (
+      [&target] (auto, auto, auto) -> zlink::framework::task_t<std::optional<host::route_fence_t>> {
+          return zlink::framework::task_t<std::optional<host::route_fence_t>> (
+            zlink::framework::result_t<std::optional<host::route_fence_t>>::success (
+              host::route_fence_t{31, 17,
+                                  target.topology ().local_descriptor ().lifecycle_generation}));
+      });
+    source->start ();
+    target.start ();
+    const auto target_descriptor = target.topology ().local_descriptor ();
+    const auto target_rid = zlink::routing_id_t::from ("op-sequence-target");
+    const auto deadline = mesh::service_liveness_registry_t::clock_t::now () + 5s;
+    assert (source->connect_peer (target.endpoint (), target_rid));
+    while (!ready_peer (source->transport ().topology (), target_descriptor.node_routing_id)
+           && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
+        const auto now = mesh::service_liveness_registry_t::clock_t::now ();
+        (void) source->transport ().pump_one (now).result ().value ();
+        (void) target.pump_one (now).result ().value ();
+        std::this_thread::sleep_for (1ms);
+    }
+    assert (ready_peer (source->transport ().topology (), target_descriptor.node_routing_id));
+
+    const protocol::spot_route_fence_t fence{"op-sequence-spot",
+                                             1,
+                                             target_descriptor.node_routing_id,
+                                             target_descriptor.lifecycle_generation,
+                                             31,
+                                             17};
+    assert (source->transport ()
+              .send_to_spot (target_descriptor.node_routing_id, "entry", fence,
+                             {"SpotPacket", "application/json", bytes ("send")})
+              .result ()
+              .value ());
+    const auto read_operation = [&] {
+        while (mesh::service_liveness_registry_t::clock_t::now () < deadline) {
+            const auto pumped = target.pump_one (mesh::service_liveness_registry_t::clock_t::now ())
+                                  .result ()
+                                  .value ();
+            assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
+            auto claim = target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application,
+                                                      16, 64 * 1024);
+            if (!claim)
+                continue;
+            std::optional<std::pair<std::uint64_t, std::uint64_t>> operation;
+            for (const auto &slot : claim->records) {
+                if (slot->owner == "spot:op-sequence-spot")
+                    operation = slot->operation;
+            }
+            assert (target.mailbox ().release (*claim));
+            if (operation)
+                return protocol::wire_operation_id_t{operation->first, operation->second};
+        }
+        assert (false && "expected Spot application record");
+        return protocol::wire_operation_id_t{};
+    };
+    const auto send_operation = read_operation ();
+
+    host::pending_operation_t pending;
+    auto caller = source->entry_spot ();
+    const auto request_submit =
+      caller
+        .request_to_spot (target_rid, "op-sequence-spot", 1,
+                          {zlink::message_t::from (std::string ("request"))}, pending,
+                          zlink::send_flags_t::none, 5s)
+        .result ()
+        .value ();
+    assert (request_submit == zlink::submit_result_t::ok);
+    const auto request_operation = read_operation ();
+    assert (send_operation.high == source->status ().lifecycle_generation ());
+    assert (pending.id.high == request_operation.high);
+    assert (pending.id.low == request_operation.low);
+    assert (request_operation.high == send_operation.high);
+    assert (request_operation.low == send_operation.low + 1);
+    source->close ();
+    target.close ();
+}
+
 void verify_raw_spot_and_actor_routing ()
 {
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
@@ -563,8 +654,62 @@ void verify_raw_spot_and_actor_routing ()
     assert (frozen_spot.source.lease_generation == 17);
     assert (frozen_spot.operation.high == source_descriptor.lifecycle_generation);
     assert (frozen_spot.operation.low != 0);
+    const auto send_operation = frozen_spot.operation;
     assert (dispatch.complete_async (*spot_delivery).result ().value ()
             == stateful::stateful_error_t::none);
+
+    using spot_request_result_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
+    std::promise<spot_request_result_t> spot_request_promise;
+    auto spot_request_future = spot_request_promise.get_future ();
+    assert (
+      source
+        .request_to_spot (target_descriptor.node_routing_id, "source-spot", spot_fence,
+                          {"SpotPacket", "application/json", bytes ("request")}, 2s,
+                          foundation::completion_sink_t::with_reply (
+                            [&spot_request_promise] (foundation::operation_terminal_t terminal,
+                                                     foundation::completion_payload_t payload) {
+                                spot_request_promise.set_value ({terminal, std::move (payload)});
+                            }))
+        .result ()
+        .value ());
+    mesh::raw_mesh_pump_result_t spot_request_pump = mesh::raw_mesh_pump_result_t::no_data;
+    while (spot_request_pump != mesh::raw_mesh_pump_result_t::application
+           && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
+        const auto pump_now = mesh::service_liveness_registry_t::clock_t::now ();
+        (void) source.pump_one (pump_now).result ().value ();
+        spot_request_pump = target.pump_one (pump_now).result ().value ();
+        assert (spot_request_pump != mesh::raw_mesh_pump_result_t::protocol_error);
+    }
+    assert (spot_request_pump == mesh::raw_mesh_pump_result_t::application);
+    assert (zlink::framework::test::ingest_stateful_mailbox_record (objects, target, dispatch, spot)
+              .result ()
+              .value ()
+            == stateful::stateful_error_t::none);
+    const auto [spot_request_error, spot_request_delivery] = dispatch.try_claim (spot);
+    assert (spot_request_error == stateful::stateful_error_t::none);
+    assert (spot_request_delivery && spot_request_delivery->request);
+    const auto request_operation = spot_request_delivery->frozen.operation;
+    assert (request_operation.high == source_descriptor.lifecycle_generation);
+    assert (request_operation.low == send_operation.low + 1);
+    assert (dispatch
+              .complete_async (
+                *spot_request_delivery,
+                protocol::application_payload_t{"SpotReply", "application/json", bytes ("reply")})
+              .result ()
+              .value ()
+            == stateful::stateful_error_t::none);
+    while (spot_request_future.wait_for (0ms) != std::future_status::ready
+           && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
+        (void) source.pump_one (mesh::service_liveness_registry_t::clock_t::now ())
+          .result ()
+          .value ();
+    }
+    assert (spot_request_future.wait_for (0ms) == std::future_status::ready);
+    const auto spot_request_result = spot_request_future.get ();
+    assert (spot_request_result.first == foundation::operation_terminal_t::completed);
+    assert (spot_request_result.second.application ());
+    assert (spot_request_result.second.application ()->packet_name () == "SpotReply");
 
     const protocol::wire_operation_id_t relocated_one_way_operation{0x91, 0x92};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (

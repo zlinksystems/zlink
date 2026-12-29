@@ -20,7 +20,6 @@ elseif(APPLE)
 else()
   set(runtime_environment "LD_LIBRARY_PATH=${installed_prefix}/lib")
 endif()
-
 function(configure_app name)
   file(REMOVE_RECURSE "${ZLINK_TOOLCHAIN_BUILD_DIR}/${name}")
   execute_process(
@@ -98,6 +97,7 @@ if(WIN32)
     -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL)
   expect_works(debug-md connector_app Debug)
   expect_works(debug-md framework_app Debug)
+  expect_works(debug-md etcd_app Debug)
   configure_app(debug ${ninja} -DCMAKE_BUILD_TYPE=Debug -DZLINK_TOOLCHAIN_FRAMEWORK=ON)
   expect_refused(debug connector_app Debug ${debug_reason})
   expect_refused(debug framework_app Debug ${debug_reason})
@@ -121,6 +121,7 @@ endif()
 configure_app(debug ${ninja} -DCMAKE_BUILD_TYPE=Debug -DZLINK_TOOLCHAIN_FRAMEWORK=ON)
 expect_works(debug connector_app Debug)
 expect_works(debug framework_app Debug)
+expect_works(debug etcd_app Debug)
 
 if(APPLE)
   # The ZLink headers compile for the first version and not for the second.

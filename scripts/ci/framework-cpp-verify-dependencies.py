@@ -14,6 +14,7 @@ CONAN_TO_VCPKG = {
     "lz4": ("lz4",),
     "nlohmann_json": ("nlohmann-json",),
 }
+ETCD_GRPC_VERSION = "1.84.0"
 
 
 def read_json(path):
@@ -94,7 +95,15 @@ def main():
             if actual != expected:
                 failures.append(name)
 
-    mismatches = verify_parity(installed, conan_lock_versions())
+    locks = conan_lock_versions()
+    mismatches = verify_parity(installed, locks)
+    if args.with_etcd:
+        grpc_version = installed.get("grpc", (None, 0))[0]
+        if grpc_version != ETCD_GRPC_VERSION:
+            failures.append("grpc (expected Conan gRPC " + ETCD_GRPC_VERSION + ")")
+        lock_versions = {versions["grpc"] for versions in locks.values() if "grpc" in versions}
+        if lock_versions and lock_versions != {ETCD_GRPC_VERSION}:
+            failures.append("Conan lock gRPC version differs from " + ETCD_GRPC_VERSION)
     if failures:
         print(f"vcpkg installation differs from vcpkg.json for {', '.join(failures)}")
     if mismatches:

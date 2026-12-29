@@ -847,7 +847,6 @@ class raw_mesh_node_owner_t
     std::map<std::string, std::uint64_t> _peer_connection_intents;
     std::map<std::string, std::string> _peer_endpoints;
     std::uint64_t _next_reply_route_id = 1;
-    std::uint64_t _next_operation_sequence = 1;
     std::atomic_bool _linger_disabled{false};
     bool _closed = false;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE

@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(zlink_framework_cpp VERSION 0.36.0 LANGUAGES C CXX)
+option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
+option(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES "Build C++ framework samples (opt-in; samples/sample-build-common.sh enables it for each samples/<Sample>/run_sample.sh)" OFF)
+if(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES AND NOT ZLINK_FRAMEWORK_CPP_WITH_ETCD)
+  message(FATAL_ERROR
+    "C++ framework samples require the etcd Location Store provider. Configure with "
+    "-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON and enable the vcpkg etcd feature with "
+    "-DVCPKG_MANIFEST_FEATURES=etcd.")
+endif()
 add_compile_definitions($<$<CONFIG:Debug>:ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD>)
 set(ZLINK_FRAMEWORK_CPP_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # Reject an installable instrumented build before the defaults fetch any dependency.
@@ -49,10 +57,8 @@ set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
 if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "" AND NOT ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_ONLY_TESTS requires ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON")
 endif()
-option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
 option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
-option(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES "Build C++ framework samples (opt-in; samples/sample-build-common.sh enables it for each samples/<Sample>/run_sample.sh)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE "Build the C++ cross-language e2e host" ON)
 if(ZLINK_FRAMEWORK_CPP_CONAN_PROTOBUF)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -262,6 +268,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/diagnostics/monitoring_runtime.cpp
   framework/src/runtime/protocol/actor_join_recovery_codec.cpp
   framework/src/runtime/protocol/service_wire_codec.cpp
+  framework/src/runtime/protocol/operation_id_sequence.cpp
   framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/protocol/relocation_envelope_codec.cpp
   framework/src/runtime/mesh/raw_mesh_node_receive.cpp
@@ -567,6 +574,8 @@ set_target_properties(zlink_framework PROPERTIES EXPORT_NAME framework)
 zlink_framework_cpp_configure_shared_library(zlink_framework)
 target_compile_features(zlink_framework PUBLIC cxx_std_20)
 if(APPLE)
+  target_compile_options(zlink_framework_provider_abstractions INTERFACE -fexperimental-library)
+  target_link_options(zlink_framework_provider_abstractions INTERFACE -fexperimental-library)
   target_compile_options(zlink_framework INTERFACE -fexperimental-library)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
@@ -1067,8 +1076,12 @@ if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   target_link_libraries(zlink_location_store_provider_adapter PRIVATE
     zlink::framework_locations_etcd nlohmann_json::nlohmann_json)
   string(CONCAT ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
-    "if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
-    "  find_dependency(gRPC CONFIG)\n"
+    "if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n")
+  if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
+      "  find_dependency(gRPC CONFIG)\n")
+  endif()
+  string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
     "  include(\"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
     "endif()")
 endif()
@@ -2132,8 +2145,38 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 15)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_source_authority_wait
+    COMMAND test_cpp_framework_m6c_runtime --source-authority-wait
+    LABELS "framework-unit;framework-m6-runtime;relocation;maintenance"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_source_authority_turn_wait
+    COMMAND test_cpp_framework_m6c_runtime --source-authority-turn-wait
+    LABELS "framework-unit;framework-m6-runtime;relocation;maintenance"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_source_serial_queue_close
+    COMMAND test_cpp_framework_m6c_runtime --source-serial-queue-close
+    LABELS "framework-unit;framework-m6-runtime;relocation;maintenance"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_m6c_session_relocation_lost_seal
     COMMAND test_cpp_framework_m6c_runtime --aggregate-lost-session-seal
+    LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_session_relocation_actor_finalize_settlement
+    COMMAND test_cpp_framework_m6c_runtime --actor-publication-failure
+    LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
+    TIMEOUT 15)
+
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_m6c_session_relocation_aggregate_finalize_settlement
+    COMMAND test_cpp_framework_m6c_runtime --aggregate-publication-failure
     LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
     TIMEOUT 15)
 
@@ -2776,7 +2819,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 60)
   set(ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
     -D ZLINK_FRAMEWORK_CPP_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}
-    -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR})
+    -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+    -D ZLINK_FRAMEWORK_CPP_TOOLING_WITH_ETCD=${ZLINK_FRAMEWORK_CPP_WITH_ETCD})
+  if(VCPKG_MANIFEST_FEATURES)
+    string(REPLACE ";" "\\;" tooling_vcpkg_manifest_features
+      "${VCPKG_MANIFEST_FEATURES}")
+    list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
+      -D
+      "ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_MANIFEST_FEATURES=${tooling_vcpkg_manifest_features}")
+  endif()
   if(WIN32)
     # The Windows smoke checks the solution of the vs2022 preset, whichever generator builds this tree.
     list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
@@ -5257,6 +5308,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       NAME test_cpp_framework_locations_etcd
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=-EtcdLive.*
       LABELS "framework-unit;framework-location"
+      TIER unit
       TIMEOUT 300)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
@@ -5390,36 +5442,38 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER integration
       TIMEOUT 120)
   endif()
-  set(ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
-    -DZLINK_FRAMEWORK_CPP_UNREAL_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_unreal_stream_connector>
-    -DZLINK_FRAMEWORK_CPP_STREAM_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_stream_connector>
-    -DZLINK_FRAMEWORK_CPP_BINDING_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink::cpp>
-    -DZLINK_FRAMEWORK_CPP_FRAMEWORK_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_framework>
-    -DZLINK_FRAMEWORK_CPP_HTTP_CLIENT_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_http_client>)
-  if(WIN32)
-    list(APPEND ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
-      -DZLINK_FRAMEWORK_CPP_CORE_RUNTIME_PATH=${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:libzlink>
-      -DZLINK_FRAMEWORK_CPP_CORE_LINK_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_LINKER_FILE_NAME:libzlink>)
-  else()
-    list(APPEND ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
-      -DZLINK_FRAMEWORK_CPP_CORE_RUNTIME_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:libzlink>)
+  if(TARGET zlink_unreal_stream_connector)
+    set(ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
+      -DZLINK_FRAMEWORK_CPP_UNREAL_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_unreal_stream_connector>
+      -DZLINK_FRAMEWORK_CPP_STREAM_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_stream_connector>
+      -DZLINK_FRAMEWORK_CPP_BINDING_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink::cpp>
+      -DZLINK_FRAMEWORK_CPP_FRAMEWORK_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_framework>
+      -DZLINK_FRAMEWORK_CPP_HTTP_CLIENT_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:zlink_http_client>)
+    if(WIN32)
+      list(APPEND ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
+        -DZLINK_FRAMEWORK_CPP_CORE_RUNTIME_PATH=${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:libzlink>
+        -DZLINK_FRAMEWORK_CPP_CORE_LINK_LIBRARY_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_LINKER_FILE_NAME:libzlink>)
+    else()
+      list(APPEND ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS
+        -DZLINK_FRAMEWORK_CPP_CORE_RUNTIME_PATH=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:libzlink>)
+    endif()
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_stream_connector_install_consumer
+      COMMAND ${CMAKE_COMMAND}
+        -DZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -DZLINK_FRAMEWORK_CPP_CONFIGURATION=${ZLINK_FRAMEWORK_CPP_TEST_CONFIGURATION}
+        -DZLINK_FRAMEWORK_CPP_IS_MULTI_CONFIG=${ZLINK_FRAMEWORK_CPP_TEST_IS_MULTI_CONFIG}
+        ${ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS}
+        "-DZLINK_FRAMEWORK_CPP_DEPENDENCY_PREFIX_PATH=${ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH}"
+        -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX=${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}
+        -P
+        ${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.PackageTests/stream_connector_consumer.cmake
+      LABELS "connector-package;connector-regression"
+      TIER integration
+      TIMEOUT 120
+      PROPERTIES
+        RESOURCE_LOCK zlink_cpp_package)
   endif()
-  zlink_framework_cpp_add_test(
-    NAME test_cpp_stream_connector_install_consumer
-    COMMAND ${CMAKE_COMMAND}
-      -DZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
-      -DZLINK_FRAMEWORK_CPP_CONFIGURATION=${ZLINK_FRAMEWORK_CPP_TEST_CONFIGURATION}
-      -DZLINK_FRAMEWORK_CPP_IS_MULTI_CONFIG=${ZLINK_FRAMEWORK_CPP_TEST_IS_MULTI_CONFIG}
-      ${ZLINK_FRAMEWORK_CPP_STREAM_PACKAGE_EXPECTED_PATH_ARGS}
-      "-DZLINK_FRAMEWORK_CPP_DEPENDENCY_PREFIX_PATH=${ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH}"
-      -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX=${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}
-      -P
-      ${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.PackageTests/stream_connector_consumer.cmake
-    LABELS "connector-package;connector-regression"
-    TIER integration
-    TIMEOUT 120
-    PROPERTIES
-      RESOURCE_LOCK zlink_cpp_package)
   add_zlink_connector_test(
     test_cpp_stream_heartbeat_disabled
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_heartbeat_disabled.cpp

@@ -30,6 +30,14 @@ const flowContext = require('../../packages/framework/dist/runtime/diagnostics/f
 const { ZLinkSpotActivationRegistry } = require(
   '../../packages/framework/dist/runtime/spots/spot-activation-registry'
 );
+const {
+  ApplicationJobQueue,
+  resolveApplicationJobQueueConfiguration
+} = require('../../packages/framework/dist/runtime/host/application-job-queue');
+const {
+  currentApplicationJobPermit,
+  runWithApplicationJobPermit
+} = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
 
 const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
@@ -659,20 +667,38 @@ test('MeshNode User Spot request preserves a typed Rejected reply', async () => 
     'RejectingPacket',
     { value: 1 }
   ).map((part) => zlink.Message.from(part));
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
+  );
+  const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(0);
+  let releaseCount = 0;
+  const release = permit.releaseAfterInternalProcessing.bind(permit);
+  permit.releaseAfterInternalProcessing = () => {
+    const wasReleased = permit.isReleased;
+    release();
+    if (!wasReleased && permit.isReleased) releaseCount += 1;
+  };
   let reply;
   try {
-    await manager.dispatchMeshSpot(
-      'test.mesh',
-      { ownerKind: framework.ReadyOwnerKind.Spot, spotId: created.spotId },
-      {
-        kind: framework.ReceiveKind.SpotRequest,
-        parts,
-        reply(response) {
-          reply = response.map((part) => zlink.Message.from(part));
-          return zlink.SubmitResult.Ok;
+    await runWithApplicationJobPermit(permit, () =>
+      manager.dispatchMeshSpot(
+        'test.mesh',
+        { ownerKind: framework.ReadyOwnerKind.Spot, spotId: created.spotId },
+        {
+          kind: framework.ReceiveKind.SpotRequest,
+          parts,
+          reply(response) {
+            assert.strictEqual(currentApplicationJobPermit(), permit);
+            assert.equal(queue.snapshot().permitsInUse, 0n);
+            reply = response.map((part) => zlink.Message.from(part));
+            return zlink.SubmitResult.Ok;
+          }
         }
-      }
+      )
     );
+    assert.equal(releaseCount, 1);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
     assert.throws(
       () => channelProtocol.decodeChannelReply(reply),
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.Rejected
@@ -2350,22 +2376,42 @@ test('ZLinkSpotManager replies routed actor request dispatch errors', async () =
     createNativeSpot: (_meshName, spotId) => formalNativeSpot(spotId),
     dispatchErrors: dispatchErrorReporter()
   });
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
+  );
+  const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(0);
+  let releaseCount = 0;
+  const release = permit.releaseAfterInternalProcessing.bind(permit);
+  permit.releaseAfterInternalProcessing = () => {
+    const wasReleased = permit.isReleased;
+    release();
+    if (!wasReleased && permit.isReleased) releaseCount += 1;
+  };
 
   try {
     await manager.getOrCreate('test.mesh', StageSpot, 'stage-routed-actor');
-    await manager.dispatchMeshActor('remote', 'test.mesh',
-      meshActorOwner('stage-routed-actor', 'actor-1'),
-      {
-        kind: framework.ReceiveKind.ActorRequest,
-        parts: requestParts,
-        reply(parts) {
-          replyParts.push(...parts.map((part) =>
-            Buffer.from(typeof part.data === 'function' ? part.data() : part)
-          ));
-          return zlink.SubmitResult.Ok;
+    await runWithApplicationJobPermit(permit, () =>
+      manager.dispatchMeshActor(
+        'remote',
+        'test.mesh',
+        meshActorOwner('stage-routed-actor', 'actor-1'),
+        {
+          kind: framework.ReceiveKind.ActorRequest,
+          parts: requestParts,
+          reply(parts) {
+            assert.strictEqual(currentApplicationJobPermit(), permit);
+            assert.equal(queue.snapshot().permitsInUse, 0n);
+            replyParts.push(...parts.map((part) =>
+              Buffer.from(typeof part.data === 'function' ? part.data() : part)
+            ));
+            return zlink.SubmitResult.Ok;
+          }
         }
-      }
+      )
     );
+    assert.equal(releaseCount, 1);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
 
     assert.equal(replyParts.length, 1);
     const replyFrame = streamProtocol.decodeStreamFrame(replyParts[0]);

@@ -34,12 +34,13 @@ struct location_reclaim_test_access_t
             };
         }
         if (auto *memory = dynamic_cast<runtime::in_memory_location_repository_t *> (&repository))
-            memory->_store_now = store_clock ();
+            memory->_lane.run_sync ([&] { memory->_store_now = store_clock (); });
     }
 
     void bind (runtime::in_memory_location_store_t &store) const
     {
-        store._store_now = store_clock ();
+        // A running host reads the clock on the Store's lane.
+        store._lane.run_sync ([&] { store._store_now = store_clock (); });
     }
 
     void advance (std::chrono::milliseconds duration) const

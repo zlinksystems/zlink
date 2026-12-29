@@ -1231,6 +1231,39 @@ public sealed class ActorCommittedJoinAdoptionTests
                 active.Token
             )
         );
+        Assert.True(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.Backpressured),
+                active.Token
+            )
+        );
+        Assert.True(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected),
+                active.Token
+            )
+        );
+        Assert.True(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound),
+                active.Token
+            )
+        );
+        Assert.True(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new InvalidOperationException(
+                    "Reply relay was not admitted.",
+                    new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+                ),
+                active.Token
+            )
+        );
+        Assert.False(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.Terminated),
+                active.Token
+            )
+        );
         Assert.False(
             ZLinkLocationStoreFailure.IsTransientReadFailure(
                 new InvalidOperationException("Provider in invalid state."),
@@ -1263,6 +1296,26 @@ public sealed class ActorCommittedJoinAdoptionTests
                 new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ShuttingDown,
                     "Runtime stopping."
+                ),
+                active.Token
+            )
+        );
+        Assert.False(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "Admission was rejected.",
+                    ZLinkRetryAdvice.DoNotRetry
+                ),
+                active.Token
+            )
+        );
+        Assert.False(
+            ZLinkLocationStoreFailure.IsUnavailable(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    "Admission deadline elapsed.",
+                    ZLinkRetryAdvice.DoNotRetry
                 ),
                 active.Token
             )

@@ -318,6 +318,7 @@ test('ordinary ingress transfers its existing permit and payload without operati
       submitSend: () => ({ result: 0 })
     }
   );
+  await runtime.observeSelectedRoutes();
   assert.equal(await runtime.pumpOne(0), 'infrastructure');
   const record = {
     sourceRid: 'peer',

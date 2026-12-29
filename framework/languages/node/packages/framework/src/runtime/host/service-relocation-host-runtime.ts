@@ -2219,7 +2219,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       throw new Error(`Authority '${spotKey.value}' is missing.`);
     }
     const spotAuthority = readSpotAuthority;
-    if (this.isSpotAuthorityClosing(spotAuthority)) {
+    if (this.isLocalClosingAuthority(spotAuthority, meshName, activation, kind)) {
       return 'skipped';
     }
     // The supplied roster establishes membership. A live Spot link can invalidate it.
@@ -2237,7 +2237,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       const read = await store.readAuthority(key, signal);
       if ((await this.shouldSkipClosingActor(state, false, signal)) || !isMember(state)) continue;
       if (read.kind !== 'snapshot') throw new MissingRelocationAuthorityError(key.value);
-      if (this.isActorAuthorityClosing(read)) {
+      if (this.isLocalClosingAuthority(read, meshName, state, 'actor')) {
         throw new Error(`Actor '${state.actorId}' has Closing authority.`);
       }
       actorAuthorities.set(state.actorId, read);
@@ -2637,7 +2637,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       throw new Error(`Authority '${key.value}' is missing.`);
     }
-    if (!retainSourceForActorJoin && this.isActorAuthorityClosing(read)) {
+    if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
+      return 'skipped';
+    }
+    if (!retainSourceForActorJoin && this.isLocalClosingAuthority(read, meshName, state, 'actor')) {
       return 'skipped';
     }
     const current = read;
@@ -2838,7 +2841,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       throw new Error(`Authority '${spotKey.value}' is missing.`);
     }
     const spotAuthority = readSpotAuthority;
-    if (this.isSpotAuthorityClosing(spotAuthority)) {
+    if (this.isLocalClosingAuthority(spotAuthority, meshName, activation, 'user_spot')) {
       return 'skipped';
     }
     const spotRegistration = this.spotRegistration(
@@ -7545,31 +7548,61 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return state.actor === undefined;
   }
 
-  private isSpotAuthorityClosing(snapshot: ZLinkAuthoritySnapshot): boolean {
+  private isLocalClosingAuthority(
+    snapshot: ZLinkAuthoritySnapshot,
+    meshName: string,
+    local: ZLinkActorRuntimeState | ZLinkSpotActivation,
+    kind: 'actor' | 'user_spot' | 'instance_spot'
+  ): boolean {
     if (snapshot.payload.byteLength === 0) return false;
+    const actor = 'actorId' in local;
+    const id = actor ? local.actorId : String(local.spotId);
+    const generation = actor ? local.nativeActorRef?.generation : local.objectGeneration;
+    let closing;
     try {
-      return (
-        decodeServiceClosingSpotAuthority(
+      if (actor) {
+        const identity = decodeActorAuthorityIdentity(snapshot.payload, snapshot.objectGeneration);
+        if (identity.state !== 'closing') return false;
+        closing = {
+          kind: 'actor' as const,
+          id: identity.actor.actorId,
+          ownerId: identity.owner.ownerId,
+          ownerLeaseGeneration: identity.owner.leaseGeneration,
+          ownerMeshName: identity.meshName,
+          ownerNodeRid: identity.actor.nodeRid,
+          ownerNodeGeneration: identity.ownerNodeGeneration
+        };
+      } else {
+        const spot = decodeServiceClosingSpotAuthority(
           serviceRelocationAuthorityApplicationPayload(snapshot.payload)
-        ) !== undefined
-      );
+        );
+        if (spot === undefined) return false;
+        closing = { ...spot, id: spot.spotId };
+      }
     } catch {
       return false;
     }
-  }
 
-  private isActorAuthorityClosing(snapshot: ZLinkAuthoritySnapshot): boolean {
-    if (snapshot.allocation.objectKind !== 'actor' || snapshot.payload.byteLength === 0) {
-      return false;
+    const node = this.requireMeshNode(meshName).status();
+    const allocation = snapshot.allocation;
+    if (
+      allocation.objectKind !== kind ||
+      closing.kind !== kind ||
+      closing.id !== id ||
+      snapshot.objectGeneration !== generation ||
+      !this.isTargetOwnerStillActive(snapshot) ||
+      closing.ownerId !== snapshot.ownerId ||
+      closing.ownerLeaseGeneration !== snapshot.ownerLeaseGeneration ||
+      closing.ownerMeshName !== meshName ||
+      allocation.descriptor.meshName !== meshName ||
+      !routingIdsEqual(allocation.descriptor.rid, node.routingId) ||
+      allocation.descriptorLifecycleGeneration !== node.lifecycleGeneration ||
+      !routingIdsEqual(closing.ownerNodeRid, node.routingId) ||
+      closing.ownerNodeGeneration !== node.lifecycleGeneration
+    ) {
+      throw new Error(`Closing authority for '${id}' does not match local generation or owner.`);
     }
-    try {
-      return (
-        decodeActorAuthorityIdentity(snapshot.payload, snapshot.objectGeneration).state ===
-        'closing'
-      );
-    } catch {
-      return false;
-    }
+    return true;
   }
 
   private requireActorManager(): DefaultZLinkActorManager {

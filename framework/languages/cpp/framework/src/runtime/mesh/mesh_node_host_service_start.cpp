@@ -8,6 +8,7 @@
 #include "runtime/channels/route_handler_registry.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/actor_delivery_diagnostics.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -959,12 +960,18 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                     node->application_work_started ();
                                     node->application_work_finished ();
                                 };
-                              item->cancel = [node, kind = record.kind,
+                              item->cancel = [node, options, actor = owner.actor,
+                                              kind = record.kind,
                                               reply_host = record.reply_token.host,
                                               accepted = record.application_record] {
                                   node->application_work_started ();
                                   application_dispatch_terminal_owner_t terminal (
                                     node, [&accepted] { accepted->settle_native_dispatch (); });
+                                  if (kind == host::record_kind_t::actor_send && actor) {
+                                      detail::trace_actor_send_drop (
+                                        *options, actor->actor_id ().value (), accepted.get ());
+                                      return;
+                                  }
                                   host::reply_token_t reply_token;
                                   reply_token.host = reply_host;
                                   reply_token.local_reply = [&accepted] (const auto &parts) {

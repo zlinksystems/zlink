@@ -1885,8 +1885,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
             if (ready_reply) {
                 (void) _transport->reply_instance_spot_activation (
-                  *ready_reply, dispatch_failure->terminal_result,
-                  dispatch_failure->failure_code, std::nullopt);
+                  *ready_reply, dispatch_failure->terminal_result, dispatch_failure->failure_code,
+                  std::nullopt);
             } else {
                 auto failed_prepare =
                   retained_prepare ? _transport->mailbox ().take (slot) : std::nullopt;

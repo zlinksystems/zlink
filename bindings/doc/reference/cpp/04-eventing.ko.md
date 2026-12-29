@@ -208,7 +208,7 @@ std::uintptr_t)`로 등록한다.
 | `monitor_source_kind` | `monitor_status_t::source_kind` | `socket`(1), `spot_pub`(3), `spot_sub`(4) — 뒤 둘은 선언돼 있지만 `monitor_target_kind_t::spot`처럼 bindings 계층에서 도달 가능한 public source가 없다(SPOT/Actor는 framework 계층에만 존재) |
 | `monitor_state` | `monitor_status_t::state_flags`(비트마스크) | `ready`(1), `bound_ready`(2), `closed`(8) |
 | `monitor_status_detail` | `monitor_status_t::detail_flags`(비트마스크) | `snd_pending_msgs`(2), `rcv_pending_msgs`(4) |
-| `disconnect_reason` | 이 category에 문서화된 어떤 항목으로도 도달하지 않음 | `unknown`, `handshake_failed`, `transport_error`, `ctx_term` |
+| `disconnect_reason` | 이 category에 문서화된 어떤 항목으로도 도달하지 않음 | `unknown`, `handshake_failed`, `transport_error`, `ctx_term`, `message_too_large` |
 | `poll_source_kind_t` | `poll_event_t::source_kind` | `socket`, `fd`, `timer` |
 | `poll_event_flag_t` | `poller_t::add`/`modify`/`wait`, `poll_item_t`, `zlink::poll` | `none`, `pollin`, `pollout`, `pollerr`, `pollcompletion`(이 투영엔 dotnet의 `PollEventFlags.PollPri`에 대응하는 `pollpri`가 없다) |
 

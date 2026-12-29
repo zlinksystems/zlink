@@ -689,7 +689,7 @@ jobs:
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v2-etcd
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
           save: 'false'
 
@@ -701,6 +701,7 @@ jobs:
             --x-manifest-root="framework/languages/cpp" `
             --x-install-root="$env:VCPKG_INSTALLED_DIR" `
             --triplet=x64-windows `
+            --x-feature=etcd `
             --clean-after-build
           if ($LASTEXITCODE -ne 0) {
             throw "vcpkg install failed with exit code $LASTEXITCODE"
@@ -709,14 +710,14 @@ jobs:
       - name: Verify vcpkg versions against the manifest and Conan locks
         shell: pwsh
         run: |
-          python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows
+          python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows --with-etcd
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ dependency version check failed" }
 
       - name: Save Framework C++ dependencies
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v2-etcd
           cache-hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}
 
       - name: Fetch the Core release package
@@ -816,6 +817,7 @@ jobs:
             -Configuration Release `
             -Parallel $env:BUILD_PARALLEL `
             -BatchKB $batchKb `
+            -WithEtcd `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
           $buildSw.Stop()
@@ -880,6 +882,7 @@ jobs:
             "test_cpp_framework_location_lifecycle" = "zlink_cpp_framework_tests"
             "test_cpp_framework_location_runtime" = "zlink_cpp_framework_allocation_tests"
             "test_cpp_framework_location_key_codec" = "zlink_cpp_framework_tests"
+            "test_cpp_framework_locations_etcd" = "test_cpp_framework_locations_etcd"
           }
           foreach ($target in $programs.Keys) {
             $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "$($programs[$target]).exe"
@@ -931,6 +934,86 @@ jobs:
             ${{ github.workspace }}/.artifacts/windows/logs/**
           retention-days: 14
           if-no-files-found: warn
+
+  framework-cpp-macos-etcd:
+    name: macOS arm64 / Framework C++ etcd tests
+    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Conan
+        id: conan
+        shell: bash
+        run: |
+          python -m pip install conan==2.32.0
+          conan_home="$(conan config home)"
+          mkdir -p "${conan_home}"
+          echo 'core.sources:download_urls=["origin", "https://c3i.jfrog.io/artifactory/conan-center-backup-sources/"]' >> "${conan_home}/global.conf"
+          echo 'core.net.http:max_retries=5' >> "${conan_home}/global.conf"
+          echo 'core.net.http:timeout=120' >> "${conan_home}/global.conf"
+          echo "conan_home=${conan_home}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Conan packages
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ steps.conan.outputs.conan_home }}/p
+          key: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-macos-arm64-2.32.0-${{ hashFiles('framework/languages/cpp/packaging/conan/conan.macos-arm64.lock') }}-${{ hashFiles('framework/languages/cpp/scripts/package-prebuilt.sh', 'framework/languages/cpp/packaging/prebuilt-platforms.json') }}-clang-clang++-
+          restore-keys: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-macos-arm64-2.32.0-
+
+      - name: Install macOS build tools
+        shell: bash
+        run: brew install ninja gnu-tar googletest
+
+      - name: Fetch Core and build the C++ binding
+        id: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh --platform macos-arm64 --cache-dir '${{ runner.temp }}/core')"
+          binding_build='${{ runner.temp }}/zlink-cpp-build'
+          binding_prefix='${{ runner.temp }}/zlink-cpp-prefix'
+          cmake -S bindings/cpp -B "$binding_build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$binding_prefix" \
+            -DZLINK_CPP_CORE_PACKAGE_PREFIX="$core_prefix" \
+            -DZLINK_CPP_BUILD_TESTS=OFF -DZLINK_CPP_BUILD_SAMPLES=OFF
+          cmake --build "$binding_build" --parallel 3
+          cmake --install "$binding_build"
+          echo "core_prefix=$core_prefix" >> "$GITHUB_OUTPUT"
+          echo "binding_prefix=$binding_prefix" >> "$GITHUB_OUTPUT"
+
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: macos-arm64
+
+      - name: Build prebuilt package and run etcd tests
+        shell: bash
+        env:
+          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.packages.outputs.core_prefix }}
+          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.packages.outputs.binding_prefix }}
+          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
+          CMAKE_BUILD_PARALLEL_LEVEL: '3'
+        run: |
+          set -euo pipefail
+          bash framework/languages/cpp/scripts/package-prebuilt.sh \
+            --test-etcd --platform macos-arm64 dist/framework-cpp-macos-etcd
 
   # A main job on a GitHub-hosted runner saves its compiler outputs under a key of its own and a restore reads only the
   # newest, so the older ones just use up the repository cache limit. This deletes them after both

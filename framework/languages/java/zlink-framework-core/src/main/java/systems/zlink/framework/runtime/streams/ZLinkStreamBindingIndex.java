@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -152,6 +153,14 @@ public final class ZLinkStreamBindingIndex {
             return update(
                     () -> {
                         requireActive();
+                        if (session.retired || !session.admissionOpen.getAsBoolean()) {
+                            throw unavailable();
+                        }
+                        if (generation <= 0) {
+                            // Only retirement can address an installation without a generation.
+                            session.prepared.add(this);
+                            return;
+                        }
                         identity =
                                 new Identity(
                                         actor.actorId(),
@@ -159,9 +168,7 @@ public final class ZLinkStreamBindingIndex {
                                         generation,
                                         actor.nodeRid());
                         Binding current = byActor.get(actor.actorId());
-                        if ((current != null && current.bindingGeneration() > generation)
-                                || session.retired
-                                || !session.admissionOpen.getAsBoolean()) {
+                        if (current != null && current.bindingGeneration() > generation) {
                             throw unavailable();
                         }
                         var bucket =
@@ -175,6 +182,7 @@ public final class ZLinkStreamBindingIndex {
 
         private boolean detach() {
             if (!session.prepared.remove(this)) return false;
+            if (identity == null) return true;
             var bucket = pending.get(identity.actorId());
             bucket.remove(identity.bindingGeneration());
             if (bucket.isEmpty()) pending.remove(identity.actorId());
@@ -189,7 +197,6 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public void verifyGeneration(long generation) {
-            requireActive();
             if (identity != null && identity.bindingGeneration() != generation) throw unavailable();
         }
 
@@ -198,9 +205,33 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public <T> CompletionStage<T> track(CompletionStage<T> installation) {
-            var result = installation.toCompletableFuture();
+            var result = installation.toCompletableFuture().copy();
+            interruptOnDiscard(result);
+            return result;
+        }
+
+        public <T> CompletionStage<T> track(CompletionStage<T> installation, Consumer<T> rollback) {
+            var result = new CompletableFuture<T>();
+            interruptOnDiscard(result);
+            installation.whenComplete(
+                    (value, cause) -> {
+                        if (cause != null) {
+                            result.completeExceptionally(cause);
+                        } else if (!result.complete(value)) {
+                            rollback.accept(value);
+                        }
+                    });
+            return result;
+        }
+
+        private void interruptOnDiscard(CompletableFuture<?> result) {
             ZLinkStateLane.publishOutsideLane(
                     failure, (ignored, cause) -> result.completeExceptionally(cause));
+            observe(result);
+        }
+
+        public void observe(CompletionStage<?> stage) {
+            var result = stage.toCompletableFuture();
             result.whenComplete(
                     (value, cause) -> {
                         if (cause != null) {
@@ -212,7 +243,6 @@ public final class ZLinkStreamBindingIndex {
                                     });
                         }
                     });
-            return result;
         }
 
         private void drain(Binding binding) {
@@ -233,6 +263,7 @@ public final class ZLinkStreamBindingIndex {
                 int udpGeneration) {
             return update(
                     () -> {
+                        requireActive();
                         verifyGeneration(bindingGeneration);
                         if (identity != null
                                 && (!identity.actorId().equals(actorId)
@@ -246,8 +277,7 @@ public final class ZLinkStreamBindingIndex {
                                 bindingGeneration,
                                 actorSlot,
                                 udpGeneration);
-                        if (identity != null) {
-                            detach();
+                        if (detach()) {
                             Binding winner = byActor.get(actorId);
                             if (winner.session() != session
                                     || winner.bindingGeneration() != bindingGeneration
@@ -266,7 +296,7 @@ public final class ZLinkStreamBindingIndex {
         private final BooleanSupplier admissionOpen;
         private final ZLinkBackendStreamSocket stream;
         private final RoutingId sessionRid;
-        private boolean retired;
+        private volatile boolean retired;
         private final Set<Attempt> prepared = new HashSet<>();
         private final Set<String> actorIds = new HashSet<>();
 
@@ -398,6 +428,10 @@ public final class ZLinkStreamBindingIndex {
                             actorIds.remove(actorId);
                         }
                     });
+        }
+
+        public boolean retired() {
+            return retired;
         }
 
         public CompletionStage<Void> retireAll() {

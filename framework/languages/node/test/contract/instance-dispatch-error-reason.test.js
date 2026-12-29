@@ -16,6 +16,14 @@ const {
   ZLinkRuntimeTaskErrorSink,
   ZLinkRuntimeTaskRunner
 } = require('../../packages/framework/dist/runtime/execution');
+const {
+  ApplicationJobQueue,
+  resolveApplicationJobQueueConfiguration
+} = require('../../packages/framework/dist/runtime/host/application-job-queue');
+const {
+  currentApplicationJobPermit,
+  runWithApplicationJobPermit
+} = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
 
 const failures = [
   [
@@ -85,26 +93,51 @@ for (const [error, reason] of failures) {
       const parts = protocol
         .encodeChannelEnvelopeParts(request ? 1 : 3, 'instance', 'Ping', {})
         .map((part) => zlink.Message.from(part));
+      const queue = new ApplicationJobQueue(
+        resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
+      );
+      const permit = request ? await queue.acquire(undefined, 'remote') : undefined;
+      if (permit !== undefined) permit.markApplicationQueued(0);
+      let releaseCount = 0;
+      if (permit !== undefined) {
+        const release = permit.releaseAfterInternalProcessing.bind(permit);
+        permit.releaseAfterInternalProcessing = () => {
+          const wasReleased = permit.isReleased;
+          release();
+          if (!wasReleased && permit.isReleased) releaseCount += 1;
+        };
+      }
       try {
-        await manager.dispatchMeshInstance(
-          'mesh',
-          { spotId: 'room' },
-          {
-            kind: framework.ReceiveKind.InstanceSpotActivation,
-            ...(request ? { operationKind: framework.OperationKind.InstanceSpotRequest } : {}),
-            sourceNodeRid: 'source',
-            parts,
-            reply(replyParts) {
-              replies.push(replyParts.map((part) => zlink.Message.from(part)));
-              return zlink.SubmitResult.Ok;
+        const dispatch = () =>
+          manager.dispatchMeshInstance(
+            'mesh',
+            { spotId: 'room' },
+            {
+              kind: framework.ReceiveKind.InstanceSpotActivation,
+              ...(request ? { operationKind: framework.OperationKind.InstanceSpotRequest } : {}),
+              sourceNodeRid: 'source',
+              parts,
+              reply(replyParts) {
+                if (permit !== undefined) {
+                  assert.strictEqual(currentApplicationJobPermit(), permit);
+                  assert.equal(queue.snapshot().permitsInUse, 0n);
+                }
+                replies.push(replyParts.map((part) => zlink.Message.from(part)));
+                return zlink.SubmitResult.Ok;
+              }
             }
-          }
-        );
+          );
+        if (permit === undefined) await dispatch();
+        else await runWithApplicationJobPermit(permit, dispatch);
         assert.equal(diagnostics.length, 1);
         assert.equal(diagnostics[0].reason, reason);
         assert.equal(diagnostics[0].action, request ? 'reply_error' : 'drop');
         assert.equal(diagnostics[0].error, error);
         assert.equal(replies.length, request ? 1 : 0);
+        if (permit !== undefined) {
+          assert.equal(releaseCount, 1);
+          assert.equal(queue.snapshot().permitsInUse, 0n);
+        }
         const dropped = flow.filter(
           (event) => event.outcome === ZLinkRuntimeMessageFlowOutcome.Dropped
         );

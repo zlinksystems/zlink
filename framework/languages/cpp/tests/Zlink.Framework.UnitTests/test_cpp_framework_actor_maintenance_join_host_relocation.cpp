@@ -97,6 +97,88 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
     EXPECT_EQ (evidence.destroy_callbacks, 0);
 }
 
+TEST (ActorMaintenanceJoin, HostShutdownDrainsAcceptedSpotTurnsBeforeOnClosing)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto original = std::make_shared<observations_t> ();
+    auto restored = std::make_shared<observations_t> ();
+    auto before = original->ordinary_spot = std::make_shared<ordinary_spot_observation_t> ();
+    auto after = restored->ordinary_spot = std::make_shared<ordinary_spot_observation_t> ();
+    after->held_value = 2;
+    restored->closing_hook = [after] () -> fw::task_t<void> {
+        after->handled.push_back (4);
+        co_return;
+    };
+    host_t source, target;
+    struct release_t
+    {
+        std::shared_ptr<ordinary_spot_observation_t> gate;
+        ~release_t () { gate->release.complete (fw::result_t<void>::success ()); }
+    };
+    release_t source_release{before}, target_release{after};
+    configure (source, original, first_rid, store, 1s, 0, true);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .async ()
+                   .result ());
+    configure (target, restored, second_rid, store, 1s, 0, true);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
+    auto queue = [] (host_t &host) {
+        const auto state =
+          fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+            .front ()
+            ->spot_state;
+        return state->lane
+          .run ([&] {
+              return fw::detail::spot_context_access_t::state (
+                       state->spot_contexts_by_id.at (local_spot))
+                ->serial_queue;
+          })
+          .get ();
+    };
+    auto route = source.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    const auto spot = fw::spot_id_t (local_spot);
+    auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::relocating; },
+      wait_budget));
+    ASSERT_TRUE (route.send_to_spot (spot, ready_t{}).async ().result ());
+    ASSERT_TRUE (before->entered.task ().result_for (wait_budget));
+    // pending_count includes the running turn on each node.
+    auto source_queue = queue (source);
+    ASSERT_TRUE (route.send_to_spot (spot, probe_t{2}).async ().result ());
+    ASSERT_TRUE (route.send_to_spot (spot, probe_t{3}).async ().result ());
+    ASSERT_TRUE (route.send_to_spot (spot, probe_t{5}).async ().result ());
+    using lane = fw::runtime::serial_work_lane_t;
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return source_queue->pending_count (lane::application) == 4; }, wait_budget));
+    before->release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (after->entered.task ().result_for (wait_budget));
+    const auto moved = moving.result_for (wait_budget);
+    ASSERT_TRUE (moved && *moved);
+    ASSERT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated);
+    auto target_queue = queue (target);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return target_queue->pending_count (lane::application) == 3; }, wait_budget));
+    auto stopping = target.app.shutdown (wait_budget);
+    ASSERT_EQ (target.app.runtime_state (), fw::framework_runtime_state_t::draining);
+    EXPECT_EQ (target_queue->pending_count (lane::lifecycle), 0u);
+    after->release.complete (fw::result_t<void>::success ());
+    const auto stopped = stopping.result_for (wait_budget);
+    ASSERT_TRUE (stopped && *stopped);
+    EXPECT_EQ (stopped->value ().outcome, fw::termination_outcome_t::stopped);
+    EXPECT_TRUE (std::ranges::find (after->handled, 3) != after->handled.end ());
+    EXPECT_TRUE (std::ranges::find (after->handled, 5) != after->handled.end ());
+    EXPECT_EQ (after->handled, (std::vector<int>{2, 3, 5, 4}));
+}
+
 TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
 {
     constexpr auto follow_duration = 1s;

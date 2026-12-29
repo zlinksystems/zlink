@@ -9,6 +9,7 @@
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/protocol/operation_id_sequence.hpp"
 
 #include <exception>
 #include <functional>
@@ -977,11 +978,7 @@ public_host_runtime_t::encode_application (std::vector<zlink::message_t> &&parts
 
 call_id_t public_host_runtime_t::next_operation ()
 {
-    const auto low = _next_operation.fetch_add (1, std::memory_order_relaxed);
-    if (low == 0) {
-        throw std::overflow_error ("framework public host operation id is exhausted");
-    }
-    return {_options.mesh.descriptor.lifecycle_generation, low};
+    return {_options.mesh.descriptor.lifecycle_generation, protocol::next_operation_sequence ()};
 }
 
 task_t<std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t>>

@@ -51,6 +51,7 @@ internal sealed class EtcdProxy : IAsyncDisposable
     internal int Count;
     internal readonly ByteString Value = ByteString.CopyFrom(Guid.NewGuid().ToByteArray());
     internal readonly IPEndPoint Address;
+    internal TimeSpan Available { get; }
 
     private readonly TaskCompletionSource next = new(
         TaskCreationOptions.RunContinuationsAsynchronously
@@ -77,6 +78,7 @@ internal sealed class EtcdProxy : IAsyncDisposable
         this.prefix = prefix;
         listener = new(IPAddress.Loopback, port);
         listener.Start(0);
+        Available = Clock.Elapsed;
         if (!pause)
             Resume();
         Address = (IPEndPoint)listener.LocalEndpoint;

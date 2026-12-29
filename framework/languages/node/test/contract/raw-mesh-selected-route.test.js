@@ -790,36 +790,88 @@ for (const beforeSnapshot of [false, true]) {
     const hellos = () =>
       h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
     try {
-      if (!beforeSnapshot) await h.runtime.observeSelectedRoutes();
+      await h.runtime.observeSelectedRoutes();
       await receive(ServiceWireCommand.admit, 11n);
       await h.runtime.observeSelectedRoutes();
       const accepted = hellos();
       await receive(ServiceWireCommand.hello, 11n);
       await receive(ServiceWireCommand.update, 11n);
       h.runtime.tickLiveness();
-      await turn();
       assert.equal(hellos(), accepted, 'HELLO and UPDATE must preserve the received ADMIT');
       routes.set('peer', 12n);
-      // Core can deliver the new route handshake before the Framework observes its snapshot.
-      if (beforeSnapshot) await receive(ServiceWireCommand.admit, 12n);
+      // The reply to route 11's HELLO arrives on route 12 before its first HELLO.
+      if (beforeSnapshot) {
+        await receive(ServiceWireCommand.admit, 12n);
+        assert.equal(h.runtime.isPeerRouteReady('peer'), false);
+        h.runtime.tickLiveness(now);
+      }
       await h.runtime.observeSelectedRoutes();
-      assert.equal(hellos(), accepted + (beforeSnapshot ? 0 : 1));
+      assert.equal(hellos(), accepted + 1);
       if (!beforeSnapshot) {
         await receive(ServiceWireCommand.hello, 12n);
         now += 5000;
         h.runtime.tickLiveness();
-        await turn();
         assert.equal(
           hellos(),
           accepted + 2,
           'receiving HELLO alone must not stop HELLO submission'
         );
-        await receive(ServiceWireCommand.admit, 12n);
       }
+      await receive(ServiceWireCommand.admit, 12n);
+      assert.equal(h.runtime.isPeerRouteReady('peer'), true);
       const completed = hellos();
       h.runtime.tickLiveness();
-      await turn();
       assert.equal(hellos(), completed);
+    } finally {
+      h.runtime.close();
+    }
+  });
+}
+
+for (const accepted of [false, true]) {
+  test(`early ADMIT prompts a HELLO after pending submission (accepted=${accepted})`, async (t) => {
+    t.mock.method(performance, 'now', () => 0);
+    const routes = new Map([['peer', 11n]]);
+    let complete;
+    const h = selectedRouteRuntime(routes, () => {
+      if (routes.get('peer') === 12n && complete === undefined) {
+        return {
+          result: SubmitResult.Backpressured,
+          admitted: new Promise((resolve, reject) => {
+            complete = () => {
+              if (accepted) resolve();
+              else reject(new ZLinkBackendResultError('submit', SubmitResult.NotConnected));
+            };
+          })
+        };
+      }
+      return { result: SubmitResult.Ok, admitted: Promise.resolve() };
+    });
+    const admit = () =>
+      h.processReceived({
+        sourceRid: 'peer',
+        routeGeneration: 12n,
+        parts: serviceRecord([
+          encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))
+        ])
+      });
+    try {
+      await h.runtime.observeSelectedRoutes();
+      routes.set('peer', 12n);
+      await h.runtime.observeSelectedRoutes();
+      await admit();
+      assert.equal(h.runtime.isPeerRouteReady('peer'), false);
+      const pending = [...h.runtime.controlSends.values()][0].task;
+      complete();
+      assert.equal(await pending, accepted);
+      assert.equal(h.runtime.isPeerRouteReady('peer'), false);
+      h.runtime.tickLiveness(0);
+      assert.deepEqual(
+        h.sent.map(([, command]) => command),
+        [ServiceWireCommand.hello, ServiceWireCommand.hello, ServiceWireCommand.hello]
+      );
+      await admit();
+      assert.equal(h.runtime.isPeerRouteReady('peer'), true);
     } finally {
       h.runtime.close();
     }

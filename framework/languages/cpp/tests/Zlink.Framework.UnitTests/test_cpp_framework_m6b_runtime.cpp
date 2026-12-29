@@ -189,6 +189,7 @@ int main (int argc, char **argv)
     verify_memory_accepted_record_authority ();
     verify_batched_accepted_record_sources ();
     verify_location_store_accepted_record_authority ();
+    verify_public_spot_request_and_raw_spot_send_share_operation_sequence ();
     verify_raw_spot_and_actor_routing ();
     verify_atomic_raw_stateful_ingress_commit ();
     verify_relocated_source_reply_failure_keeps_terminal_record ();

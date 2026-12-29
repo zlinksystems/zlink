@@ -4,16 +4,16 @@
 
 # Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
 # docker create/cp/start/rm of a Location server container waits at most this many seconds.
-readonly ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS=10
+readonly RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS=10
 # The image is downloaded once per machine, before the first container is created.
-readonly ZLINK_RUNNER_LOCATION_PULL_TIMEOUT_SECONDS=300
+readonly RUNNER_LOCATION_PULL_TIMEOUT_SECONDS=300
 # A started server must announce that it is ready within this many seconds.
-readonly ZLINK_RUNNER_LOCATION_READY_TIMEOUT_SECONDS=60
+readonly RUNNER_LOCATION_READY_TIMEOUT_SECONDS=60
 
 # The only place that names the image and its version. The Java and Kotlin runners share it.
-ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN=20000
-ZLINK_CPP_SAMPLE_LOCATION_PORT_MAX=20099
-ZLINK_LOCATION_IMAGE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/location-server-image.txt"
+readonly RUNNER_LOCATION_PORT_MIN=20000
+readonly RUNNER_LOCATION_PORT_MAX=20099
+readonly RUNNER_LOCATION_IMAGE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/location-server-image.txt"
 
 zlink_location_is_bind_conflict() {
   grep -Eqi 'address already in use|port is already allocated|failed to bind host port' <<<"$1"
@@ -24,7 +24,7 @@ zlink_location_remove_by_id() {
   local container_id="${1%% *}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
-  timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker rm -fv \
+  timeout -k 2s "${RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker rm -fv \
     "${container_id}" >/dev/null 2>&1
 }
 
@@ -53,7 +53,7 @@ zlink_location_require_image() {
     return 0
   fi
   printf 'Pulling the Location server image %s\n' "${image}" >&2
-  if ! timeout -k 2s "${ZLINK_RUNNER_LOCATION_PULL_TIMEOUT_SECONDS}s" docker pull --quiet \
+  if ! timeout -k 2s "${RUNNER_LOCATION_PULL_TIMEOUT_SECONDS}s" docker pull --quiet \
       "${image}" >/dev/null; then
     printf 'The Location server image %s is not available. In a source checkout, build it with %s\n' \
       "${image}" 'scripts/location-server/image.sh.' >&2
@@ -66,7 +66,7 @@ zlink_location_require_image() {
 # starts a stopped container; the line of the earlier start does not count.
 zlink_location_wait_ready() {
   local container_id="$1"
-  local deadline=$((SECONDS + ZLINK_RUNNER_LOCATION_READY_TIMEOUT_SECONDS))
+  local deadline=$((SECONDS + RUNNER_LOCATION_READY_TIMEOUT_SECONDS))
   local started_at
 
   started_at="$(timeout -k 2s 5s docker inspect -f '{{.State.StartedAt}}' \
@@ -97,7 +97,7 @@ zlink_location_start_scoped() {
   local image server_config range_size start_offset offset host_port shell_pid
   local create_output create_status start_output start_status running published_port
 
-  read -r image <"${ZLINK_LOCATION_IMAGE_FILE}" || [[ -n "${image}" ]] || return 1
+  read -r image <"${RUNNER_LOCATION_IMAGE_FILE}" || [[ -n "${image}" ]] || return 1
   # The namespace goes into the server's JSON file, and the roles register the same one.
   if [[ ! "${namespace}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
     printf 'Invalid Location Store namespace: %s\n' "${namespace}" >&2
@@ -117,12 +117,12 @@ zlink_location_start_scoped() {
   # The server does not run as this user.
   chmod 644 "${server_config}"
 
-  range_size=$((ZLINK_CPP_SAMPLE_LOCATION_PORT_MAX - ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN + 1))
+  range_size=$((RUNNER_LOCATION_PORT_MAX - RUNNER_LOCATION_PORT_MIN + 1))
   start_offset=$((RANDOM % range_size))
   # The PID of this subshell; `$$` is the script's PID in every subshell.
   shell_pid="$(exec sh -c 'echo "${PPID}"')"
   for ((offset=0; offset<range_size; offset++)); do
-    host_port=$((ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN + (start_offset + offset) % range_size))
+    host_port=$((RUNNER_LOCATION_PORT_MIN + (start_offset + offset) % range_size))
     if ! zlink_tcp_port_is_available "${host_port}"; then
       continue
     fi
@@ -130,7 +130,7 @@ zlink_location_start_scoped() {
     attempt_id=""
     attempt_name="${scope}-$$-${shell_pid}-${RANDOM}-${host_port}"
     create_status=0
-    create_output="$(timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
+    create_output="$(timeout -k 2s "${RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
       docker create --name "${attempt_name}" -p "127.0.0.1:${host_port}:2379" \
       "${image}" 2>&1)" || create_status=$?
     # Not awk: mawk, the default of Ubuntu and Debian, has no {n,m} intervals.
@@ -146,14 +146,14 @@ zlink_location_start_scoped() {
     fi
 
     # Replaces the default configuration of the image, which its health check reads too.
-    if ! timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker cp \
+    if ! timeout -k 2s "${RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" docker cp \
         "${server_config}" "${attempt_id}:/etc/zlink-location/location.json" >/dev/null; then
       printf 'Failed to configure Location server container %s\n' "${attempt_name}" >&2
       return 1
     fi
 
     start_status=0
-    start_output="$(timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
+    start_output="$(timeout -k 2s "${RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
       docker start "${attempt_id}" 2>&1)" || start_status=$?
     if [[ "${start_status}" != "0" ]]; then
       if zlink_location_is_bind_conflict "${start_output}"; then
@@ -186,7 +186,7 @@ zlink_location_start_scoped() {
 
   attempt_name=""
   printf 'No bindable Location server host port remained in %s-%s for %s.\n' \
-    "${ZLINK_CPP_SAMPLE_LOCATION_PORT_MIN}" "${ZLINK_CPP_SAMPLE_LOCATION_PORT_MAX}" "${scope}" >&2
+    "${RUNNER_LOCATION_PORT_MIN}" "${RUNNER_LOCATION_PORT_MAX}" "${scope}" >&2
   return 1
 }
 

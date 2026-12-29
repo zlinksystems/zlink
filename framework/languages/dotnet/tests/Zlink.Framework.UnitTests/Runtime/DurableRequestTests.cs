@@ -187,6 +187,153 @@ public sealed class DurableRequestTests
     }
 
     [Fact]
+    public async Task Outbound_drain_ends_an_application_request_waiting_for_route_readiness()
+    {
+        using var draining = new CancellationTokenSource();
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submissions = 0;
+        var request = ZLinkDurableRequest
+            .RequestAsync(
+                [],
+                Stopwatch.GetTimestamp(),
+                TimeSpan.FromSeconds(5),
+                (_, _, _) =>
+                {
+                    submissions++;
+                    return ValueTask.FromResult("submitted");
+                },
+                CancellationToken.None,
+                () => new(1, 0, changed.Task),
+                getOutboundDrainingToken: () => draining.Token
+            )
+            .AsTask();
+
+        draining.Cancel();
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => request);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Equal(0, submissions);
+    }
+
+    [Fact]
+    public async Task Outbound_drain_ends_a_new_application_request_waiting_for_route_readiness()
+    {
+        using var draining = new CancellationTokenSource();
+        draining.Cancel();
+        var submissions = 0;
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await ZLinkDurableRequest.RequestAsync<string>(
+                [],
+                Stopwatch.GetTimestamp(),
+                TimeSpan.FromSeconds(5),
+                (_, _, _) =>
+                {
+                    submissions++;
+                    return ValueTask.FromResult("submitted");
+                },
+                CancellationToken.None,
+                () => new(1, 0, NoTopologyChange),
+                getOutboundDrainingToken: () => draining.Token
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        Assert.Equal(0, submissions);
+    }
+
+    [Fact]
+    public async Task Attempt_failure_wins_before_the_outbound_drain_signal()
+    {
+        using var draining = new CancellationTokenSource();
+        draining.Cancel();
+        var attempt = new Systems.Zlink.ConnectionAttempt(
+            "tcp://peer",
+            1,
+            1,
+            1,
+            Systems.Zlink.ConnectionAttemptState.AttemptFailed,
+            default
+        );
+
+        var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(async () =>
+            await ZLinkDurableRequest.RequestAsync<string>(
+                [],
+                Stopwatch.GetTimestamp(),
+                TimeSpan.FromSeconds(5),
+                (_, _, _) => throw new Xunit.Sdk.XunitException("Failed route was submitted."),
+                CancellationToken.None,
+                () => new(0, 0, NoTopologyChange, attempt),
+                getOutboundDrainingToken: () => draining.Token
+            )
+        );
+
+        Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, failure.Result);
+    }
+
+    [Fact]
+    public async Task Outbound_drain_submits_when_route_becomes_ready_at_the_same_edge()
+    {
+        using var draining = new CancellationTokenSource();
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var route = new ZLinkPeerRouteObservation(1, 0, changed.Task);
+        var submissions = 0;
+        var request = ZLinkDurableRequest
+            .RequestAsync(
+                [],
+                Stopwatch.GetTimestamp(),
+                TimeSpan.FromSeconds(5),
+                (_, _, _) =>
+                {
+                    submissions++;
+                    return ValueTask.FromResult("submitted");
+                },
+                CancellationToken.None,
+                () => route,
+                getOutboundDrainingToken: () => draining.Token
+            )
+            .AsTask();
+
+        route = new(1, 1, NoTopologyChange);
+        changed.TrySetResult();
+        draining.Cancel();
+
+        Assert.Equal("submitted", await request);
+        Assert.Equal(1, submissions);
+    }
+
+    [Fact]
+    public async Task Lifecycle_admission_does_not_observe_the_application_drain_signal()
+    {
+        using var draining = new CancellationTokenSource();
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var route = new ZLinkPeerRouteObservation(1, 0, changed.Task);
+        var submissions = 0;
+        var request = ZLinkDurableRequest
+            .RequestAsync(
+                [],
+                Stopwatch.GetTimestamp(),
+                TimeSpan.FromSeconds(5),
+                (_, _, _) =>
+                {
+                    submissions++;
+                    return ValueTask.FromResult("submitted");
+                },
+                CancellationToken.None,
+                () => route
+            )
+            .AsTask();
+
+        draining.Cancel();
+        Assert.False(request.IsCompleted);
+        route = new(1, 1, NoTopologyChange);
+        changed.TrySetResult();
+
+        Assert.Equal("submitted", await request);
+        Assert.Equal(1, submissions);
+    }
+
+    [Fact]
     public async Task Untyped_timeout_is_not_a_transport_replay_signal()
     {
         var expected = new TimeoutException("untyped timeout");

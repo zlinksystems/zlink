@@ -319,7 +319,7 @@ public sealed class UserSpotStagingIngressTests
             );
             operation = Request(observedOwner);
             await WaitUntilAsync(() => queue.GetStatus().CapacityWaiters > 0);
-            Assert.Empty(staging.Requests);
+            Assert.Empty(staging.Confirmations);
             Assert.Equal(0, harness.QueuedCount);
             if (!staged)
                 spot.InstallAuthority(origin);
@@ -338,6 +338,7 @@ public sealed class UserSpotStagingIngressTests
         if (staged)
         {
             await WaitUntilAsync(() => staging.Requests.Count == 2);
+            await WaitUntilAsync(() => staging.Confirmations.Count == 2);
             Assert.All(
                 staging.Requests,
                 item =>
@@ -3943,6 +3944,7 @@ public sealed class UserSpotStagingIngressTests
         );
 
         internal ConcurrentQueue<SpotRelocationIngress> Requests { get; } = new();
+        internal ConcurrentQueue<SpotRelocationIngress> Confirmations { get; } = new();
         internal ConcurrentQueue<CancellationToken> Reads { get; } = new();
         internal Func<SpotRelocationIngress, Func<Task<bool>>?>? OnConfirmLookup { get; set; }
 
@@ -3959,7 +3961,16 @@ public sealed class UserSpotStagingIngressTests
             Reads.Enqueue(cancellationToken);
             Requests.Enqueue(request);
             if (OnConfirmLookup is { } lookup)
-                return lookup(request);
+            {
+                var confirm = lookup(request);
+                return confirm is null
+                    ? null
+                    : async () =>
+                    {
+                        Confirmations.Enqueue(request);
+                        return await confirm().ConfigureAwait(false);
+                    };
+            }
             if (
                 request.ObjectKind != ZLinkPlacementObjectKind.UserSpot
                 || request.SpotId != expectedSpotId

@@ -8,13 +8,26 @@ internal static class RawMeshPeerAdmission
 {
     private static readonly TimeSpan ObservationTimeout = TimeSpan.FromSeconds(2);
 
-    internal static async Task<Received> CompleteAsync(
+    internal static Task<Received> CompleteAsync(
         IDealerSocket source,
         string meshName,
         string sourceEndpoint,
         ulong lifecycleGeneration = 1,
         ulong descriptorRevision = 1
-    )
+    ) =>
+        CompleteAsync(
+            source,
+            () =>
+                SubmitAdmitAsync(
+                    source,
+                    meshName,
+                    sourceEndpoint,
+                    lifecycleGeneration,
+                    descriptorRevision
+                )
+        );
+
+    internal static async Task<Received> CompleteAsync(IDealerSocket source, Func<Task> answer)
     {
         Received? response = null;
         try
@@ -40,13 +53,7 @@ internal static class RawMeshPeerAdmission
                     received.Dispose();
                     Assert.False(sawHello);
                     sawHello = true;
-                    await SubmitAdmitAsync(
-                        source,
-                        meshName,
-                        sourceEndpoint,
-                        lifecycleGeneration,
-                        descriptorRevision
-                    );
+                    await answer();
                 }
                 else
                 {
