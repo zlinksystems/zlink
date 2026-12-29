@@ -28,6 +28,7 @@ public sealed class ActorRelocationProtocolTests
             target,
             1,
             gate,
+            new(),
             awaitTargetReady: (envelope, token) =>
             {
                 entered.Add(envelope.AggregateId);
@@ -97,7 +98,7 @@ public sealed class ActorRelocationProtocolTests
         bool failed
     )
     {
-        var gate = new ZLinkDrainAdmissionGate();
+        var preparations = new ZLinkTargetPreparationRegistry();
         var source = RoutingId.From("source");
         ZLinkTargetPreparation Attempt(ulong id, params string[] actors) =>
             new(
@@ -128,10 +129,10 @@ public sealed class ActorRelocationProtocolTests
         );
         var b = Attempt(2, "x", "y");
         var c = Attempt(3, "y");
-        Assert.Null(gate.ClaimPreparation(a));
-        Assert.Same(a, gate.ClaimPreparation(b));
+        Assert.Null(preparations.ClaimPreparation(a));
+        Assert.Same(a, preparations.ClaimPreparation(b));
         var wait = a.WaitAsync(b, CancellationToken.None);
-        Assert.Null(gate.ClaimPreparation(c));
+        Assert.Null(preparations.ClaimPreparation(c));
         Assert.False(wait.IsCompleted);
         var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -144,7 +145,7 @@ public sealed class ActorRelocationProtocolTests
             },
             () => retained
         );
-        gate.FinishPreparation(a);
+        preparations.FinishPreparation(a);
         await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(wait.IsCompleted);
         using var stop = new CancellationTokenSource();
@@ -154,8 +155,8 @@ public sealed class ActorRelocationProtocolTests
         Assert.False(cleanup.Task.IsCompleted);
         if (!retained && !failed)
         {
-            Assert.Null(gate.ClaimPreparation(replacement));
-            Assert.Same(replacement, gate.ClaimPreparation(b));
+            Assert.Null(preparations.ClaimPreparation(replacement));
+            Assert.Same(replacement, preparations.ClaimPreparation(b));
         }
         if (failed)
             cleanup.SetException(new InvalidOperationException("Rollback failed."));
@@ -167,16 +168,16 @@ public sealed class ActorRelocationProtocolTests
             Assert.Contains(a.Prepare.RelocationId.ToString(), error.Message);
             Assert.Contains(b.Prepare.RelocationId.ToString(), error.Message);
             Assert.Contains(a.Keys[0].Value, error.Message);
-            Assert.Same(a, gate.ClaimPreparation(replacement));
+            Assert.Same(a, preparations.ClaimPreparation(replacement));
             return;
         }
         await wait;
-        Assert.Same(replacement, gate.ClaimPreparation(b));
-        gate.FinishPreparation(replacement);
-        Assert.Same(c, gate.ClaimPreparation(b));
-        gate.FinishPreparation(c);
-        Assert.Null(gate.ClaimPreparation(b));
-        gate.FinishPreparation(b);
+        Assert.Same(replacement, preparations.ClaimPreparation(b));
+        preparations.FinishPreparation(replacement);
+        Assert.Same(c, preparations.ClaimPreparation(b));
+        preparations.FinishPreparation(c);
+        Assert.Null(preparations.ClaimPreparation(b));
+        preparations.FinishPreparation(b);
     }
 
     [Fact]
@@ -203,6 +204,7 @@ public sealed class ActorRelocationProtocolTests
             target,
             1,
             new ZLinkDrainAdmissionGate(),
+            new(),
             awaitTargetReady: (_, token) =>
                 token.IsCancellationRequested
                     ? ValueTask.FromCanceled(token)

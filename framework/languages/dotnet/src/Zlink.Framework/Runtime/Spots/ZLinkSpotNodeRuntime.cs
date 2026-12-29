@@ -239,6 +239,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 node.RoutingId,
                 canonicalStartup.Descriptor.LifecycleGeneration,
                 runtime.DrainAdmission,
+                runtime.TargetPreparations,
                 targetRuntime: services.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
                 standaloneActorRuntime: runtime.StandaloneActorRelocationRuntime,
                 submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
