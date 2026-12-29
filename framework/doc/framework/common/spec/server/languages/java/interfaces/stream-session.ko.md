@@ -17,7 +17,7 @@ identity transition이다. Identity는 session owner Node RID·lifecycle generat
 함께 사용하므로 다른 [MeshNode](../../../00-foundation/02-glossary.ko.md#meshnode)나 재시작한 [owner](../../../00-foundation/02-glossary.ko.md#owner)의 작은 local counter도 새 binding으로 등록할 수 있다. 이전 owner
 lifecycle의 push·ingress·tombstone은 current session에 적용하지 않는다.
 
-Session close는 remote unbind completion을 bounded lifecycle deadline 안에서 관찰한다. Timeout이나
+Session close는 disconnect 통지의 terminal을 bounded lifecycle deadline 안에서 관찰한다. Timeout이나
 terminal failure를 무시하지 않고 close failure로 반환하며, 성공·실패와 관계없이 local binding과 session
 transport를 정리한다. 이 동작을 위한 추가 public member는 제공하지 않는다.
 

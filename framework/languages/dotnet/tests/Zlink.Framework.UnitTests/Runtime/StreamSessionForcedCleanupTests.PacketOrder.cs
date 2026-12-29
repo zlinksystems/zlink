@@ -42,19 +42,42 @@ public sealed partial class StreamSessionForcedCleanupTests
         var peer = RoutingId.From("packet-order-peer");
         var other = RoutingId.From("packet-order-other");
 
-        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
-        await using var session = await table.GetOrCreateAsync(peer, CancellationToken.None);
-        await using var otherSession = await table.GetOrCreateAsync(other, CancellationToken.None);
+        var ready = (await table.ReadyAsync(peer))!;
+        using var first = new ZLinkStreamInboundFrame(
+            Message.From(new byte[1]),
+            Message.From(new byte[1])
+        );
+        using var next = new ZLinkStreamInboundFrame(
+            Message.From(new byte[1]),
+            Message.From(new byte[1])
+        );
+        Assert.True((await table.AdmitAsync(peer, first, 0)).Queued);
+        await using var session = await table.CreateAsync(peer, ready, CancellationToken.None);
+        await using var otherSession = await OpenSessionAsync(table, other);
         Assert.NotNull(session);
         Assert.NotNull(otherSession);
+        Assert.Same(first, await table.TakeBatchAsync(peer, ready));
+        var snapshot = await table.SnapshotPendingSessionsAsync();
+        Assert.Equal(2, snapshot.TotalCount);
+        Assert.Equal(2, snapshot.SampleIds.Distinct().Count());
+        Assert.True((await table.AdmitAsync(peer, next, 0)).Queued);
+        Assert.Same(otherSession, (await table.AdmitAsync(other, first, 0)).Session);
+        Assert.Same(next, await table.TakeBatchAsync(peer, ready));
+        Assert.Null(await table.TakeBatchAsync(peer, ready));
+        Assert.Same(session, (await table.AdmitAsync(peer, first, 0)).Session);
+    }
 
-        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
-        Assert.Same(otherSession, (await table.TryGetOrQueuePacketAsync(other)).Session);
-        await table.CompleteQueuedPacketAsync(peer);
-        Assert.True((await table.TryGetOrQueuePacketAsync(peer)).Accepted);
-        await table.CompleteQueuedPacketAsync(peer);
-        await table.CompleteQueuedPacketAsync(peer);
-        Assert.Same(session, (await table.TryGetOrQueuePacketAsync(peer)).Session);
+    private static async ValueTask<ZLinkStreamSessionRuntime?> OpenSessionAsync(
+        ZLinkStreamSessionTable table,
+        RoutingId peer
+    )
+    {
+        var ready = await table.ReadyAsync(peer);
+        if (ready is null)
+            return null;
+        var session = await table.CreateAsync(peer, ready, CancellationToken.None);
+        Assert.Null(await table.TakeBatchAsync(peer, ready));
+        return session;
     }
 
     [Fact]
@@ -79,20 +102,20 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         var protectedPeer = RoutingId.From("protected-disconnected-peer");
 
-        Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+        var ready = (await table.ReadyAsync(protectedPeer))!;
+        using var frame = new ZLinkStreamInboundFrame(
+            Message.From(new byte[1]),
+            Message.From(new byte[1])
+        );
+        Assert.True((await table.AdmitAsync(protectedPeer, frame, 0)).Queued);
         await table.RecordDisconnectAsync(protectedPeer);
-        for (var index = 0; index < 4097; index++)
-            await table.RecordDisconnectAsync(RoutingId.From($"ended-peer-{index}"));
-
-        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
-        await table.CompleteQueuedPacketAsync(protectedPeer);
-        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
-
+        Assert.Null(frame.Header);
         for (var index = 0; index < 4095; index++)
-            await table.RecordDisconnectAsync(RoutingId.From($"ended-peer-later-{index}"));
-        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
-        await table.RecordDisconnectAsync(RoutingId.From("ended-peer-later-boundary"));
-        Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+            await table.RecordDisconnectAsync(RoutingId.From($"ended-peer-{index}"));
+        Assert.Null(await table.ReadyAsync(protectedPeer));
+        await table.RecordDisconnectAsync(RoutingId.From("ended-peer-boundary"));
+        Assert.Null(await table.CreateAsync(protectedPeer, ready, CancellationToken.None));
+        Assert.NotNull(await table.ReadyAsync(protectedPeer));
     }
 
     [Fact]
@@ -123,16 +146,16 @@ public sealed partial class StreamSessionForcedCleanupTests
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-peer");
 
-        await using (await fixture.HoldIngressAsync("packet-order-hold-1"))
-        {
-            await fixture.AdmitAsync(peer, "1");
-            await fixture.ConnectAsync(peer);
-            await fixture.AdmitAsync(peer, "2");
-            await fixture.AdmitAsync(peer, "3");
-        }
+        var hold = fixture.HoldCreation(peer);
+        await fixture.AdmitAsync(peer, "1");
+        fixture.EmitReady(peer);
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+        await fixture.AdmitAsync(peer, "2");
+        await fixture.AdmitAsync(peer, "3");
+        hold.Released.Set();
         Assert.Equal(new[] { "1", "2", "3" }, await fixture.ReceiveAsync(3));
+        Assert.Equal(1, fixture.CreatedCount(peer));
 
-        // The ingress queue holds nothing of this peer now, so another connection cannot delay it.
         await using (await fixture.HoldIngressAsync("packet-order-hold-2"))
         {
             await fixture.AdmitAsync(peer, "4");
@@ -146,7 +169,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-queued-before-disconnect");
 
-        await using (await fixture.HoldIngressAsync("packet-order-disconnect-blocker"))
         {
             await fixture.AdmitAsync(peer, "stale-before-disconnect");
             fixture.EmitDisconnected(peer);
@@ -166,13 +188,15 @@ public sealed partial class StreamSessionForcedCleanupTests
         var peer = RoutingId.From("packet-order-creation-disconnect");
         var hold = fixture.HoldCreation(peer);
         await fixture.AdmitAsync(peer, "stale-during-creation");
+        fixture.EmitReady(peer);
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
 
         fixture.EmitDisconnected(peer);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        hold.Released.Set();
         var barrier = RoutingId.From("packet-order-creation-barrier");
         await fixture.ConnectAsync(barrier);
         await fixture.AdmitAsync(barrier, "barrier");
-        hold.Released.Set();
         Assert.Equal(new[] { "barrier" }, await fixture.ReceiveAsync(1));
         Assert.Equal(1, fixture.CreatedCount(peer));
     }
@@ -184,6 +208,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var peer = RoutingId.From("packet-order-delayed-ready-after-failure");
         var hold = fixture.HoldCreation(peer, failAfterRelease: true);
         await fixture.AdmitAsync(peer, "initial-failing-packet");
+        fixture.EmitReady(peer);
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
 
         hold.Released.Set();
@@ -206,8 +231,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         var hold = fixture.HoldConnected(peer);
 
         await fixture.AdmitAsync(peer, "first");
-        await fixture.WaitCreatedAsync(peer);
         fixture.EmitReady(peer);
+        await fixture.WaitCreatedAsync(peer);
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
 
         // AdmitAsync's unidentified sentinel wakes after dequeue, before the receive loop
@@ -256,8 +281,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         var hold = fixture.HoldConnected(peer);
 
         await fixture.AdmitAsync(peer, "first");
-        await fixture.WaitCreatedAsync(peer);
         fixture.EmitReady(peer);
+        await fixture.WaitCreatedAsync(peer);
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
         await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         Assert.Equal(1UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
@@ -288,12 +313,231 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.Socket.DisconnectFailure = null;
         fixture.Runtime.DrainAdmission.Reset();
 
-        await using (await fixture.HoldIngressAsync("packet-order-hold"))
+        await fixture.ConnectAsync(peer);
+        await fixture.AdmitAsync(peer, "1");
+        Assert.Equal(new[] { "1" }, await fixture.ReceiveAsync(1));
+    }
+
+    [Fact]
+    public async Task Stream_admission_delivers_in_order()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var first = RoutingId.From("first");
+        var other = RoutingId.From("other");
+        await fixture.AdmitAsync(first, "one");
+        await fixture.AdmitAsync(first, "two");
+        await fixture.ConnectAsync(other);
+        await fixture.AdmitAsync(other, "other");
+        Assert.Equal(new[] { "other" }, await fixture.ReceiveAsync(1));
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 2);
+        Assert.Equal(2UL, fixture.ApplicationJobQueue.GetStatus().QueuedApplicationJobs);
+        Assert.Equal(0, fixture.CreatedCount(first));
+
+        await fixture.ConnectAsync(first);
+        await fixture.AdmitAsync(first, "three");
+        Assert.Equal(new[] { "one", "two", "three" }, await fixture.ReceiveAsync(3));
+        Assert.Equal(1, fixture.CreatedCount(first));
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+    }
+
+    [Fact]
+    public async Task Stream_admission_respects_node_lifetime()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("lifetime");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.ForceCloseNodeAsync().AsTask().WaitAsync(PacketOrderWait);
+        Assert.Equal(0, fixture.CreatedCount(peer));
+        Assert.False(fixture.HasReceivedPacket);
+        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+    }
+
+    [Fact]
+    public async Task Stream_admission_releases_capacity_at_stop()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("stop");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.RequestStopAsync();
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        Assert.Equal(0, fixture.CreatedCount(peer));
+    }
+
+    [Fact]
+    public async Task Stream_admission_respects_peer_lifetime()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("peer");
+        var hold = fixture.HoldCreation(peer, failAfterRelease: true);
+        await fixture.AdmitAsync(peer, "one");
+        fixture.EmitReady(peer);
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+        fixture.EmitDisconnected(peer);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        hold.Released.Set();
+        await fixture.ConnectAsync(RoutingId.From("barrier"));
+        Assert.Equal(1, fixture.CreatedCount(peer));
+        Assert.Empty(fixture.Socket.SentFrames);
+        Assert.Equal(0, fixture.Socket.DisconnectCount);
+    }
+
+    [Fact]
+    public async Task Stream_admission_observes_connection_lifetime()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("lifetime");
+        await fixture.ConnectAsync(peer);
+        var hold = fixture.HoldDisconnected(peer);
+        fixture.EmitDisconnected(peer);
+        await hold.Connected.Task.WaitAsync(PacketOrderWait);
+        await hold.ReleaseCallbackAsync();
+        await WaitUntilAsync(() => fixture.SessionCount == 0);
+        for (var index = 0; index < 4097; index++)
+            fixture.EmitDisconnected(RoutingId.From($"closed-{index}"));
+        await fixture.ConnectAsync(RoutingId.From("barrier"));
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.AdmitAsync(peer, "two");
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 2);
+        var callbacks = new ConcurrentQueue<Exception>();
+        fixture.Runtime.ErrorSink.UnhandledCallbackException += callbacks.Enqueue;
+        time.Advance(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        await fixture.ConnectAsync(RoutingId.From("settled"));
+        Assert.Empty(callbacks);
+        Assert.Equal(1, fixture.CreatedCount(peer));
+        Assert.False(fixture.HasReceivedPacket);
+    }
+
+    [Fact]
+    public async Task Stream_admission_processes_pending_events()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("events");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.AdmitAsync(peer, "two");
+        await fixture.WaitForMonitorAsync();
+        fixture.EmitReady(peer, wake: false);
+        time.Advance(TimeSpan.FromSeconds(12));
+        Assert.Equal(new[] { "one", "two" }, await fixture.ReceiveAsync(2));
+        Assert.Equal(1, fixture.CreatedCount(peer));
+        Assert.Equal(0, fixture.Socket.DisconnectCount);
+    }
+
+    [Fact]
+    public async Task Stream_admission_observes_monitor_turns()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("turn");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.WaitForMonitorAsync();
+        fixture.AdvanceMonitor(time);
+        fixture.EmitReady(RoutingId.From("other"), wake: false);
+        fixture.EmitReady(peer, wake: false);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        await fixture.WaitForEventsAsync(2);
+        Assert.Equal(0, fixture.CreatedCount(peer));
+        Assert.Equal(1, fixture.Socket.DisconnectCount);
+    }
+
+    [Fact]
+    public async Task Stream_admission_progresses_between_monitor_turns()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        await fixture.AdmitAsync(RoutingId.From("first"), "one");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await fixture.AdmitAsync(RoutingId.From("second"), "two");
+        time.Advance(TimeSpan.FromMilliseconds(4998));
+        var live = RoutingId.From("live");
+        await fixture.ConnectAsync(live);
+        await fixture.WaitForEmptyMonitorAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counts = new ConcurrentQueue<long>();
+        var turn = 0;
+        void Observe()
         {
-            await fixture.ConnectAsync(peer);
-            await fixture.AdmitAsync(peer, "1");
-            Assert.Equal(new[] { "1" }, await fixture.ReceiveAsync(1));
+            if (!release.Task.IsCompleted)
+            {
+                reading.TrySetResult();
+                fixture.OnRead(Observe);
+                fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+                return;
+            }
+            switch (++turn)
+            {
+                case 1:
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(1));
+                    break;
+                case 2:
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(4999));
+                    break;
+                case 3:
+                    counts.Enqueue(fixture.Socket.DisconnectCount);
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(1));
+                    break;
+                default:
+                    counts.Enqueue(fixture.Socket.DisconnectCount);
+                    return;
+            }
+            fixture.OnRead(Observe);
         }
+        fixture.OnRead(Observe);
+        for (var i = 0; i < 4; ++i)
+            fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+        try
+        {
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await reading.Task.WaitAsync(PacketOrderWait);
+            await fixture.AdmitAsync(live, "other");
+            Assert.Equal(new[] { "other" }, await fixture.ReceiveAsync(1));
+            await fixture.PingAsync(live);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await WaitUntilAsync(() => counts.Count == 2);
+        Assert.Equal(new long[] { 1, 2 }, counts);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+    }
+
+    [Fact]
+    public async Task Stream_admission_continues_monitor_reading()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("monitor");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.WaitForMonitorAsync();
+        var reads = 0;
+        void Fail()
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+                fixture.OnRead(Fail);
+            throw new InvalidOperationException("monitor read");
+        }
+        fixture.OnRead(Fail);
+        fixture.EmitDisconnected(RoutingId.From("first"), wake: false);
+        fixture.EmitDisconnected(RoutingId.From("second"), wake: false);
+        fixture.EmitReady(peer, wake: false);
+        time.Advance(TimeSpan.FromSeconds(5));
+        for (var attempt = 1; attempt <= 2; ++attempt)
+        {
+            await WaitUntilAsync(() =>
+                time.HasTimerDueIn(TimeSpan.FromMilliseconds(100))
+                || Volatile.Read(ref reads) > attempt
+            );
+            time.Advance(TimeSpan.FromMilliseconds(99));
+            Assert.Equal(attempt, Volatile.Read(ref reads));
+            time.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        Assert.Equal(new[] { "one" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(0, fixture.Socket.DisconnectCount);
     }
 
     private sealed class PacketOrderFixture : IAsyncDisposable
@@ -305,7 +549,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         private TaskCompletionSource? _admitted;
         private int _packets;
 
-        internal PacketOrderFixture()
+        internal PacketOrderFixture(TimeProvider? timeProvider = null)
         {
             var registration = new ZLinkFrameworkRegistration();
             _provider = new ServiceCollection()
@@ -332,6 +576,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     Runtime.ExecutionOwner
                 ),
                 "test",
+                timeProvider: timeProvider,
                 applicationJobQueue: ApplicationJobQueue
             );
             _node.Start();
@@ -348,8 +593,12 @@ public sealed partial class StreamSessionForcedCleanupTests
                 )
             );
 
+        internal ValueTask RequestStopAsync() => _node.RequestStopAsync();
+
         internal ValueTask ForceCloseNodeAsync() =>
             _node.DisposeAsync(new CancellationToken(canceled: true));
+
+        internal int SessionCount => _node.SessionCount;
 
         internal bool HasReceivedPacket => _sessions.Received.Reader.TryPeek(out _);
 
@@ -389,7 +638,46 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
         }
 
-        internal void EmitReady(RoutingId peer) =>
+        internal void OnRead(Action read) => _monitor.EventRead = read;
+
+        internal async Task PingAsync(RoutingId peer)
+        {
+            var pong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Socket.FrameSent = (rid, bytes) =>
+            {
+                if (
+                    rid == peer
+                    && ZLinkStreamFrameCodec.TryDecode(bytes, out var header, out _)
+                    && ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name
+                        == "$zlink.heartbeat.pong"
+                )
+                    pong.TrySetResult();
+            };
+            var header = ZLinkStreamProtocolDefaults.EncodeHeader(
+                new(
+                    ZlinkStreamMessageKind.Control,
+                    ZlinkStreamCodec.Raw,
+                    ZlinkStreamHeaderFlags.None,
+                    null,
+                    "$zlink.heartbeat.ping",
+                    ZlinkStreamMetadata.Empty
+                )
+            );
+            Socket.EnqueuePacket(peer, header.Span, []);
+            await pong.Task.WaitAsync(PacketOrderWait);
+        }
+
+        internal void AdvanceMonitor(ControllableTimeProvider time) =>
+            _monitor.EventRead = () => time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
+
+        internal Task WaitForEventsAsync(int count) => _monitor.WaitReceivedAsync(count);
+
+        internal Task WaitForEmptyMonitorAsync() =>
+            WaitUntilAsync(() => _monitor.EmptyPollCount > 0);
+
+        internal Task WaitForMonitorAsync() => WaitUntilAsync(() => _monitor.WaitCount > 0);
+
+        internal void EmitReady(RoutingId peer, bool wake = true) =>
             _monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
@@ -398,10 +686,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                     "remote",
                     1,
                     MonitorEventFlags.ConnectionReadyEdge
-                )
+                ),
+                wake
             );
 
-        internal void EmitDisconnected(RoutingId peer) =>
+        internal void EmitDisconnected(RoutingId peer, bool wake = true) =>
             _monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.Disconnected,
@@ -410,7 +699,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                     "remote",
                     0,
                     MonitorEventFlags.None
-                )
+                ),
+                wake
             );
 
         internal int CreatedCount(RoutingId peer) => _sessions.CreatedCount(peer);
@@ -438,9 +728,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         internal async Task<IAsyncDisposable> HoldIngressAsync(string name)
         {
             var peer = RoutingId.From(name);
-            // Its own Ready event would hold the monitor queue too, so it follows the release.
-            var hold = _sessions.Hold(peer, () => EmitReady(peer));
-            await AdmitAsync(peer, "hold");
+            var hold = HoldCreation(peer);
+            EmitReady(peer);
             await hold.Entered.Task.WaitAsync(PacketOrderWait);
             return hold;
         }
@@ -669,8 +958,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             CancellationToken cancellationToken
         )
         {
-            if (_hold is not null)
-                return;
             if (_sessions.DispatchHold(Context.RoutingId!.Value) is { } dispatchHold)
             {
                 dispatchHold.Entered.TrySetResult();

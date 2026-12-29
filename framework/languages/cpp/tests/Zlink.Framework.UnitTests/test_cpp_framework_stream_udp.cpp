@@ -92,7 +92,12 @@ class reliable_session_t final : public session_t
             co_return;
         }
 #endif
+        if (context.packet_name == "First") {
+            first_seen = true;
+            co_return;
+        }
         if (context.packet_name == "Held") {
+            ordered = first_seen.load ();
             held_packet.set_value ();
             co_return;
         }
@@ -255,6 +260,8 @@ class reliable_session_t final : public session_t
     std::promise<bool> *unknown_route = nullptr;
     std::atomic_bool rejected_compression{false};
     std::atomic_bool rejected_oversize{false};
+    std::atomic_bool first_seen{false};
+    std::atomic_bool ordered{false};
     std::promise<void> held_packet;
     std::promise<void> other_packet;
 
@@ -303,12 +310,25 @@ void reliable_send (std::string_view scheme,
     }
     auto runtime = stream_runtime_t::from (builder);
     reliable_session_t session (gateway, runtime, backpressure);
+    std::atomic_uint creations{0};
+    std::shared_ptr<zlink::framework::runtime::application_job_queue_t> jobs;
+    if (contract.starts_with ("admission-") || contract == "delayed-ready") {
+        zlink::framework::runtime::application_job_queue_configuration_t config;
+        config.effective_max_queued_application_jobs = 4;
+        jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (config);
+    }
     auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
     zlink::framework::runtime::stream_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), runtime,
       runtime.snapshots (),
-      {{"reliable", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      1s, nullptr, {}, statuses);
+      {{"reliable",
+        [&] (service_provider_t &) -> packet_stream_session_t & {
+            ++creations;
+            if (contract == "admission-failure" || contract == "admission-ended")
+                throw std::runtime_error ("factory failure");
+            return session;
+        }}},
+      1s, nullptr, {}, statuses, jobs);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     session.backpressure_host = &host;
 #endif
@@ -328,19 +348,92 @@ void reliable_send (std::string_view scheme,
         require (passed, "an unreliable submission needs a ready connection route");
         return;
     }
-    if (contract == "delayed-ready") {
+    if (contract == "delayed-ready" || contract.starts_with ("admission-")) {
         using access = zlink::framework::runtime::stream_host_service_test_access_t;
         std::promise<zlink::monitor_event_t> deferred;
         auto ready = deferred.get_future ();
         auto held = session.held_packet.get_future ();
         auto other = session.other_packet.get_future ();
+        std::atomic_bool elapsed{false};
+        const bool progress = contract == "admission-progress";
+        const auto base = std::chrono::steady_clock::now ();
+        std::atomic_int tick{0};
+        auto guard = base;
+        std::promise<void> second_ready;
+        bool second = true;
+        bool checking = false;
+        int monitor_turns = 0;
+        bool poll_wait = false;
+        bool exceeded = false;
+        std::promise<void> disconnected;
+        auto ended = disconnected.get_future ();
+        std::optional<zlink::monitor_event_t> queued;
         bool first = true;
-        (void) access::observe_shutdown (host, {.defer_connection_ready = [&] (const auto &event) {
-                                             if (!std::exchange (first, false))
-                                                 return false;
-                                             deferred.set_value (event);
-                                             return true;
-                                         }});
+        (void) access::observe_shutdown (
+          host, {.defer_connection_ready =
+                   [&] (const auto &event) {
+                       if (!first && progress && std::exchange (second, false)) {
+                           second_ready.set_value ();
+                           return true;
+                       }
+                       if (!std::exchange (first, false))
+                           return false;
+                       if (contract == "admission-order")
+                           queued = event;
+                       if (contract == "admission-ended") {
+                           queued = event;
+                           queued->event = zlink::monitor_event::disconnected;
+                       }
+                       deferred.set_value (event);
+                       return true;
+                   },
+                 .admission_now =
+                   [&] {
+                       if (progress)
+                           return base + std::chrono::milliseconds (tick.load ());
+                       checking = elapsed.load ();
+                       return std::chrono::steady_clock::now () + (checking ? 12s : 0s)
+                              + (contract == "admission-expiry" ? monitor_turns * 5s : 0s);
+                   },
+                 .admission_monitor = [&] () -> std::optional<zlink::monitor_event_t> {
+                     if ((progress && tick >= 5000 && tick <= 10001)
+                         || (contract == "admission-failure" && creations != 0)) {
+                         if (monitor_turns++ == 0)
+                             guard = std::chrono::steady_clock::now () + 5s;
+                         if (std::chrono::steady_clock::now () >= guard) {
+                             exceeded = true;
+                             return std::nullopt;
+                         }
+                         zlink::monitor_event_t unrelated{};
+                         unrelated.event = zlink::monitor_event::disconnected;
+                         unrelated.routing_id = zlink::routing_id_t::from ("other");
+                         return unrelated;
+                     }
+                     if (checking && contract == "admission-order" && !poll_wait
+                         && monitor_turns++ < 1024)
+                         throw std::runtime_error ("monitor read");
+                     if (checking && contract == "admission-expiry") {
+                         if (monitor_turns == 0) {
+                             ++monitor_turns;
+                             zlink::monitor_event_t unrelated{};
+                             unrelated.event = zlink::monitor_event::disconnected;
+                             unrelated.routing_id = zlink::routing_id_t::from ("other");
+                             return unrelated;
+                         }
+                         if (jobs->snapshot ().queued_application_jobs != 0)
+                             exceeded = true;
+                     }
+                     if (queued && contract == "admission-ended" && creations != 0) {
+                         disconnected.set_value ();
+                         return std::exchange (queued, std::nullopt);
+                     }
+                     return checking ? std::exchange (queued, std::nullopt) : std::nullopt;
+                 },
+                 .admission_poll =
+                   [&] (auto timeout) {
+                       if (monitor_turns > 0 && timeout > 0ms)
+                           poll_wait = true;
+                   }});
         const auto port = std::stoul (endpoint.substr (endpoint.rfind (':') + 1));
         using boost::asio::ip::tcp;
         const tcp::endpoint address (boost::asio::ip::address_v4::loopback (),
@@ -349,27 +442,157 @@ void reliable_send (std::string_view scheme,
         tcp::socket blocked (io);
         blocked.connect (address);
         require (ready.wait_for (2s) == std::future_status::ready, "delay first ConnectionReady");
-        const auto send = [&] (tcp::socket &socket, const char *name) {
+        const auto event = ready.get ();
+        if (contract == "admission-retirement") {
+            zlink::monitor_event_t closed;
+            closed.event = zlink::monitor_event::disconnected;
+            closed.routing_id = event.routing_id;
+            access::deliver_core_monitor_event (host, closed);
+            for (std::uint32_t i = 1; i <= 4096; ++i) {
+                closed.routing_id = zlink::routing_id_t::from ("closed-" + std::to_string (i));
+                access::deliver_core_monitor_event (host, closed);
+            }
+        }
+        const auto send = [&] (tcp::socket &socket, const char *name,
+                               std::optional<std::uint64_t> seq = {}) {
             const auto frame =
               runtime
-                .encode_frame (stream_header_t (stream_message_kind_t::send, stream_codec_t::json,
-                                                stream_header_flags_t::none, std::nullopt, name),
+                .encode_frame (stream_header_t (
+                                 seq ? stream_message_kind_t::request : stream_message_kind_t::send,
+                                 stream_codec_t::json, stream_header_flags_t::none, seq, name),
                                zlink::message_t::from ("{}"))
                 .value ();
             boost::asio::write (socket, boost::asio::buffer (frame));
         };
-        send (blocked, "Held");
+        if (contract == "admission-failure" || contract == "admission-ended") {
+            send (blocked, "First", 17);
+            send (blocked, "Held", 18);
+        } else {
+            send (blocked, "First");
+            send (blocked, "Held");
+        }
+        // The pong fences both packets on this connection independently of the session lane.
+        const auto ping = control_contract::frame ("$zlink.heartbeat.ping");
+        boost::asio::write (blocked, boost::asio::buffer (ping));
+        const auto [error, pong] = control_contract::read_server_frame (blocked);
+        require (!error && pong == control_contract::frame ("$zlink.heartbeat.pong"),
+                 "control fence");
+        if (progress) {
+            const auto fence = [&] (tcp::socket &socket) {
+                boost::asio::write (socket, boost::asio::buffer (ping));
+                const auto result = control_contract::read_server_frame (socket);
+                require (!result.first && result.second == pong, "admission progress fence");
+            };
+            tcp::socket next (io);
+            next.connect (address);
+            require (second_ready.get_future ().wait_for (2s) == std::future_status::ready,
+                     "second admission");
+            tick = 1;
+            send (next, "First");
+            fence (next);
+            tcp::socket live (io);
+            live.connect (address);
+            fence (live);
+            tick = 5000;
+            fence (live);
+            tick = 5001;
+            send (live, "Other");
+            fence (live);
+            const bool dispatched = other.wait_for (2s) == std::future_status::ready;
+            tick = 10000;
+            fence (live);
+            const auto remaining = jobs->snapshot ().queued_application_jobs;
+            tick = 10001;
+            fence (live);
+            const auto final_count = jobs->snapshot ().queued_application_jobs;
+            tick = 10002;
+            host.stop ();
+            std::cout << "monitor turns " << monitor_turns << " queued " << remaining << " then "
+                      << final_count << "\n";
+            require (dispatched && monitor_turns > 0 && !exceeded && remaining == 1
+                       && final_count == 0,
+                     "admission progress");
+            return;
+        }
+        const auto before = creations.load ();
+        const auto waiting = jobs->snapshot ().queued_application_jobs;
+        if (contract == "admission-stop" || contract == "admission-retirement"
+            || contract == "admission-expiry") {
+            if (contract == "admission-expiry") {
+                elapsed = true;
+                boost::asio::write (blocked, boost::asio::buffer (ping));
+                auto result = control_contract::read_server_frame (blocked);
+                if (!result.first && result.second == pong)
+                    result = control_contract::read_server_frame (blocked);
+                require (result.first == boost::asio::error::eof
+                           || result.first == boost::asio::error::connection_reset,
+                         "admission close");
+                access::deliver_core_monitor_event (host, event);
+            }
+            host.stop ();
+            if (contract == "admission-expiry")
+                require (monitor_turns == 1 && !exceeded, "admission monitor turn");
+            require (creations == 0 && waiting == 2
+                       && jobs->snapshot ().queued_application_jobs == 0,
+                     "admission cleanup");
+            return;
+        }
+        if (contract == "admission-failure" || contract == "admission-ended") {
+            access::deliver_core_monitor_event (host, event);
+            if (contract == "admission-ended") {
+                const bool processed = ended.wait_for (2s) == std::future_status::ready;
+                host.stop ();
+                const auto result = control_contract::read_server_frame (blocked);
+                require (processed
+                           && (result.first == boost::asio::error::eof
+                               || result.first == boost::asio::error::connection_reset),
+                         "admission completion");
+                require (creations == 1 && jobs->snapshot ().queued_application_jobs == 0,
+                         "admission ownership");
+                return;
+            }
+            const auto next = [&] {
+                const auto [error, bytes] = control_contract::read_server_frame (blocked);
+                require (!error, "admission response");
+                const auto end = bytes.begin () + 6 + (bytes[0] << 8) + bytes[1];
+                auto header = connector::detail::header_codec_t{}
+                                .decode (std::vector<std::uint8_t> (bytes.begin () + 6, end))
+                                .value ();
+                return std::pair{header, std::string (end, bytes.end ())};
+            };
+            const auto [reply, body] = next ();
+            require (reply.kind == connector::message_kind_t::error && reply.request_seq == 17
+                       && body.find ("internal_failure") != std::string::npos,
+                     "admission reply");
+            require (next ().first.name == "session-closing", "admission close order");
+            host.stop ();
+            require (!exceeded && before == 0 && creations == 1 && waiting == 2
+                       && jobs->snapshot ().queued_application_jobs == 0,
+                     "admission failure cleanup");
+            return;
+        }
         tcp::socket independent (io);
         independent.connect (address);
         send (independent, "Other");
         const bool other_dispatched = other.wait_for (2s) == std::future_status::ready;
-        const bool held_dispatched = held.wait_for (100ms) == std::future_status::ready;
-        access::deliver_core_monitor_event (host, ready.get ());
+        const bool held_dispatched = held.wait_for (0ms) == std::future_status::ready;
+        if (contract == "admission-order") {
+            elapsed = true;
+            boost::asio::write (blocked, boost::asio::buffer (ping));
+        } else {
+            access::deliver_core_monitor_event (host, event);
+        }
         const bool resumed = held.wait_for (2s) == std::future_status::ready;
         host.stop ();
         std::cout << "delayed RID dispatched early: " << held_dispatched
                   << "; other RID dispatched: " << other_dispatched
                   << "; delayed RID resumed: " << resumed << '\n';
+        if (contract == "admission-order")
+            require (poll_wait, "admission monitor poll");
+        require (before == 0 && creations == 2, "STREAM session admission count");
+        require (waiting == 2 && jobs->snapshot ().queued_application_jobs == 0,
+                 "STREAM admission permits");
+        require (session.ordered, "STREAM session packet order");
         require (!held_dispatched && other_dispatched && resumed,
                  "only the session whose ConnectionReady is delayed must wait");
         return;
@@ -757,6 +980,12 @@ int main (int argc, char **argv)
                 || std::string_view (argv[1]) == "delayed-ready-burst"
                 || std::string_view (argv[1]) == "unknown-route")) {
             reliable_send ("tcp", "", "", false, argv[1]);
+            if (std::string_view (argv[1]) == "delayed-ready")
+                for (const auto scenario :
+                     {"admission-retirement", "admission-expiry", "admission-stop",
+                      "admission-failure", "admission-ended", "admission-progress",
+                      "admission-order"})
+                    reliable_send ("tcp", "", "", false, scenario);
             return 0;
         }
         if (argc > 1) {

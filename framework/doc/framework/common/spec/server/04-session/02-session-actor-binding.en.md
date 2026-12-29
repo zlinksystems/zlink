@@ -729,9 +729,10 @@ owner's ordinary connection liveness and shutdown, and the new binding isn't
 rolled back. Even when the notification isn't delivered, ingress carrying the
 retired binding generation continues to be rejected at the Actor owner. A late or duplicate
 `boundSessionReplaced(51)` applies only to the retired identity and
-never closes the new session. Unbind and ordinary disconnect remove exactly
-the corresponding previous identity via a tombstone transition of
-`boundSessionBind(38)` after the callback terminal. A late-arriving
+never closes the new session. Only the exact corresponding previous identity is
+removed: for an ordinary disconnect or a logical notification, in the Actor turn that
+processes the [§7](#7-disconnect-notification) notification; for a binding that can't be notified,
+via a tombstone transition of `boundSessionBind(38)`. A late-arriving
 push/ingress/close from a previous owner lifecycle, a previous Actor
 `ObjectGeneration`, a previous authority owner, or a pre-restart
 `NodeGeneration` isn't applied to the current binding or connection. A
@@ -774,13 +775,30 @@ notification with a `ProtocolError` Warning. The Actor owner sends a success rep
 even when it drops the notification. The success reply has a zero-byte body, and the Session owner
 does not interpret it.
 
+**The Actor turn that processes the notification cleans up the binding.** When the callback reaches
+its terminal, the Actor owner turns the binding whose identity exactly matches the body into a
+tombstone in the same turn, and then sends the success reply. It does so even when the callback
+fails or is canceled, and it changes no binding when it drops the notification. A relay that entered the Actor
+queue before the notification is therefore processed before the cleanup, and a notification that
+reaches the Actor's new node by Message Follow cleans up the binding on that node. The Session owner
+doesn't send a `boundSessionBind(38)` tombstone for a binding whose notification it submitted. That
+tombstone is used only for a binding that can't be notified, such as one that was registered at the
+Actor owner but that the Session owner couldn't publish as its current binding.
+
+If the notification is lost before it reaches the Actor queue, the old binding can remain at the Actor
+owner, as it can when the Session owner process ends abruptly. The Session owner neither resubmits the
+notification nor sends another cleanup request. The remaining binding is cleaned up when the next bind
+replaces it under §6 or when the Actor is destroyed. Until then, a push or close that arrives with
+that binding isn't applied, because the Session owner has no current binding with that identity. The same holds
+for a logical notification, where the connection stays open.
+
 Even if one Actor's submission or callback fails, the framework uses an
 all-settled rule that continues notifying the remaining Actors and session
 cleanup. When the automatic notification and a public
 `NotifyDisconnectedAsync(...)` logical notification race, they're deduped
 by the same binding identity, and the current Spot's callback runs at most
 once. The automatic notification waits for the callback terminal within the
-lifecycle deadline before proceeding with tombstone and local cleanup. Even
+lifecycle deadline before proceeding with the Session owner's local cleanup. Even
 on a deadline or callback failure, the remaining binding cleanup continues.
 
 **Accepted relays before the notification.** For each binding, the session
@@ -796,8 +814,9 @@ and is recorded in message-flow with `outcome=dropped`. The wait delays only
 that binding's notification submission and doesn't block other bindings,
 other sessions' handlers, or infrastructure tasks ([§10](#10-execution-and-lifetime)).
 
-A public logical notification also waits for that callback terminal, then
-removes that binding with a tombstone. Callback failure is recorded in
+A public logical notification also waits for that callback terminal until its
+deadline, then removes the Session owner's binding with a tombstone whether the
+notification succeeded, failed, or reached the deadline. Callback failure is recorded in
 diagnostics but doesn't restore the binding, and the callback isn't run
 again for the same identity. The physical connection and Actor/Spot
 membership remain unchanged.
@@ -832,8 +851,9 @@ sequenceDiagram
         SessionOwner->>ActorOwner: disconnect notification using the stored route
         ActorOwner->>ActorQueue: submit the disconnect work
         ActorQueue->>CurrentSpot: call OnDisconnectActorAsync
+        ActorQueue->>ActorQueue: tombstone that binding in the same turn
     end
-    SessionOwner->>SessionOwner: tombstone and local cleanup after all-settled
+    SessionOwner->>SessionOwner: local cleanup after all-settled
 ```
 
 ## 8. The Session's Responsibility During Actor Relocation

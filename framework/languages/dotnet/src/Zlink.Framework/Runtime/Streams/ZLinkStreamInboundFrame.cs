@@ -18,7 +18,9 @@ internal sealed class ZLinkStreamInboundFrame(
     ZLinkStreamUnreliableMetadata? unreliable = null
 ) : IDisposable
 {
-    internal ZLinkStreamUnreliableMetadata? Unreliable { get; } = unreliable;
+    internal ZlinkStreamHeader Decoded { get; set; } = default!;
+    internal ZLinkStreamInboundFrame? Next { get; set; }
+    internal ZLinkStreamUnreliableMetadata? Unreliable { get; set; } = unreliable;
     internal Message? Header { get; private set; } = header;
     internal Message? Payload { get; private set; } = payload;
 

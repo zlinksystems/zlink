@@ -300,7 +300,7 @@ connector owns a per-connector-instance typed codec option
 **A session is created only after the connection is confirmed.** The framework creates the session when it processes the Core `CONNECTION_READY` event that reports the connection as ready (the one with the [`CONNECTION_READY_EDGE`](../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags) flag). A packet never causes a session to be created, so a late packet of an ended connection can't create the session again.
 
 - A packet can be read before the event. The framework doesn't deliver that packet to a handler. It keeps the packet, with its permit, in one line per connection in the order read. Once the session is created, the packets in the line are delivered first in that order, and a packet read later doesn't overtake them. For a packet in the line, the [authentication admission decision](03-authentication-admission.en.md#12-decision) is made at this delivery, not right after its header is parsed. The line has no limit of its own. A waiting packet counts toward the limit of [Application Job Queue §3](../01-execution/04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order) like any other waiting job.
-- If `CONNECTION_READY` hasn't arrived when the Stream node's heartbeat timeout has passed since the first packet entered the line, the framework ends the wait without creating a session. This time doesn't stop while the reader waits for a permit. When the framework decides that it has passed, it first processes, in order, the monitor events that have arrived by the time of that decision, and ends the wait only if the event isn't among them. A `CONNECTION_READY` that arrives after the wait has ended is ignored by means of the memory below, because the connection is already being closed. This way, time during which the host was stalled doesn't close a live connection.
+- If `CONNECTION_READY` hasn't arrived when the Stream node's heartbeat timeout has passed since the first packet entered the line, the framework ends the wait without creating a session. This time doesn't stop while the reader waits for a permit. When the framework decides that it has passed, it first processes, in order, the monitor events that have arrived by the time of that decision, and ends the wait only if the event isn't among them. If events keep arriving and this processing doesn't end, the framework decides from the events processed by the time another heartbeat timeout has passed since the decision began. A `CONNECTION_READY` that arrives after the wait has ended is ignored by means of the memory below, because the connection is already being closed. This way, time during which the host was stalled doesn't close a live connection.
 - When the wait ends without a session, because of this time limit, the end of the connection (`DISCONNECTED`), or host shutdown, the framework discards the packets in the line and returns their permits. If the time limit ended it, the framework also closes the transport connection. There is no session, so no session callback runs. A wait ended by the time limit is recorded only in runtime monitoring, like the handshake failure in the table above.
 - The framework remembers the routing ID of an ended connection to return the permits of its late packets early and to ignore the late event above. The number remembered may be limited. A connection has only one `CONNECTION_READY`, so the session isn't created twice even when that memory is gone. If a connection ended by the time limit has dropped out of that memory when its `CONNECTION_READY` arrives, the session is created once and ends like any other session with the `DISCONNECTED` of the close already started.
 
@@ -382,7 +382,7 @@ sequenceDiagram
     S-->>C: deliver push
     Note over A: when a duplicate bind from another session is accepted under binding §6,<br/>send command 51 boundSessionReplaced to the previous session owner node
     C-xS: connection ends
-    S->>A: disconnect notification · tombstone of the current binding generation (command 38 transition)
+    S->>A: disconnect notification · the Actor turn cleans up that binding after the callback
 ```
 
 While the Actor is relocating to another node, the relocation coordinator and
@@ -395,8 +395,8 @@ expose the target Node RID,
 [binding generation](../00-foundation/02-glossary.en.md#binding-generation) (the order in
 which a binding was replaced within the same session owner process
 lifecycle), the authority fence, or these commands' codec to the application.
-When closing a session, a tombstone of the current binding generation is
-submitted, so a late-arriving close from a previous bind can't release a new
+When a session closes, the disconnect notification carries the identity of the current
+binding, so a late-arriving close from a previous bind can't release a new
 binding.
 
 The contract for passing a packet received by a session to the Actor,
@@ -500,6 +500,7 @@ and the inter-node wire records. Each item leads to one contract test.
 - When the heartbeat timeout passes or the host shuts down without `CONNECTION_READY`, neither the session factory nor a
   session callback runs, and every permit is returned. A `CONNECTION_READY` that has already arrived when the
   time limit is checked creates the session once.
+- Even when monitor events of other connections keep arriving, the wait of a connection without CONNECTION_READY ends within the time above and its permit is returned.
 - In the error callback of a session that ended with Core's `DISCONNECTED` event, the event's
   `zlink_disconnect_reason_t` value can be read, and it equals the value Core reported.
 

@@ -246,11 +246,12 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout', 'unknown tr
       resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 4n })
     );
     let expire;
+    let now = 0;
     const liveness = {
       applicationJobQueue: queue,
       ...(terminal === 'timeout' && {
         livenessClock: {
-          now: () => 0,
+          now: () => now,
           setTimer(callback, delayMs) {
             assert.equal(delayMs, 5000);
             expire = callback;
@@ -261,7 +262,7 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout', 'unknown tr
       })
     };
     let finishClose;
-    if (terminal === 'timeout' || terminal === 'unknown transport') {
+    if (terminal === 'unknown transport') {
       socket.submit = () => new Promise((resolve) => { finishClose = resolve; });
       t.after(() => finishClose?.());
     }
@@ -270,13 +271,13 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout', 'unknown tr
     runtime.start();
     socket.emit('pending', unreliableHeader({ channel: 1 }), JSON.stringify('pending-1'));
     socket.emit('pending', sendHeader(), JSON.stringify('pending-2'));
-    await until(() => runtime.findSession('pending') !== undefined && socket.received.length === 0, 'queued packets');
+    await until(() => queue.snapshot().queuedApplicationJobs === 2n && socket.received.length === 0, 'queued packets');
+    assert.equal(runtime.findSession('pending'), undefined);
     if (terminal === 'disconnect') runtime.markDisconnected('pending');
     if (terminal === 'dispose') await runtime.dispose();
     if (terminal === 'drain') await runtime.drainCloseSessions();
-    if (terminal === 'timeout' || terminal === 'unknown transport') {
-      if (terminal === 'timeout') expire();
-      else runtime.markConnected('pending', 'unknown://local', 'unknown://remote');
+    if (terminal === 'unknown transport') {
+      runtime.markConnected('pending', 'unknown://local', 'unknown://remote');
       await until(() => finishClose !== undefined, 'blocked closing frame');
       // Ingress can already own a packet when applying pending monitor metadata closes the Session.
       const session = runtime.findSession('pending');
@@ -291,12 +292,18 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout', 'unknown tr
       assert.deepEqual(events, []);
       assert.equal(session.shutdownSnapshot().serialClosed, true);
       finishClose();
+      await until(() => events.some(([kind]) => kind === 'disconnected'), 'pending session closed');
+      assert.deepEqual(events, [['disconnected', 'pending']]);
+    } else {
+      if (terminal === 'timeout') {
+        now = 5000;
+        expire();
+      }
+      assert.deepEqual(events, []);
     }
-    await until(() => events.some(([kind]) => kind === 'disconnected'), 'pending session closed');
-    assert.deepEqual(events, [['disconnected', 'pending']]);
     assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
     if (terminal === 'timeout') {
-      assert.match(errors[0]?.message, /ConnectionReady/);
+      assert.deepEqual(errors, []);
       assert.deepEqual(socket.disconnects, ['pending']);
     }
   });

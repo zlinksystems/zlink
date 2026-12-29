@@ -314,6 +314,106 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
+    void streamMonitorRecovery() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                new Admission())) {
+            var attempts = new ArrayList<Long>();
+            var delivered = new CompletableFuture<MonitorEventType>();
+            var monitorType = ZLinkBackendSocketMonitor.class;
+            var monitor =
+                    (ZLinkBackendSocketMonitor)
+                            Proxy.newProxyInstance(
+                                    monitorType.getClassLoader(),
+                                    new Class<?>[] {monitorType},
+                                    (proxy, method, args) ->
+                                            switch (method.getName()) {
+                                                case "isClosed" -> attempts.size() == 3;
+                                                case "waitForReadable" -> true;
+                                                case "recvDontWait" -> {
+                                                    attempts.add(System.nanoTime());
+                                                    if (attempts.size() < 3)
+                                                        throw new IllegalStateException(
+                                                                "monitor read");
+                                                    yield event(
+                                                            MonitorEventType.CONNECTION_READY,
+                                                            PEER);
+                                                }
+                                                default ->
+                                                        throw new AssertionError(method.getName());
+                                            });
+            stream.receiveMonitorEvents(
+                            monitor, (rid, type, code, message) -> delivered.complete(type))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(3, attempts.size());
+            assertEquals(MonitorEventType.CONNECTION_READY, delivered.getNow(null));
+            for (int index = 1; index < attempts.size(); index++)
+                assertTrue(
+                        attempts.get(index) - attempts.get(index - 1)
+                                >= TimeUnit.MILLISECONDS.toNanos(100));
+        }
+    }
+
+    @Test
+    void streamMonitorAdmission() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                new Admission())) {
+            var polling = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var handled = new CompletableFuture<Void>();
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var monitorType = ZLinkBackendSocketMonitor.class;
+            var monitor =
+                    (ZLinkBackendSocketMonitor)
+                            Proxy.newProxyInstance(
+                                    monitorType.getClassLoader(),
+                                    new Class<?>[] {monitorType},
+                                    (proxy, method, args) ->
+                                            switch (method.getName()) {
+                                                case "isClosed" -> release.isDone();
+                                                case "waitForReadable" -> {
+                                                    polling.complete(null);
+                                                    release.join();
+                                                    yield false;
+                                                }
+                                                case "recvDontWait" -> {
+                                                    assertEquals(1, reads.incrementAndGet());
+                                                    yield event(
+                                                            MonitorEventType.CONNECTION_READY,
+                                                            PEER);
+                                                }
+                                                default ->
+                                                        throw new AssertionError(method.getName());
+                                            });
+            var reader =
+                    Thread.startVirtualThread(
+                            () ->
+                                    stream.receiveMonitorEvents(
+                                            monitor,
+                                            (rid, type, code, message) -> handled.complete(null)));
+            try {
+                polling.get(5, TimeUnit.SECONDS);
+                stream.drainMonitor(PEER, () -> !handled.isDone())
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+                assertTrue(handled.isDone());
+                assertEquals(1, reads.get());
+            } finally {
+                release.complete(null);
+                reader.join(5000);
+            }
+        }
+    }
+
+    @Test
     void aBlockedReadyHandlerDoesNotDelayAnotherPeerThroughAMonitorBurst() throws Exception {
         try (var context = Zlink.createContext();
                 var stream =
