@@ -186,7 +186,10 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
                     .Select(record => record.GetProperty("key"))
                     .Single(key => key.GetString() != root.GetProperty("key").GetString());
             var reason = missing ? "is missing." : "is missing or invalid.";
-            Assert.Equal($"Aggregate inventory record '{ProviderKey(key)}' {reason}", failure.Message);
+            Assert.Equal(
+                $"Aggregate inventory record '{ProviderKey(key)}' {reason}",
+                failure.Message
+            );
             return;
         }
 
