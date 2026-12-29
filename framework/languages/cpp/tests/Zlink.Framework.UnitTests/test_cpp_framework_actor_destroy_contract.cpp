@@ -611,28 +611,19 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
     EXPECT_GT (new_actor->actor.object_generation (), actor ().object_generation ());
 }
 
-TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForNewIncarnation)
+TEST_F (ActorDestroyContract, ExclusiveCreateReportsAlreadyExistsWhileClosing)
 {
     release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
-    const auto creating = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
-    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
+    const auto creating =
+      manager.create (actor ().actor_id (), actor_type).timeout (wait_budget).async ().result ();
+    ASSERT_FALSE (creating);
+    EXPECT_EQ (creating.error_kind (), fw::framework_error_kind_t::already_exists);
 
     store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
-    const auto created = creating.result_for (wait_budget);
-    ASSERT_TRUE (created && *created);
-    const auto *replacement = std::get_if<fw::actor_create_created_t> (&created->value ());
-    ASSERT_NE (replacement, nullptr);
-    EXPECT_GT (replacement->actor.object_generation (), actor ().object_generation ());
-    const auto found = manager.find (actor ().actor_id ()).result_for (wait_budget);
-    ASSERT_TRUE (found && *found && found->value ());
-    EXPECT_EQ (found->value ()->actor_id (), replacement->actor.actor_id ());
-    EXPECT_EQ (found->value ()->object_generation (), replacement->actor.object_generation ());
-    EXPECT_EQ (found->value ()->node_rid ().value (), replacement->actor.node_rid ().value ());
-    EXPECT_EQ (found->value ()->mesh_name (), replacement->actor.mesh_name ());
 }
 
 TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)

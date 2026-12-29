@@ -364,3 +364,6 @@ mesh_node_host_service_t::create_actor (bool exclusive,
 }
 
 } // namespace zlink::framework::runtime
+        if (payload.state == actor_authority_state_t::closing && exclusive)
+            return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,
+                                                             "Actor already exists");
