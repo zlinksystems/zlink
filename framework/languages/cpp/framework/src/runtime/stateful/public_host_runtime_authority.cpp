@@ -420,6 +420,32 @@ public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
     co_return stateful::stateful_error_t::none;
 }
 
+task_t<void> public_host_runtime_t::await_actor_not_moving_async (std::string actor_id,
+                                                                   std::uint64_t object_generation)
+{
+    const auto host = shared_from_this ();
+    stateful::object_ref_t object;
+    const auto generation_stale = co_await host->_spot_actor_index_lane.run_task ([&] {
+        const auto found = host->_actors.find (std::string (actor_id));
+        if (found != host->_actors.end ()) {
+            if (found->second.second.object_generation != object_generation)
+                return true;
+            object = found->second.second;
+        }
+        return false;
+    });
+    if (generation_stale)
+        co_return;
+    if (object.key.empty ()) {
+        const auto local = co_await host->_objects.find_async (stateful::object_kind_t::actor,
+                                                               std::string (actor_id));
+        if (!local || local->object_generation != object_generation)
+            co_return;
+        object = *local;
+    }
+    co_await host->_objects.await_actor_not_moving_async (object);
+}
+
 void public_host_runtime_t::configure_user_spot_operations (
   std::shared_ptr<zlink::framework::location_repository_t> store,
   user_spot_materializer_t materializer,

@@ -1111,6 +1111,28 @@ task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (object_
     });
 }
 
+task_t<void> stateful_object_runtime_t::await_actor_not_moving_async (object_ref_t actor)
+{
+    for (;;) {
+        const auto waiter =
+          co_await _lane.run_task ([this, actor]
+                                   -> std::shared_ptr<detail::lane_completion_waiter_t> {
+              if (!_maintenance_inventory_active) {
+                  stateful_error_t error = stateful_error_t::none;
+                  auto *record = find_record_locked (actor, error);
+                  if (!record || state_on_lane (*record) != object_state_t::moving)
+                      return {};
+              }
+              auto changed = std::make_shared<detail::lane_completion_waiter_t> ();
+              _quiescence_waiters.push_back (changed);
+              return changed;
+          });
+        if (!waiter)
+            co_return;
+        co_await waiter->task ();
+    }
+}
+
 const stateful_object_runtime_t::object_record_t *
 stateful_object_runtime_t::find_closeable_spot_locked (const object_ref_t &spot,
                                                        stateful_error_t &error) const
@@ -1860,7 +1882,10 @@ stateful_object_runtime_t::try_begin_maintenance_inventory (
 
 task_t<void> stateful_object_runtime_t::end_maintenance_inventory ()
 {
-    co_await _lane.run_task ([this] { _maintenance_inventory_active = false; });
+    co_await _lane.run_task ([this] {
+        _maintenance_inventory_active = false;
+        notify_quiescence ();
+    });
     co_await _actor_transfers->end_maintenance_inventory ();
 }
 

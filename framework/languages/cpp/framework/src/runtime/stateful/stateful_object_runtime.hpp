@@ -476,6 +476,9 @@ class stateful_object_runtime_t
     std::optional<std::string> actor_membership (const object_ref_t &actor) const;
     stateful_error_t destroy_actor (const object_ref_t &actor);
     task_t<stateful_error_t> destroy_actor_async (object_ref_t actor);
+    // Resolves when the Actor is no longer sealed for relocation and no
+    // maintenance inventory is active, so destroy_actor_async can proceed.
+    task_t<void> await_actor_not_moving_async (object_ref_t actor);
     std::pair<stateful_error_t, bool> close_spot (const object_ref_t &spot);
     task_t<std::pair<stateful_error_t, bool>> close_spot_async (const object_ref_t &spot);
     task_t<std::pair<stateful_error_t, bool>> can_close_spot_async (const object_ref_t &spot) const;

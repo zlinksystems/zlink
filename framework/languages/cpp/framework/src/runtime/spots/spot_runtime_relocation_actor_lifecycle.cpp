@@ -221,8 +221,17 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
         }
     }
     if (native) {
-        const auto cleaned = co_await native->destroy_application_actor_async (
+        auto cleaned = co_await native->destroy_application_actor_async (
           std::string (actor.actor_id ().value ()), actor.object_generation ());
+        // Host relocation §12: the Closing CAS already settled, so the seal
+        // aborts instead of committing. Wait for that release and continue
+        // the destroy instead of failing the finish steps on `moving`.
+        while (cleaned == runtime::stateful::stateful_error_t::moving) {
+            co_await native->await_actor_not_moving_async (
+              std::string (actor.actor_id ().value ()), actor.object_generation ());
+            cleaned = co_await native->destroy_application_actor_async (
+              std::string (actor.actor_id ().value ()), actor.object_generation ());
+        }
         if (cleaned != runtime::stateful::stateful_error_t::none
             && cleaned != runtime::stateful::stateful_error_t::not_found)
             co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
