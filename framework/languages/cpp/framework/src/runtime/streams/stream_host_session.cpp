@@ -334,8 +334,7 @@ void stream_host_service_t::listener_t::report_packet_dispatch_error (
 {
     report_packet_failure (header, [&] {
         return std::pair{detail::dispatch_reason_from_error (dispatched.error ()),
-                         dispatched.error () ? std::make_exception_ptr (*dispatched.error ())
-                                             : std::exception_ptr{}};
+                         dispatched.exception ()};
     });
 }
 

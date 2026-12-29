@@ -25,6 +25,7 @@ import systems.zlink.framework.spots.*;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.function.Supplier;
@@ -87,8 +88,12 @@ final class SpotArrivalOrderTest {
             assertNull(started.peek(), "the messages of this host wait for the read of A");
             hosts.held.answer.complete(null);
             hosts.assertStarts("A");
-            hosts.assertStarts("L");
-            hosts.assertStarts("R");
+            // 01-execution §4: resolves finish per call, so L/R order after A is not asserted.
+            var first = started.poll(10, TimeUnit.SECONDS);
+            var second = started.poll(10, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertNotNull(second);
+            assertEquals(Set.of("L", "R"), Set.of(first, second));
             send.get(5, TimeUnit.SECONDS);
             assertEquals(new Answer("R"), request.get(5, TimeUnit.SECONDS));
         }

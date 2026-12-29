@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/channels/route_handler_invoker.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include <functional>
 #include <utility>
@@ -49,15 +50,16 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
         auto reply = co_await pending;
         result = result_t<zlink::message_t>::success (std::move (reply));
     }
-    catch (const framework_exception_t &error) {
-        result = result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        result = result_access_t::failure<zlink::message_t> (
+          runtime::messaging::handler_failure (std::current_exception ()));
     }
     catch (...) {
         result =
           dispatch_kind == handler_dispatch_kind_t::node_direct_request
               || dispatch_kind == handler_dispatch_kind_t::channel_request
-            ? result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                   "routed request handler threw an exception")
+            ? result_access_t::failure<zlink::message_t> (
+                runtime::messaging::application_failure_from_current_exception ())
             : current_exception_result<zlink::message_t> ();
     }
     // Reply encoding/submission and scope cleanup belong to this completing turn.

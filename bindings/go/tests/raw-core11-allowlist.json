@@ -24,11 +24,11 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "acd6c2759619bb7936b6ef232c6794019d0ab282f134cf9aafb378515f27cf66"
+      "sha256": "073a4c576fdb4b539cc80463c76c08e0d337dd99af380044dae3ee41747f81cf"
     },
     {
       "path": "include/zlink_enum.h",
-      "sha256": "62751236a19408900816d09731548de32245a146440653d115f6ae652fc0acc4"
+      "sha256": "3af085a8e05decaea0375418ee020cd66d75501b7036a103ca995ad4848a59dd"
     },
     {
       "path": "include/zlink_errno.h",

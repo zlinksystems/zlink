@@ -20,8 +20,11 @@ const script = (globals) => `
   const value = { text: '안녕하세요 👋🏽 '.repeat(100) };
   assert.deepEqual(connector.fromJson(connector.toJson(value)), value);
   assert.deepEqual(msgpack.fromMsgPack(msgpack.toMsgPack(value)), value);
-  const type = { encode: () => ({ finish: () => Uint8Array.of(1) }), decode: (bytes) => bytes[0] };
-  assert.equal(protobuf.fromProto(protobuf.toProto({}, type), type), 1);
+  class Message {
+    static encode() { return { finish: () => Uint8Array.of(1) }; }
+    static decode(bytes) { return bytes[0]; }
+  }
+  assert.equal(protobuf.fromProto(protobuf.toProto(new Message(), Message), Message), 1);
   assert.throws(() =>
     connector.fromJson({ codec: connector.ZlinkStreamCodec.Json, payload: Uint8Array.of(0x22, 0xff, 0x22) })
   );

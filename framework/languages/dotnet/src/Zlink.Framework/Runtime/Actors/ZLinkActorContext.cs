@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.Runtime.Actors;
 
 internal sealed class ZLinkActorContext(
@@ -16,6 +18,11 @@ internal sealed class ZLinkActorContext(
     public string ActorId => state.ActorId;
 
     public ulong ObjectGeneration { get; } = objectGeneration;
+
+    internal ZLinkLocationOwnerToken? SourceOwnerToken => runtime.LocationLifecycle?.OwnerToken;
+
+    internal ulong SourceNodeLifecycleGeneration(RoutingId nodeRid) =>
+        runtime.GetSpotNodeRuntime(nodeRid).Node.MeshStatus().LifecycleGeneration;
 
     public string? SpotId => Volatile.Read(ref _spotId);
 

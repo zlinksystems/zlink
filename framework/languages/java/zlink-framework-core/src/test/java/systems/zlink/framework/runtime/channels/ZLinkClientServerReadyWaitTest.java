@@ -221,6 +221,126 @@ final class ZLinkClientServerReadyWaitTest {
     }
 
     @Test
+    void capacityWaitKeepsWaitingWhileReadyWeightedServerExistsDuringDrain() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(100);
+            fixture.awaitTarget(100);
+            fixture.admit();
+            fixture.sendAdmission = new CompletableFuture<>();
+            var pending =
+                    fixture.runtime
+                            .sendToChannel("orders", new Request("capacity-drain"))
+                            .submit()
+                            .toCompletableFuture();
+            fixture.runtime.markClientServerDraining();
+            assertFalse(pending.isDone());
+            fixture.sendAdmission.complete(null);
+            pending.get(1, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void pendingSendEndsWhenLastReadyServerIsRemovedDuringDrain() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(100);
+            fixture.awaitTarget(100);
+            fixture.admit();
+            fixture.sendAdmission = new CompletableFuture<>();
+            var pending =
+                    fixture.runtime
+                            .sendToChannel("orders", new Request("drain-removed-target"))
+                            .submit()
+                            .toCompletableFuture();
+            fixture.runtime.markClientServerDraining();
+            assertFalse(pending.isDone());
+
+            fixture.runtime
+                    .clientServerClientRuntime("orders")
+                    .removeManualEndpoint("inproc://ready-wait");
+
+            var failure = assertThrows(CompletionException.class, pending::join);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    @Test
+    void pendingSendEndsWhenDrainLeavesNoEligibleWeightedServer() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(0);
+            fixture.awaitTarget(0);
+            fixture.sendAdmission = new CompletableFuture<>();
+            var pending =
+                    fixture.runtime
+                            .sendToChannel("orders", new Request("drain-no-target"))
+                            .submit()
+                            .toCompletableFuture();
+            fixture.runtime.markClientServerDraining();
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> pending.orTimeout(1, TimeUnit.SECONDS).join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    @Test
+    void alreadySentRequestStillWaitsForReplyDuringDrain() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(0);
+            fixture.awaitTarget(0);
+            fixture.admit();
+            fixture.replyImmediately = false;
+            var reply =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("sent-drain"))
+                            .submit(Reply.class)
+                            .toCompletableFuture();
+            assertTrue(fixture.businessRequestStarted.await(1, TimeUnit.SECONDS));
+            fixture.runtime.markClientServerDraining();
+            assertFalse(reply.isDone());
+            fixture.lastPendingReply
+                    .get()
+                    .complete(Fixture.replyParts(fixture.lastRequestHeader.get()));
+            assertEquals(new Reply("reply"), reply.get(1, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void admittedRaceKeepsSendSuccessAndEndsRequestAsShuttingDown() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(0);
+            fixture.awaitTarget(0);
+            fixture.sendAdmission = new RaceAdmission();
+            var send =
+                    fixture.runtime
+                            .sendToChannel("orders", new Request("send-race"))
+                            .submit()
+                            .toCompletableFuture();
+            fixture.requestAdmission = new RaceAdmission();
+            var request =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("request-race"))
+                            .submit(Reply.class)
+                            .toCompletableFuture();
+            fixture.runtime.markClientServerDraining();
+            fixture.sendAdmission.complete(null);
+            fixture.requestAdmission.complete(null);
+            send.get(1, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> request.orTimeout(1, TimeUnit.SECONDS).join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    @Test
     void readyRequestHasAtMostOriginalBudget() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
             ZLinkRequestCall call =
@@ -288,14 +408,20 @@ final class ZLinkClientServerReadyWaitTest {
                 new AtomicReference<>();
         private final AtomicReference<ZLinkChannelEnvelope.Header> lastRequestHeader =
                 new AtomicReference<>();
+        private final java.util.concurrent.LinkedBlockingQueue<
+                        systems.zlink.framework.runtime.internal.backend
+                                .ZLinkBackendSocketMonitorEvent>
+                monitorEvents = new java.util.concurrent.LinkedBlockingQueue<>();
+        private final java.util.concurrent.Semaphore monitorWake =
+                new java.util.concurrent.Semaphore(0);
         private volatile CompletableFuture<Void> sendAdmission =
                 CompletableFuture.completedFuture(null);
+        private volatile CompletableFuture<Void> requestAdmission;
         private volatile boolean admitted;
         private volatile boolean replyImmediately = true;
         private final ZLinkChannelRuntime runtime;
 
         private Fixture(Duration channelTimeout) {
-            CountDownLatch pollerStopped = new CountDownLatch(1);
             ZLinkBackendDealerSocket dealer =
                     (ZLinkBackendDealerSocket)
                             Proxy.newProxyInstance(
@@ -307,30 +433,60 @@ final class ZLinkClientServerReadyWaitTest {
                                                         "enableClientServerPoller",
                                                         "setChannelName",
                                                         "connect",
-                                                        "disconnect",
-                                                        "recvMonitorDontWait" ->
+                                                        "disconnect" ->
                                                         null;
+                                                case "signalClientServerPoller" -> {
+                                                    monitorWake.release();
+                                                    yield null;
+                                                }
+                                                case "recvMonitorDontWait" -> monitorEvents.poll();
                                                 case "waitForClientServerEvents" -> {
+                                                    if (!monitorEvents.isEmpty()) {
+                                                        yield ZLinkBackendDealerSocket
+                                                                .EVENT_MONITOR_READY;
+                                                    }
                                                     Duration wait = (Duration) args[0];
                                                     try {
-                                                        yield pollerStopped.await(
+                                                        yield monitorWake.tryAcquire(
                                                                         Math.max(
                                                                                 1L,
                                                                                 wait.toMillis()),
                                                                         TimeUnit.MILLISECONDS)
                                                                 ? ZLinkBackendDealerSocket
-                                                                        .EVENT_OWNER_WAKE
+                                                                        .EVENT_MONITOR_READY
                                                                 : 0;
                                                     } catch (InterruptedException interrupted) {
                                                         Thread.currentThread().interrupt();
                                                         yield 0;
                                                     }
                                                 }
-                                                case "signalClientServerPoller" -> {
-                                                    pollerStopped.countDown();
-                                                    yield null;
-                                                }
-                                                case "connectionAttemptsSnapshot" -> List.of();
+                                                case "connectionAttemptsSnapshot" ->
+                                                        List.of(
+                                                                new systems.zlink.contracts.sockets
+                                                                        .ConnectionAttempt(
+                                                                        "inproc://ready-wait",
+                                                                        1,
+                                                                        1,
+                                                                        0,
+                                                                        systems.zlink.contracts
+                                                                                .sockets
+                                                                                .ConnectionAttemptState
+                                                                                .CONNECTED,
+                                                                        new systems.zlink.contracts
+                                                                                .sockets
+                                                                                .ConnectionFailure(
+                                                                                systems.zlink
+                                                                                        .contracts
+                                                                                        .sockets
+                                                                                        .ConnectionFailureKind
+                                                                                        .NONE,
+                                                                                systems.zlink
+                                                                                        .contracts
+                                                                                        .sockets
+                                                                                        .ConnectionFailureStage
+                                                                                        .NONE,
+                                                                                0,
+                                                                                0)));
                                                 case "name" -> "ready-wait-dealer";
                                                 case "hashCode" -> System.identityHashCode(proxy);
                                                 case "equals" -> proxy == args[0];
@@ -366,7 +522,9 @@ final class ZLinkClientServerReadyWaitTest {
                                                                 reply);
                                                     }
                                                     CompletableFuture<Void> pendingAdmitted =
-                                                            new CompletableFuture<>();
+                                                            requestAdmission == null
+                                                                    ? new CompletableFuture<>()
+                                                                    : requestAdmission;
                                                     CompletableFuture<List<Message>> pendingReply =
                                                             new CompletableFuture<>();
                                                     lastPendingAdmitted.set(pendingAdmitted);
@@ -458,6 +616,46 @@ final class ZLinkClientServerReadyWaitTest {
             }
         }
 
+        private void connectTarget(int weight) {
+            var rid = systems.zlink.contracts.core.RoutingId.from("ready-wait-server");
+            // Monitor state is injected through the same dealer poller path used in production.
+            monitorEvents.add(
+                    new systems.zlink.framework.runtime.internal.backend
+                            .ZLinkBackendSocketMonitorEvent(
+                            "CONNECTION_READY",
+                            java.util.Optional.of(rid),
+                            "inproc://client",
+                            "inproc://ready-wait",
+                            0,
+                            0,
+                            1));
+            monitorEvents.add(
+                    new systems.zlink.framework.runtime.internal.backend
+                            .ZLinkBackendSocketMonitorEvent(
+                            "PEER_WEIGHT_CHANGED",
+                            java.util.Optional.of(rid),
+                            "inproc://client",
+                            "inproc://ready-wait",
+                            0,
+                            weight,
+                            1));
+            monitorWake.release();
+        }
+
+        private void awaitTarget(int weight) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline) {
+                var targets = runtime.sockets.clientServerTargetSnapshots("orders");
+                if (targets.size() == 1
+                        && targets.getFirst().ready()
+                        && targets.getFirst().weight() == weight) {
+                    return;
+                }
+                Thread.yield();
+            }
+            throw new AssertionError("client target monitor state was not observed");
+        }
+
         private static List<Message> replyParts(ZLinkChannelEnvelope.Header header) {
             return ZLinkChannelEnvelope.encodeRecord(
                     ZLinkChannelEnvelope.reply(header), Message.from("{\"value\":\"reply\"}"));
@@ -466,6 +664,13 @@ final class ZLinkClientServerReadyWaitTest {
         @Override
         public void close() {
             runtime.close();
+        }
+    }
+
+    private static final class RaceAdmission extends CompletableFuture<Void> {
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            return false;
         }
     }
 
