@@ -911,6 +911,12 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
     auto moving = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::relocating; },
+      wait_budget));
+    auto route = source.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    ASSERT_TRUE (route.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
       [&] { return store->preparing_entered.task ().await_ready (); }, wait_budget));
     const auto closing = services.get_required<fw::spot_manager_t> ().close (created.value ().spot);
     ASSERT_TRUE (host_lifecycle::wait_until (
