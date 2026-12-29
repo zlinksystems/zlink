@@ -3,6 +3,9 @@
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
+#include "runtime/host/app_internal.hpp"
+#include "runtime/host/app_test_access.hpp"
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
@@ -14,9 +17,12 @@
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,6 +34,121 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 constexpr std::size_t status_observation_capacity = 32;
+
+struct force_shutdown_observation_t
+{
+    std::atomic_bool waits_cancelled{false};
+    std::atomic_bool accepted_callbacks_settled{false};
+    std::atomic_bool closing_observed_after_cancel_before_settlement{false};
+};
+
+class force_shutdown_service_t final : public fw::hosted_service_t,
+                                       public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    explicit force_shutdown_service_t (std::shared_ptr<force_shutdown_observation_t> observation) :
+        observation (std::move (observation))
+    {}
+
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept
+      override
+    {
+        if (deadline != std::chrono::steady_clock::time_point::max ())
+            return false;
+        observation->accepted_callbacks_settled.store (true, std::memory_order_release);
+        return true;
+    }
+    void cancel_execution_waits () noexcept override
+    {
+        observation->waits_cancelled.store (true, std::memory_order_release);
+    }
+
+  private:
+    std::shared_ptr<force_shutdown_observation_t> observation;
+};
+
+TEST (ActorMaintenanceJoin, DisabledActorFactoryBlocksBeforeRelocating)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    configure (source, evidence, first_rid, store, relocations);
+    configure (target, evidence, second_rid, store, relocations);
+    source.start ();
+    target.start ();
+    ASSERT_TRUE (ready (source));
+    ASSERT_TRUE (ready (target));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .timeout (wait_budget)
+                   .async ()
+                   .result ());
+    const auto registration =
+      fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ()).front ();
+    registration->spot_state->lane
+      .run ([state = registration->spot_state] {
+          state->actor_factories.at (actor_type).relocation.kind =
+            fw::detail::factory_relocation_kind_t::disabled;
+      })
+      .get ();
+
+    const auto blocked = source.app
+                           .relocate ({.mode = fw::relocation_mode_t::planned_maintenance,
+                                       .deadline = wait_budget})
+                           .result ();
+    ASSERT_TRUE (blocked);
+    EXPECT_EQ (blocked.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (blocked.value ().reason, fw::relocation_reason_t::relocation_disabled);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
+}
+
+TEST (ActorMaintenanceJoin, RelocationCompletionCanAwaitFollowUpRequest)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source;
+    configure (source, evidence, first_rid, store, relocations);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    std::promise<void> invoke;
+    std::promise<fw::result_t<fw::relocation_result_t>> completed;
+    auto invoke_gate = invoke.get_future ();
+    auto completed_result = completed.get_future ();
+    auto *state = fw::detail::app_test_access_t::state (source.app);
+    ASSERT_NE (state, nullptr);
+    state->relocation_operation.worker = std::thread ([&] {
+        invoke_gate.wait ();
+        try {
+            completed.set_value (
+              source.app
+                .relocate ({.mode = fw::relocation_mode_t::planned_maintenance,
+                            .deadline = wait_budget})
+                .result ());
+        }
+        catch (...) {
+            completed.set_exception (std::current_exception ());
+        }
+    });
+    invoke.set_value ();
+
+    ASSERT_EQ (completed_result.wait_for (wait_budget), std::future_status::ready);
+    std::optional<fw::result_t<fw::relocation_result_t>> result;
+    try {
+        result.emplace (completed_result.get ());
+    }
+    catch (const std::exception &error) {
+        FAIL () << error.what ();
+    }
+    ASSERT_TRUE (result.has_value ());
+    ASSERT_TRUE (*result);
+    EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::relocated);
+}
 
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
@@ -96,6 +217,43 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
     EXPECT_EQ (evidence.closings.front ().second, 0);
     EXPECT_EQ (evidence.destroyed.size (), 1);
     EXPECT_EQ (evidence.destroy_callbacks, 0);
+}
+
+TEST (ActorMaintenanceJoin, ForcedHostShutdownDeliversClosingBeforeCleanup)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto observation = std::make_shared<force_shutdown_observation_t> ();
+    evidence->closing_hook = [observation] () -> fw::task_t<void> {
+        observation->closing_observed_after_cancel_before_settlement.store (
+          observation->waits_cancelled.load (std::memory_order_acquire)
+            && !observation->accepted_callbacks_settled.load (std::memory_order_acquire),
+          std::memory_order_release);
+        co_return;
+    };
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.app.add_hosted_service (std::make_unique<force_shutdown_service_t> (observation));
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    const auto created = services.get_required<fw::spot_manager_t> ()
+                           .get_or_create (fw::spot_id_t (local_spot), room_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+
+    const auto stopped = host.app.shutdown (wait_budget).result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::force_stopped);
+    EXPECT_TRUE (observation->closing_observed_after_cancel_before_settlement.load (
+      std::memory_order_acquire));
+    EXPECT_TRUE (observation->accepted_callbacks_settled.load (std::memory_order_acquire));
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->closings.size (), 1);
+    EXPECT_EQ (evidence->closings.front ().first, fw::spot_close_reason_t::host_shutdown);
 }
 
 TEST (ActorMaintenanceJoin, HostShutdownDrainsAcceptedSpotTurnsBeforeOnClosing)

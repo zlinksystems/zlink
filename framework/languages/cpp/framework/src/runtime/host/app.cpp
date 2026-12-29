@@ -219,6 +219,11 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
       service_lifetime_t::singleton);
 }
 
+detail::app_state_t *detail::app_test_access_t::state (app_t &app) noexcept
+{
+    return app._state.get ();
+}
+
 runtime::mesh_node_host_service_t *detail::app_test_access_t::mesh_host (app_t &app)
 {
     for (const auto &service : app._state->hosted_services) {
