@@ -815,7 +815,7 @@ function startRawStalledServer(onRequest) {
   });
 }
 
-test('request timeout covers a stalled response body', { timeout: 15000 }, async () => {
+test('request timeout follows HTTP client spec 6.2 case 1', { timeout: 15000 }, async () => {
   const server = await startRawStalledServer((socket, received) => {
     if (received.includes('\r\n\r\n') && !socket.writableEnded) {
       socket.write(
@@ -857,7 +857,7 @@ test('request timeout covers redirect hops within one attempt', { timeout: 15000
   }
 });
 
-test('request timeout budget covers connection setup', { timeout: 15000 }, async () => {
+test('request timeout follows HTTP client spec 6.2 case 2', { timeout: 15000 }, async () => {
   const server = await startRawStalledServer(() => {});
   const client = ZLinkHttpClient.create(`https://127.0.0.1:${server.port}`)
     .timeout(150)
@@ -871,7 +871,7 @@ test('request timeout budget covers connection setup', { timeout: 15000 }, async
   }
 });
 
-test('request timeout budget covers proxied connection setup', { timeout: 15000 }, async () => {
+test('request timeout follows HTTP client spec 6.2 case 3', { timeout: 15000 }, async () => {
   const target = await startTlsServer((_req, res) => {
     res.end('{}');
   });
@@ -1011,7 +1011,7 @@ test('request timeout overrides preserve connection reuse', async () => {
   }
 });
 
-test('an expired attempt leaves a reused connection available to its next request', async () => {
+test('request timeout follows HTTP client spec 6.2 case 4', async () => {
   const { ConnectionTracker } = require('../../packages/http-client/dist/runtime/connection-tracker');
   const { buildConnector } = require('undici');
   const tracker = new ConnectionTracker();
@@ -1126,7 +1126,7 @@ function startConnectProxy(onConnect) {
   });
 }
 
-test('request timeout overrides a shorter client default during TLS setup', { timeout: 15000 }, async () => {
+test('request timeout follows HTTP client spec 6.2 case 5', { timeout: 15000 }, async () => {
   const server = await startDelayedTlsServer(1200);
   const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
     .timeout(120)
@@ -1141,7 +1141,7 @@ test('request timeout overrides a shorter client default during TLS setup', { ti
   }
 });
 
-test('request timeout overrides a longer client default during TLS setup', { timeout: 15000 }, async () => {
+test('request timeout follows HTTP client spec 6.2 case 6', { timeout: 15000 }, async () => {
   const server = await startDelayedTlsServer(300);
   const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
     .timeout(5000)
