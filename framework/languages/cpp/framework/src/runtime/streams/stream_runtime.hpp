@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <functional>
 #include <map>
-#include <mutex>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -165,7 +164,7 @@ class stream_reply_submission_t : public std::enable_shared_from_this<stream_rep
     std::mutex _relay_mutex;
     std::size_t _in_flight_relays = 0;
     bool _terminal_completed = false;
-    bool _reply_slot_pending = false;
+    const std::atomic_int *_pending_reply = nullptr;
     std::shared_ptr<void> _reply_slot;
     std::shared_ptr<std::atomic_int> _reply_admission_state;
     std::shared_ptr<std::function<void ()>> _reply_admission_deliver;

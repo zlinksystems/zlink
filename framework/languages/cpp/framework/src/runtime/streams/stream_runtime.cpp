@@ -2,37 +2,37 @@
 
 #include "../utils/available_processor_count.hpp"
 
-#include "stream_header_codec.hpp"
 #include "stream_runtime.hpp"
+#include "stream_header_codec.hpp"
 
-#include <zlink/detail/stream_packet_name.hpp>
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
+#include <zlink/detail/stream_packet_name.hpp>
 
-#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
-#include "runtime/diagnostics/diagnostic_event_sink.hpp"
-#include "runtime/diagnostics/diagnostic_stderr.hpp"
-#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
-#include "runtime/messaging/application_failure.hpp"
-#include "runtime/streams/admission_queue_messages.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
-#include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
+#include "runtime/streams/session_serial_executor.hpp"
+#include "runtime/streams/admission_queue_messages.hpp"
 
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cassert>
+#include <cstring>
+#include <span>
 #include <chrono>
 #include <cstddef>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
-#include <nlohmann/json.hpp>
-#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -165,7 +165,7 @@ void stream_reply_submission_t::complete ()
     {
         std::lock_guard lock (_relay_mutex);
         _terminal_completed = true;
-        _reply_slot_pending = false;
+        _pending_reply = nullptr;
         prior_admission_state = std::move (_reply_admission_state);
         prior_admission_deliver = std::move (_reply_admission_deliver);
         reply_slot = std::move (_reply_slot);
@@ -192,6 +192,7 @@ stream_reply_submission_t::relay_guard_t stream_reply_submission_t::begin_relay 
         if (_terminal_completed)
             return {};
         ++_in_flight_relays;
+        _pending_reply = nullptr;
         prior_slot = std::move (_reply_slot);
         prior_admission_state = std::move (_reply_admission_state);
         prior_admission_deliver = std::move (_reply_admission_deliver);
@@ -214,35 +215,37 @@ bool stream_reply_submission_t::reserve_reply (std::function<void ()> on_admissi
             && *deliver)
             (*deliver) ();
     };
-    struct pending_reset_t
-    {
-        stream_reply_submission_t *owner;
-        ~pending_reset_t ()
-        {
-            if (!owner)
-                return;
-            std::lock_guard lock (owner->_relay_mutex);
-            owner->_reply_slot_pending = false;
-        }
-    } pending_reset{this};
-    std::shared_ptr<void> reply_slot;
+    reply_reservation_t reserve;
     {
         std::lock_guard lock (_relay_mutex);
-        if (_terminal_completed || _in_flight_relays != 1 || _reply_slot_pending || _reply_slot)
+        if (_terminal_completed || _in_flight_relays != 1 || _pending_reply || _reply_slot
+            || !_reply_reservation)
             return false;
-        _reply_slot_pending = true;
-        reply_slot = _reply_reservation ? _reply_reservation (admitted) : std::shared_ptr<void>{};
-        if (_terminal_completed || !reply_slot) {
+        reserve = _reply_reservation;
+        _pending_reply = admission_state.get ();
+    }
+    std::shared_ptr<void> reply_slot;
+    try {
+        reply_slot = reserve (admitted);
+    }
+    catch (...) {
+        std::lock_guard lock (_relay_mutex);
+        if (_pending_reply == admission_state.get ())
+            _pending_reply = nullptr;
+        throw;
+    }
+    {
+        std::lock_guard lock (_relay_mutex);
+        if (_pending_reply != admission_state.get () || !reply_slot) {
             admission_state->store (4, std::memory_order_release);
-            _reply_slot_pending = false;
-            pending_reset.owner = nullptr;
+            if (_pending_reply == admission_state.get ())
+                _pending_reply = nullptr;
             return false;
         }
         _reply_slot = std::move (reply_slot);
         _reply_admission_state = admission_state;
         _reply_admission_deliver = deliver;
-        _reply_slot_pending = false;
-        pending_reset.owner = nullptr;
+        _pending_reply = nullptr;
     }
     int state = 0;
     if (admission_state->compare_exchange_strong (state, 2, std::memory_order_acq_rel))
@@ -636,9 +639,8 @@ class stream_session_dispatcher_t
     stream_state_t &_stream;
 };
 
-// The STREAM session message-flow event of one inbound packet (spec 26 §2.1).
-// Callers build it only inside a tracer gate, so a trace-off dispatch allocates
-// nothing here.
+// The STREAM session message-flow event of one inbound packet (spec 26 §2.1). Callers build it only
+// inside a tracer gate, so a trace-off dispatch allocates nothing here.
 message_flow_event_t stream_packet_flow_event (message_flow_outcome_t outcome,
                                                const stream_header_t &header)
 {
@@ -1243,8 +1245,7 @@ task_t<void> stream_runtime_t::submit_stream_write (
             admission_reply->complete ();
         return task_t<void> (result_t<void>::success ());
     };
-    // One captured reference keeps the std::function in its small buffer: no
-    // allocation per push.
+    // One captured reference keeps the std::function in its small buffer: no allocation per push.
     const auto submit = [&write] (const stream_header_t &header, const zlink::message_t &payload) {
         return write (header, payload);
     };

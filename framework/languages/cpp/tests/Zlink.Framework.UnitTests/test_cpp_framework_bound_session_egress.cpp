@@ -22,6 +22,16 @@
 #include <thread>
 #include <vector>
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "../support/scope_exit.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+
+namespace zlink::framework::detail
+{
+extern thread_local runtime::offload_executor_t *blocking_call_executor_for_tests;
+}
+#endif
+
 namespace
 {
 namespace host = zlink::framework::runtime::host;
@@ -376,6 +386,41 @@ int relocation_reply_precedes_later_push ()
         if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
                                                  client, 11, 13, 17, 19, 0, 0))
             return 2;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        runtime::offload_executor_t executor (1, "zlink-call");
+        auto *previous = std::exchange (blocking_call_executor_for_tests, &executor);
+        std::promise<void> release;
+        auto gate = release.get_future ().share ();
+        std::promise<void> started;
+        test::scope_exit_t reset ([&] {
+            blocking_call_executor_for_tests = previous;
+            release.set_value ();
+            executor.drain ();
+        });
+        if (!detail::submit_blocking_call ([&started, gate] {
+                started.set_value ();
+                gate.wait ();
+            })
+            || started.get_future ().wait_for (2s) != std::future_status::ready)
+            return 6;
+        auto submission = std::make_shared<stream_reply_submission_t> ();
+        submission->reply_reservation ([&] (std::function<void ()> admit) {
+            auto slot = gateway.reserve_bound_session_reply ("replay-actor", 7, client, 19,
+                                                             std::move (admit));
+            return slot ? std::make_shared<std::function<bool ()>> (std::move (slot)) : nullptr;
+        });
+        auto relay = submission->begin_relay ();
+        auto reply = std::make_shared<std::promise<zlink::message_t>> ();
+        auto received = reply->get_future ();
+        auto payload = std::make_shared<zlink::message_t> (zlink::message_t::from ("reply"));
+        if (!submission->reserve_reply (
+              [reply, payload] { reply->set_value (std::move (*payload)); })
+            || received.wait_for (2s) != std::future_status::ready
+            || received.get ().to_string () != "reply")
+            return 7;
+        submission->complete ();
+        reset.run ();
+#endif
         auto turn = gateway.reserve_relocation_reply ("replay-actor", 7, client, 19);
         if (!turn)
             return 3;

@@ -3,27 +3,27 @@
 #include "actor_gateway_routes_internal.hpp"
 #include "actor_ref_access.hpp"
 
+#include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
-#include "runtime/streams/connect_token_verification.hpp"
-#include "runtime/streams/stream_header_codec.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "runtime/streams/stream_header_codec.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/application_failure.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <limits>
-#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -45,6 +45,7 @@ result_t<void> drain_bound_session_sends (
   const detail::actor_gateway_state_t::bound_session_send_queue_key_t &queue_key)
 {
     using pending_t = detail::actor_gateway_state_t::pending_bound_session_send_t;
+    using mode_t = pending_t::dispatch_mode_t;
     using work_t = pending_t::dispatch_t;
     using selection_t = std::pair<std::shared_ptr<pending_t>, std::shared_ptr<work_t>>;
     // Own the drain through inline completions, including callbacks that submit
@@ -72,11 +73,11 @@ result_t<void> drain_bound_session_sends (
                         if (!entry->dispatch) {
                             // A sink invocation must return before the next invocation
                             // starts.
-                            if (entry->barrier || !entry->running)
+                            if (entry->mode != mode_t::pipelined || !entry->running)
                                 break;
                             continue;
                         }
-                        if (entry->barrier && entry != queue.entries.front ())
+                        if (entry->mode != mode_t::pipelined && entry != queue.entries.front ())
                             break;
                         auto work = std::make_shared<work_t> ();
                         work->swap (entry->dispatch);
@@ -128,7 +129,7 @@ result_t<void> drain_bound_session_sends (
                     complete (detail::current_exception_result<void> ());
                 }
             };
-            if (!pending->barrier) {
+            if (pending->mode != mode_t::blocking) {
                 invoke ();
             } else if (!detail::submit_blocking_call (std::move (invoke))) {
                 auto terminal =
@@ -436,13 +437,11 @@ std::string join_completion_delivery_key (const actor_ref_t &actor_ref)
            + std::to_string (actor_ref.object_generation ());
 }
 
-//  `reason` is what a reader has to go on: message-flow tracing §3 fixes the
-//  value set, and `stage`/`result` are emitted only at `detailed`. Reporting an
-//  unavailable delivery executor as `target_closed` therefore read as "the
-//  client's session went away" in every errors-mode log, which is a different
-//  defect with a different fix. Observability §3 keeps `backpressure` for a
-//  send path or queue that is momentarily short of capacity, so let the caller
-//  pick.
+//  `reason` is what a reader has to go on: message-flow tracing §3 fixes the value set, and
+//  `stage`/`result` are emitted only at `detailed`. Reporting an unavailable delivery executor as
+//  `target_closed` therefore read as "the client's session went away" in every errors-mode log,
+//  which is a different defect with a different fix. Observability §3 keeps `backpressure` for a
+//  send path or queue that is momentarily short of capacity, so let the caller pick.
 void trace_detached_bound_session_send_failure (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const std::string &actor_id,
@@ -653,7 +652,7 @@ actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_i
                    owner->admit ();
            }
        },
-       true,
+       actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t::barrier,
        {}},
       key->binding_token);
     if (!accepted)
@@ -663,8 +662,7 @@ actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_i
 
 namespace
 {
-// Service command correlation owns Actor replies; STREAM requires a nonzero
-// sequence.
+// Service command correlation owns Actor replies; STREAM requires a nonzero sequence.
 constexpr std::uint64_t actor_wire_request_sequence = 1;
 
 struct stream_relay_dispatch_state_t
@@ -1062,8 +1060,7 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
         std::uint64_t transfer_to = 0;
         std::vector<std::uint64_t> superseded;
         if (committed) {
-            // Committing this binding also makes every older provisional fallback
-            // obsolete.
+            // Committing this binding also makes every older provisional fallback obsolete.
             auto child = binding_token;
             for (auto parent = previous;
                  parent != bindings.end () && parent->second.successor == child;
@@ -1072,8 +1069,7 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
                 superseded.push_back (child);
             }
         } else if (next != bindings.end ()) {
-            // The successor can still roll back. Pass it both the snapshot and its
-            // FIFO.
+            // The successor can still roll back. Pass it both the snapshot and its FIFO.
             next->second.previous = std::move (binding.previous);
             transfer_to = next->first;
         } else if (context_live && binding.previous) {
@@ -1199,8 +1195,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
-              // Session–Actor binding §5 refuses a missing unreliable route at
-              // submit.
+              // Session–Actor binding §5 refuses a missing unreliable route at submit.
               return task_t<void> (result_t<void>::failure (
                 channel ? framework_error_kind_t::invalid_operation
                         : framework_error_kind_t::not_configured,
@@ -1267,6 +1262,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               if (after)
                   after (std::move (terminal));
           };
+          using mode_t =
+            detail::actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t;
           const auto legacy_sink = native_session ? nullptr : sink;
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, queue_key.actor_id,
@@ -1307,7 +1304,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                          framework_error_kind_t::internal_failure, error.what ())));
                  }
              },
-             std::move (complete), !local_submission},
+             std::move (complete), local_submission ? mode_t::pipelined : mode_t::blocking},
             stream_binding_token, legacy_sink, remote_route ? &*remote_route : nullptr);
           if (submitted
               && detail::message_flow_tracer_t (state->dispatch)

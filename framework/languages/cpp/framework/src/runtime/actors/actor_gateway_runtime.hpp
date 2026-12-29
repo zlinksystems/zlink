@@ -5,21 +5,21 @@
 
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/actors/bound_session_relay_source.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/state_lane.hpp"
-#include "runtime/messaging/envelope_codec.hpp"
 #include <zlink/framework/contracts/channels/channel.hpp>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
-#include <deque>
 #include <functional>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -359,7 +359,13 @@ class actor_gateway_state_t
           std::function<task_t<result_t<void>> (std::shared_ptr<actor_gateway_state_t>)>;
         dispatch_t dispatch;
         std::function<void (result_t<void>)> completion;
-        bool barrier = true;
+        enum class dispatch_mode_t
+        {
+            pipelined,
+            barrier,
+            blocking
+        };
+        dispatch_mode_t mode = dispatch_mode_t::blocking;
         std::shared_ptr<task_t<result_t<void>>> running;
     };
 
