@@ -198,6 +198,11 @@ User Spot에 Actor membership이 남아 있어 explicit close가 `false`로 끝�
 않는다. Host shutdown에서는 Actor membership과 local Spot instance가 아직 유효한
 상태에서 callback을 실행하고, callback이 끝난 뒤 scope와 authority를 정리한다.
 
+**`Ready`로 확정되지 못한 User·Instance Spot에는 `OnClosingAsync`를 호출하지 않는다.** 생성이나 활성화가
+실패·취소되거나 host 종료로 거절돼 instance를 버리는 경우이며, `OnInitializeAsync`가 이미 끝났어도 같다.
+위 표의 종료 이유는 `Ready`였던 Spot을 닫는 경우만 나타낸다. Framework는 버리는 instance의 scope와
+local resource를 정리한다.
+
 ## 4. Entry Spot
 
 ### 4.1 Object Server의 Actor 진입점
