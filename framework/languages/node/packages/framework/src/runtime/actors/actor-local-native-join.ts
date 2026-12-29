@@ -190,15 +190,15 @@ export class ZLinkLocalNativeActorJoin {
     request: Message,
     signal: AbortSignal | undefined
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
+    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
       signal
     );
-    const location = node.actorLookup(actor.context.actorId);
-    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
-    if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
+    const locationAfterPrevious = node.actorLookup(actor.context.actorId);
+    if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
       return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
     }
     if (state.actorType === undefined)
@@ -215,7 +215,7 @@ export class ZLinkLocalNativeActorJoin {
         'Local Actor Join requires a valid target generation and stateful membership runtime.'
       );
     }
-    const membershipEpoch = location.membershipEpoch + 1n;
+    const membershipEpoch = locationAfterPrevious.membershipEpoch + 1n;
     const currentActor = toFrameworkActorRef(actorRef, meshName);
     const authorityOwnerGeneration = state.locationGeneration ?? actorRef.generation;
     const commit = async (spot?: ZLinkSpot): Promise<void> => {
@@ -499,7 +499,9 @@ export class ZLinkLocalNativeActorJoin {
         relocationId,
         operationId,
         completionRequested,
-        deadlineAtMs,
+        ...(signal === undefined
+          ? { signal: undefined, deadlineAtMs: undefined }
+          : { signal, deadlineAtMs }),
         ...(control.canonicalHandoffId === undefined || canonicalAdmission === undefined
           ? {}
           : {
@@ -517,8 +519,7 @@ export class ZLinkLocalNativeActorJoin {
                 targetSpotAuthorityOwnerGeneration: target.authorityOwnerGeneration ?? 1n
               }
             }),
-        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes,
-        signal
+        advertisedReceiveChunkLimitBytes: control.receiveChunkLimitBytes
       });
     } catch (error) {
       admission.parts[0]?.close();

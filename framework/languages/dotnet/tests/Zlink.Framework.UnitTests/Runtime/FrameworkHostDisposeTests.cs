@@ -168,11 +168,34 @@ public sealed class FrameworkHostDisposeTests
         var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
         var store = new ZLinkInMemoryProviderLocationStore();
         var builder = Host.CreateApplicationBuilder();
-        Configure(builder.Services, store, port);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(store);
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            // Fail after the first listener has bound so startup cleanup owns partial state.
+            options
+                .AddClientServerChannel("started")
+                .Server()
+                .Listen(0)
+                .AddSendHandler<WorkHandler, WorkMessage>();
+            options
+                .AddClientServerChannel("occupied")
+                .Server()
+                .Listen(port)
+                .AddSendHandler<WorkHandler, WorkMessage>();
+        });
         var host = builder.Build();
         var locationRuntime = host.Services.GetRequiredService<ZLinkLocationRuntime>();
 
-        await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+        var startFailure = await Record.ExceptionAsync(() => host.StartAsync());
+        Assert.NotNull(startFailure);
+        IEnumerable<Exception> startFailures = startFailure is AggregateException aggregate
+            ? aggregate.Flatten().InnerExceptions
+            : [startFailure];
+        Assert.True(
+            startFailures.All(static failure => failure is not ObjectDisposedException),
+            startFailure.ToString()
+        );
         var ownerId = locationRuntime.OwnerId;
 
         if (asynchronous)
