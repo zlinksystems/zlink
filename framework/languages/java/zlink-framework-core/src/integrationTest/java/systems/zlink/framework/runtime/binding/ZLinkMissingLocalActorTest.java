@@ -130,7 +130,8 @@ final class ZLinkMissingLocalActorTest {
                             new AtomicLong()::incrementAndGet,
                             null,
                             () -> true,
-                            Map.of(fixture.ref.meshName(), fixture.spots));
+                            Map.of(fixture.ref.meshName(), fixture.spots),
+                            ignored -> {});
             // Queue a ping before binding to exercise the wire order deterministically.
             fixture.sendHeartbeatPing(connectedSession);
             session.bindOrGet(fixture.ref).toCompletableFuture().get(3, TimeUnit.SECONDS);

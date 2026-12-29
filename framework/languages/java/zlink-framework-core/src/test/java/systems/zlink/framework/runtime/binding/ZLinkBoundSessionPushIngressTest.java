@@ -205,7 +205,8 @@ final class ZLinkBoundSessionPushIngressTest {
                                                 new ZlinkSubmitException(
                                                         SubmitResult.NOT_SUPPORTED));
                                     });
-            var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
+            var owner =
+                    new ZLinkSessionActorsRuntime(stream, sessionRid, null, null, ignored -> {});
             fixture.index
                     .forSession(owner, () -> true, stream, sessionRid)
                     .publish("actor-a", 1, 5, 1, 1)
