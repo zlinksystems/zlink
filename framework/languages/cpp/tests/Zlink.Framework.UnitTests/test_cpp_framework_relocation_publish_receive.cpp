@@ -722,6 +722,19 @@ TEST_F (RelocationPublishReceive, TargetRollbackSectionFour)
     EXPECT_EQ (calls->load (), 1);
 }
 
+TEST_F (RelocationPublishReceive, TargetPollingSectionFour)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    const auto first = relocation;
+    auto next = request_restore (room_object (), {});
+    ASSERT_TRUE (pump_until ([&] { return authority->contended_reads.load () != 0; }));
+    host::public_host_runtime_test_access_t::cancel_target_prepare (*target, relocation);
+    ASSERT_TRUE (pump_until ([&] { return next.await_ready (); }));
+    EXPECT_TRUE (next.result ().value ().failed);
+    EXPECT_TRUE (
+      host::public_host_runtime_test_access_t::waiting_for_cutover_warning (*target, first));
+}
+
 TEST_F (RelocationPublishReceive, TargetObservationSectionFour)
 {
     ASSERT_TRUE (restore (room_object (), {}));

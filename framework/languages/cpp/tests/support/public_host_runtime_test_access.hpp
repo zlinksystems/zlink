@@ -23,6 +23,23 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static void cancel_target_prepare (public_host_runtime_t &host, protocol::relocation_id_t id)
+    {
+        auto stop = host._relocation_session_terminal_lane.run_sync ([&] {
+            return host._relocation_target_attempts.at ({id.high, id.low, 1}).pending->cancellation;
+        });
+        stop->request_stop ();
+    }
+
+    static bool waiting_for_cutover_warning (public_host_runtime_t &host,
+                                             protocol::relocation_id_t id)
+    {
+        return host._relocation_session_terminal_lane.run_sync ([&] {
+            const auto &attempt = host._relocation_target_attempts.at ({id.high, id.low, 1});
+            return attempt.waiters == 0 && attempt.next_finalize_at == attempt.warning_at;
+        });
+    }
+
     static void advance_target_generation (public_host_runtime_t &host,
                                            protocol::relocation_id_t id)
     {

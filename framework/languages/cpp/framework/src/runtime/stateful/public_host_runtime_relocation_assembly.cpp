@@ -179,9 +179,13 @@ task_t<bool> public_host_runtime_t::claim_relocation_participants (
     if (waiting_on)
         co_await _relocation_session_terminal_lane.run_task ([&] {
             auto prior = _relocation_target_attempts.find (*waiting_on);
-            if (prior != _relocation_target_attempts.end () && prior->second.terminal == wait
-                && prior->second.waiters != 0)
-                --prior->second.waiters;
+            if (prior == _relocation_target_attempts.end () || prior->second.terminal != wait)
+                return;
+            auto &attempt = prior->second;
+            if (attempt.waiters && --attempt.waiters == 0 && !attempt.cutover_warned
+                && attempt.phase == relocation_target_phase_t::waiting_cutover
+                && relocation_target_wire_ready (attempt))
+                set_relocation_finalize_at_on_lane (attempt, attempt.warning_at);
         });
     observed.value ();
     co_return false;
