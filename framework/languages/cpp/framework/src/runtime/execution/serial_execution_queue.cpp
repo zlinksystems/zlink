@@ -892,6 +892,14 @@ class serial_turn_handle_impl_t final
             (void) finish_segment ([] {});
     }
 
+    void complete_work (std::function<void ()> &&completion)
+    {
+        if (is_resume ())
+            complete_resume (std::move (completion));
+        else
+            (void) complete (std::move (completion));
+    }
+
     bool finish_handler (std::function<void ()> completion, bool succeeded) override
     {
         std::function<void ()> terminal = [self = handler (), completion = std::move (completion),
@@ -3677,7 +3685,7 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
         if (actor_item->lane == serial_work_lane_t::lifecycle) {
             detail::serial_turn_scope_t scope (actor_turn);
             actor_item->work ([actor_turn] (std::function<void ()> finish) {
-                (void) actor_turn->complete (std::move (finish));
+                actor_turn->complete_work (std::move (finish));
             });
             if (!actor_turn->released ())
                 actor->suspend_lifecycle (std::move (*actor_item));
@@ -3821,12 +3829,8 @@ void serial_execution_queue_t::execute_item (work_item_t item)
             turn->begin_observation ();
         item.work ([weak_turn = std::weak_ptr<serial_turn_handle_impl_t> (turn)] (
                      std::function<void ()> completion) mutable {
-            if (auto active = weak_turn.lock ()) {
-                if (active->is_resume ())
-                    active->complete_resume (std::move (completion));
-                else
-                    (void) active->complete (std::move (completion));
-            }
+            if (auto active = weak_turn.lock ())
+                active->complete_work (std::move (completion));
         });
         if (item.lane == serial_work_lane_t::lifecycle && !turn->released ()) {
             item.turn = turn;
