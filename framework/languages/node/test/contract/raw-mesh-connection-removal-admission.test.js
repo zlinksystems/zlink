@@ -478,6 +478,9 @@ test('MeshNode disconnectPeer of a peer without an intent ends its route by rout
 
 // Two nodes on real sockets. When both connect, Core selects the outbound connection of the
 // smaller routing id, so the keeper's connection is the selected route throughout.
+const {
+  admitServiceRequest
+} = require('../../packages/framework/dist/runtime/foundation/durable-service-request');
 const { ConnectionAttemptState } = require('@zlink-systems/zlink');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
@@ -509,9 +512,13 @@ function nativeNode(binding, nodeRoutingId, failures) {
   });
   runtime.start();
   let pumping = Promise.resolve();
+  let beforeRoute;
   const pump = (receive, route, connect) => {
+    const observation = route ? beforeRoute : undefined;
+    if (observation) beforeRoute = undefined;
     pumping = pumping
       .then(async () => {
+        observation?.before?.();
         // Retain receive readiness across the runtime's bounded batches, as the backend does.
         for (
           let more = await runtime.pumpBatch(receive, route, connect);
@@ -521,7 +528,8 @@ function nativeNode(binding, nodeRoutingId, failures) {
           await turn();
         }
       })
-      .catch((error) => failures.push(error));
+      .catch((error) => failures.push(error))
+      .finally(() => observation?.resolve());
   };
   runtime.setReadableHandler(pump);
   const local = runtime.topology.localDescriptor();
@@ -551,6 +559,11 @@ function nativeNode(binding, nodeRoutingId, failures) {
       }).finally(() => {
         clearTimeout(timer);
         stop();
+      });
+    },
+    beforeNextRoute(observe) {
+      return new Promise((resolve) => {
+        beforeRoute = { before: observe, resolve };
       });
     },
     idle: () => pumping,
@@ -590,12 +603,57 @@ function nativePair(t, keeperRid, removerRid) {
     keeper,
     remover,
     failures,
-    async request() {
-      const result = await keeper.runtime.requestToNode(remover.rid, requestPayload, 5000).promise;
+    async request(timeout = 5000) {
+      const result = await keeper.runtime.requestToNode(remover.rid, requestPayload, timeout)
+        .promise;
       return { terminalResult: result.terminalResult, answered };
     }
   };
 }
+
+test('MeshNode request results follow route observation', { timeout: 15000 }, async (t) => {
+  const mesh = nativePair(t, 'results-a', 'results-b');
+  const { keeper, remover } = mesh;
+  keeper.connect(remover);
+  await keeper.route(remover, ready, 'first admission');
+  await remover.route(keeper, ready, 'first admission');
+  await keeper.idle();
+  let first;
+  const ended = keeper.beforeNextRoute(() => {
+    assert.equal(keeper.runtime.isPeerRouteReady(remover.rid), true);
+    first = mesh.request();
+    first.catch(() => {});
+  });
+  const peerEnded = remover.beforeNextRoute();
+  keeper.runtime.disconnectPeerEndpoint(remover.endpoint, remover.rid, LIFECYCLE);
+  await Promise.all([ended, peerEnded]);
+  assert.equal(keeper.runtime.observePeerRoute(remover.rid).ready, false);
+  assert.ok(first);
+  await assert.rejects(first, { operation: 'submit', result: SubmitResult.NotConnected });
+  await remover.route(keeper, (route) => !route.ready, 'peer route end');
+  const second = keeper.runtime.operations.register(5000);
+  let submitted = false;
+  admitServiceRequest(
+    keeper.runtime,
+    remover.rid,
+    second,
+    (remaining, finished) => {
+      submitted = true;
+      void mesh
+        .request(remaining)
+        .finally(finished)
+        .then(
+          (result) => second.complete(result),
+          (error) => second.fail(error)
+        );
+    },
+    (error) => second.fail(error)
+  );
+  assert.equal(submitted, false);
+  keeper.connect(remover);
+  assert.deepEqual(await second.promise, { terminalResult: RequestResult.Ok, answered: 1 });
+  assert.deepEqual(mesh.failures, []);
+});
 
 test(
   'a peer that keeps its connection is answered after this node removes its own',
