@@ -1941,11 +1941,11 @@ internal sealed class ZLinkActorRuntimeState(
     }
 
     private ZLinkRelocationDecision GetRelocationDecisionOnLane(
-        ZLinkAuthorityReadResult? authority = null,
-        ZLinkActorContext? sourceContext = null,
-        ZLinkBackendActorRef? sourceActorRef = null
+        ZLinkAuthorityReadResult? authority = null
     )
     {
+        if (Actor is null || NativeActorRef is null)
+            return new(ZLinkRelocationEligibility.Skip);
         if (
             authority is ZLinkAuthorityReadResult.Found closingAuthority
             && ZLinkActorAuthorityPayloadCodec.IsClosing(closingAuthority.Snapshot)
@@ -1954,8 +1954,8 @@ internal sealed class ZLinkActorRuntimeState(
             if (
                 !IsLocalClosingAuthority(
                     closingAuthority.Snapshot,
-                    sourceContext ?? Context,
-                    sourceActorRef ?? NativeActorRef
+                    Context,
+                    NativeActorRef
                 )
             )
                 throw new ZLinkFrameworkException(
@@ -1964,11 +1964,7 @@ internal sealed class ZLinkActorRuntimeState(
                 );
             return new(ZLinkRelocationEligibility.Skip);
         }
-        if (
-            authority is ZLinkAuthorityReadResult.Missing
-            || Actor is null
-            || NativeActorRef is null
-        )
+        if (authority is ZLinkAuthorityReadResult.Missing)
             return new(ZLinkRelocationEligibility.Skip);
         if (
             _destroyPhase == ZLinkActorDestroyPhase.PublishingClosing
@@ -2017,29 +2013,20 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ValueTask<ZLinkRelocationDecision> GetRelocationDecisionAsync(
         CancellationToken cancellationToken = default,
-        ZLinkAuthorityReadResult? authority = null,
-        ZLinkActorContext? sourceContext = null,
-        ZLinkBackendActorRef? sourceActorRef = null
+        ZLinkAuthorityReadResult? authority = null
     ) => ExecuteLockedAsync(
-        () => GetRelocationDecisionOnLane(authority, sourceContext, sourceActorRef),
+        () => GetRelocationDecisionOnLane(authority),
         cancellationToken
     );
 
     internal async ValueTask<ZLinkRelocationEligibility> WaitForRelocationDecisionAsync(
         CancellationToken cancellationToken,
-        ZLinkAuthorityReadResult? authority = null,
-        ZLinkActorContext? sourceContext = null,
-        ZLinkBackendActorRef? sourceActorRef = null
+        ZLinkAuthorityReadResult? authority = null
     )
     {
         while (true)
         {
-            var decision = await GetRelocationDecisionAsync(
-                    cancellationToken,
-                    authority,
-                    sourceContext,
-                    sourceActorRef
-                )
+            var decision = await GetRelocationDecisionAsync(cancellationToken, authority)
                 .ConfigureAwait(false);
             if (decision.Eligibility != ZLinkRelocationEligibility.PendingClosing)
                 return decision.Eligibility;

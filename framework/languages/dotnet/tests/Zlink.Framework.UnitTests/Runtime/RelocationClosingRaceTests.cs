@@ -109,8 +109,46 @@ public sealed class RelocationClosingRaceTests
                 payload with { State = ZLinkActorAuthorityState.Closing }
             ),
         };
-        var sourceContext = Assert.IsType<ZLinkActorContext>(actorState.Context);
-        var sourceActorRef = Assert.IsType<ZLinkBackendActorRef>(actorState.NativeActorRef);
+        _ = actorState.ClearAfterDestroy();
+        Assert.Null(actorState.Context);
+        Assert.Null(actorState.NativeActorRef);
+
+        Assert.Equal(
+            ZLinkRelocationEligibility.Skip,
+            await actorState
+                .WaitForRelocationDecisionAsync(
+                    CancellationToken.None,
+                    new ZLinkAuthorityReadResult.Found(closing)
+                )
+                .AsTask()
+        );
+    }
+
+    [Fact]
+    public async Task Actor_destroyed_before_different_generation_closing_read_is_skipped()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var actorId = $"closing-different-generation-{Guid.NewGuid():N}";
+        _ = await source.CreateActorAsync(actorId);
+
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actorState));
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var payload)
+        );
+        var closing = found.Snapshot with
+        {
+            ObjectGeneration = found.Snapshot.ObjectGeneration + 1,
+            Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                payload with { State = ZLinkActorAuthorityState.Closing }
+            ),
+        };
 
         _ = actorState.ClearAfterDestroy();
         Assert.Null(actorState.Context);
@@ -121,9 +159,7 @@ public sealed class RelocationClosingRaceTests
             await actorState
                 .WaitForRelocationDecisionAsync(
                     CancellationToken.None,
-                    new ZLinkAuthorityReadResult.Found(closing),
-                    sourceContext,
-                    sourceActorRef
+                    new ZLinkAuthorityReadResult.Found(closing)
                 )
                 .AsTask()
         );
@@ -170,6 +206,7 @@ public sealed class RelocationClosingRaceTests
             "generation" => closing with { ObjectGeneration = closing.ObjectGeneration + 1 },
             "owner" => closing with
             {
+                OwnerLeaseGeneration = closing.OwnerLeaseGeneration + 1,
                 Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
                     payload with
                     {

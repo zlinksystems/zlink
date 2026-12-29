@@ -134,9 +134,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             await actorState
                 .WaitForRelocationDecisionAsync(
                     cancellationToken,
-                    read,
-                    sourceContext,
-                    sourceRef
+                    read
                 )
                 .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
         )

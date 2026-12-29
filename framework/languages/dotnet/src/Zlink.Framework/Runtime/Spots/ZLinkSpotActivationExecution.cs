@@ -1166,6 +1166,8 @@ internal abstract partial class ZLinkSpotActivation
 
     internal ZLinkRelocationDecision GetRelocationDecision(ZLinkAuthoritySnapshot? authority = null)
     {
+        if (IsDisposed || HasCommittedClose)
+            return new(ZLinkRelocationEligibility.Skip);
         if (authority is not null && ZLinkUserSpotAuthorityPayloadCodec.IsSpotClosing(authority))
         {
             if (!IsLocalClosingAuthority(authority))
@@ -1175,11 +1177,6 @@ internal abstract partial class ZLinkSpotActivation
                 );
             return new(ZLinkRelocationEligibility.Skip);
         }
-        if (
-            IsDisposed
-            || HasCommittedClose
-        )
-            return new(ZLinkRelocationEligibility.Skip);
         if (_serial.PendingClosingDecision is { } pending)
             return new(ZLinkRelocationEligibility.PendingClosing, pending);
         return new(ZLinkRelocationEligibility.Move);
