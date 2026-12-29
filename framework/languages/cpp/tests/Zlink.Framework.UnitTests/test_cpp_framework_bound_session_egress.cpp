@@ -407,7 +407,8 @@ int session_actor_relay_requests_complete_with_bound_push ()
         auto streams = stream_runtime_t::from (builder);
         auto stream = streams.open_session ("relay-push-order");
 
-        actor_gateway_runtime_t gateway;
+        auto state = std::make_shared<actor_gateway_state_t> ();
+        actor_gateway_runtime_t gateway (state);
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
                                                      "player", "relay-push-actor", 7);
@@ -425,6 +426,10 @@ int session_actor_relay_requests_complete_with_bound_push ()
               actor, zlink::routing_id_t::from ("relay-client"), 19))
             return 1;
 
+        state->sync ([&] {
+            state->actors_by_id.at (std::string (actor.actor_id ().value ()))
+              .bound_session_stream_sink = true;
+        });
         auto actors = gateway.manager ();
         session_actor_manager_access_t::attach (actors, stream);
         auto actor_result = actors.bind (actor).async ().result ();
@@ -681,18 +686,17 @@ int session_relay_other_path_observation ()
             const auto started_at = std::chrono::steady_clock::now ();
             std::vector<zlink::message_t> second_parts;
             second_parts.push_back (zlink::message_t::from (std::string ("boundary-second")));
-            const auto submitted = co_await owner->request_to_actor (
-              local_actor_ref, std::move (second_parts), operation,
-              std::chrono::milliseconds (1500));
+            const auto submitted =
+              co_await owner->request_to_actor (local_actor_ref, std::move (second_parts),
+                                                operation, std::chrono::milliseconds (1500));
             observation->second_submitted.store (submitted == zlink::submit_result_t::ok,
                                                  std::memory_order_release);
-            auto second_task =
-              std::make_shared<task_t<host::operation_completion_t>> (operation.completion->task ());
+            auto second_task = std::make_shared<task_t<host::operation_completion_t>> (
+              operation.completion->task ());
             auto second_done = std::make_shared<task_completion_source_t<void>> ();
             detail::observe_task_completion (
-              *second_task,
-              [second_task, second_done, observation = observation] (
-                const result_t<host::operation_completion_t> &completed) {
+              *second_task, [second_task, second_done, observation = observation] (
+                              const result_t<host::operation_completion_t> &completed) {
                   (void) second_task;
                   observation->second_completed.store (static_cast<bool> (completed),
                                                        std::memory_order_release);

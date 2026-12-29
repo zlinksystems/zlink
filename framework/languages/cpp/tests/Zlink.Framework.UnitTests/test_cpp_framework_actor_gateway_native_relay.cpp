@@ -683,11 +683,11 @@ int local_turn_registers_reply_before_followup_push ()
         push_header.message_name = "ReplyOrderPush";
         auto push_parts = encode_actor_packet (push_header, zlink::message_t{}).take_items ();
         auto push_terminal = fixture.start_dispatch_parts (spots, followup, push_parts);
-        const bool request_done =
-          request_terminal->wait_for (std::chrono::milliseconds (100)) == std::future_status::ready;
-        const bool push_started = push_entered_future.wait_for (std::chrono::milliseconds::zero ())
+        const bool request_done = request_terminal->wait_for (std::chrono::milliseconds::zero ())
                                   == std::future_status::ready;
-        if (!push_terminal || !request_done || !push_started
+        const bool push_started =
+          push_entered_future.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
+        if (!push_terminal || request_done || !push_started
             || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
                  == std::future_status::ready) {
             std::cerr << "reply_order released request_done=" << request_done
