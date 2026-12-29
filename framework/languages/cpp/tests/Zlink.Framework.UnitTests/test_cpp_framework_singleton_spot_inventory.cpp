@@ -241,6 +241,8 @@ TEST_F (SingletonSpotInventory, CommittedCleanupSurvivesClosedExecutionRight)
     EXPECT_FALSE (store.inventory_signal.stop_requested ());
     store.hold_progress_removal = false;
     store.inventory_deleted.complete (result_t<bool>::success (false));
+    ASSERT_TRUE (
+      location_runtime_test_access_t::cleanup_submitted (runtime, std::chrono::seconds (2)));
     right->descriptor_published (*owner);
     ASSERT_TRUE (runtime.current_owner_token ());
     EXPECT_EQ (runtime.current_owner_token ()->lease_generation, owner->lease_generation);
