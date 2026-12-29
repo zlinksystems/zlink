@@ -706,7 +706,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                     assertInstanceOf(Throwable.class, result));
                     var failure = assertInstanceOf(ZLinkFrameworkException.class, cause);
                     assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, failure.kind());
-                    assertEquals("relocated request handler failed", failure.getMessage());
+                    assertEquals("The request failed.", failure.getMessage());
                 } else if (result instanceof Throwable failure) {
                     var cause = SpotActivationBase.unwrapCompletion(failure);
                     var error = assertInstanceOf(ZLinkFrameworkException.class, cause);
