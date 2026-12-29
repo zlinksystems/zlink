@@ -1742,7 +1742,8 @@ public final class ZLinkSerialExecutionQueue {
                         null,
                         Lane.LIFECYCLE,
                         false,
-                        admission);
+                        admission,
+                        !(lanePolicy instanceof ZLinkExecutionLanePolicy.Session));
         incrementOutstanding();
         if (relocation != null) {
             holdRelocationEntry(entry);

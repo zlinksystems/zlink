@@ -295,6 +295,8 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(0, session.dispatchCount.get());
 
             var closing = runtime.closeAsync().toCompletableFuture();
+            assertFalse(closing.isDone());
+            assertTrue(lastRegistration.applicationJobQueue().snapshot().permitsInUse() >= 1);
             connectedGate.complete(null);
             closing.get(5, TimeUnit.SECONDS);
             awaitCondition(
@@ -312,8 +314,16 @@ final class ZLinkStreamRuntimeIngressTest {
         var stream = new FakeStream();
         var connectedGate = new CompletableFuture<Void>();
         var connectedEntered = new CompletableFuture<Void>();
+        var permitsAtHandlerEntry = new AtomicLong(-1);
         TestSession.connectedGate = connectedGate;
         TestSession.connectedEntered = connectedEntered;
+        TestSession.connectionOrderProbe =
+                event -> {
+                    if (event.equals("packet-handler")) {
+                        permitsAtHandlerEntry.set(
+                                lastRegistration.applicationJobQueue().snapshot().permitsInUse());
+                    }
+                };
         var runtime = startDeterministic(stream, new AtomicLong());
 
         try {
@@ -331,11 +341,12 @@ final class ZLinkStreamRuntimeIngressTest {
                     "the first packet must remain queued while onConnected is blocked");
             assertTrue(lastRegistration.applicationJobQueue().snapshot().permitsInUse() >= 1);
             connectedGate.complete(null);
-            session.dispatchLatch.await(5, TimeUnit.SECONDS);
-            runtime.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(0L, permitsAtHandlerEntry.get());
             awaitCondition(
                     () -> lastRegistration.applicationJobQueue().snapshot().permitsInUse() == 0,
                     "the packet permit must be returned after handler entry");
+            runtime.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
         } finally {
             connectedGate.complete(null);
         }
