@@ -147,9 +147,7 @@ final class ZLinkSpotLifecycle {
         recordSpotCount(removed.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
         return removed.closeAsync()
-                .thenCompose(
-                        ignored ->
-                                locations.releaseUserSpotAsync(removed.context.nodeRid(), spotId))
+                .thenCompose(ignored -> locations.releaseUserSpotAsync(removed.meshName(), spotId))
                 .thenApply(ignored -> true);
     }
 
@@ -616,7 +614,7 @@ final class ZLinkSpotLifecycle {
                             for (EntrySpotActivation entrySpot : closingEntrySpots) {
                                 cleanups.add(
                                         locations
-                                                .releaseEntrySpotAsync(entrySpot.context.nodeRid())
+                                                .releaseEntrySpotAsync(entrySpot.meshName())
                                                 .handle(
                                                         (ignored, error) -> {
                                                             recordCloseFailure(firstFailure, error);
@@ -628,8 +626,7 @@ final class ZLinkSpotLifecycle {
                                 cleanups.add(
                                         locations
                                                 .releaseUserSpotAsync(
-                                                        spot.context.nodeRid(),
-                                                        spot.backendSpot.spotId())
+                                                        spot.meshName(), spot.backendSpot.spotId())
                                                 .handle(
                                                         (ignored, error) -> {
                                                             recordCloseFailure(firstFailure, error);
@@ -720,7 +717,7 @@ final class ZLinkSpotLifecycle {
                             .thenCompose(
                                     ignored ->
                                             locations.releaseUserSpotAsync(
-                                                    activation.context.nodeRid(),
+                                                    activation.meshName(),
                                                     activation.backendSpot.spotId()))
                             .handle(
                                     (ignored, error) -> {

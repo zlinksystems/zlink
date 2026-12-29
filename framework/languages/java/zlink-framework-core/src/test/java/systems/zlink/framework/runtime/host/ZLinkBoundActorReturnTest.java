@@ -442,6 +442,7 @@ final class ZLinkBoundActorReturnTest {
                     var preparation =
                             sourceActors
                                     .prepareRelocatedActor(
+                                            MESH,
                                             "player-return",
                                             "player",
                                             new byte[0],

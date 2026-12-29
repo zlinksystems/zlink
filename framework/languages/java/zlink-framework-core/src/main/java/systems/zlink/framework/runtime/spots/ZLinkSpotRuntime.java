@@ -2776,16 +2776,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return node;
     }
 
-    ZLinkInternalSpotNode nodeByRid(RoutingId nodeRid) {
-        for (ZLinkInternalSpotNode node : nodes) {
-            if (node.routingId().equals(nodeRid)) {
-                return node;
-            }
-        }
-        throw new ZLinkConfigurationException("unknown SpotNode routing id: " + nodeRid);
-    }
-
-    private ZLinkInternalSpotNode nodeByRid(String meshName, RoutingId nodeRid) {
+    ZLinkInternalSpotNode nodeByRid(String meshName, RoutingId nodeRid) {
         ZLinkInternalSpotNode node = node(meshName);
         if (!node.routingId().equals(nodeRid)) {
             throw new ZLinkConfigurationException(
@@ -3756,7 +3747,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     new IllegalStateException("Instance Spot relocation target already exists"));
         }
         return CompletableFuture.supplyAsync(
-                        () -> nodeByRid(nodeRid).createSpot(spotId, objectGeneration),
+                        () -> nodeByRid(meshName, nodeRid).createSpot(spotId, objectGeneration),
                         infrastructureExecutor)
                 .thenCompose(
                         backend ->
@@ -4692,6 +4683,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     CompletionStage<Optional<LocalActorReply>> replyTransferredRequestDirect(
+            String meshName,
             ZLinkBackendActorRef targetActorRef,
             ZLinkStreamHeader requestHeader,
             ZLinkActorReplyRoute replyRoute,
@@ -4732,14 +4724,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             submission =
                     sendActorBoundSessionWithRetry(
-                            nodeByRid(
-                                    actorSessions
-                                            .runtime()
-                                            .localActor(targetActorRef.actorId())
-                                            .orElseThrow()
-                                            .context()
-                                            .meshName(),
-                                    targetActorRef.nodeRid()),
+                            nodeByRid(meshName, targetActorRef.nodeRid()),
                             targetActorRef,
                             targetActorRef.actorId(),
                             frameBytes,
@@ -5310,16 +5295,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return spotLifecycle.spotFor(spotId);
     }
 
-    private String meshNameForSpot(String spotId) {
+    String meshNameForSpot(String spotId) {
         ZLinkInstanceSpotActivation instance = instanceSpotActivations.get(spotId);
         if (instance != null) {
             return instance.context.meshName();
         }
         SpotActivation user = spotLifecycle.spotActivationFor(spotId);
         if (user != null) {
-            return spotLocations.meshName(user.context.nodeRid());
+            return user.meshName();
         }
-        return spotLocations.entrySpotMeshName(spotId);
+        EntrySpotActivation entry = spotLifecycle.entrySpotActivationFor(spotId);
+        return entry == null ? null : entry.meshName();
     }
 
     Object spotSurfaceFor(String spotId) {
@@ -6137,12 +6123,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     void replyActorDispatchError(
+            String meshName,
             SpotDispatchLine dispatchLine,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorReceived headerPart,
             String actorId,
             Throwable error) {
         replyActorDispatch(
+                meshName,
                 dispatchLine,
                 packetHeader,
                 headerPart,
@@ -6152,11 +6140,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     /** A dropped disconnect notification still succeeds, with no body (binding §7). */
     void replyDroppedActorDisconnect(
+            String meshName,
             SpotDispatchLine dispatchLine,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorReceived headerPart,
             String actorId) {
         replyActorDispatch(
+                meshName,
                 dispatchLine,
                 packetHeader,
                 headerPart,
@@ -6173,6 +6163,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private void replyActorDispatch(
+            String meshName,
             SpotDispatchLine dispatchLine,
             ActorPacketFrames.Header packetHeader,
             ZLinkBackendActorReceived headerPart,
@@ -6190,7 +6181,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         ZLinkHandlerStages.fromStageSupplier(
                                         () ->
                                                 sendActorReplyFrame(
-                                                        meshNameForSpot(dispatchLine.spotId()),
+                                                        meshName,
                                                         actorId,
                                                         headerPart.actor(),
                                                         headerPart.sourceNodeRid(),
@@ -6326,10 +6317,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     @Override
     DefaultSpotOutbound createContextOutbound(ZLinkBackendSpot backendSpot, RoutingId nodeRid) {
+        String meshName = meshNameForSpot(backendSpot.spotId());
         return createSpotOutbound(
-                backendSpot,
-                spotLocations.meshName(nodeRid),
-                spotLocations.publisherChannelName(nodeRid));
+                backendSpot, meshName, spotLocations.publisherChannelName(meshName));
     }
 
     @Override
@@ -7026,6 +7016,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                             route);
                                                                     ZLinkBackendSpot backend =
                                                                             nodeByRid(
+                                                                                            authority
+                                                                                                    .meshName(),
                                                                                             authority
                                                                                                     .nodeRid())
                                                                                     .createSpot(
@@ -7942,6 +7934,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         null);
                                 if (request) {
                                     replyActorDispatchError(
+                                            actor.context().meshName(),
                                             currentDispatchLine,
                                             packetHeader,
                                             copyActorReceived(headerCopy),

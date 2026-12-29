@@ -899,13 +899,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             link.sourceMachine.set(sourceMachine);
             link.targetMachine.set(targetMachine);
             sourceJoin.register(
-                    SOURCE_RID,
+                    sourceRegistration.meshName(),
                     link.sourceNode(),
                     sourceBuilder,
                     sourceMachine,
                     sourceMachine.sourceClock());
             targetJoin.register(
-                    TARGET_RID,
+                    targetRegistration.meshName(),
                     link.targetNode(),
                     targetBuilder,
                     targetMachine,
@@ -1089,6 +1089,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             relocationId,
                             operationId,
                             sourceRef,
+                            MESH,
                             ACTOR_TYPE,
                             TARGET_SPOT_ID,
                             targetSpotAuthority.objectGeneration(),

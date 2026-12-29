@@ -261,6 +261,7 @@ final class ZLinkActorOutageExecutionTest {
                 actors.setLocationLifecycle(new ZLinkLocationLifecycle(f.runtime));
                 var prepared =
                         actors.prepareRelocatedActor(
+                                        actors.meshName,
                                         "settled",
                                         "probe",
                                         new byte[0],

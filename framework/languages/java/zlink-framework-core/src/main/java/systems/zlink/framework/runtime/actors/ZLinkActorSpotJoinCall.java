@@ -237,7 +237,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             "Actor join deadline elapsed before admission"));
         }
         return services.actors()
-                .awaitActorTargetPublication(context.actorRef(), deadlineNanos)
+                .awaitActorTargetPublication(context.meshName(), context.actorRef(), deadlineNanos)
                 .thenCompose(ignored -> executeAfterPredecessor(operationId, deadlineNanos));
     }
 
@@ -831,6 +831,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                         UUID.fromString(transferId),
                         operationId,
                         sourceActor,
+                        context.meshName(),
                         actorType,
                         address.spotId(),
                         address.spotGeneration(),

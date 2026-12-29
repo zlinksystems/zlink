@@ -12,6 +12,7 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
+import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -79,6 +80,8 @@ final class ZLinkActorMultiMeshTest {
     private static final ConcurrentHashMap<String, CompletableFuture<Void>> PING_ATTEMPTS =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Reply>> PING_REPLIES =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, ZLinkActorManager> DESTROY_MANAGERS =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Void>> RELAY_RECEIVED =
             new ConcurrentHashMap<>();
@@ -495,8 +498,8 @@ final class ZLinkActorMultiMeshTest {
         RELAY_RECEIVED.put("remote-second-actor", relayReceived);
         ROOM_JOINED.set(roomJoined);
         ROOM_JOINED_ACTOR_ID.set("remote-second-actor");
-        try (var source = startPeer(store, "source-node");
-                var target = startPeer(store, "target-node")) {
+        try (var source = startPeer(store, "source-node", true);
+                var target = startPeer(store, "target-node", true)) {
             await(
                     target.spotManager()
                             .getOrCreate("target-room", "room")
@@ -528,7 +531,7 @@ final class ZLinkActorMultiMeshTest {
                 assertBindingControls(firstClient);
 
                 assertEquals(
-                        new Reply("second", "source-node-second"),
+                        new Reply("second", "source-node-shared"),
                         await(request(source, "remote-second-actor")));
                 // Capture the generation before the move: after relocation the source
                 // registry may already have dropped the Actor, making actorRef null.
@@ -541,7 +544,7 @@ final class ZLinkActorMultiMeshTest {
                 var relocated =
                         await(source.actorManager().find("remote-second-actor")).orElseThrow();
                 assertEquals("second", relocated.meshName());
-                assertEquals(RoutingId.from("target-node-second"), relocated.nodeRid());
+                assertEquals(RoutingId.from("target-node-shared"), relocated.nodeRid());
                 await(
                         ZLinkActorRuntimeTestAccess.actorJoinRelocationPort(source.actors())
                                 .awaitSourceCleanup(
@@ -553,10 +556,10 @@ final class ZLinkActorMultiMeshTest {
                         "the source SpotNode must not retain the relocated Actor");
 
                 assertEquals(
-                        new Reply("second", "target-node-second"),
+                        new Reply("second", "target-node-shared"),
                         await(request(source, "remote-second-actor")));
                 assertEquals(
-                        new Reply("second", "target-node-second"),
+                        new Reply("second", "target-node-shared"),
                         await(
                                 source.actorClient()
                                         .requestToActor(
@@ -584,8 +587,8 @@ final class ZLinkActorMultiMeshTest {
                 // joinEntrySpot placement-selects among eligible Entry nodes, so either
                 // second-mesh node may receive the Actor; pinning one node is a coin flip.
                 assertTrue(
-                        returned.nodeRid().equals(RoutingId.from("source-node-second"))
-                                || returned.nodeRid().equals(RoutingId.from("target-node-second")),
+                        returned.nodeRid().equals(RoutingId.from("source-node-shared"))
+                                || returned.nodeRid().equals(RoutingId.from("target-node-shared")),
                         "returned node was " + returned.nodeRid());
                 var returnedActor =
                         await(source.actorManager().find("remote-second-actor")).orElseThrow();
@@ -616,10 +619,18 @@ final class ZLinkActorMultiMeshTest {
                     assertEquals("remote-second-actor", replacement.get(5, TimeUnit.SECONDS));
 
                     var owner =
-                            returned.nodeRid().equals(RoutingId.from("target-node-second"))
+                            returned.nodeRid().equals(RoutingId.from("target-node-shared"))
                                     ? target
                                     : source;
-                    assertTrue(await(owner.actorManager().destroy(returnedActor)));
+                    DESTROY_MANAGERS.put("remote-second-actor", owner.actorManager());
+                    assertEquals(
+                            new Reply("second", returned.nodeRid().toString()),
+                            await(
+                                    source.actorClient()
+                                            .requestToActor(
+                                                    "remote-second-actor", new DestroyAndReply())
+                                            .submit(Reply.class)));
+                    DESTROY_MANAGERS.remove("remote-second-actor", owner.actorManager());
                     awaitActorAuthorityRemoval(store, "remote-second-actor");
                     secondDisconnected.get(5, TimeUnit.SECONDS);
                 } finally {
@@ -635,6 +646,7 @@ final class ZLinkActorMultiMeshTest {
             ENTRY_JOINED.set(null);
             ENTRY_JOINED_ACTOR_ID.set(null);
             SESSION_REPLACED.values().remove(replacement);
+            DESTROY_MANAGERS.remove("remote-second-actor");
         }
     }
 
@@ -908,10 +920,17 @@ final class ZLinkActorMultiMeshTest {
                             sharedRid
                                     ? RoutingId.from("shared-node")
                                     : RoutingId.from("node-" + name));
-            node.objects()
-                    .server()
-                    .addEntrySpot(Entry.class)
-                    .addActorFactory(name, Player.class, Factory.class, f -> f.disableRelocation());
+            var objects = node.objects().server().addEntrySpot(Entry.class);
+            if (sharedRid) {
+                objects.addActorFactory(
+                        name,
+                        Player.class,
+                        Factory.class,
+                        factory -> factory.preserveStateWith(TransferAdapter.class));
+            } else {
+                objects.addActorFactory(
+                        name, Player.class, Factory.class, factory -> factory.disableRelocation());
+            }
             if (name.equals("second")) {
                 node.objects()
                         .server()
@@ -1093,6 +1112,11 @@ final class ZLinkActorMultiMeshTest {
 
     private static ZLinkFrameworkRuntime startPeer(ZLinkInMemoryLocationStore store, String nodeId)
             throws Exception {
+        return startPeer(store, nodeId, false);
+    }
+
+    private static ZLinkFrameworkRuntime startPeer(
+            ZLinkInMemoryLocationStore store, String nodeId, boolean sharedRid) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var stream =
@@ -1102,7 +1126,10 @@ final class ZLinkActorMultiMeshTest {
         stream.registerSession(MultiMeshSession.class);
         for (String meshName : List.of("first", "second")) {
             var mesh = options.addRouteMesh(meshName);
-            mesh.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(nodeId + "-" + meshName));
+            mesh.listen("tcp://127.0.0.1:0")
+                    .setRoutingId(
+                            RoutingId.from(
+                                    sharedRid ? nodeId + "-shared" : nodeId + "-" + meshName));
             var objects = mesh.objects().server().addEntrySpot(Entry.class);
             objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
             if (meshName.equals("second")) {
@@ -1137,6 +1164,8 @@ final class ZLinkActorMultiMeshTest {
     public record RelayProbe(String actorId) {}
 
     public record ReturnToEntry() {}
+
+    public record DestroyAndReply() {}
 
     public record EntryObservation(String meshName, RoutingId nodeRid) {}
 
@@ -1260,6 +1289,23 @@ final class ZLinkActorMultiMeshTest {
             if (held != null) return held;
             return CompletableFuture.completedFuture(
                     new Reply(actor.context().meshName(), spot.context().nodeRid().toString()));
+        }
+
+        @ZLinkSpotActorRequest
+        public CompletionStage<Reply> destroyAndReply(
+                Entry spot, Player actor, ZLinkMessageContext context, DestroyAndReply request) {
+            ZLinkActorManager manager = DESTROY_MANAGERS.get(actor.context().actorId());
+            if (manager == null) {
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException("Actor destroy manager is unavailable"));
+            }
+            return manager.find(actor.context().actorId())
+                    .thenCompose(found -> manager.destroy(found.orElseThrow()))
+                    .thenApply(
+                            ignored ->
+                                    new Reply(
+                                            actor.context().meshName(),
+                                            spot.context().nodeRid().toString()));
         }
 
         @ZLinkSpotActorRequest

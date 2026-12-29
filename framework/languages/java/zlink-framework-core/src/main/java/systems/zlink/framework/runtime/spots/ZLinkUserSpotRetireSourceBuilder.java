@@ -1605,7 +1605,9 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                     ZLinkServiceM6BWireCodec.ActorRouteFence,
                                     ZLinkServiceM6BWireCodec.ActorRouteFence>>();
             try {
-                var node = relocationReplies.nodeByRid(stageRequest.sourceNodeRid());
+                var node =
+                        relocationReplies.nodeByRid(
+                                stageRequest.meshName(), stageRequest.sourceNodeRid());
                 Owned spot = captured.inventory().spot();
                 var spotSource = spotRoute(spot, false, targetOwnerGenerations);
                 var spotTarget = spotRoute(spot, true, targetOwnerGenerations);
@@ -1622,7 +1624,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
             } catch (RuntimeException | Error failure) {
                 if (stagedSpotSource != null) {
                     relocationReplies
-                            .nodeByRid(stageRequest.sourceNodeRid())
+                            .nodeByRid(stageRequest.meshName(), stageRequest.sourceNodeRid())
                             .clearStagedRelocationSpotForward(stagedSpotSource, stagedSpotTarget);
                 }
                 for (var entry : stagedActors) {
@@ -1648,7 +1650,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
             Map<String, Long> targetOwnerGenerations = expectedTargetOwnerGenerations();
             Owned spot = captured.inventory().spot();
             relocationReplies
-                    .nodeByRid(stageRequest.sourceNodeRid())
+                    .nodeByRid(stageRequest.meshName(), stageRequest.sourceNodeRid())
                     .clearStagedRelocationSpotForward(
                             spotRoute(spot, false, targetOwnerGenerations),
                             spotRoute(spot, true, targetOwnerGenerations));
@@ -1725,7 +1727,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                 var committedGeneration =
                         Map.of(spot.key(), targetSnapshot.authorityOwnerGeneration());
                 relocationReplies
-                        .nodeByRid(stageRequest.sourceNodeRid())
+                        .nodeByRid(stageRequest.meshName(), stageRequest.sourceNodeRid())
                         .installRelocationSpotForward(
                                 spotRoute(spot, false, committedGeneration),
                                 spotRoute(spot, true, committedGeneration),

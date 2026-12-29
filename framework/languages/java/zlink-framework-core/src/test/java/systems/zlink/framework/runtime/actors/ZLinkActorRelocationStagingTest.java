@@ -35,6 +35,7 @@ final class ZLinkActorRelocationStagingTest {
 
         var prepared =
                 runtime.prepareRelocatedActor(
+                                runtime.meshName,
                                 "actor-a",
                                 "probe",
                                 new byte[0],
@@ -59,6 +60,7 @@ final class ZLinkActorRelocationStagingTest {
         ZLinkActorRuntime runtime = runtime(new AtomicInteger());
         var prepared =
                 runtime.prepareRelocatedActor(
+                                runtime.meshName,
                                 "actor-admission-barrier",
                                 "probe",
                                 new byte[0],
@@ -87,6 +89,7 @@ final class ZLinkActorRelocationStagingTest {
         ZLinkActorRuntime runtime = runtime(destroys);
         var prepared =
                 runtime.prepareRelocatedActor(
+                                runtime.meshName,
                                 "actor-b",
                                 "probe",
                                 new byte[0],
@@ -320,6 +323,7 @@ final class ZLinkActorRelocationStagingTest {
             ZLinkActorRuntime runtime, String actorId) {
         var prepared =
                 runtime.prepareRelocatedActor(
+                                runtime.meshName,
                                 actorId,
                                 "probe",
                                 new byte[0],

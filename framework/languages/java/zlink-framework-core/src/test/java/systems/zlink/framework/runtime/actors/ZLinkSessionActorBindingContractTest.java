@@ -1261,6 +1261,7 @@ final class ZLinkSessionActorBindingContractTest {
         actors.setMeshName(MESH);
         var prepared =
                 actors.prepareRelocatedActor(
+                                actors.meshName,
                                 "actor-1",
                                 "probe",
                                 new byte[0],
@@ -1334,6 +1335,7 @@ final class ZLinkSessionActorBindingContractTest {
         actors.setMeshName(MESH);
         var prepared =
                 actors.prepareRelocatedActor(
+                                actors.meshName,
                                 "actor-1",
                                 "probe",
                                 new byte[0],
@@ -1358,6 +1360,7 @@ final class ZLinkSessionActorBindingContractTest {
             // Publishing another actor holds the owner turn while bindSession waits behind it.
             var other =
                     actors.prepareRelocatedActor(
+                                    actors.meshName,
                                     "other",
                                     "probe",
                                     new byte[0],

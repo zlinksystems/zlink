@@ -333,6 +333,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                             ZLinkUserSpotAggregateStagingOwner.ActorParticipant participant,
                             ZLinkRelocationCancellation cancellation) {
                         return actors.prepareRelocatedActor(
+                                        participant.preparedActorRef().nodeRid().toString(),
                                         participant.actorId(),
                                         participant.actorType(),
                                         participant.state(),
