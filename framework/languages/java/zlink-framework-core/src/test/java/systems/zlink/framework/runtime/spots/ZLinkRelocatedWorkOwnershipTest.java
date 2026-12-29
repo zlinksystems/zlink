@@ -413,6 +413,10 @@ final class ZLinkRelocatedWorkOwnershipTest {
                                         .map(scenario -> Arguments.of(moved, scenario)));
     }
 
+    static Stream<Moved> relocatedHandlerFailureCases() {
+        return spotKinds();
+    }
+
     private static void assertShutdownDiagnostics(
             DispatchErrorSink sink,
             int eventIndex,
@@ -582,6 +586,19 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void targetShutdownWaitsForVerifiedRelocationUntilDeadline(Moved moved, ShutdownCase scenario)
             throws Exception {
+        assertTargetShutdownWaitsForVerifiedRelocationUntilDeadline(moved, scenario);
+    }
+
+    @ParameterizedTest
+    @MethodSource("relocatedHandlerFailureCases")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void relocatedRequestHandlerFailureReportsExactlyOnce(Moved moved) throws Exception {
+        assertTargetShutdownWaitsForVerifiedRelocationUntilDeadline(
+                moved, ShutdownCase.HANDLER_FAILURE);
+    }
+
+    private void assertTargetShutdownWaitsForVerifiedRelocationUntilDeadline(
+            Moved moved, ShutdownCase scenario) throws Exception {
         initializationFailure = InitializationFailure.PENDING;
         failRelocatedHandler = scenario == ShutdownCase.HANDLER_FAILURE;
         restoreState = () -> CompletableFuture.completedFuture(null);
@@ -678,20 +695,18 @@ final class ZLinkRelocatedWorkOwnershipTest {
                         await(accepted.handle((reply, error) -> error == null ? reply : error));
                 int requestErrors = 0;
                 if (scenario == ShutdownCase.HANDLER_FAILURE) {
+                    requestErrors =
+                            Math.toIntExact(targetErrors.reportedCount() - errorsBeforeShutdown);
+                    assertEquals(
+                            1,
+                            requestErrors,
+                            errorSink.dispatchErrorsSince(eventsBeforeShutdown).toString());
                     var cause =
                             SpotActivationBase.unwrapCompletion(
                                     assertInstanceOf(Throwable.class, result));
                     var failure = assertInstanceOf(ZLinkFrameworkException.class, cause);
                     assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, failure.kind());
-                    assertEquals(
-                            moved == Moved.USER_SPOT
-                                    ? "SPOT route request failed: INTERNAL_ERROR"
-                                    : "remote Instance Spot request failed: terminal=INTERNAL_ERROR "
-                                            + "failureCode=FRAMEWORK_ERROR_CODE_REQUEST_FAILED",
-                            failure.getMessage());
-                    requestErrors =
-                            Math.toIntExact(targetErrors.reportedCount() - errorsBeforeShutdown);
-                    assertTrue(requestErrors >= 1);
+                    assertEquals("relocated request handler failed", failure.getMessage());
                 } else if (result instanceof Throwable failure) {
                     var cause = SpotActivationBase.unwrapCompletion(failure);
                     var error = assertInstanceOf(ZLinkFrameworkException.class, cause);
