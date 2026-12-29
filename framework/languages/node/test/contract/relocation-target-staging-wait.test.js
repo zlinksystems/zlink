@@ -264,3 +264,26 @@ for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence', 
     }
   });
 }
+
+for (const source of ['local', 'store']) {
+  test('relocation flow section 4.4 target disposal ' + source, async () => {
+    const f = fixture();
+    f.connect();
+    f.runtime.reserveTargetForPrepare = async () => ({ prepared: { actor: {} } });
+    await f.prepareTarget();
+    const prior = f.runtime.targetStages.get('attempt');
+    const fail = async () => { throw new Error('rollback failed'); };
+    if (source === 'local') prior.owner.abort = fail;
+    else f.runtime.abortTargetReservation = fail;
+    const cleanup = f.runtime.discardTargetStage('attempt', prior);
+    f.runtime.trackTargetFinalize(prior, cleanup);
+    await assert.rejects(cleanup, /rollback failed/);
+    if (source === 'local') {
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      await assert.rejects(f.prepareTarget(), error => error.kind === ZLinkFrameworkErrorKind.Unavailable);
+    } else {
+      assert.equal(f.runtime.targetStages.has('attempt'), false);
+      assert.deepEqual(f.events, ['abort']);
+    }
+  });
+}

@@ -5177,17 +5177,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         })
       );
     } catch (error) {
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
       this.targetAssemblies.delete(stagingId);
       if (!authorityCommitted) {
-        // abortTargetStage may already have assigned failed before throwing.
-        try {
-          if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stage);
-        } finally {
-          this.targetStages.delete(stagingId);
-        }
+        if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stagingId, stage);
         throw error;
       }
+      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
       this.targetStages.delete(stagingId);
       stage.phase = 'failed';
       for (const hidden of stage.staging.hidden.values()) hidden.cancelIngress?.(error);
@@ -6520,6 +6515,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   private async abortTargetStage(
+    stagingId: string,
     stage: LocalStage,
     signal?: AbortSignal,
     disposition: 'abort' | 'replace' = 'abort'
@@ -6537,6 +6533,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     try {
       await stage.owner.abort(stage.staging);
+      // A Store conflict may outlive successful local disposal.
+      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.targetStages.delete(stagingId);
     } catch (error) {
       failures.push(error);
     }
@@ -6558,17 +6557,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.diagnostic('warn', '[zlink.runtime.relocation.target_staging_discarded]', {
       detail: { stagingId }
     });
-    let discarded = false;
     try {
-      await this.abortTargetStage(stage, signal, disposition);
-      discarded = true;
+      await this.abortTargetStage(stagingId, stage, signal, disposition);
     } finally {
-      // A failed replacement must retain its hidden participants. An ordinary
-      // abort may report a Store conflict after local disposal succeeded.
-      if (discarded || disposition === 'abort') {
-        this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
-        this.targetStages.delete(stagingId);
-      }
       this.targetAssemblies.delete(stagingId);
     }
   }
