@@ -135,7 +135,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
         Assert.Equal(1UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
 
-        await fixture.CloseNodeAsync();
+        var close = fixture.CloseNodeAsync().AsTask();
+        await hold.ReleaseConnectedAsync();
+        await close.WaitAsync(PacketOrderWait);
 
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
     }
