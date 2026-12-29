@@ -29,6 +29,8 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -46,8 +48,11 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.logging.Handler;
@@ -1252,6 +1257,206 @@ final class ZLinkProviderAuthorityIsolationTest {
         assertTrue(snapshot(recording, AGGREGATE_ROWS).isEmpty());
     }
 
+    @Test
+    void abortedCleanupClearsMarkersBeforeInventoryAndDeletesAggregateLast() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var recording = new RecordingStore(fixture.store());
+        var repository = new ZLinkProviderAuthorityRepository(recording);
+        var fence = sealAndPrepare(fixture, repository);
+        putAbortedRecord(recording, fixture, fence);
+        recording.clearWrites();
+
+        assertEquals(
+                ZLinkAggregateAbortResult.ABORTED,
+                repository.abortAggregate(fence, REPO_OPEN).toCompletableFuture().join());
+
+        String prefix = inventoryPrefix(fence);
+        String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
+        int markerClear = recording.firstAuthorityPut();
+        int firstInventoryDelete = recording.firstEvent("delete", prefix);
+        assertTrue(markerClear >= 0, recording.events.toString());
+        assertTrue(firstInventoryDelete >= 0, recording.events.toString());
+        assertTrue(
+                markerClear < firstInventoryDelete,
+                "participant markers must be removed before inventory: " + recording.events);
+        assertEquals(
+                "delete:" + aggregate,
+                recording.events.getLast(),
+                "aggregate record must be deleted last: " + recording.events);
+        for (var request : recording.writes) {
+            for (var mutation : request.mutations()) {
+                assertTrue(
+                        request.conditions().stream()
+                                .anyMatch(
+                                        condition ->
+                                                condition instanceof ZLinkStoreVersionCondition
+                                                        && ((ZLinkStoreVersionCondition) condition)
+                                                                .key()
+                                                                .equals(mutation.key())),
+                        "cleanup mutation lacks its StoreVersion condition: " + request);
+            }
+        }
+    }
+
+    @Test
+    void abortedCleanupThatCannotClearMarkerReturnsStaleWithoutDeletingInventory() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        putAbortedRecord(fixture.store(), fixture, fence);
+        String prefix = inventoryPrefix(fence);
+        var inventoryBefore = snapshot(fixture.store(), prefix);
+        var authoritiesBefore = snapshot(fixture.store(), "authority\0");
+        var markerWriteConflicts = new java.util.concurrent.atomic.AtomicInteger();
+        var refusingMarkerClear =
+                new RecordingStore(
+                        fixture.store(),
+                        request -> {
+                            boolean markerWrite =
+                                    request.mutations().stream()
+                                            .anyMatch(
+                                                    mutation ->
+                                                            mutation instanceof ZLinkStorePut put
+                                                                    && put.key()
+                                                                            .value()
+                                                                            .startsWith(
+                                                                                    "authority\0"));
+                            if (markerWrite) markerWriteConflicts.incrementAndGet();
+                            return markerWrite;
+                        });
+
+        assertEquals(
+                ZLinkAggregateAbortResult.STALE,
+                new ZLinkProviderAuthorityRepository(refusingMarkerClear)
+                        .abortAggregate(fence, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+
+        assertTrue(markerWriteConflicts.get() > 0, "marker write was not intercepted");
+        assertEquals(inventoryBefore, snapshot(fixture.store(), prefix));
+        assertEquals(authoritiesBefore, snapshot(fixture.store(), "authority\0"));
+        assertEquals("aborted", aggregateState(fixture.store(), fence));
+    }
+
+    @Test
+    void ownedStagingCleanupDeletesAggregateRecordAfterMarkersAndInventory() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var recording = new RecordingStore(fixture.store());
+        var repository = new ZLinkProviderAuthorityRepository(recording);
+        var staleParticipant = fixture.request().participants().getLast();
+        var key = ZLinkAuthorityKeyCodec.storeKey(staleParticipant.authorityKey());
+        var current = assertInstanceOf(
+                ZLinkStoreReadFound.class, fixture.store().read(key, OPEN).toCompletableFuture().join());
+        put(fixture.store(), key, current.value().bytes());
+        recording.clearWrites();
+
+        assertInstanceOf(
+                ZLinkAggregateConflict.class,
+                repository.prepareAggregate(fixture.request(), REPO_OPEN).toCompletableFuture().join());
+
+        var fence = fenceOf(fixture);
+        String inventoryPrefix = inventoryPrefix(fence);
+        String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
+        assertTrue(recording.firstAuthorityPut() >= 0, recording.events.toString());
+        assertTrue(recording.firstEvent("delete", inventoryPrefix) >= 0, recording.events.toString());
+        assertEquals(
+                "delete:" + aggregate,
+                recording.events.getLast(),
+                "owned staging must delete its aggregate record last: " + recording.events);
+        assertTrue(snapshot(fixture.store(), AGGREGATE_ROWS).isEmpty());
+    }
+
+    @Test
+    void ownedStagingMarkerConflictRetainsAbortedRecordAndInventoryForRetry() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var staleParticipant = fixture.request().participants().getLast();
+        var staleKey = ZLinkAuthorityKeyCodec.storeKey(staleParticipant.authorityKey());
+        var staleRecord = assertInstanceOf(
+                ZLinkStoreReadFound.class, fixture.store().read(staleKey, OPEN).toCompletableFuture().join());
+        put(fixture.store(), staleKey, staleRecord.value().bytes());
+        var markerPuts = new java.util.concurrent.atomic.AtomicInteger();
+        var refusingCleanup =
+                new RecordingStore(
+                        fixture.store(),
+                        request -> {
+                            boolean markerPut =
+                                    request.mutations().stream()
+                                            .anyMatch(
+                                                    mutation ->
+                                                            mutation instanceof ZLinkStorePut put
+                                                                    && put.key()
+                                                                            .value()
+                                                                            .startsWith(
+                                                                                    "authority\0"));
+                            return markerPut && markerPuts.incrementAndGet() > 1;
+                        });
+        var repository = new ZLinkProviderAuthorityRepository(refusingCleanup);
+
+        assertInstanceOf(
+                ZLinkAggregateConflict.class,
+                repository.prepareAggregate(fixture.request(), REPO_OPEN).toCompletableFuture().join());
+
+        var fence = fenceOf(fixture);
+        assertTrue(markerPuts.get() >= 2, "marker cleanup write was not refused");
+        assertEquals("aborted", aggregateState(fixture.store(), fence));
+        assertFalse(snapshot(fixture.store(), inventoryPrefix(fence)).isEmpty());
+        assertFalse(snapshot(fixture.store(), "authority\0").isEmpty());
+    }
+
+    @Test
+    void missingAggregateFallbackReturnsStaleAndKeepsInventoryWhenMarkerClearConflicts() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = sealAndPrepare(fixture, fixture.repository());
+        putAbortedRecord(fixture.store(), fixture, fence);
+        String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
+        String prefix = inventoryPrefix(fence);
+        remove(fixture.store(), aggregate);
+        var inventoryBefore = snapshot(fixture.store(), prefix);
+        var refusingMarkerClear =
+                new RecordingStore(
+                        fixture.store(),
+                        request ->
+                                request.mutations().stream()
+                                        .anyMatch(
+                                                mutation ->
+                                                        mutation instanceof ZLinkStorePut put
+                                                                && put.key()
+                                                                        .value()
+                                                                        .startsWith("authority\0")));
+
+        assertEquals(
+                ZLinkAggregateAbortResult.STALE,
+                new ZLinkProviderAuthorityRepository(refusingMarkerClear)
+                        .abortAggregate(fence, REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
+        assertEquals(inventoryBefore, snapshot(fixture.store(), prefix));
+        assertFalse(snapshot(fixture.store(), "authority\0").isEmpty());
+    }
+
+    @Test
+    void readAggregateProgressTreatsConcurrentCommittedCleanupAsFinished() throws Exception {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var delegate = fixture.store();
+        var fence = seal(fixture);
+        putCommittedRecord(delegate, fixture, fence);
+        String root = inventoryPrefix(fence) + "root";
+        var gated = new GatedInventoryRootReadStore(delegate, new ZLinkStoreKey(root));
+        var repository = new ZLinkProviderAuthorityRepository(gated);
+        String version = aggregateVersion(delegate, fence);
+
+        var read = repository.readAggregateProgress(fence, REPO_OPEN).toCompletableFuture();
+        assertTrue(gated.rootReadEntered.await(3, TimeUnit.SECONDS), "inventory root was not read");
+        try {
+            assertTrue(repository.removeAggregateProgress(fence, version, REPO_OPEN)
+                    .toCompletableFuture()
+                    .join());
+        } finally {
+            gated.releaseRootRead.complete(null);
+        }
+
+        assertTrue(read.join().isEmpty());
+    }
+
     private static ZLinkAggregateFence fenceOf(
             ZLinkProviderAuthorityRepositoryTest.AggregateFixture fixture) {
         var request = fixture.request();
@@ -1850,9 +2055,38 @@ final class ZLinkProviderAuthorityIsolationTest {
     private static final class RecordingStore implements ZLinkLocationStore {
         final ZLinkLocationStore delegate;
         final List<String> deleted = new ArrayList<>();
+        final List<String> events = new ArrayList<>();
+        final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
+        private final Predicate<ZLinkStoreWriteRequest> conflictOn;
 
         RecordingStore(ZLinkLocationStore delegate) {
+            this(delegate, ignored -> false);
+        }
+
+        RecordingStore(
+                ZLinkLocationStore delegate, Predicate<ZLinkStoreWriteRequest> conflictOn) {
             this.delegate = delegate;
+            this.conflictOn = conflictOn;
+        }
+
+        void clearWrites() {
+            deleted.clear();
+            events.clear();
+            writes.clear();
+        }
+
+        int firstAuthorityPut() {
+            for (int index = 0; index < events.size(); index++) {
+                if (events.get(index).startsWith("put:authority\0")) return index;
+            }
+            return -1;
+        }
+
+        int firstEvent(String operation, String keyPrefix) {
+            for (int index = 0; index < events.size(); index++) {
+                if (events.get(index).startsWith(operation + ":" + keyPrefix)) return index;
+            }
+            return -1;
         }
 
         @Override
@@ -1866,18 +2100,65 @@ final class ZLinkProviderAuthorityIsolationTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            if (conflictOn.test(request)) {
+                return CompletableFuture.completedFuture(
+                        new ZLinkStoreWriteConflict(java.time.Instant.EPOCH));
+            }
             return delegate.write(request, cancellation)
                     .thenApply(
                             result -> {
                                 if (result instanceof ZLinkStoreWriteApplied) {
+                                    writes.add(request);
                                     for (var mutation : request.mutations()) {
                                         if (mutation instanceof ZLinkStoreDelete delete) {
                                             deleted.add(delete.key().value());
+                                            events.add("delete:" + delete.key().value());
+                                        } else if (mutation instanceof ZLinkStorePut put) {
+                                            events.add("put:" + put.key().value());
                                         }
                                     }
                                 }
                                 return result;
                             });
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.scan(request, cancellation);
+        }
+    }
+
+    private static final class GatedInventoryRootReadStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private final ZLinkStoreKey root;
+        private final AtomicBoolean gate = new AtomicBoolean();
+        final CountDownLatch rootReadEntered = new CountDownLatch(1);
+        final CompletableFuture<Void> releaseRootRead = new CompletableFuture<>();
+
+        GatedInventoryRootReadStore(ZLinkLocationStore delegate, ZLinkStoreKey root) {
+            this.delegate = delegate;
+            this.root = root;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            if (!key.equals(root) || !gate.compareAndSet(false, true)) {
+                return delegate.read(key, cancellation);
+            }
+            var captured = delegate.read(key, cancellation);
+            rootReadEntered.countDown();
+            return captured.thenCombine(releaseRootRead, (result, ignored) -> result);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.write(request, cancellation);
         }
 
         @Override
