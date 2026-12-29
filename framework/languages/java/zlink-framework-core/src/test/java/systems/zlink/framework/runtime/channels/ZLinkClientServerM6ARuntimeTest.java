@@ -123,6 +123,8 @@ final class ZLinkClientServerM6ARuntimeTest {
                         scheduler,
                         infrastructure,
                         Duration.ofHours(1),
+                        Duration.ofSeconds(15),
+                        System::nanoTime,
                         100);
         ZLinkChannelRuntime.AutoConnectSurface server =
                 new ZLinkChannelRuntime.AutoConnectSurface(
@@ -175,6 +177,8 @@ final class ZLinkClientServerM6ARuntimeTest {
                         scheduler,
                         infrastructure,
                         Duration.ofHours(1),
+                        Duration.ofSeconds(15),
+                        System::nanoTime,
                         100);
         ZLinkChannelRuntime.AutoConnectSurface server =
                 new ZLinkChannelRuntime.AutoConnectSurface(

@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -33,7 +34,7 @@ final class ZLinkAutoConnectReconciler {
             new HashMap<>();
     private boolean storeFailed;
     private long storeFailureStartedNanos = -1;
-    private long recoveryDeferUntilNanos;
+    private long recoveryDeferUntilNanos = Long.MIN_VALUE;
 
     ZLinkAutoConnectReconciler(
             ZLinkAutoConnectPlanner.Local local,
@@ -60,16 +61,19 @@ final class ZLinkAutoConnectReconciler {
 
     CompletionStage<Void> tick(
             Executor continuationExecutor, ZLinkStoreCancellation.Admission cancellation) {
-        return peers.listPeers(local.type(), local.meshName(), null, cancellation)
+        long scanStarted = nanoTime.getAsLong();
+        boolean recovering = storeFailed || scanStarted < recoveryDeferUntilNanos;
+        return peers.scanPeers(local.type(), local.meshName(), null, cancellation)
                 .handleAsync(
-                        (rows, failure) -> {
+                        (scan, failure) -> {
                             if (failure != null) {
                                 if (!storeFailed) storeFailureStartedNanos = nanoTime.getAsLong();
                                 storeFailed = true;
                                 retryPendingTargetsWithinStoreFailureGrace();
                                 return CompletableFuture.<Void>completedFuture(null);
                             }
-                            return reconcile(rows, continuationExecutor);
+                            if (!recovering) scan.confirmAbsence().run();
+                            return reconcile(scan.rows(), continuationExecutor, recovering);
                         },
                         continuationExecutor)
                 .thenCompose(stage -> stage);
@@ -96,7 +100,7 @@ final class ZLinkAutoConnectReconciler {
     }
 
     private CompletionStage<Void> reconcile(
-            List<ZLinkAutoConnectPeer> rows, Executor continuationExecutor) {
+            List<ZLinkAutoConnectPeer> rows, Executor continuationExecutor, boolean recovering) {
         if (storeFailed) {
             storeFailed = false;
             storeFailureStartedNanos = -1;
@@ -104,9 +108,6 @@ final class ZLinkAutoConnectReconciler {
         }
         Map<String, ZLinkAutoConnectPlanner.Target> desired =
                 ZLinkAutoConnectPlanner.computeDesired(local, rows);
-        if (nanoTime.getAsLong() < recoveryDeferUntilNanos) {
-            lastDesired.forEach(desired::putIfAbsent);
-        }
         Map<String, ZLinkAutoConnectPlanner.Target> nextNotRequired =
                 ZLinkAutoConnectPlanner.computeNotRequired(local, rows);
         Map<String, ZLinkAutoConnectPlanner.Target> nextExpectations = new HashMap<>();
@@ -116,6 +117,28 @@ final class ZLinkAutoConnectReconciler {
             if (target != null && ZLinkAutoConnectPlanner.hasRid(target.nodeRid())) {
                 nextExpectations.put(target.nodeRid().toHex(), target);
             }
+        }
+        // MeshNode §7.1: keep an existing admission on either side, never redial
+        // a missing peer or let it occupy an endpoint claimed by its replacement.
+        var endpoints = new HashSet<String>();
+        nextExpectations.values().forEach(target -> endpoints.add(target.endpoint()));
+        var retained = new HashSet<String>();
+        admissionExpectations.forEach(
+                (rid, previous) -> {
+                    if (!nextExpectations.containsKey(rid)
+                            && !endpoints.contains(previous.endpoint())
+                            && (recovering || executor.admitted(previous))) {
+                        nextExpectations.put(rid, previous);
+                        retained.add(previous.key());
+                    }
+                });
+        if (recovering) {
+            lastDesired.forEach(
+                    (key, target) -> {
+                        if (retained.contains(key)
+                                || !ZLinkAutoConnectPlanner.hasRid(target.nodeRid()))
+                            desired.putIfAbsent(key, target);
+                    });
         }
         // Runtime monitoring §5: a peer that needs no connection is never shown as not connected.
         // It is marked before its expectation is registered and cleared after that is forgotten.
@@ -193,6 +216,18 @@ final class ZLinkAutoConnectReconciler {
                             }
                             observedManual.putAll(manualSnapshot);
                             List<String> toRemove = new ArrayList<>();
+                            active.keySet().stream()
+                                    .filter(
+                                            key ->
+                                                    !desired.containsKey(key)
+                                                            && !retained.contains(key))
+                                    .forEach(toRemove::add);
+                            toRemove.forEach(
+                                    key -> {
+                                        ZLinkAutoConnectPlanner.Target target = active.get(key);
+                                        if (attemptConnection(() -> executor.disconnect(target)))
+                                            active.remove(key);
+                                    });
                             for (Map.Entry<String, ZLinkAutoConnectPlanner.Target> entry :
                                     desired.entrySet()) {
                                 ZLinkAutoConnectPlanner.Target current = active.get(entry.getKey());
@@ -208,15 +243,6 @@ final class ZLinkAutoConnectReconciler {
                                     active.put(entry.getKey(), target);
                                 }
                             }
-                            active.keySet().stream()
-                                    .filter(key -> !desired.containsKey(key))
-                                    .forEach(toRemove::add);
-                            toRemove.forEach(
-                                    key -> {
-                                        ZLinkAutoConnectPlanner.Target target = active.get(key);
-                                        if (attemptConnection(() -> executor.disconnect(target)))
-                                            active.remove(key);
-                                    });
                         },
                         continuationExecutor);
         return CompletableFuture.allOf(

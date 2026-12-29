@@ -73,6 +73,22 @@ void mesh_node_runtime_t::configure_relocation_metric_context (
     }
 }
 
+bool mesh_node_runtime_t::retains_admission (const zlink::routing_id_t &rid,
+                                             std::uint64_t generation) const
+{
+    if (!_node || !generation)
+        return false;
+    const auto peer = _node->transport ().topology ().peer (rid.to_bytes ());
+    return peer && peer->ready && peer->descriptor.lifecycle_generation == generation;
+}
+
+void mesh_node_runtime_t::bind_channel_owners (
+  std::shared_ptr<runtime::peer_owner_tracker_t> owners)
+{
+    if (_node)
+        _node->transport ().topology ().bind_channel_owners (std::move (owners));
+}
+
 std::string mesh_node_runtime_t::mesh_name () const
 {
     return _state->lane.run_sync ([&] { return _state->mesh_name; });

@@ -518,6 +518,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
 
                             @Override
+                            public void onFullScan(
+                                    String meshName,
+                                    systems.zlink.framework.runtime.locations
+                                                    .ZLinkOwnerLeaseReadOrder.ReadIdentity
+                                            readIdentity) {
+                                if (meshPeerAuthorityResolver != null)
+                                    meshPeerAuthorityResolver.completeScan(meshName, readIdentity);
+                            }
+
+                            @Override
                             public void onListed(
                                     String meshName,
                                     systems.zlink.framework.runtime.locations

@@ -367,6 +367,7 @@ class live_location_reader_t final
     struct mesh_observation_t
     {
         mesh_sources_t sources;
+        owner_lease_read_order_t::read_identity_t read_identity{};
         std::uint64_t generation = 0;
         mutable task_completion_source_t<void> changed;
     };
@@ -386,12 +387,24 @@ class live_location_reader_t final
                        std::stop_token cancellation = {},
                        peer_owner_tracker_t::is_connected_t is_connected = {})
     {
+        const auto scan = co_await observe_mesh_sources (std::move (mesh_name), deadline_at,
+                                                         cancellation, std::move (is_connected));
+        co_return std::shared_ptr<const mesh_sources_t>{scan, &scan->sources};
+    }
+
+    task_t<std::shared_ptr<const mesh_observation_t>>
+    observe_mesh_sources (std::string mesh_name,
+                          std::chrono::steady_clock::time_point deadline_at,
+                          std::stop_token cancellation,
+                          peer_owner_tracker_t::is_connected_t is_connected)
+    {
         const auto generation = _next_poll_generation.fetch_add (1, std::memory_order_acq_rel) + 1;
         const auto fencing_margin = _gate->fencing_margin;
         const auto tracker = peer_owner_tracker ();
         const auto first_page_identity = owner_lease_read_order_t::begin (tracker->store_epoch ());
         auto observation = std::make_shared<mesh_observation_t> ();
         observation->generation = generation;
+        observation->read_identity = first_page_identity;
         auto &sources = observation->sources;
         std::vector<mesh_node_descriptor_t> polled_descriptors;
         struct polled_lease_t
@@ -470,7 +483,7 @@ class live_location_reader_t final
                 break;
             }
         } while (true);
-        co_return std::shared_ptr<const mesh_sources_t>{observation, &sources};
+        co_return std::shared_ptr<const mesh_observation_t>{std::move (observation)};
     }
 
     std::optional<std::shared_ptr<const mesh_node_descriptor_t>>

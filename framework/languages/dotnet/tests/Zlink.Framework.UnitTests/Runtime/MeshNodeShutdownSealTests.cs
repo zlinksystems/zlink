@@ -2393,6 +2393,12 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
         );
 
+        var admittedInbound = Assert.Single(
+            left.Peers(),
+            peer => peer.RoutingId == rightRid && peer.State == MeshPeerState.Admitted
+        );
+        Assert.False(left.RemovePeerConnectionIfNotAdmitted(admittedInbound.ConnectionIntentId));
+
         // The local connection intent is pending against a different endpoint;
         // removing it must not retire the independently admitted inbound route.
         var pendingIntent = left.ConnectPeer("tcp://127.0.0.1:1", rightRid);
