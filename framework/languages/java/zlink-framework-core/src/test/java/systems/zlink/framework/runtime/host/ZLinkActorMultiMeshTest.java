@@ -85,7 +85,6 @@ final class ZLinkActorMultiMeshTest {
     private static final AtomicReference<CompletableFuture<EntryObservation>> ENTRY_JOINED =
             new AtomicReference<>();
     private static final AtomicReference<String> ENTRY_JOINED_ACTOR_ID = new AtomicReference<>();
-    private static final AtomicReference<RoutingId> ENTRY_JOINED_NODE_RID = new AtomicReference<>();
     private static final ConcurrentHashMap<RoutingId, CompletableFuture<String>> SESSION_REPLACED =
             new ConcurrentHashMap<>();
 
@@ -483,15 +482,18 @@ final class ZLinkActorMultiMeshTest {
                 assertEquals(
                         new Reply("second", "source-node-second"),
                         await(request(source, "remote-second-actor")));
+                // Capture the generation before the move: after relocation the source
+                // registry may already have dropped the Actor, making actorRef null.
+                var sourceActorRef =
+                        ZLinkActorRuntimeTestAccess.actorRef(
+                                source.actors(), "remote-second-actor");
+                assertNotNull(sourceActorRef);
                 await(request(source, "remote-second-actor", new JoinRoom("target-room")));
                 roomJoined.get(5, TimeUnit.SECONDS);
                 var relocated =
                         await(source.actorManager().find("remote-second-actor")).orElseThrow();
                 assertEquals("second", relocated.meshName());
                 assertEquals(RoutingId.from("target-node-second"), relocated.nodeRid());
-                var sourceActorRef =
-                        ZLinkActorRuntimeTestAccess.actorRef(
-                                source.actors(), "remote-second-actor");
                 await(
                         ZLinkActorRuntimeTestAccess.actorJoinRelocationPort(source.actors())
                                 .awaitSourceCleanup(
@@ -525,14 +527,22 @@ final class ZLinkActorMultiMeshTest {
 
                 ENTRY_JOINED.set(entryJoined);
                 ENTRY_JOINED_ACTOR_ID.set("remote-second-actor");
-                ENTRY_JOINED_NODE_RID.set(RoutingId.from("target-node-second"));
                 await(
                         source.actorClient()
                                 .requestToActor("remote-second-actor", new ReturnToEntry())
                                 .submit(Reply.class));
                 var returned = entryJoined.get(5, TimeUnit.SECONDS);
                 assertEquals("second", returned.meshName());
-                assertEquals(RoutingId.from("target-node-second"), returned.nodeRid());
+                // joinEntrySpot placement-selects among eligible Entry nodes, so either
+                // second-mesh node may receive the Actor; pinning one node is a coin flip.
+                assertTrue(
+                        returned.nodeRid().equals(RoutingId.from("source-node-second"))
+                                || returned.nodeRid().equals(RoutingId.from("target-node-second")),
+                        "returned node was " + returned.nodeRid());
+                var returnedActor =
+                        await(source.actorManager().find("remote-second-actor")).orElseThrow();
+                assertEquals("second", returnedActor.meshName());
+                assertEquals(returned.nodeRid(), returnedActor.nodeRid());
 
                 firstActors.enterRelayDispatch(
                         new ZLinkStreamHeader(
@@ -552,12 +562,16 @@ final class ZLinkActorMultiMeshTest {
                             source.sessionActors(
                                     "actor-multi-mesh-source-node",
                                     secondSession.routingId().orElseThrow());
-                    var secondBinding = await(secondActors.bind(relocated));
+                    var secondBinding = await(secondActors.bind(returnedActor));
                     assertEquals("second", secondBinding.ref().meshName());
                     assertBindingControls(secondClient);
                     assertEquals("remote-second-actor", replacement.get(5, TimeUnit.SECONDS));
 
-                    assertTrue(await(target.actorManager().destroy(relocated)));
+                    var owner =
+                            returned.nodeRid().equals(RoutingId.from("target-node-second"))
+                                    ? target
+                                    : source;
+                    assertTrue(await(owner.actorManager().destroy(returnedActor)));
                     awaitActorAuthorityRemoval(store, "remote-second-actor");
                     secondDisconnected.get(5, TimeUnit.SECONDS);
                 } finally {
@@ -572,7 +586,6 @@ final class ZLinkActorMultiMeshTest {
             ROOM_JOINED_ACTOR_ID.set(null);
             ENTRY_JOINED.set(null);
             ENTRY_JOINED_ACTOR_ID.set(null);
-            ENTRY_JOINED_NODE_RID.set(null);
             SESSION_REPLACED.values().remove(replacement);
         }
     }
@@ -1140,10 +1153,7 @@ final class ZLinkActorMultiMeshTest {
         public CompletionStage<Void> onJoinedActor(Player actor) {
             String actorId = actor.context().actorId();
             CompletableFuture<EntryObservation> joined = ENTRY_JOINED.get();
-            RoutingId expectedNodeRid = ENTRY_JOINED_NODE_RID.get();
-            if (actorId.equals(ENTRY_JOINED_ACTOR_ID.get())
-                    && joined != null
-                    && (expectedNodeRid == null || expectedNodeRid.equals(context.nodeRid()))) {
+            if (actorId.equals(ENTRY_JOINED_ACTOR_ID.get()) && joined != null) {
                 joined.complete(
                         new EntryObservation(actor.context().meshName(), context.nodeRid()));
             }
