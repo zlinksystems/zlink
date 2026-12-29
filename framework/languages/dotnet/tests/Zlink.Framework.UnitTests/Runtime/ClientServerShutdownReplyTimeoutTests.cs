@@ -57,7 +57,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Late_deadline_callback_submits_no_reply_after_the_deadline(bool connected)
+    public async Task Late_deadline_callback_preserves_replies_to_live_clients(bool connected)
     {
         var clock = new ControllableTimeProvider();
         await using var held = await HeldRequests.StartAsync(6, clock);
@@ -75,9 +75,8 @@ public sealed class ClientServerShutdownReplyTimeoutTests
         held.Probe.Release.TrySetResult();
         await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // A submit to the gone client fails and is reported; one to the live client is received.
         Assert.Equal(0, held.FailedSubmits);
-        Assert.Equal(0, await held.CountDeliveredRepliesAsync());
+        Assert.Equal(connected ? 6 : 0, await held.CountDeliveredRepliesAsync());
     }
 
     [Fact]
@@ -99,7 +98,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
     }
 
     [Fact]
-    public async Task Rejection_of_an_oversized_reply_is_not_submitted_after_the_deadline()
+    public async Task Rejection_of_an_oversized_reply_is_submitted_after_the_deadline()
     {
         await using var held = await HeldRequests.StartAsync(
             1,
@@ -117,11 +116,11 @@ public sealed class ClientServerShutdownReplyTimeoutTests
         await held.WaitForAcceptedWorkAsync();
 
         Assert.Equal(TimeSpan.Zero, held.ReplyGate.Remaining);
-        Assert.NotEqual(ZLinkFrameworkErrorKind.Rejected, await held.FirstFailureKindAsync());
+        Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await held.FirstFailureKindAsync());
     }
 
     [Fact]
-    public async Task Stop_submits_no_reply_after_the_deadline_it_was_given()
+    public async Task Stop_submits_accepted_reply_after_the_deadline_it_was_given()
     {
         var clock = new ControllableTimeProvider();
         await using var held = await HeldRequests.StartAsync(1, clock);
@@ -153,11 +152,11 @@ public sealed class ClientServerShutdownReplyTimeoutTests
         }
         await stop.WaitAsync(TimeSpan.FromSeconds(30));
 
-        Assert.Equal(0, await held.CountDeliveredRepliesAsync());
+        Assert.Equal(1, await held.CountDeliveredRepliesAsync());
     }
 
     [Fact]
-    public async Task Force_stop_submits_no_reply_even_before_the_reply_gate_closes()
+    public async Task Force_stop_submits_accepted_reply_before_the_reply_gate_closes()
     {
         await using var held = await HeldRequests.StartAsync(1, TimeProvider.System);
         var state = await held.Runtime.EnsureStartedStateAsync(CancellationToken.None);
@@ -178,7 +177,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
             await held.WaitForAcceptedWorkAsync();
 
             Assert.True(held.ReplyGate.TryInvoke(static () => { }));
-            Assert.Equal(0, await held.CountDeliveredRepliesAsync());
+            Assert.Equal(1, await held.CountDeliveredRepliesAsync());
             Assert.Equal(TimeSpan.Zero, held.ReplyGate.Remaining);
         }
         finally

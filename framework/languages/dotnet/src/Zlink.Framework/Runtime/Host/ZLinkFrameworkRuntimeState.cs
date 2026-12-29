@@ -47,6 +47,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 context.GetCoreHwmBudgetSnapshot().ResolvedMemoryLimitBytes
             )
         );
+        OutboundStop = CancellationTokenSource
+            .CreateLinkedTokenSource(StopTokenSource.Token, ForceStopTokenSource.Token)
+            .Token;
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(
             context,
@@ -74,6 +77,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     internal ZLinkHostCapacityProjection Capacity { get; }
 
     public CancellationTokenSource StopTokenSource { get; } = new();
+
+    internal CancellationToken OutboundStop { get; }
 
     internal CancellationTokenSource ForceStopTokenSource { get; } = new();
 

@@ -668,7 +668,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             catch (ZlinkException) { }
         var claim = readyBatch.TakeClaim(index);
 
-        RouteBatch? nodeRoutes = null;
+        List<ZLinkBackendRouteReceived>? nodeRoutes = null;
         SpotDispatchState? routeDispatch = null;
         try
         {
@@ -763,14 +763,12 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             // Start this owner's records in claim order. A suspended handler's
             // result remains with the worker, while the claim returns for the
             // next bounded batch and other owners run on their own workers.
+            var previous = pending.Routes;
             if (nodeRoutes is not null)
-            {
-                nodeRoutes.Previous = pending.Routes;
                 pending.Routes = nodeRoutes;
-            }
             var dispatch = DispatchNodeRoutes(nodeRoutes, cancellationToken);
             if (nodeRoutes is not null && dispatch.IsCompleted)
-                pending.Routes = nodeRoutes.Previous;
+                pending.Routes = previous;
             // The asynchronous handler owns this list until its result completes.
             // Clearing it here invalidates an enumerator suspended inside the handler.
             nodeRoutes = null;
@@ -816,7 +814,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
         string ownerSpotId,
         ActorRef ownerActor,
-        ref RouteBatch? nodeRoutes,
+        ref List<ZLinkBackendRouteReceived>? nodeRoutes,
         MeshPending pending,
         ref SpotDispatchState? routeDispatch
     )
@@ -830,7 +828,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             case MeshRecordKind.NodeRequest:
             case MeshRecordKind.ChannelSend:
             case MeshRecordKind.ChannelRequest:
-                EnqueueNodeRoute(batch, index, record, ref nodeRoutes);
+                EnqueueNodeRoute(batch, index, record, ref nodeRoutes, pending);
                 return default;
             case MeshRecordKind.SpotSend:
             case MeshRecordKind.SpotRequest:
@@ -1029,7 +1027,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         MeshReceiveBatch batch,
         int index,
         MeshReceiveRecord record,
-        ref RouteBatch? nodeRoutes
+        ref List<ZLinkBackendRouteReceived>? nodeRoutes,
+        MeshPending pending
     )
     {
         var nativeReply = record.NativeApplicationReply;
@@ -1068,7 +1067,11 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             return;
         }
 
-        (nodeRoutes ??= new(batch.Count)).Add(received);
+        // Only overlapping batches need a link to a still-running dispatch.
+        nodeRoutes ??= pending.Routes is { } previous
+            ? new RouteBatch(batch.Count) { Previous = previous }
+            : new List<ZLinkBackendRouteReceived>(batch.Count);
+        nodeRoutes.Add(received);
     }
 
     internal ValueTask DispatchNodeRoutes(

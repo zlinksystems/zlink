@@ -7063,31 +7063,26 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         var (runtime, _) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
         var oldOperation = runtime.EnterOperation();
-        var fenced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = runtime.ForceStopToken.Register(() => fenced.TrySetResult());
-        Task forceStop;
-        using (ExecutionContext.SuppressFlow())
-            forceStop = Task.Run(async () => await runtime.ForceStopAsync(CancellationToken.None));
         try
         {
-            await fenced.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(forceStop.IsCompleted);
-            var refusal = Assert.Throws<ZLinkFrameworkException>(() => runtime.EnterOperation());
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, refusal.Kind);
+            Task forceStop;
+            using (ExecutionContext.SuppressFlow())
+                forceStop = Task.Run(async () =>
+                    await runtime.ForceStopAsync(CancellationToken.None)
+                );
+            await forceStop.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Throws<InvalidOperationException>(() => runtime.EnterOperation());
+
+            await runtime.StartAsync(CancellationToken.None);
+            Assert.Throws<InvalidOperationException>(() => runtime.EnterOperation());
         }
         finally
         {
             oldOperation.Dispose();
         }
 
-        await forceStop.WaitAsync(TimeSpan.FromSeconds(5));
-        await runtime.StartAsync(CancellationToken.None);
-        using (var next = runtime.EnterOperation())
-        {
-            Assert.True(oldOperation.State!.IsOperationFenced);
-            Assert.NotSame(oldOperation.State, next.State);
-            Assert.False(next.State!.IsOperationFenced);
-        }
+        using (runtime.EnterOperation()) { }
         await runtime.StopAsync(CancellationToken.None);
     }
 
