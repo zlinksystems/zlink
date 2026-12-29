@@ -127,6 +127,7 @@ class stream_reply_submission_t : public std::enable_shared_from_this<stream_rep
         relay_guard_t &operator= (relay_guard_t &&other) noexcept;
         relay_guard_t (const relay_guard_t &) = delete;
         relay_guard_t &operator= (const relay_guard_t &) = delete;
+        explicit operator bool () const noexcept { return _owner != nullptr; }
         ~relay_guard_t ();
 
       private:
