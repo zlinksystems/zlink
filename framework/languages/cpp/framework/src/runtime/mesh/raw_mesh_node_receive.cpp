@@ -73,7 +73,23 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     // until it reports no record (08-messaging-hot-path I2).
     service_mailbox_record_t ingress;
     auto *received = &ingress;
-    if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin)) {
+    // MeshNode §7.1 orders acceptance against the read, before a route snapshot
+    // or an asynchronous completion can submit or accept another HELLO.
+    bool hello_accepted_at_receive = false;
+    if (!_lane.run_sync_result ([&] {
+            if (!port->receive_if_ready (received->receive_target (),
+                                         zlink::poll_event_flag_t::pollin))
+                return false;
+            if (const auto &source = received->routing_id ()) {
+                const auto route =
+                  _routes.find (std::span<const std::uint8_t> (source->data (), source->size ()));
+                hello_accepted_at_receive =
+                  route != _routes.end ()
+                  && route->second.generation == received->route_generation ()
+                  && route->second.hello_accepted;
+            }
+            return true;
+        })) {
         _liveness.receive_drained (now);
         return raw_mesh_pump_result_t::no_data;
     }
@@ -160,7 +176,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (handshake)
                 (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
             return dispatch_admission_record (
-              source_rid.to_bytes (), route_generation, header.kind,
+              source_rid.to_bytes (), route_generation, hello_accepted_at_receive, header.kind,
               control.has_reject ()
                 ? std::nullopt
                 : std::optional{protocol::route_mesh_descriptor (control, source_rid.to_bytes ())},

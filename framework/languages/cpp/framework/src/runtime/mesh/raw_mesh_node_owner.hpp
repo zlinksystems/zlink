@@ -780,6 +780,7 @@ class raw_mesh_node_owner_t
     raw_mesh_pump_result_t
     dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
                                std::uint64_t route_generation,
+                               bool hello_accepted_at_receive,
                                protocol::service_command_t kind,
                                std::optional<service_node_descriptor_t> descriptor,
                                service_liveness_registry_t::clock_t::time_point now);
@@ -794,6 +795,15 @@ class raw_mesh_node_owner_t
     raw_mesh_node_options_t _options;
 
     mutable runtime::state_lane_t _lane;
+    // Disconnect external publishers before close drains the lane.
+    struct hello_publisher_t
+    {
+        std::mutex mutex;
+        raw_mesh_node_owner_t *owner;
+        explicit hello_publisher_t (raw_mesh_node_owner_t *node) : owner (node) {}
+    };
+    std::shared_ptr<hello_publisher_t> _hello_publisher =
+      std::make_shared<hello_publisher_t> (this);
     // These gates serialize native socket and lifecycle work whose critical
     // section extends beyond a state turn (discovery 7).  Mutable owner state
     // itself is admitted through _lane.
@@ -851,7 +861,7 @@ class raw_mesh_node_owner_t
     bool _closed = false;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<void (zlink::router_socket_t &)> _before_router_close;
-    std::function<std::optional<zlink::submit_result_t> (std::span<const std::uint8_t>)>
+    std::function<std::shared_ptr<task_t<zlink::submit_result_t>> (std::span<const std::uint8_t>)>
       _hello_submit_probe;
     std::atomic_size_t _peer_disconnect_calls{0};
 #endif
