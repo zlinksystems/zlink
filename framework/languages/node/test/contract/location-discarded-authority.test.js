@@ -634,6 +634,58 @@ for (const provider of [false, true])
       assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
     });
 
+    test(`Location runtime §5.1 (${provider}/${kind})`, async (t) => {
+      const s = await cleanupFixture(t, provider, kind);
+      const changed = await s.cas(s.key, s.authority.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: s.authority.payload
+      });
+      assert.equal(changed.kind, 'stored');
+      assert.notEqual(changed.storeVersion.value, s.authority.storeVersion.value);
+      assert.equal(changed.objectGeneration, s.authority.objectGeneration);
+      assert.equal(changed.authorityOwnerGeneration, s.authority.authorityOwnerGeneration);
+      s.runtime.discardExecution(s.execution);
+      await s.runtime.reclaimOwnerAuthorities();
+      assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
+    });
+
+    test(`Location runtime §6.1 (${provider}/${kind})`, async (t) => {
+      const s = await cleanupFixture(t, provider, kind);
+      const reply = deferred();
+      const applied = deferred();
+      const events = [];
+      const put = { kind: 'put', generationTransition: 'preserve', payload: s.authority.payload };
+      const read = s.store.readAuthority.bind(s.store);
+      s.store.compareExchangeAuthority = async (...args) => {
+        if (events.length > 0) {
+          events.push('second write');
+          return s.cas(...args);
+        }
+        const result = await s.cas(...args);
+        events.push('applied');
+        applied.resolve();
+        await reply.promise;
+        events.push('reply');
+        return result;
+      };
+      const first = s.lifecycle.writeAuthority(s.key, s.authority.storeVersion, put);
+      await Promise.race([applied.promise, first]);
+      // Another operation can read the applied version before the writer gets its reply.
+      const current = await read(s.key);
+      const second = s.lifecycle.writeAuthority(s.key, current.storeVersion, put);
+      reply.resolve();
+      const [written, updated] = await Promise.all([first, second]);
+      assert.equal(written.kind, 'stored');
+      assert.equal(written.storeVersion.value, current.storeVersion.value);
+      assert.equal(updated.kind, 'stored');
+      assert.notEqual(updated.storeVersion.value, current.storeVersion.value);
+      assert.deepEqual(events, ['applied', 'reply', 'second write']);
+      const observed = await s.lifecycle.readBackAuthority(s.key);
+      assert.equal(observed.kind, 'snapshot');
+      assert.equal(observed.storeVersion.value, updated.storeVersion.value);
+    });
+
     test(`discard cleanup preserves another incarnation (${provider}/${kind})`, async (t) => {
       const s = await cleanupFixture(t, provider, kind);
       s.runtime.discardExecution(s.execution);
