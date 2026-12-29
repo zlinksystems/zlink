@@ -154,9 +154,10 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
           [state = _state->spot_state, key = "actor:" + std::string (actor.actor_id ().value ()),
            generation = actor.object_generation ()] (const result_t<result_t<bool>> &completion) {
               if (auto failure =
-                    completion ? completion.value ().exception () : completion.exception ())
+                    completion ? completion.value ().exception () : completion.exception ()) {
                   state->runtime_failures ()->report_diagnostic (std::move (failure));
-              spot_node_runtime_t (state).complete_local_object_cleanup (key, generation);
+                  spot_node_runtime_t (state).complete_local_object_cleanup (key, generation);
+              }
           });
         return;
     }
