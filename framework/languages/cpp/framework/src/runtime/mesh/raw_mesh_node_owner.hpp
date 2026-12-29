@@ -624,10 +624,9 @@ class raw_mesh_node_owner_t
                                     std::string security_identity,
                                     bool automatic,
                                     std::vector<std::function<void ()>> &notifications);
-    void disconnect_peer_intent_owned (const zlink::routing_id_t &expected_routing_id,
-                                       const std::string &endpoint,
-                                       bool automatic,
-                                       std::vector<std::function<void ()>> &notifications);
+    void disconnect_peer_intent_owned (const std::string &endpoint,
+                                       const zlink::routing_id_t *expected_routing_id,
+                                       bool automatic);
     static bool valid_expected_peer (const service_node_descriptor_t &descriptor);
     std::function<void ()> forget_peer_owned (const std::vector<std::uint8_t> &node_routing_id,
                                               const std::string &endpoint);

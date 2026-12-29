@@ -120,6 +120,63 @@ TEST (CppFrameworkMeshSelectedRoute, AdmissionFollowsCoreSelectedRouteAcrossHand
     first->close ();
 }
 
+TEST (CppFrameworkMeshSelectedRoute, PeerIntentLifetime)
+{
+    for (bool remove_selected : {false, true}) {
+        for (bool by_rid : {false, true}) {
+            SCOPED_TRACE (testing::Message () << remove_selected << "/" << by_rid);
+            mesh::raw_mesh_node_owner_t left (options ("left", 101));
+            mesh::raw_mesh_node_owner_t right (options ("right", 201));
+            left.start ();
+            right.start ();
+            const auto l = bytes ("left");
+            const auto r = bytes ("right");
+            auto ready = [&] {
+                const auto a = left.topology ().peer (r);
+                const auto b = right.topology ().peer (l);
+                return a && a->ready && b && b->ready;
+            };
+            auto connect = [by_rid] (auto &node, auto &other, const auto &rid) {
+                std::optional<zlink::routing_id_t> expected;
+                if (by_rid)
+                    expected = zlink::routing_id_t::from (rid);
+                node.connect_peer_intent (other.endpoint (), expected, 0, "default", false);
+            };
+            connect (right, left, l);
+            ASSERT_TRUE (pump_until ({&left, &right}, ready));
+            const auto first = left.topology ().peer (r)->connection_id;
+            connect (left, right, r);
+            ASSERT_TRUE (pump_until ({&left, &right}, [&] {
+                return ready () && left.topology ().peer (r)->connection_id != first;
+            }));
+            const auto selected = left.topology ().peer (r)->connection_id;
+            const auto opposite = right.topology ().peer (l)->connection_id;
+            auto &node = remove_selected ? left : right;
+            auto &other = remove_selected ? right : left;
+            if (by_rid)
+                node.disconnect_peer_intent (zlink::routing_id_t::from (remove_selected ? r : l),
+                                             other.endpoint (), false);
+            else
+                node.disconnect_peer_intent (other.endpoint ());
+            if (remove_selected) {
+                ASSERT_TRUE (pump_until ({&left, &right}, [&] {
+                    return ready () && left.topology ().peer (r)->connection_id != selected
+                           && right.topology ().peer (l)->connection_id != opposite;
+                }));
+            } else {
+                ASSERT_TRUE (ready ());
+                progress (left);
+                progress (right);
+                ASSERT_TRUE (ready ());
+                EXPECT_EQ (selected, left.topology ().peer (r)->connection_id);
+                EXPECT_EQ (opposite, right.topology ().peer (l)->connection_id);
+            }
+            left.close ();
+            right.close ();
+        }
+    }
+}
+
 TEST (CppFrameworkMeshSelectedRoute, EntryJoinRejectsRetiredLifecycleBeforeSubmission)
 {
     mesh::raw_mesh_node_owner_t source (options ("entry-source", 101));
