@@ -373,7 +373,27 @@ test('same-endpoint automatic descriptor replacement keeps the connection and th
     channels: { orders: { client: { manualConnections: [] } } },
     locations: { storeInstance: providerStore, options: { pollingIntervalMs: 10 } }
   });
-  const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
+  let disconnectCalls = 0;
+  class DisconnectTrackingFactory extends ZLinkNodeBackendAdapterFactory {
+    createChannelAdapter() {
+      const adapter = super.createChannelAdapter();
+      const createDealerSocket = adapter.createDealerSocket.bind(adapter);
+      adapter.createDealerSocket = (context) => {
+        const dealer = createDealerSocket(context);
+        const disconnect = dealer.disconnect.bind(dealer);
+        dealer.disconnect = (...args) => {
+          disconnectCalls += 1;
+          return disconnect(...args);
+        };
+        return dealer;
+      };
+      return adapter;
+    }
+  }
+  const clientHost = new framework.ZLinkFrameworkRuntimeHost(
+    { registration: clientRegistration },
+    { backendAdapterFactory: new DisconnectTrackingFactory() }
+  );
   await clientHost.start();
   const client = new framework.DefaultZLinkRouteClient(
     clientRegistration,
@@ -382,19 +402,12 @@ test('same-endpoint automatic descriptor replacement keeps the connection and th
     clientHost.channelTransport
   );
   let serverB;
-  let disconnectCalls = 0;
   try {
     class Ping {
       constructor(id) { this.id = id; }
     }
     await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').isReady);
     assert.deepEqual(await client.requestToChannel('orders', new Ping(1)).timeout(2_000).submit(), { generation: 1, id: 1 });
-    const dealer = clientHost.channelRuntime.sockets.clientServerClientChannel('orders').dealer;
-    const originalDisconnect = dealer.disconnect.bind(dealer);
-    dealer.disconnect = (...args) => {
-      disconnectCalls += 1;
-      return originalDisconnect(...args);
-    };
     await serverA.stop();
     serverB = makeServer('srv-same-endpoint-b', 2);
     await serverB.start();

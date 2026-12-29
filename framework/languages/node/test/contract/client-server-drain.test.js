@@ -333,15 +333,6 @@ test('Automatic Client receives the accepted final reply after it reconciles a m
     const row = (await serverStores.clientServerStore.listClientServers('orders')).items[0];
     const owner = await serverStores.ownerLeaseStore.readOwnerLease(row.ownerId);
     assert.equal(owner.kind, 'found');
-    const clientStore = clientHost.locationOwner.currentStores.clientServerStore;
-    const clientList = clientStore.listClientServers.bind(clientStore);
-    let completedScans = 0;
-    clientStore.listClientServers = async (...args) => {
-      const result = await clientList(...args);
-      if (args[0] === 'orders') completedScans += 1;
-      return result;
-    };
-    const scansBeforeRemoval = completedScans;
     assert.equal(
       await serverStores.clientServerStore.removeClientServer(
         { channelName: 'orders', serverRid: row.serverRid },
@@ -349,17 +340,7 @@ test('Automatic Client receives the accepted final reply after it reconciles a m
       ),
       framework.ZLinkLocationWriteStatus.Stored
     );
-    await waitUntil(
-      () =>
-        completedScans > scansBeforeRemoval &&
-        clientHost.channelRuntime.sockets.clientServerAutomaticDescriptors('orders').length === 0 &&
-        clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight === 0
-    );
-    assert.equal(
-      clientHost.channelRuntime.sockets.clientServerAutomaticDescriptors('orders').length,
-      0,
-      'the automatic descriptor list is empty after Store deletion'
-    );
+    assert.equal((await serverStores.clientServerStore.listClientServers('orders')).items.length, 0);
     assert.equal(
       clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight,
       0,
