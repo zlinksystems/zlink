@@ -199,6 +199,77 @@ TEST (LocationAutoConnect, MeshRecoveryClock)
     EXPECT_TRUE (defer);
 }
 
+TEST (LocationAutoConnect, ChannelSelectionCycle)
+{
+    auto state = test::runtime_failure_fixture<detail::mesh_node_builder_state_t> ("l4-mesh");
+    state->routing_id = zlink::routing_id_t::from ("local");
+    state->core_context = std::make_shared<zlink::context_t> ();
+    auto node = std::make_shared<detail::mesh_node_runtime_t> (state);
+    node->start ().result ().value ();
+    auto &topology = node->native_node ().transport ().topology ();
+    in_memory_location_repository_t store;
+    std::atomic<unsigned> checks{0};
+    auto owners = std::make_shared<peer_owner_tracker_t> (store, [&] (auto) {
+        ++checks;
+        return false;
+    });
+    node->bind_channel_owners (owners);
+    const auto read = [&] { return owner_lease_read_order_t::begin (owners->store_epoch ()); };
+    std::vector<mesh_node_descriptor_t> rows;
+    const auto now = std::chrono::system_clock::now ();
+    for (std::uint8_t i = 1; i <= 3; ++i) {
+        auto peer = topology.local_descriptor ();
+        peer.node_routing_id = {i};
+        peer.advertised_endpoint = "inproc://peer-" + std::to_string (i);
+        peer.lifecycle_generation = 1;
+        peer.state = mesh::service_node_state_t::serving;
+        peer.channels.push_back ({"events", i});
+        auto &row = rows.emplace_back ();
+        row.mesh_name = "l4-mesh";
+        row.rid = zlink::routing_id_t::from (peer.node_routing_id);
+        row.lifecycle_generation = 1;
+        row.owner_id = "owner-" + std::to_string (i);
+        row.lease_generation = 1;
+        node->expect_peer_async (row.rid, peer.advertised_endpoint, 1, peer.security_identity)
+          .result ()
+          .value ();
+        ASSERT_EQ (mesh::peer_admission_result_t::admitted, topology.admit (peer, {i}));
+    }
+    const auto observe = [&] {
+        owners->observe_descriptors ("l4-mesh", read (), rows,
+                                     [] (const auto &, auto) { return true; });
+    };
+    const auto renew = [&] (const auto &row) {
+        owners->on_owner_lease_read (
+          row.owner_id, read (),
+          owner_lease_found_t{{row.owner_id, 1}, now + std::chrono::hours (1), now});
+    };
+    observe ();
+    for (const auto &row : rows)
+        renew (row);
+    const auto count = [&] (int n) {
+        std::array<int, 4> counts{};
+        for (int i = 0; i < n; ++i)
+            ++counts.at (topology.select ("events").value ().at (0));
+        return counts;
+    };
+    owners->on_owner_lease_read (rows[0].owner_id, read (), owner_lease_missing_t{});
+    checks = 0;
+    EXPECT_EQ ((std::array<int, 4>{0, 0, 20, 30}), count (50));
+    EXPECT_EQ (50u, checks.load ());
+    renew (rows[0]);
+    EXPECT_EQ ((std::array<int, 4>{0, 10, 20, 30}), count (60));
+    owners->store_replaced ();
+    EXPECT_TRUE (topology.select ("events"));
+    observe ();
+    for (const auto &row : rows)
+        owners->on_owner_lease_read (row.owner_id, read (), owner_lease_missing_t{});
+    EXPECT_FALSE (topology.select ("events"));
+    renew (rows[0]);
+    EXPECT_EQ ((std::array<int, 4>{0, 3, 0, 0}), count (3));
+    node->stop ();
+}
+
 TEST (LocationAutoConnect, MeshMembershipLifecycle)
 {
     for (const auto *local : {"a", "z"}) {

@@ -58,7 +58,7 @@ internal sealed class ZLinkOwnerLeaseTracker
             waiters = PeerOwners.BeginForgetStore(out var newEpoch);
             _state = new StoreState(newEpoch);
         }
-        ZLinkPeerOwnerValues.CancelWaiters(waiters);
+        PeerOwners.FinishForgetStore(waiters);
     }
 
     internal async ValueTask<bool> IsOwnerLiveAsync(

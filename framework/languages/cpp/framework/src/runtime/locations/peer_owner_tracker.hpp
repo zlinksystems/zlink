@@ -69,9 +69,10 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
     std::optional<location_owner_token_t> resolve_self (const std::vector<std::uint8_t> &rid,
                                                         std::uint64_t node_generation) const;
 
-    bool excludes_channel_target (const std::string &mesh_name,
-                                  const std::vector<std::uint8_t> &rid,
-                                  std::uint64_t generation) const;
+    // A lane-owned reader follows one admission across owner and Store changes.
+    std::function<bool ()> channel_exclusion (const std::string &mesh_name,
+                                              const std::vector<std::uint8_t> &rid,
+                                              std::uint64_t generation) const;
 
     // Returns the remembered verified descriptor without querying or waiting on the Store (§4.1).
     descriptor_ptr_t cached (const std::string &mesh_name,

@@ -14786,7 +14786,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SignalChannelSelectionChangedUnderLock();
     }
 
-    internal void RefreshChannelSelectionPlans() =>
+    internal void RefreshChannelSelectionPlans() => RunState(RebuildChannelSelectionPlansUnderLock);
+
+    // Admission cleanup must also run when an already invalid owner leaves the list.
+    internal void PruneMissingOwners() =>
         RunState(() =>
         {
             PeerOwnerValues?.PruneMissingDescriptors(
@@ -14796,7 +14799,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     && peer.Admitted
                     && peer.LifecycleGeneration == generation
             );
-            RebuildChannelSelectionPlansUnderLock();
         });
 
     private void SignalChannelSelectionChangedUnderLock()

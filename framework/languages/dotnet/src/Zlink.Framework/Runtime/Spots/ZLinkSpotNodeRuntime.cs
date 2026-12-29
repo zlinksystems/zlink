@@ -1542,13 +1542,13 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             );
     }
 
-    internal void RefreshChannelSelectionPlans()
+    internal void PruneMissingOwners()
     {
         if (
             Node
             is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
         )
-            wrapper.NativeNode.RefreshChannelSelectionPlans();
+            wrapper.NativeNode.PruneMissingOwners();
     }
 
     private bool IsAuthenticatedRelocationReplyCoordinator(

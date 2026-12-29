@@ -62,7 +62,7 @@ internal sealed class ZLinkPeerOwnerValues
 
     internal ReadIdentity BeginRead() => new(_state.Epoch, Interlocked.Increment(ref _sequence));
 
-    internal void ForgetStore() => CancelWaiters(BeginForgetStore(out _));
+    internal void ForgetStore() => FinishForgetStore(BeginForgetStore(out _));
 
     internal List<
         TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>
@@ -94,14 +94,15 @@ internal sealed class ZLinkPeerOwnerValues
         return waiters;
     }
 
-    internal static void CancelWaiters(
+    internal void FinishForgetStore(
         List<TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>>? waiters
     )
     {
-        if (waiters is null)
-            return;
-        foreach (var waiter in waiters)
-            waiter.TrySetResult(null);
+        if (waiters is not null)
+            foreach (var waiter in waiters)
+                waiter.TrySetResult(null);
+        // An excluded peer can be selectable again in the new Store epoch.
+        TargetEligibilityChanged?.Invoke();
     }
 
     internal void ObserveDescriptors(
@@ -116,6 +117,7 @@ internal sealed class ZLinkPeerOwnerValues
         if (string.IsNullOrWhiteSpace(meshName) || readIdentity.StoreEpoch != currentState.Epoch)
             return;
 
+        var changed = false;
         foreach (var descriptor in descriptors)
         {
             if (descriptor.Rid.IsEmpty || descriptor.LifecycleGeneration == 0)
@@ -133,7 +135,13 @@ internal sealed class ZLinkPeerOwnerValues
             lock (entry)
             {
                 if (IsCurrentEntry(currentState, entry))
-                    ApplyDescriptor(currentState, key, entry, readIdentity.Sequence, descriptor);
+                    changed |= ApplyDescriptor(
+                        currentState,
+                        key,
+                        entry,
+                        readIdentity.Sequence,
+                        descriptor
+                    );
             }
         }
 
@@ -151,11 +159,13 @@ internal sealed class ZLinkPeerOwnerValues
                     // Absence affects new selections only. Location runtime §4.1 still
                     // permits existing traffic to use the remembered owner.
                     entry.AppliedDescriptorSequence = readIdentity.Sequence;
+                    changed |= !IsInvalid(entry);
                     entry.MissingFromScan = true;
                 }
             }
         }
-        TargetEligibilityChanged?.Invoke();
+        if (changed)
+            TargetEligibilityChanged?.Invoke();
     }
 
     internal void ObserveOwnerLease(
@@ -456,17 +466,20 @@ internal sealed class ZLinkPeerOwnerValues
 
         ZLinkMeshNodeDescriptor? nextDescriptor = null;
         bool current;
+        var changed = false;
         lock (entry)
         {
             current = IsCurrentEntry(currentState, entry);
             if (current)
             {
-                ApplyDescriptor(currentState, key, entry, descRead.Sequence, match);
+                changed = ApplyDescriptor(currentState, key, entry, descRead.Sequence, match);
                 if (UsableVerified(entry) is null)
                     nextDescriptor = entry.Descriptor;
             }
         }
 
+        if (changed && !NotifyDuringValidation(currentState, key, entry, target))
+            return;
         if (!current || nextDescriptor is null)
         {
             FinishValidation(currentState, key, entry, target, failure: null);
@@ -515,13 +528,16 @@ internal sealed class ZLinkPeerOwnerValues
             return;
         }
 
+        var changed = false;
         var rereadDescriptor = false;
         ZLinkMeshNodeDescriptor? updatedDescriptor = null;
         lock (entry)
         {
             if (IsCurrentEntry(currentState, entry))
             {
+                var wasInvalid = IsInvalid(entry);
                 _ = ApplyLease(entry, leaseRead.Sequence, expectedToken, result);
+                changed = wasInvalid != IsInvalid(entry);
                 if (UsableVerified(entry) is null && allowRereadOnMismatch)
                 {
                     var descriptorTokenChanged =
@@ -537,6 +553,8 @@ internal sealed class ZLinkPeerOwnerValues
             }
         }
 
+        if (changed && !NotifyDuringValidation(currentState, key, entry, target))
+            return;
         if (updatedDescriptor is not null)
         {
             await VerifyLeaseAsync(
@@ -601,6 +619,27 @@ internal sealed class ZLinkPeerOwnerValues
             expectedWaiter.TrySetResult(value);
     }
 
+    // Validation runs independently of its callers. A closing subscriber must
+    // not leave callers waiting on an unfinished validation.
+    private bool NotifyDuringValidation(
+        StoreState currentState,
+        Key key,
+        PeerEntry entry,
+        TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?> target
+    )
+    {
+        try
+        {
+            TargetEligibilityChanged?.Invoke();
+            return true;
+        }
+        catch (Exception failure)
+        {
+            FinishValidation(currentState, key, entry, target, failure);
+            return false;
+        }
+    }
+
     private void FinishValidation(
         StoreState currentState,
         Key key,
@@ -630,7 +669,7 @@ internal sealed class ZLinkPeerOwnerValues
             target.TrySetResult(value);
     }
 
-    private void ApplyDescriptor(
+    private bool ApplyDescriptor(
         StoreState currentState,
         Key key,
         PeerEntry entry,
@@ -639,8 +678,11 @@ internal sealed class ZLinkPeerOwnerValues
     )
     {
         if (!ShouldApply(entry.AppliedDescriptorSequence, sequence))
-            return;
+            return false;
         var previous = entry.Descriptor;
+        var tokenChanged = previous is null || TokenOf(previous) != TokenOf(descriptor);
+        var canChange = tokenChanged || entry.MissingFromScan;
+        var wasInvalid = canChange && IsInvalid(entry);
         entry.AppliedDescriptorSequence = sequence;
         entry.Descriptor = descriptor;
         entry.MissingFromScan = false;
@@ -658,12 +700,13 @@ internal sealed class ZLinkPeerOwnerValues
         }
         // Location runtime §4.1: a descriptor owner token change drops the remembered value
         // immediately, even before the new token's lease is verified.
-        if (previous is null || TokenOf(previous) != TokenOf(descriptor))
+        if (tokenChanged)
         {
             entry.TokenSinceSequence = sequence;
             entry.AppliedLeaseSequence = 0;
             entry.Verified = null;
         }
+        return canChange && wasInvalid != IsInvalid(entry);
     }
 
     private VerifiedOwner? ApplyLease(
