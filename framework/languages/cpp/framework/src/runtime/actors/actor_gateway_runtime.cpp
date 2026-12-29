@@ -1738,9 +1738,10 @@ task_t<void> session_actor_t::relay_internal (
               const auto state = weak_state.lock ();
               if (!state)
                   return {};
-              auto reservation = actor_gateway_runtime_t (state).reserve_bound_session_reply (
-                actor_id, object_generation, session_rid, binding_generation,
-                std::move (on_admission));
+              auto reservation =
+                detail::actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                  actor_id, object_generation, session_rid, binding_generation,
+                  std::move (on_admission));
               if (!reservation)
                   return {};
               return std::make_shared<std::function<bool ()>> (std::move (reservation));
@@ -1749,12 +1750,13 @@ task_t<void> session_actor_t::relay_internal (
 
     const auto packet_name = std::string (relay_header.packet_name ());
     auto actor_context = std::make_shared<actor_context_t> (context ());
+    auto relay_guard_owner =
+      std::make_shared<detail::stream_reply_submission_t::relay_guard_t> (std::move (relay_guard));
     return enqueue_session_relay (
       _state, actor_id, packet_name,
       [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
        actor_context = std::move (actor_context), relay_header = std::move (relay_header), payload,
-       relay_source = std::move (relay_source),
-       relay_guard = std::move (relay_guard)] () mutable -> task_t<void> {
+       relay_source = std::move (relay_source), relay_guard_owner] () mutable -> task_t<void> {
           bool offload_session_relay = false;
           offload_session_relay = state->sync ([&] { return state->offload_session_relay; });
           if (!offload_session_relay) {
@@ -1771,7 +1773,7 @@ task_t<void> session_actor_t::relay_internal (
           auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
             [dispatcher = std::move (dispatcher), actor = std::move (actor),
              actor_context = std::move (actor_context), relay_header = std::move (relay_header),
-             payload, relay_guard = std::move (relay_guard),
+             payload, relay_guard_owner,
              relay_source =
                std::move (relay_source)] () mutable -> boost::asio::awaitable<result_t<void>> {
                 const auto dispatched = co_await runtime::await_task_result (
@@ -1945,9 +1947,10 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
               const auto state = weak_state.lock ();
               if (!state)
                   return {};
-              auto reservation = actor_gateway_runtime_t (state).reserve_bound_session_reply (
-                actor_id, object_generation, session_rid, binding_generation,
-                std::move (on_admission));
+              auto reservation =
+                detail::actor_gateway_runtime_t (state).reserve_bound_session_reply (
+                  actor_id, object_generation, session_rid, binding_generation,
+                  std::move (on_admission));
               if (!reservation)
                   return {};
               return std::make_shared<std::function<bool ()>> (std::move (reservation));
