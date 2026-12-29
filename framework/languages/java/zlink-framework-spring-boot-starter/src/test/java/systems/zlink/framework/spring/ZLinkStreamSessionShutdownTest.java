@@ -49,28 +49,26 @@ final class ZLinkStreamSessionShutdownTest {
     private static final Duration CONNECT_LIMIT = Duration.ofSeconds(10);
 
     @Test
-    void deadlineStopsHostWhileConnectedCallbackIsPending() throws Exception {
+    void shutdownWaitsForConnectedCallbackAfterDeadline() throws Exception {
         var deadline = Duration.ofMillis(500);
         try (var fixture = new Fixture(false)) {
             fixture.pauseConnectorReceive();
             var lateSend = fixture.session.client().send(new ProbePacket("late"));
             var shutdown = fixture.host.shutdown(deadline).toCompletableFuture();
-            ZLinkFrameworkTerminationResult result;
-            try {
-                result = shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException failure) {
-                throw new AssertionError("Shutdown still pending after the host deadline", failure);
-            }
+            assertThrows(
+                    TimeoutException.class,
+                    () -> shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS));
+            assertEquals(List.of(), fixture.probe.callbacks);
+            fixture.probe.release.complete(null);
+            var result = await(shutdown);
             assertEquals(
                     new ZLinkFrameworkTerminationResult(
                             ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
                             ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED),
                     result);
-            assertEquals(List.of(), fixture.probe.callbacks);
             fixture.resumeConnector.complete(null);
             await(fixture.probe.disconnected);
 
-            fixture.probe.release.complete(null);
             await(fixture.probe.finished);
             var send = assertThrows(ExecutionException.class, () -> await(lateSend.submit()));
             assertEquals(

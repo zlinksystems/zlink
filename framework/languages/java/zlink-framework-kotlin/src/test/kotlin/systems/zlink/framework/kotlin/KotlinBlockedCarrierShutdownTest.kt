@@ -1,9 +1,14 @@
 package systems.zlink.framework.kotlin
 
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -19,6 +24,48 @@ import systems.zlink.framework.testsupport.ZLinkHostServing
 
 /** Host relocation spec §14 (6) for a host whose accepted handler is a suspended coroutine. */
 class KotlinBlockedCarrierShutdownTest {
+    @Test
+    fun hostRelocationSection14CoroutineReply() {
+        val options = DefaultZLinkFrameworkOptions()
+        options.addHandlersFromPackageOf(CleanupHandler::class.java)
+        options
+            .addClientServerChannel("cleanup")
+            .server()
+            .setBindHost("127.0.0.1")
+            .addHandlerGroup("kotlin-shutdown-cleanup")
+            .listen()
+        ZLinkFrameworkRuntimeTestAccess.start(options).use { server ->
+            val clientOptions = DefaultZLinkFrameworkOptions()
+            clientOptions
+                .addClientServerChannel("cleanup")
+                .client()
+                .connect(
+                    server.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "cleanup").endpoint()
+                )
+            ZLinkFrameworkRuntimeTestAccess.start(clientOptions).use { client ->
+                val reply =
+                    client
+                        .client()
+                        .requestToChannel("cleanup", HeldRequest("reply"))
+                        .timeout(Duration.ofSeconds(30))
+                        .submit(HeldReply::class.java)
+                        .toCompletableFuture()
+                val handler = CleanupHandler.entered.get(10, TimeUnit.SECONDS)
+                val shutdown = server.shutdown(Duration.ofMillis(200)).toCompletableFuture()
+                try {
+                    handler.cleaning.get(10, TimeUnit.SECONDS)
+                    assertTrue(!shutdown.isDone)
+                    assertTrue(!reply.isDone)
+                } finally {
+                    handler.release.complete(Unit)
+                    handler.pending.cancel()
+                }
+                assertEquals(HeldReply("reply"), reply.get(10, TimeUnit.SECONDS))
+                assertEquals("DEADLINE_EXCEEDED", shutdown.get(10, TimeUnit.SECONDS).reason().name)
+            }
+        }
+    }
+
     @Test
     fun deadlineForcesTheStopWhileEveryCarrierIsHeld() {
         val report =
@@ -94,5 +141,29 @@ object KotlinBlockedCarrierShutdownProbe {
         ZLinkBlockedCarriers.reportStop(options.registration(), deadline, true, { false }) {
             server.shutdown(deadline)
         }
+    }
+}
+
+@ZLinkHandlerGroup("kotlin-shutdown-cleanup")
+class CleanupHandler : ZLinkSuspendingRequestHandler<HeldRequest, HeldReply> {
+    val pending = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val cleaning = CompletableFuture<Unit>()
+
+    override suspend fun handle(request: HeldRequest, context: ZLinkMessageContext): HeldReply {
+        entered.complete(this)
+        try {
+            pending.await()
+        } catch (_: CancellationException) {
+            withContext(NonCancellable) {
+                cleaning.complete(Unit)
+                release.await()
+            }
+        }
+        return HeldReply(request.value)
+    }
+
+    companion object {
+        val entered = CompletableFuture<CleanupHandler>()
     }
 }

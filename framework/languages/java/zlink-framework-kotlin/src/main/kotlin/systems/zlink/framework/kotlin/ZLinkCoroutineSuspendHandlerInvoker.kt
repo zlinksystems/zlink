@@ -2,6 +2,7 @@ package systems.zlink.framework.kotlin
 
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletionStage
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
@@ -13,8 +14,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.future
+import kotlinx.coroutines.job
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
 
 internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapter {
     private val scope: CoroutineScope
@@ -45,6 +48,29 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         logicalArguments: Array<Any>,
     ): CompletionStage<Any> {
         val invocationContext = ZLinkCoroutineInvocationContext.capture(dispatcher)
+        val turn = ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
+        if (turn is ZLinkSuspendInvocationContext.ApplicationTurn) {
+            // A cancelled job can still return a reply. Await child cleanup before publishing
+            // the body outcome, and keep cancellation connected until all children return.
+            var body: Result<Any?>? = null
+            var registration: ZLinkSuspendInvocationContext.Scope? = null
+            val completed =
+                scope.future(invocationContext) {
+                    val job = coroutineContext.job
+                    registration = turn.onShutdown { job.cancel() }
+                    val outcome = runCatching { invokeSuspend(handler, method, logicalArguments) }
+                    body = outcome
+                    outcome.getOrThrow()
+                }
+            return completed.handle { value, failure ->
+                registration?.close()
+                when {
+                    failure == null -> value
+                    failure is CancellationException && body != null -> body!!.getOrThrow()
+                    else -> throw failure
+                }
+            } as CompletionStage<Any>
+        }
         return (scope.future(invocationContext) { invokeSuspend(handler, method, logicalArguments) }
             as CompletionStage<Any>)
     }

@@ -22,6 +22,9 @@ import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.framework.ZLinkHandlerFilter;
+import systems.zlink.framework.ZLinkHandlerFilterContext;
+import systems.zlink.framework.ZLinkHandlerFilterNext;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
@@ -530,6 +533,41 @@ final class ZLinkClientServerReplyWaitTest {
         }
     }
 
+    public static final class HeldFilter implements ZLinkHandlerFilter {
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+
+        @Override
+        public <T> CompletionStage<T> invoke(
+                ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
+            entered.complete(null);
+            return release.thenCompose(ignored -> next.invoke());
+        }
+    }
+
+    @Test
+    void hostRelocationSection14FilterTurn() throws Exception {
+        var filter = new HeldFilter();
+        try (var server = new Server(0, 0, 0, false, filter);
+                var client = new Client(server.endpoint(), "client")) {
+            server.replyBytes = 1024;
+            client.read();
+            try {
+                client.request("filtered", null);
+                filter.entered.get(5, TimeUnit.SECONDS);
+                var channels = ZLinkFrameworkRuntimeTestAccess.channels(server.runtime);
+                channels.markClientServerDraining(System.nanoTime());
+                channels.releaseClientServerWaits();
+                assertEquals(0, server.handled.get());
+            } finally {
+                filter.release.complete(null);
+            }
+            client.awaitReplies(1);
+            assertEquals(List.of("filtered"), client.replies);
+            assertEquals(1, server.handled.get());
+        }
+    }
+
     @Test
     void hostRelocationSection14Reply() throws Exception {
         try (var server = new Server(0, 0, 0, true);
@@ -679,6 +717,11 @@ final class ZLinkClientServerReplyWaitTest {
 
         /** A peer port makes this host a Client of the Server on that port too. */
         Server(long memoryLimit, int port, int peerPort, boolean gated) {
+            this(memoryLimit, port, peerPort, gated, null);
+        }
+
+        Server(long memoryLimit, int port, int peerPort, boolean gated, HeldFilter filter) {
+            if (filter != null) options.useFilter(HeldFilter.class);
             if (!gated) gate.complete(null);
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             options.useHandlerExecutor(handlers);
@@ -701,9 +744,13 @@ final class ZLinkClientServerReplyWaitTest {
                             options,
                             new ZLinkSmallSendSpaceBackend(),
                             type ->
-                                    type == LargeReply.class
-                                            ? new LargeReply(this)
-                                            : type == BrokenReply.class ? new BrokenReply() : null,
+                                    type == HeldFilter.class
+                                            ? filter
+                                            : type == LargeReply.class
+                                                    ? new LargeReply(this)
+                                                    : type == BrokenReply.class
+                                                            ? new BrokenReply()
+                                                            : null,
                             null,
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
                                     .channelRequestNanoTime(

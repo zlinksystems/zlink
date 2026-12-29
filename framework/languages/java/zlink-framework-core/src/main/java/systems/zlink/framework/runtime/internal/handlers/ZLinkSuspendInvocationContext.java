@@ -136,6 +136,10 @@ public final class ZLinkSuspendInvocationContext {
 
     /** Gate-free record context, also carried by coroutine resumes and managed completions. */
     public interface ApplicationTurn {
+        default Scope onShutdown(Runnable cancel) {
+            return () -> {};
+        }
+
         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext.Scope
                 enterApplicationJob();
 
