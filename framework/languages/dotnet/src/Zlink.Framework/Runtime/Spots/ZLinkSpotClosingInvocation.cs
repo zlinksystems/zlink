@@ -54,7 +54,6 @@ internal static class ZLinkSpotClosingInvocation
         {
             throw new InvalidOperationException("The SPOT closing callback failed.", exception);
         }
-
     }
 
     private sealed class DeadlineExceededException(string message, Exception? inner = null)

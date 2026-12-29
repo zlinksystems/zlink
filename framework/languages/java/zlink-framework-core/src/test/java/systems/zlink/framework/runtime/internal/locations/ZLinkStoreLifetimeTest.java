@@ -51,15 +51,41 @@ class ZLinkStoreLifetimeTest {
 
     @Test
     void hostRelocationSection14Renewal() {
+        var held = new CompletableFuture<Object>();
+        var active = store.submit(ZLinkStoreLifetime.RENEWAL, signal -> held);
         store.expire();
-        var renewal = store.submit(ZLinkStoreLifetime.RENEWAL, signal -> {
-            assertTrue(!signal.isCancellationRequested());
-            return CompletableFuture.completedFuture(this);
-        });
+        assertTrue(!store.handedOff());
+        assertTrue(!active.toCompletableFuture().isDone());
+        held.complete(this);
+        assertSame(this, active.toCompletableFuture().join());
+        var renewal =
+                store.submit(
+                        ZLinkStoreLifetime.RENEWAL,
+                        signal -> {
+                            assertTrue(!signal.isCancellationRequested());
+                            return CompletableFuture.completedFuture(this);
+                        });
         assertSame(this, renewal.toCompletableFuture().join());
         store.stopRenewals();
-        assertSame(failure, failureOf(store.submit(ZLinkStoreLifetime.RENEWAL,
-                ignored -> CompletableFuture.completedFuture(null))));
+        assertSame(
+                failure,
+                failureOf(
+                        store.submit(
+                                ZLinkStoreLifetime.RENEWAL,
+                                ignored -> CompletableFuture.completedFuture(null))));
+    }
+
+    @Test
+    void hostRelocationSection14StoreCleanup() {
+        var held = new CompletableFuture<Object>();
+        var active = store.submit(ZLinkStoreLifetime.RENEWAL, signal -> held);
+        store.expire();
+        assertTrue(!store.handedOff());
+        store.stopRenewals();
+        assertSame(failure, failureOf(active));
+        assertTrue(store.handedOff());
+        assertTrue(store.close().toCompletableFuture().isDone());
+        held.complete(this);
     }
 
     private Throwable failureOf(CompletionStage<?> call) {

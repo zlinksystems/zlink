@@ -31,9 +31,29 @@ public sealed class ShutdownHeldHandlerTests
         using var deadline = new CancellationTokenSource();
         var lifetime = new ZLinkStoreLifetime(new object());
         lifetime.BindDeadline(deadline.Token);
+        var held = new TaskCompletionSource<int>();
+        ValueTask<int> active;
+        using (ZLinkStoreLifetime.EnterRenewal())
+            active = lifetime.Submit<object, int, int>(
+                42,
+                (_, _, token) =>
+                {
+                    token.Register(() => held.TrySetCanceled());
+                    return new(held.Task);
+                },
+                CancellationToken.None
+            );
         deadline.Cancel();
-        ValueTask<int> Read() => lifetime.Submit<object, int, int>(
-            42, static (_, value, _) => ValueTask.FromResult(value), CancellationToken.None);
+        Assert.False(lifetime.HandedOff);
+        Assert.False(active.IsCompleted);
+        held.SetResult(42);
+        Assert.Equal(42, await active);
+        ValueTask<int> Read() =>
+            lifetime.Submit<object, int, int>(
+                42,
+                static (_, value, _) => ValueTask.FromResult(value),
+                CancellationToken.None
+            );
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Read().AsTask());
         using (ZLinkStoreLifetime.EnterRenewal())
             Assert.Equal(42, await Read());
@@ -41,6 +61,35 @@ public sealed class ShutdownHeldHandlerTests
         using (ZLinkStoreLifetime.EnterRenewal())
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Read().AsTask());
         await lifetime.CloseAsync();
+    }
+
+    [Fact]
+    public async Task Host_relocation_section_14_store_cleanup()
+    {
+        using var deadline = new CancellationTokenSource();
+        var lifetime = new ZLinkStoreLifetime(new object());
+        lifetime.BindDeadline(deadline.Token);
+        var held = new TaskCompletionSource<int>();
+        var cancelled = new TaskCompletionSource();
+        ValueTask<int> pending;
+        using (ZLinkStoreLifetime.EnterRenewal())
+            pending = lifetime.Submit<object, int, int>(
+                42,
+                (_, _, token) =>
+                {
+                    token.Register(() => cancelled.TrySetResult());
+                    return new(held.Task);
+                },
+                CancellationToken.None
+            );
+        deadline.Cancel();
+        Assert.False(lifetime.HandedOff);
+        lifetime.StopRenewals();
+        await cancelled.Task.WaitAsync(Limit);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.AsTask());
+        Assert.True(lifetime.HandedOff);
+        await lifetime.CloseAsync().WaitAsync(Limit);
+        held.SetResult(42);
     }
 
     public enum Work
@@ -78,10 +127,7 @@ public sealed class ShutdownHeldHandlerTests
     [InlineData(Work.ClientServer, Late.UseClient)]
     [InlineData(Work.MeshNode, Late.UseClient)]
     [InlineData(Work.MeshChannel, Late.UseClient)]
-    public async Task Host_relocation_section_14_handler_order(
-        Work work,
-        Late late
-    )
+    public async Task Host_relocation_section_14_handler_order(Work work, Late late)
     {
         var store = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe { Late = late };

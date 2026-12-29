@@ -815,6 +815,20 @@ class scenario_client_t final : public zf::hosted_service_t
             return;
         }
         if (act == "shutdownEntryClosing") {
+            auto &locations = services.get_required<zf::location_repository_t> ();
+            const bool hold = given.value ("pendingStore", false);
+            store.hold_read_once = hold;
+            auto held = store.read_held.get_future ();
+            auto read = locations.read_authority (zf::runtime::spot_authority_key (spot_id));
+            const std::shared_ptr<void> release_read (nullptr, [&] (void *) {
+                if (hold)
+                    store.release_held_read ();
+            });
+            if (hold) {
+                if (held.wait_for (3s) != std::future_status::ready || read.await_ready ())
+                    throw std::runtime_error ("Store call did not reach the fixture barrier");
+            } else if (!read.result ())
+                throw std::runtime_error ("Store call did not settle before shutdown");
             current ().observe_entry_closing = true;
             current ().entry_closing_blocks = given.value ("entryBlocks", false);
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
@@ -838,6 +852,9 @@ class scenario_client_t final : public zf::hosted_service_t
                 actual["entrySawCancellation"] = current ().entry_saw_cancellation.load ();
             }
             current ().entry_closing_released.complete (zf::result_t<void>::success ());
+            actual["teardownFailed"] =
+              terminal && terminal->value ().reason == zf::termination_reason_t::teardown_failed;
+            actual["storeWaitEnded"] = read.await_ready () && !read.result ();
             actual["terminalObserved"] = terminal.has_value ();
             actual["deadlineExceeded"] =
               terminal && terminal->value ().reason == zf::termination_reason_t::deadline_exceeded;
@@ -1625,7 +1642,17 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
         options.configure_dispatch ().message_flow (zf::message_flow_log_mode_t::detailed);
         zf::detail::dispatch_options_access_t::set_observer_for_tests (
           options.configure_dispatch (), observe_diagnostics);
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        auto &locations = options.configure_locations ();
+        if (scenario.at ("act") == "shutdownEntryClosing"
+            || scenario.at ("act") == "shutdownOnClosing") {
+            // The only pending Store operation in these cases is the fixture's
+            // explicit read. Keep periodic work outside the fixture's time limit.
+            locations.owner_lease_renew_interval = 30s;
+            locations.owner_lease_ttl = 60s;
+            locations.owner_isolation_timeout = 180s;
+            locations.polling_interval = 30s;
+        } else
+            locations.owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);

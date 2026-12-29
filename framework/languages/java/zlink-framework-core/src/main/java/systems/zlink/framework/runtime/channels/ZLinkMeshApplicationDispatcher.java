@@ -1021,8 +1021,8 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
     }
 
     public void collectRunning(java.util.List<String> items) {
-        namespaces.forEach((name, namespace) ->
-                namespace.queue.collectRunning(items, meshName + "/" + name));
+        namespaces.forEach(
+                (name, namespace) -> namespace.queue.collectRunning(items, meshName + "/" + name));
     }
 
     private static final class Namespace {

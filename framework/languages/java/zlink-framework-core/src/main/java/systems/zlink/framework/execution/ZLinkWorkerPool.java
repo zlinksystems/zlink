@@ -31,7 +31,8 @@ public final class ZLinkWorkerPool implements AutoCloseable {
     private final int minThreads;
     private final AtomicInteger inFlightTasks = new AtomicInteger();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
-    private final ConcurrentHashMap<Runnable, Boolean> shutdownListeners = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Runnable, Boolean> shutdownListeners =
+            new ConcurrentHashMap<>();
     private volatile ScheduledExecutorService timeoutScheduler;
 
     public ZLinkWorkerPool(int minThreads, int maxThreads, Duration idleTimeout) {

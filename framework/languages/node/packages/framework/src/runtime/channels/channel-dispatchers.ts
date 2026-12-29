@@ -1109,12 +1109,20 @@ export class ZLinkRoutePacketDispatcher {
     }
 
     if (expired) {
-      if (envelope.header.kind === ZLinkChannelMessageKind.Request && received.replyToken !== null) {
-        submitRoutedReply(router, received.routingId, received.replyToken, encodeChannelErrorReplyParts(
-          envelope.header,
-          new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.'),
-          FRAMEWORK_ERROR_REPLY_METADATA
-        ));
+      if (
+        envelope.header.kind === ZLinkChannelMessageKind.Request &&
+        received.replyToken !== null
+      ) {
+        submitRoutedReply(
+          router,
+          received.routingId,
+          received.replyToken,
+          encodeChannelErrorReplyParts(
+            envelope.header,
+            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.'),
+            FRAMEWORK_ERROR_REPLY_METADATA
+          )
+        );
       }
       return;
     }

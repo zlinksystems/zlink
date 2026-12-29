@@ -79,48 +79,50 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                         cancelTimeout(timeoutFuture);
                     }
                 });
-        var worker = new ZLinkWorkerShutdown(work, "cpu-worker") {
-            @Override
-            public void run() {
-                result.cancel(false);
-                cancellation.cancel();
-            }
-        };
+        var worker =
+                new ZLinkWorkerShutdown(work, "cpu-worker") {
+                    @Override
+                    public void run() {
+                        result.cancel(false);
+                        cancellation.cancel();
+                    }
+                };
         Runnable unregister = pool.registerShutdownListener(worker);
         try {
             pool.execute(
-                () -> {
-                  try {
-                    if (settled.get()) return;
-                    worker.start();
-                    T value;
-                    try {
-                        value = work.run(cancellation);
-                    } catch (CancellationException ex) {
-                        if (settled.compareAndSet(false, true)) {
-                            cancelTimeout(timeoutFuture);
-                            result.cancel(false);
+                    () -> {
+                        try {
+                            if (settled.get()) return;
+                            worker.start();
+                            T value;
+                            try {
+                                value = work.run(cancellation);
+                            } catch (CancellationException ex) {
+                                if (settled.compareAndSet(false, true)) {
+                                    cancelTimeout(timeoutFuture);
+                                    result.cancel(false);
+                                }
+                                return;
+                            } catch (Exception ex) {
+                                if (settled.compareAndSet(false, true)) {
+                                    cancelTimeout(timeoutFuture);
+                                    result.completeExceptionally(
+                                            new ZLinkWorkerFailedException(
+                                                    "worker call failed", ex));
+                                }
+                                return;
+                            }
+                            // Late completion after a timeout: the settle flag is already
+                            // taken, so the result is dropped without user callbacks.
+                            if (settled.compareAndSet(false, true)) {
+                                cancelTimeout(timeoutFuture);
+                                result.complete(value);
+                            }
+                        } finally {
+                            worker.finish();
+                            unregister.run();
                         }
-                        return;
-                    } catch (Exception ex) {
-                        if (settled.compareAndSet(false, true)) {
-                            cancelTimeout(timeoutFuture);
-                            result.completeExceptionally(
-                                    new ZLinkWorkerFailedException("worker call failed", ex));
-                        }
-                        return;
-                    }
-                    // Late completion after a timeout: the settle flag is already
-                    // taken, so the result is dropped without user callbacks.
-                    if (settled.compareAndSet(false, true)) {
-                        cancelTimeout(timeoutFuture);
-                        result.complete(value);
-                    }
-                  } finally {
-                      worker.finish();
-                      unregister.run();
-                  }
-                });
+                    });
         } catch (RuntimeException | Error failure) {
             worker.finish();
             unregister.run();

@@ -202,9 +202,12 @@ final class ZLinkApplicationExecutionScheduler {
             long now = started;
             do {
                 if (record.start(now)) record.run();
-                else record.finish(new systems.zlink.framework.errors.ZLinkFrameworkException(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        "Host is shutting down"));
+                else
+                    record.finish(
+                            new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                            .SHUTTING_DOWN,
+                                    "Host is shutting down"));
                 synchronized (ZLinkApplicationExecutionScheduler.this) {
                     record = takeLocked();
                     if (record == null) {
@@ -294,9 +297,13 @@ final class ZLinkApplicationExecutionScheduler {
             for (var slot : slots) {
                 long start = slot.started;
                 if (start != 0 && slot.get() != null)
-                    items.add("host handler " + name + " "
-                            + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                                    System.nanoTime() - start) + "ms");
+                    items.add(
+                            "host handler "
+                                    + name
+                                    + " "
+                                    + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - start)
+                                    + "ms");
             }
         }
     }
@@ -311,7 +318,9 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         final Executor executor() {
-            return execution instanceof RunningCalls.Call call ? call.executor : (Executor) execution;
+            return execution instanceof RunningCalls.Call call
+                    ? call.executor
+                    : (Executor) execution;
         }
 
         final boolean start(long now) {
@@ -324,6 +333,7 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         abstract void run();
+
         abstract void finish(Throwable failure);
     }
 
@@ -333,9 +343,8 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     /** Direct ClientServer record owning Received, Permit, and lock-free drain release. */
-    static final class ChannelRecord
-            extends ScheduledRecord implements
-                    ZLinkSuspendInvocationContext.ApplicationTurn,
+    static final class ChannelRecord extends ScheduledRecord
+            implements ZLinkSuspendInvocationContext.ApplicationTurn,
                     ZLinkApplicationJobContext.DirectPermit,
                     ZLinkClientServerReplyQueue.Origin {
         private static final VarHandle RECEIVED;
@@ -575,14 +584,13 @@ final class ZLinkApplicationExecutionScheduler {
         }
     }
 
-    static final class Record
-            extends ScheduledRecord implements ZLinkSuspendInvocationContext.ApplicationTurn {
+    static final class Record extends ScheduledRecord
+            implements ZLinkSuspendInvocationContext.ApplicationTurn {
         final Supplier<CompletionStage<Void>> operation;
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         private final ZLinkApplicationJobContext.QueuedOwnership ownership =
                 ZLinkApplicationJobContext.transferQueuedOwnership();
         private final ZLinkFlowContext.State flow = ZLinkFlowContext.current();
-
 
         Record(Supplier<CompletionStage<Void>> operation, Executor executor) {
             super(executor);

@@ -2012,13 +2012,20 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     foreach (var node in nodes)
                         applicationFailures.Capture(node.Node.CancelApplicationWork);
 
-                    var streams = await stateToDispose.RunStateAsync(() => stateToDispose.StreamNodes.Values.ToArray()).ConfigureAwait(false);
-                    var logger = Services.GetService<ILoggerFactory>()?.CreateLogger("Zlink.Framework.Shutdown");
+                    var streams = await stateToDispose
+                        .RunStateAsync(() => stateToDispose.StreamNodes.Values.ToArray())
+                        .ConfigureAwait(false);
+                    var logger = Services
+                        .GetService<ILoggerFactory>()
+                        ?.CreateLogger("Zlink.Framework.Shutdown");
                     await using var observation = ZLinkShutdownObservation.Start(
                         Registration.TimeProvider,
                         items =>
                         {
-                            ZLinkProcessExecutionPool.CollectRunning(stateToDispose.ErrorSink, items);
+                            ZLinkProcessExecutionPool.CollectRunning(
+                                stateToDispose.ErrorSink,
+                                items
+                            );
                             _workerPool?.CollectRunning(items);
                             foreach (var stream in streams)
                                 stream.CollectRunning(items);
@@ -2032,14 +2039,29 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         },
                         running => logger?.LogWarning("Shutdown pending {Running}", running)
                     );
-                    var closing = Task.WhenAll(nodes.Select(node => node.CloseLifecycleAsync(closingDeadline)));
-                    var sessions = stateToDispose.ForceStopStreamSessionsAsync(cancellationToken).AsTask();
+                    var closing = Task.WhenAll(
+                        nodes.Select(node => node.CloseLifecycleAsync(closingDeadline))
+                    );
+                    var sessions = stateToDispose
+                        .ForceStopStreamSessionsAsync(cancellationToken)
+                        .AsTask();
                     var operations = await StopAcceptingOperationsAsync().ConfigureAwait(false);
-                    var handlers = stateToDispose.ClientServerServerBundles.Values
-                        .Select(bundle => bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask);
-                    await applicationFailures.CaptureAsync(() =>
-                        new ValueTask(Task.WhenAll(handlers.Append(operations).Append(sessions).Append(closing).Append(workers)))
-                    ).ConfigureAwait(false);
+                    var handlers = stateToDispose.ClientServerServerBundles.Values.Select(bundle =>
+                        bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask
+                    );
+                    await applicationFailures
+                        .CaptureAsync(() =>
+                            new ValueTask(
+                                Task.WhenAll(
+                                    handlers
+                                        .Append(operations)
+                                        .Append(sessions)
+                                        .Append(closing)
+                                        .Append(workers)
+                                )
+                            )
+                        )
+                        .ConfigureAwait(false);
                 }
                 Registration.Locations.StopRenewals();
                 if (_clientServerRuntime is { } clientServerRuntime)
@@ -2278,7 +2300,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
         if (phase == ZLinkRuntimeLifecyclePhase.Stopping && _drainAdmission.IsTerminallySealed)
-            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, "Host is stopping.");
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Host is stopping."
+            );
         if (phase is ZLinkRuntimeLifecyclePhase.Stopping or ZLinkRuntimeLifecyclePhase.Starting)
             throw new InvalidOperationException(
                 $"ZLink framework runtime is {phase.ToString().ToLowerInvariant()}."
@@ -2377,7 +2402,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private void EnsureAmbientOperationCurrent(ZLinkRuntimeOperationLease ownership)
     {
-        if (ownership.State is { IsOperationFenced: true } && ReferenceEquals(ownership.State, _state))
+        if (
+            ownership.State is { IsOperationFenced: true }
+            && ReferenceEquals(ownership.State, _state)
+        )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "The framework runtime is shutting down."

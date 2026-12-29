@@ -252,7 +252,6 @@ import {
 import { AdmissionTickets } from '../streams/admission-tickets';
 import { admissionQueueInstanceFactory } from '../streams/admission-queue-spot';
 
-
 interface ActiveRelocationOperation {
   readonly mode: ZLinkFrameworkRelocationOptions['mode'];
   readonly targetVersion: bigint;
@@ -1563,11 +1562,11 @@ export class ZLinkFrameworkRuntimeHost
             }
           } finally {
             const workers = this.workerPools();
-            if (!shutdownSignal.aborted) await Promise.all(workers.map(pool => pool.drain()));
+            if (!shutdownSignal.aborted) await Promise.all(workers.map((pool) => pool.drain()));
             if (shutdownSignal.aborted) {
               await Promise.all([
                 this.channelRuntime?.waitForHandlers(),
-                ...workers.map(pool => pool.stop()),
+                ...workers.map((pool) => pool.stop()),
                 ...[...this.options.registration.spotNodes.keys()].map((meshName) =>
                   this.admission.awaitZero(meshName)
                 )
@@ -1668,9 +1667,10 @@ export class ZLinkFrameworkRuntimeHost
     const wallTime = new Date(Date.now() + Math.max(0, Math.ceil(at - performance.now())));
     const observation = new ShutdownObservation(
       () => this.runningApplication(),
-      running => logDiagnostic(this.telemetryLease, 'warn', 'host', 'shutdown_pending', {
-        detail: { running }
-      })
+      (running) =>
+        logDiagnostic(this.telemetryLease, 'warn', 'host', 'shutdown_pending', {
+          detail: { running }
+        })
     );
     const timer = scheduleDeadlineAt(() => {
       const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
@@ -1679,13 +1679,15 @@ export class ZLinkFrameworkRuntimeHost
       this.channelRuntime?.expireApplication?.();
       deadline.abort(reason);
       const shutdownError = new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.ShuttingDown, 'Host is shutting down.'
+        ZLinkFrameworkErrorKind.ShuttingDown,
+        'Host is shutting down.'
       );
       for (const meshName of this.options.registration.spotNodes.keys()) {
         for (const activation of this.spotManager?.relocationActivations(meshName) ?? [])
           activation.serialExecutor.discardPendingApplication(shutdownError);
-        this.spotNodeRuntime?.entryActivations.get(meshName)?.spotSerialExecutor
-          .discardPendingApplication(shutdownError);
+        this.spotNodeRuntime?.entryActivations
+          .get(meshName)
+          ?.spotSerialExecutor.discardPendingApplication(shutdownError);
       }
       for (const pool of this.workerPools()) void pool.stop();
       observation.start();
@@ -2640,22 +2642,24 @@ export class ZLinkFrameworkRuntimeHost
             wallTime: shutdownDeadline.wallTime,
             signal: shutdownDeadline.controller.signal
           };
-    const closeSpots = () => traceShutdownStep(
-      'owner_cleanup.spots',
-      async () => {
-        const closed = await Promise.allSettled([
-          this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
-          this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(closingDeadline)
-        ]);
-        for (const result of closed) if (result.status === 'rejected') throw result.reason;
-      },
-      meshName
-    );
-    const notify = () => traceShutdownStep(
-      'session_barrier.notify',
-      async () => this.streamRuntime?.notifyServerDrain(meshName, closingDeadline),
-      meshName
-    );
+    const closeSpots = () =>
+      traceShutdownStep(
+        'owner_cleanup.spots',
+        async () => {
+          const closed = await Promise.allSettled([
+            this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
+            this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(closingDeadline)
+          ]);
+          for (const result of closed) if (result.status === 'rejected') throw result.reason;
+        },
+        meshName
+      );
+    const notify = () =>
+      traceShutdownStep(
+        'session_barrier.notify',
+        async () => this.streamRuntime?.notifyServerDrain(meshName, closingDeadline),
+        meshName
+      );
     if (forceReason !== undefined) {
       const stopped = await Promise.allSettled([closeSpots(), notify()]);
       for (const result of stopped) if (result.status === 'rejected') throw result.reason;

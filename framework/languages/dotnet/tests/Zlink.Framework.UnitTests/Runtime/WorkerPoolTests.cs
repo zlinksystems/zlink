@@ -311,7 +311,9 @@ public sealed class WorkerPoolTests
     public async Task HostRelocationSection14Io(bool failed)
     {
         var pool = CreatePool(1);
-        var operation = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operation = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var call = TerminalCall(pool, true, _ => new ValueTask<int>(operation.Task))
             .Timeout(TimeSpan.FromMilliseconds(50));
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => call.Async().AsTask());

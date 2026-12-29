@@ -10,14 +10,20 @@ public sealed class ShutdownObservationTests
         var clock = new ControllableTimeProvider();
         var records = new List<string>();
         var pending = true;
-        await using (ZLinkShutdownObservation.Start(clock, items =>
-        {
-            if (pending)
-            {
-                items.Add("one");
-                items.Add("two");
-            }
-        }, records.Add))
+        await using (
+            ZLinkShutdownObservation.Start(
+                clock,
+                items =>
+                {
+                    if (pending)
+                    {
+                        items.Add("one");
+                        items.Add("two");
+                    }
+                },
+                records.Add
+            )
+        )
         {
             Assert.Equal(["one, two"], records);
             clock.AdvanceMonotonic(TimeSpan.FromSeconds(29));

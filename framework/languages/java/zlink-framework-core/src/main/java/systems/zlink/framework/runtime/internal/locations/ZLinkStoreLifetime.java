@@ -63,9 +63,10 @@ public final class ZLinkStoreLifetime {
             else if (expired) return;
             if (!expired && stopRenewals) return;
             expired = true;
-            handedOff |= !active.isEmpty();
             for (Call<?> call : active) {
-                if (call.observer == null) continue;
+                if (call.observer == null || (!stopRenewals && call.cancellation == RENEWAL))
+                    continue;
+                handedOff = true;
                 call.cancellation = null;
                 observers.add(call.observer);
                 call.observer = null;

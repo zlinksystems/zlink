@@ -31,8 +31,13 @@ export class ShutdownObservation {
     const running = this.collect();
     if (running.length === 0) return;
     const now = this.now();
-    this.report(running.map(({ owner, kind, name, started }) => ({
-      owner, kind, name, elapsedMs: Math.max(0, Math.trunc(now - started))
-    })));
+    this.report(
+      running.map(({ owner, kind, name, started }) => ({
+        owner,
+        kind,
+        name,
+        elapsedMs: Math.max(0, Math.trunc(now - started))
+      }))
+    );
   };
 }

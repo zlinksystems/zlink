@@ -807,8 +807,8 @@ final class ZLinkClientServerReplyQueue {
     }
 
     /**
-     * Drops queued replies and disables waiting for later submissions. A thread that submits now applies
-     * its result first and then drops the rest of its connection.
+     * Drops queued replies and disables waiting for later submissions. A thread that submits now
+     * applies its result first and then drops the rest of its connection.
      */
     void abandon() {
         List<Connection> listed;

@@ -58,11 +58,13 @@ public final class ZLinkSerialExecutionQueue {
                     }
 
                     @Override
-                    public void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+                    public void collectRunning(
+                            ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
                         var active = queue.active;
                         var lifecycle = queue.suspendedLifecycle;
                         if (active != null) active.turnOrigin().describe(items, owner);
-                        if (lifecycle != null && (active == null || active.turnOrigin() != lifecycle))
+                        if (lifecycle != null
+                                && (active == null || active.turnOrigin() != lifecycle))
                             lifecycle.describe(items, owner);
                     }
 
@@ -3965,10 +3967,22 @@ public final class ZLinkSerialExecutionQueue {
             if (result.isDone() || started == 0) return;
             var payload = message;
             var callback = operation;
-            String name = payload != null ? payload.getClass().getSimpleName()
-                    : callback != null ? callback.getClass().getName() : Long.toString(sequence);
-            items.add(owner + " " + lane + " " + name + " " +
-                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + "ms");
+            String name =
+                    payload != null
+                            ? payload.getClass().getSimpleName()
+                            : callback != null
+                                    ? callback.getClass().getName()
+                                    : Long.toString(sequence);
+            items.add(
+                    owner
+                            + " "
+                            + lane
+                            + " "
+                            + name
+                            + " "
+                            + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                    System.nanoTime() - started)
+                            + "ms");
         }
 
         private final long sequence;

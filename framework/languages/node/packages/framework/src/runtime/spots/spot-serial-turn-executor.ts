@@ -51,8 +51,10 @@ export class ZLinkSpotSerialTurnExecutor {
     for (let turn = this.running; turn !== undefined; turn = turn.nextRunning) {
       const lifecycle = turn.work?.lane === 'lifecycle';
       items.push({
-        owner, kind: lifecycle ? 'lifecycle' : kind,
-        name: lifecycle ? 'onClosing' : name, started: turn.started
+        owner,
+        kind: lifecycle ? 'lifecycle' : kind,
+        name: lifecycle ? 'onClosing' : name,
+        started: turn.started
       });
     }
   }

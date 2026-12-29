@@ -61,9 +61,13 @@ final class ZLinkApplicationExecutionSchedulerTest {
         owner.expire();
         executor.drain();
         var error = assertThrows(CompletionException.class, next::join);
-        var failure = assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                error.getCause());
-        assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN, failure.kind());
+        var failure =
+                assertInstanceOf(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        error.getCause());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failure.kind());
         assertFalse(first.isDone());
         held.complete(null);
         first.join();

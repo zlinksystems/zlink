@@ -156,7 +156,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 _applicationTaskRunner is { } runner
                     ? runner.RunSourceTurn(
                         _sourceExecution!,
-                        static (state, _) => state.Pump.RunTurn(state.Worker, state.Pump._stop!.Token),
+                        static (state, _) =>
+                            state.Pump.RunTurn(state.Worker, state.Pump._stop!.Token),
                         (Pump: this, Worker: worker)
                     )
                     : RunTurn(worker, _stop.Token),
@@ -1190,12 +1191,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             await CompleteAsync(Task.CompletedTask).ConfigureAwait(false);
         else
             await ZLinkApplicationSourceStop
-                .StopAsync(
-                    applicationSource,
-                    deadline,
-                    FailCompletionsAsync,
-                    CompleteAsync
-                )
+                .StopAsync(applicationSource, deadline, FailCompletionsAsync, CompleteAsync)
                 .ConfigureAwait(false);
         return;
 

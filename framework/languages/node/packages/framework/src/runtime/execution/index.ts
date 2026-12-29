@@ -697,7 +697,10 @@ export class ZLinkFrameworkExecutionState {
       return;
     }
     for (const result of await Promise.allSettled(this.listenerTasks)) {
-      if (result.status === 'rejected' && !isCancellationError(result.reason, this.abortController.signal)) {
+      if (
+        result.status === 'rejected' &&
+        !isCancellationError(result.reason, this.abortController.signal)
+      ) {
         this.errorSink.reportRuntimeTaskException('listener', result.reason);
       }
     }

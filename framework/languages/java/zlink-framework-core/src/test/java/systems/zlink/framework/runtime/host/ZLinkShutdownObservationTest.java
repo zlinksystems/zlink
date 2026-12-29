@@ -18,7 +18,8 @@ class ZLinkShutdownObservationTest {
         var timer = new ManualScheduledExecutor(clock::get);
         var records = new ArrayList<String>();
         var pending = new ArrayList<>(List.of("one", "two"));
-        try (var observation = new ZLinkShutdownObservation(timer, items -> items.addAll(pending), records::add)) {
+        try (var observation =
+                new ZLinkShutdownObservation(timer, items -> items.addAll(pending), records::add)) {
             assertEquals(List.of("one, two"), records);
             clock.set(TimeUnit.SECONDS.toNanos(29));
             timer.runDueCommands();

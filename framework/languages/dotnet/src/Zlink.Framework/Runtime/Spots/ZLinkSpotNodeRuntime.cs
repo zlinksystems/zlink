@@ -965,8 +965,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     internal Task CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline) =>
         _shutdownClosing ??= Task.WhenAll(
-                _spots.CloseLifecycleAsync(deadline).AsTask(),
-                _entrySpotActivation?.CloseAsync(deadline).AsTask() ?? Task.CompletedTask
+            _spots.CloseLifecycleAsync(deadline).AsTask(),
+            _entrySpotActivation?.CloseAsync(deadline).AsTask() ?? Task.CompletedTask
         );
 
     internal void DisableShutdownLinger() => Node.DisableShutdownLinger();
@@ -1038,8 +1038,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (_entryDispatchPump is { } entryDispatchPump)
             await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
-        await CaptureAsync(() => _spots.DisposeAsync(deadline))
-                .ConfigureAwait(false);
+        await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
         // The node owns terminal completion drain. An expired host deadline

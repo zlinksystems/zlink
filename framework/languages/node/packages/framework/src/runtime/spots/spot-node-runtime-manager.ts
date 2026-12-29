@@ -1157,11 +1157,7 @@ export class ZLinkSpotNodeRuntimeManager {
         })
       );
       this.locationAutoConnect?.requestSources.dispose();
-      await settle(
-        entryActivations
-          .reverse()
-          .map((activation) => activation.dispose(deadline))
-      );
+      await settle(entryActivations.reverse().map((activation) => activation.dispose(deadline)));
       await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
       await settle(
         meshNodes.reverse().map(async (node) => {

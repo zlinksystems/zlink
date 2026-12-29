@@ -806,13 +806,21 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     void collectRunning(List<String> items, String id) {
-        inStateLane(() -> {
-            ZLinkSpotCloseCallAccess.collectRunning(spotQueue, items, "spot " + id);
-            ZLinkSpotCloseCallAccess.collectRunning(infrastructureQueue, items, "spot " + id);
-            timerQueues.forEach((timer, queue) -> ZLinkSpotCloseCallAccess.collectRunning(queue, items, "spot " + id + " timer " + timer));
-            actorQueues.forEach((actor, queue) -> ZLinkSpotCloseCallAccess.collectRunning(queue.relocationLane(), items, "actor " + actor));
-            return null;
-        });
+        inStateLane(
+                () -> {
+                    ZLinkSpotCloseCallAccess.collectRunning(spotQueue, items, "spot " + id);
+                    ZLinkSpotCloseCallAccess.collectRunning(
+                            infrastructureQueue, items, "spot " + id);
+                    timerQueues.forEach(
+                            (timer, queue) ->
+                                    ZLinkSpotCloseCallAccess.collectRunning(
+                                            queue, items, "spot " + id + " timer " + timer));
+                    actorQueues.forEach(
+                            (actor, queue) ->
+                                    ZLinkSpotCloseCallAccess.collectRunning(
+                                            queue.relocationLane(), items, "actor " + actor));
+                    return null;
+                });
     }
 
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {

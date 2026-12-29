@@ -1085,7 +1085,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.recordFailure('Owner lease token is stale.');
           for (const handler of this.ownerLeaseRenewalFailedHandlers) handler();
           if (this.renewalOnly) return false;
-        return await this.claimFreshOwnerLease(signal, shutdownSignal);
+          return await this.claimFreshOwnerLease(signal, shutdownSignal);
         }
         const wasOwnerLeaseUsable = this.ownerAdmissionOpen;
         this.executionRight.leaseRenewed(attempt, renewingOwner, {

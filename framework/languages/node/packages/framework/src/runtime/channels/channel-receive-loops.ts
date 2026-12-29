@@ -502,7 +502,7 @@ export class ZLinkChannelReceiveLoop {
   }
 
   collectRunning(items: RunningApplication[]): void {
-    this.applicationDispatchQueue.visitRunning(started =>
+    this.applicationDispatchQueue.visitRunning((started) =>
       items.push({ owner: 'host', kind: 'handler', name: this.channelName, started })
     );
   }
@@ -706,7 +706,7 @@ export class ZLinkSubscriberReceiveLoop {
   }
 
   collectRunning(items: RunningApplication[]): void {
-    this.applicationDispatchQueue.visitRunning(started =>
+    this.applicationDispatchQueue.visitRunning((started) =>
       items.push({ owner: 'host', kind: 'handler', name: 'fanout', started })
     );
   }
@@ -944,7 +944,7 @@ export class ZLinkRouteReceiveLoop {
   }
 
   collectRunning(items: RunningApplication[]): void {
-    this.applicationDispatchQueue.visitRunning(started =>
+    this.applicationDispatchQueue.visitRunning((started) =>
       items.push({ owner: 'host', kind: 'handler', name: 'route', started })
     );
   }

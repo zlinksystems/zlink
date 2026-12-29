@@ -167,10 +167,14 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                 .requestToChannel("held", new Ping("hold"))
                 .timeout(Duration.ofSeconds(60))
                 .submit(Pong.class);
-        server.hostStop.forced().thenRun(() -> {
-            ZLinkBlockedCarriers.report("HANDLER_AT_FORCE", !server.hostStop.settled());
-            NeverCompletingHandler.RESPONSE.complete(new Pong("returned"));
-        });
+        server.hostStop
+                .forced()
+                .thenRun(
+                        () -> {
+                            ZLinkBlockedCarriers.report(
+                                    "HANDLER_AT_FORCE", !server.hostStop.settled());
+                            NeverCompletingHandler.RESPONSE.complete(new Pong("returned"));
+                        });
         if (!NeverCompletingHandler.ENTERED.await(10, TimeUnit.SECONDS))
             throw new AssertionError("handler was not entered");
     }

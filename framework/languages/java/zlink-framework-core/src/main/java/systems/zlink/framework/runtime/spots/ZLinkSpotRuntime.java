@@ -2265,13 +2265,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new))
                 .whenComplete(
                         (ignored, failure) -> {
-                            instanceSpotActivations.values()
+                            instanceSpotActivations
+                                    .values()
                                     .forEach(activation -> recordInstanceCount(activation, -1));
                             instanceSpotActivations.clear();
                             signalCountChanged();
                             spotLifecycle.closePopulationMetrics();
                         })
-                .handle((ignored, failure) -> SpotActivationBase.finishCleanup(failure, publishers.closeAsync()))
+                .handle(
+                        (ignored, failure) ->
+                                SpotActivationBase.finishCleanup(failure, publishers.closeAsync()))
                 .thenCompose(stage -> stage)
                 .handleAsync(
                         (ignored, failure) -> {
@@ -2471,11 +2474,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     public void collectRunning(List<String> items) {
-        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectWorkers(workerPool, items);
+        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectWorkers(
+                workerPool, items);
         spotLifecycle.collectRunning(items);
-        instanceSpotActivations.values().forEach(activation ->
-            systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectRunning(
-                activation.context.ownerQueue(), items, "instance " + activation.context.spotId()));
+        instanceSpotActivations
+                .values()
+                .forEach(
+                        activation ->
+                                systems.zlink.framework.runtime.internal.execution
+                                        .ZLinkSpotCloseCallAccess.collectRunning(
+                                        activation.context.ownerQueue(),
+                                        items,
+                                        "instance " + activation.context.spotId()));
     }
 
     public CompletionStage<Void> stopWorkers() {

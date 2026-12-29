@@ -40,13 +40,45 @@ test('Host relocation section 14 lease scope', async () => {
   const store = new StoreProviderLifetime({});
   const renew = new AbortController();
   const read = async () => 'observed';
-  store.expire(new Error('deadline'));
-  await assert.rejects(store.invoke(read, []), StoreHandoffError);
   StoreProviderLifetime.markRenewal(renew.signal);
+  const held = Promise.withResolvers();
+  let provider;
+  const pending = store.invoke(signal => {
+    provider = signal;
+    return held.promise;
+  }, [], renew.signal);
+  store.expire(new Error('deadline'));
+  held.resolve('active');
+  assert.equal(await pending, 'active');
+  assert.equal(provider.aborted, false);
+  assert.equal(store.handedOff, false);
+  await assert.rejects(store.invoke(read, []), StoreHandoffError);
   assert.equal(await store.invoke(read, [], renew.signal), 'observed');
   store.stopRenewals();
   await assert.rejects(store.invoke(read, [], renew.signal), StoreHandoffError);
   await store.dispose();
+});
+
+test('Host relocation section 14 store cleanup', async () => {
+  const { StoreProviderLifetime, StoreHandoffError } =
+    require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
+  const store = new StoreProviderLifetime({});
+  const renew = new AbortController();
+  StoreProviderLifetime.markRenewal(renew.signal);
+  const held = Promise.withResolvers();
+  let provider;
+  const pending = store.invoke(signal => {
+    provider = signal;
+    return held.promise;
+  }, [], renew.signal);
+  store.expire(new Error('deadline'));
+  assert.equal(store.handedOff, false);
+  store.stopRenewals();
+  await assert.rejects(pending, StoreHandoffError);
+  assert.equal(provider.aborted, true);
+  assert.equal(store.handedOff, true);
+  await store.dispose();
+  held.resolve('late');
 });
 
 for (const failure of [false, true]) {

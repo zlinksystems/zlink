@@ -1,7 +1,11 @@
 import type { RunningApplication } from '../host/shutdown-observation';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { Worker } from 'node:worker_threads';
-import { type ZLinkWorkerCall, ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
+import {
+  type ZLinkWorkerCall,
+  ZLinkFrameworkException,
+  ZLinkFrameworkErrorKind
+} from '../../contracts';
 
 import {
   DEFAULT_WORKER_IDLE_TIMEOUT_MS,
@@ -92,7 +96,9 @@ class ZLinkCpuWorkerPool {
 
   waitForIdle(): Promise<void> {
     if (this.inFlight === 0 && this.queueCount === 0) return Promise.resolve();
-    return new Promise(resolve => { this.idle = resolve; });
+    return new Promise((resolve) => {
+      this.idle = resolve;
+    });
   }
 
   collectRunning(items: RunningApplication[]): void {
@@ -106,7 +112,8 @@ class ZLinkCpuWorkerPool {
     this.stopping = true;
     for (let job = this.takeQueuedJob(); job !== undefined; job = this.takeQueuedJob()) {
       job.settled = true;
-      if (job.abortListener !== undefined) job.signal?.removeEventListener('abort', job.abortListener);
+      if (job.abortListener !== undefined)
+        job.signal?.removeEventListener('abort', job.abortListener);
       job.reject(shuttingDown());
     }
     for (const slot of this.slots) {
@@ -119,7 +126,9 @@ class ZLinkCpuWorkerPool {
     }
     if (this.inFlight === 0) this.idle?.();
     if (this.slots.size === 0) return Promise.resolve();
-    return new Promise(resolve => { this.drained = resolve; });
+    return new Promise((resolve) => {
+      this.drained = resolve;
+    });
   }
 
   constructor(private readonly options: ZLinkWorkerRuntimeOptions) {
@@ -457,7 +466,10 @@ class IoWork extends AbortController {
   next?: IoWork;
   started?: number;
 
-  constructor(readonly name: string, readonly reject: (reason: unknown) => void) {
+  constructor(
+    readonly name: string,
+    readonly reject: (reason: unknown) => void
+  ) {
     super();
   }
 }
@@ -470,7 +482,8 @@ class ZLinkIoWorkerRuntime {
 
   collectRunning(items: RunningApplication[]): void {
     for (let job = this.first; job !== undefined; job = job.next)
-      if (job.started !== undefined) items.push({ owner: 'host', kind: 'io-worker', name: job.name, started: job.started });
+      if (job.started !== undefined)
+        items.push({ owner: 'host', kind: 'io-worker', name: job.name, started: job.started });
   }
 
   stop(): Promise<void> {
@@ -486,7 +499,9 @@ class ZLinkIoWorkerRuntime {
 
   waitForIdle(): Promise<void> {
     if (this.running === 0) return Promise.resolve();
-    return this.idle ??= new Promise(resolve => { this.drained = resolve; });
+    return (this.idle ??= new Promise((resolve) => {
+      this.drained = resolve;
+    }));
   }
 
   private finish(job: IoWork): void {
@@ -508,7 +523,9 @@ class ZLinkIoWorkerRuntime {
       return Promise.reject(createAbortError());
     }
     return new Promise<T>((resolve, reject) => {
-      const controller = new IoWork(work.name || 'anonymous', reason => settle(() => reject(reason)));
+      const controller = new IoWork(work.name || 'anonymous', (reason) =>
+        settle(() => reject(reason))
+      );
       let settled = false;
       let timeout: ReturnType<typeof scheduleDeadline> | undefined;
       let abortListener: (() => void) | undefined;
@@ -545,11 +562,11 @@ class ZLinkIoWorkerRuntime {
           return work(controller.signal);
         })
         .then(
-          value => {
+          (value) => {
             this.finish(controller);
             settle(() => resolve(value));
           },
-          error => {
+          (error) => {
             this.finish(controller);
             settle(() => reject(this.stopping ? shuttingDown() : workerFailed(error)));
           }
@@ -569,7 +586,7 @@ export class ZLinkWorkerRuntime {
   }
 
   stop(): Promise<void> {
-    return this.closing ??= Promise.all([this.cpu.stop(), this.io.stop()]).then(() => undefined);
+    return (this.closing ??= Promise.all([this.cpu.stop(), this.io.stop()]).then(() => undefined));
   }
 
   async drain(): Promise<void> {

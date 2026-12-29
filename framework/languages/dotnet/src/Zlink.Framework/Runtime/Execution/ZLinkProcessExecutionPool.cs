@@ -264,7 +264,8 @@ internal sealed class ZLinkProcessExecutionPool
         ZLinkProcessExecutionPool? pool;
         lock (ProcessGate)
             pool = _current;
-        if (pool is null) return;
+        if (pool is null)
+            return;
         lock (pool._gate)
         {
             foreach (var worker in pool._workers)
@@ -1118,6 +1119,7 @@ internal sealed class ZLinkProcessExecutionPool
     internal struct RunningCalls
     {
         internal readonly record struct Ticket(int Index, uint Generation);
+
         private (long Started, int Next, uint Generation)[]? _slots;
         private int _free;
         private int _used;
@@ -1144,9 +1146,11 @@ internal sealed class ZLinkProcessExecutionPool
 
         internal void Finish(Ticket ticket)
         {
-            if (ticket.Index == 0) return;
+            if (ticket.Index == 0)
+                return;
             ref var slot = ref _slots![ticket.Index - 1];
-            if (slot.Next != -1 || slot.Generation != ticket.Generation) return;
+            if (slot.Next != -1 || slot.Generation != ticket.Generation)
+                return;
             slot.Next = _free;
             _free = ticket.Index;
         }
@@ -1155,7 +1159,9 @@ internal sealed class ZLinkProcessExecutionPool
         {
             for (var i = 0; i < _used; i++)
                 if (_slots![i].Next == -1)
-                    items.Add($"host handler {name} {Environment.TickCount64 - _slots[i].Started}ms");
+                    items.Add(
+                        $"host handler {name} {Environment.TickCount64 - _slots[i].Started}ms"
+                    );
         }
     }
 
@@ -1269,7 +1275,12 @@ internal sealed class ZLinkProcessExecutionPool
         }
 
         private RunningCalls _calls;
-        internal void Describe(IZLinkRuntimeFailureReporter expected, List<string> items, long started)
+
+        internal void Describe(
+            IZLinkRuntimeFailureReporter expected,
+            List<string> items,
+            long started
+        )
         {
             if (ReferenceEquals(expected, owner))
                 items.Add($"host handler {name} {Environment.TickCount64 - started}ms");
@@ -1287,7 +1298,10 @@ internal sealed class ZLinkProcessExecutionPool
             lock (pool._gate)
             {
                 _retained++;
-                slot = worker is not null && owner is not null ? _calls.Start(worker.Started) : default;
+                slot =
+                    worker is not null && owner is not null
+                        ? _calls.Start(worker.Started)
+                        : default;
             }
             _ = ObserveRetainedAsync(result, slot);
         }
@@ -1359,7 +1373,8 @@ internal sealed class ZLinkProcessExecutionPool
         {
             lock (pool._gate)
             {
-                if (worker is not null) worker.Source = null;
+                if (worker is not null)
+                    worker.Source = null;
                 CompleteUnderLock();
             }
         }

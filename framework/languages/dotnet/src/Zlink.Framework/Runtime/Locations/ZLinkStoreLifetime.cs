@@ -26,6 +26,7 @@ internal sealed class ZLinkStoreLifetime(object provider)
     }
 
     internal void StopRenewals() => Expire(stopRenewals: true);
+
     private bool _handedOff;
     private TaskCompletionSource? _closing;
 
@@ -71,11 +72,12 @@ internal sealed class ZLinkStoreLifetime(object provider)
         Call<TInput, TResult> call;
         lock (_gate)
         {
-            if (_closing is not null || (Renewal.Value
-                ? _renewalStopped
-                : _expired || _deadline.IsCancellationRequested))
+            if (
+                _closing is not null
+                || (Renewal.Value ? _renewalStopped : _expired || _deadline.IsCancellationRequested)
+            )
                 return ValueTask.FromException<TResult>(new ShutdownCancellation());
-            call = new(this, input);
+            call = new(this, input) { IsRenewal = Renewal.Value };
             _pending.Add(call);
         }
         call.Start((TProvider)provider, submit, cancellationToken);
@@ -91,13 +93,18 @@ internal sealed class ZLinkStoreLifetime(object provider)
             if (stopRenewals)
             {
                 _renewalStopped = true;
-                if (!_expired) return;
+                if (!_expired)
+                    return;
             }
             _expired = true;
             _deadline = default;
-            _handedOff |= _pending.Count != 0;
-            pending = [.. _pending.Where(call => !call.Detached)];
-            foreach (var call in pending) call.Detached = true;
+            pending =
+            [
+                .. _pending.Where(call => !call.Detached && (stopRenewals || !call.IsRenewal)),
+            ];
+            _handedOff |= pending.Length != 0;
+            foreach (var call in pending)
+                call.Detached = true;
             closing = _handedOff ? _closing : null;
         }
         foreach (var call in pending)
@@ -157,6 +164,7 @@ internal sealed class ZLinkStoreLifetime(object provider)
 
     private abstract class Call
     {
+        internal bool IsRenewal { get; init; }
         internal bool Detached;
         internal abstract void Detach();
     }

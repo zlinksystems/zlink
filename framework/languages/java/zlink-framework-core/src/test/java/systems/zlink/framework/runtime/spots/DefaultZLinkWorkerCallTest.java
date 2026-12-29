@@ -269,10 +269,12 @@ class DefaultZLinkWorkerCallTest {
 
         var stopping = new CompletableFuture<Void>();
         pool.registerShutdownListener(() -> stopping.complete(null));
-        var closing = CompletableFuture.supplyAsync(() -> {
-            pool.close();
-            return pending.isDone();
-        });
+        var closing =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            pool.close();
+                            return pending.isDone();
+                        });
         try {
             stopping.get(5, TimeUnit.SECONDS);
             assertFalse(closing.isDone());
@@ -322,16 +324,24 @@ class DefaultZLinkWorkerCallTest {
         pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
         var release = new CompletableFuture<Integer>();
         var signal = new AtomicReference<ZLinkWorkerCancellation>();
-        var result = new DefaultZLinkIoWorkerCall<>(pool, cancellation -> {
-            signal.set(cancellation);
-            return release;
-        }).submit().toCompletableFuture();
-        var closing = CompletableFuture.supplyAsync(() -> {
-            pool.close();
-            return release.isDone();
-        });
+        var result =
+                new DefaultZLinkIoWorkerCall<>(
+                                pool,
+                                cancellation -> {
+                                    signal.set(cancellation);
+                                    return release;
+                                })
+                        .submit()
+                        .toCompletableFuture();
+        var closing =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            pool.close();
+                            return release.isDone();
+                        });
         try {
-            assertThrows(java.util.concurrent.CancellationException.class,
+            assertThrows(
+                    java.util.concurrent.CancellationException.class,
                     () -> result.get(5, TimeUnit.SECONDS));
             awaitCondition(() -> signal.get().isCancellationRequested());
             assertFalse(closing.isDone());

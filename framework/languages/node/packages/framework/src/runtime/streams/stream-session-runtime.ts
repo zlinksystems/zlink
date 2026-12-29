@@ -464,8 +464,10 @@ export class ZLinkStreamSessionRuntime {
   collectRunning(items: RunningApplication[]): void {
     if (this.callbackName !== undefined) {
       items.push({
-        owner: this.stream.sessionId, kind: 'session',
-        name: this.callbackName, started: this.callbackStarted
+        owner: this.stream.sessionId,
+        kind: 'session',
+        name: this.callbackName,
+        started: this.callbackStarted
       });
     }
   }
@@ -839,12 +841,12 @@ export class ZLinkStreamSessionRuntime {
 
       try {
         this.callbackName = 'onActorBindingReplaced';
-    this.callbackStarted = performance.now();
-    try {
-      await session.onActorBindingReplaced?.(this.context, actor.actorId);
-    } finally {
-      this.callbackName = undefined;
-    }
+        this.callbackStarted = performance.now();
+        try {
+          await session.onActorBindingReplaced?.(this.context, actor.actorId);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         this.options.onError?.(error);
       } finally {
@@ -1462,16 +1464,16 @@ export class ZLinkStreamSessionRuntime {
       if (session === undefined || this.stream.isShutdownForced()) return;
       if (error !== undefined) {
         this.callbackName = 'onError';
-    this.callbackStarted = performance.now();
-    try {
-      await session.onError?.(this.context, {
-          error: ZLinkStreamSessionError.TransportError,
-          message: error instanceof Error ? error.message : String(error),
-          ...(disconnectReason === undefined ? {} : { disconnectReason })
-        });
-    } finally {
-      this.callbackName = undefined;
-    }
+        this.callbackStarted = performance.now();
+        try {
+          await session.onError?.(this.context, {
+            error: ZLinkStreamSessionError.TransportError,
+            message: error instanceof Error ? error.message : String(error),
+            ...(disconnectReason === undefined ? {} : { disconnectReason })
+          });
+        } finally {
+          this.callbackName = undefined;
+        }
         if (this.stream.isShutdownForced()) return;
       }
 
@@ -1483,12 +1485,12 @@ export class ZLinkStreamSessionRuntime {
       let failure: { error: unknown } | undefined;
       try {
         this.callbackName = 'onDisconnected';
-    this.callbackStarted = performance.now();
-    try {
-      await session.onDisconnected?.(this.context);
-    } finally {
-      this.callbackName = undefined;
-    }
+        this.callbackStarted = performance.now();
+        try {
+          await session.onDisconnected?.(this.context);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         failure = { error };
         throw error;
@@ -1762,9 +1764,11 @@ export class ZLinkStreamSessionNodeRuntime {
       this.pendingConnectionMetadata.length = 0;
       this.pendingConnectionMetadataHead = 0;
       this.pendingConnectionMetadataCount = 0;
-      const results = await Promise.allSettled(sessions.map(session => session.dispose(shutdownSignal)));
+      const results = await Promise.allSettled(
+        sessions.map((session) => session.dispose(shutdownSignal))
+      );
       this.sessions.clear();
-      const failure = results.find(result => result.status === 'rejected');
+      const failure = results.find((result) => result.status === 'rejected');
       if (failure !== undefined) throw failure.reason;
     } finally {
       this.options.readablePoller.dispose();

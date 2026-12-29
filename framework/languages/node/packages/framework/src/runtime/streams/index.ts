@@ -562,7 +562,9 @@ export class ZLinkStreamRuntimeManager {
     for (const node of nodes) {
       limitStreamLinger(node.socket, listenerLingerDeadline);
     }
-    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions(listenerLingerDeadline?.signal)));
+    await Promise.all(
+      nodes.map((node) => node.runtime?.drainCloseSessions(listenerLingerDeadline?.signal))
+    );
   }
 
   async notifyUnscopedServerDrain(

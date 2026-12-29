@@ -1968,7 +1968,9 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         void Add(ZLinkSerialWorkItem item, long started, string category)
         {
             if (started != 0 && !item.Completion.IsCompleted)
-                items.Add($"{owner} {category} {item.CallbackName} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms");
+                items.Add(
+                    $"{owner} {category} {item.CallbackName} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms"
+                );
         }
     }
 

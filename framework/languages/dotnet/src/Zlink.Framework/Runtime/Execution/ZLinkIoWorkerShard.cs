@@ -26,7 +26,10 @@ internal sealed class ZLinkIoWorkerShard
         {
             token.ThrowIfCancellationRequested();
             if (_closed)
-                throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, "Worker pool is closed.");
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "Worker pool is closed."
+                );
             work.StartedAt = Stopwatch.GetTimestamp();
             work.Next = _first;
             if (_first is not null)
@@ -68,6 +71,8 @@ internal sealed class ZLinkIoWorkerShard
     {
         lock (_gate)
             for (var item = _first; item is not null; item = item.Next)
-                items.Add($"host io-worker {item.Name} {Stopwatch.GetElapsedTime(item.StartedAt).TotalMilliseconds:F0}ms");
+                items.Add(
+                    $"host io-worker {item.Name} {Stopwatch.GetElapsedTime(item.StartedAt).TotalMilliseconds:F0}ms"
+                );
     }
 }

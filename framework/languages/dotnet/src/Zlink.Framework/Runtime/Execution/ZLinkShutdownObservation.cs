@@ -2,7 +2,11 @@ namespace Zlink.Framework.Runtime.Execution;
 
 internal static class ZLinkShutdownObservation
 {
-    internal static ITimer Start(TimeProvider clock, Action<List<string>> collect, Action<string> report)
+    internal static ITimer Start(
+        TimeProvider clock,
+        Action<List<string>> collect,
+        Action<string> report
+    )
     {
         var interval = TimeSpan.FromSeconds(30);
         void Observe(object? state)

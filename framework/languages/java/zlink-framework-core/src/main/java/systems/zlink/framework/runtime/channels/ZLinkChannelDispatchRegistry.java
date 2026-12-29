@@ -304,9 +304,11 @@ final class ZLinkChannelDispatchRegistry {
     void collectRunning(List<String> items) {
         clientServerQueues.forEach((name, queue) -> queue.collectRunning(items, name));
         routeQueues.forEach((name, queue) -> queue.collectRunning(items, name));
-        queues().forEach(queue ->
-                systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess
-                        .collectRunning(queue, items, "host channel"));
+        queues().forEach(
+                        queue ->
+                                systems.zlink.framework.runtime.internal.execution
+                                        .ZLinkSpotCloseCallAccess.collectRunning(
+                                        queue, items, "host channel"));
     }
 
     boolean isClosing() {

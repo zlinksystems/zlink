@@ -13,9 +13,7 @@ public sealed class ApplicationSourceStopTests
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var expired = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failure = new InvalidOperationException("late release failed");
         var steps = new ConcurrentQueue<string>();
         using var deadline = new CancellationTokenSource();
@@ -58,7 +56,10 @@ public sealed class ApplicationSourceStopTests
             Assert.Equal(["refused"], steps);
 
             release.TrySetResult();
-            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => stop.WaitAsync(Limit)));
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(() => stop.WaitAsync(Limit))
+            );
             Assert.Equal(["refused", "completed"], steps);
         }
         finally

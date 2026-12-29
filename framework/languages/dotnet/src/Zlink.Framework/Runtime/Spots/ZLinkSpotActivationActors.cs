@@ -79,15 +79,14 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    private async ValueTask RunLeaveWithLeaseAsync(
-        IZLinkActor actor,
-        Action release
-    )
+    private async ValueTask RunLeaveWithLeaseAsync(IZLinkActor actor, Action release)
     {
         try
         {
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
-                _runtime.ShutdownToken, _runtime.ForceStopToken);
+                _runtime.ShutdownToken,
+                _runtime.ForceStopToken
+            );
             var cancellationToken = lifetime.Token;
             if (ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this))
                 await LeaveActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);

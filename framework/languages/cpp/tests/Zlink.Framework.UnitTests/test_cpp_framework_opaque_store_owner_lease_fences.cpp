@@ -90,7 +90,16 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14)
       {});
     const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
     const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+    auto entered = store->write_called.get_future ();
+    store->delay_write = true;
+    auto active = repository.renew_owner_lease (owner, 30s);
+    ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
     deadline.request_stop ();
+    EXPECT_FALSE (handed_off->load ());
+    EXPECT_FALSE (active.await_ready ());
+    store->delay_write = false;
+    store->finish_write ();
+    ASSERT_TRUE (active.result ());
     EXPECT_FALSE (repository.release_owner_lease (owner).result ());
     const auto renewal = repository.renew_owner_lease (owner, 30s).result ();
     ASSERT_TRUE (renewal);
@@ -98,6 +107,31 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14)
     cleanup.request_stop ();
     EXPECT_FALSE (repository.renew_owner_lease (owner, 30s).result ());
     EXPECT_FALSE (handed_off->load ());
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14StoreCleanup)
+{
+    auto store = std::make_shared<delayed_renew_write_store_t> ();
+    std::stop_source deadline;
+    std::stop_source cleanup;
+    auto handed_off = std::make_shared<std::atomic_bool> (false);
+    provider_location_repository_t repository (
+      store_call_boundary_t<location_store_t> (store, deadline.get_token (), handed_off,
+                                               cleanup.get_token ()),
+      {});
+    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
+    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+    auto entered = store->write_called.get_future ();
+    store->delay_write = true;
+    auto active = repository.renew_owner_lease (owner, 30s);
+    ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
+    deadline.request_stop ();
+    EXPECT_FALSE (handed_off->load ());
+    EXPECT_FALSE (active.await_ready ());
+    cleanup.request_stop ();
+    EXPECT_FALSE (active.result ());
+    EXPECT_TRUE (handed_off->load ());
+    store->finish_write ();
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, RenewReturnsBeforeDelayedProviderWriteCompletes)

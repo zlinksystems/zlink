@@ -260,7 +260,11 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
     private void StartWorkerThread()
     {
         var slot = new WorkerSlot();
-        var thread = new Thread(() => WorkerLoop(slot)) { IsBackground = true, Name = "zlink-worker" };
+        var thread = new Thread(() => WorkerLoop(slot))
+        {
+            IsBackground = true,
+            Name = "zlink-worker",
+        };
         _threads.Add(thread, slot);
         thread.Start();
     }
@@ -278,7 +282,9 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         lock (_sync)
             foreach (var slot in _threads.Values)
                 if (slot.Current is { } item)
-                    items.Add($"host worker {item.Run.Method.Name} {Stopwatch.GetElapsedTime(slot.StartedAt).TotalMilliseconds:F0}ms");
+                    items.Add(
+                        $"host worker {item.Run.Method.Name} {Stopwatch.GetElapsedTime(slot.StartedAt).TotalMilliseconds:F0}ms"
+                    );
     }
 
     private void WorkerLoop(WorkerSlot slot)
@@ -365,7 +371,13 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         var failures = new ZLinkFailureCollector(cancellationFailure);
         await failures
             .CaptureAsync(() =>
-                new ValueTask(Task.WhenAll(threads.Select(static thread => Task.Run(thread.Join)).Concat(_io.Select(static shard => shard.Close()))))
+                new ValueTask(
+                    Task.WhenAll(
+                        threads
+                            .Select(static thread => Task.Run(thread.Join))
+                            .Concat(_io.Select(static shard => shard.Close()))
+                    )
+                )
             )
             .ConfigureAwait(false);
         failures.Capture(_shutdownSource.Dispose);

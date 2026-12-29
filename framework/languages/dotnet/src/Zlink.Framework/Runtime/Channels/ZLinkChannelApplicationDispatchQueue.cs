@@ -45,7 +45,10 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 AllowSynchronousContinuations = false,
             }
         );
-        _stop = CancellationTokenSource.CreateLinkedTokenSource(laneCancellationToken, disposeDeadline);
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(
+            laneCancellationToken,
+            disposeDeadline
+        );
         // The queue is built inside state-lane turns (fanout subscriber registration). Its worker
         // runs application handlers, so it must not inherit that turn's lane ownership
         // (06-state-ownership-and-lanes §6 type 2).
@@ -93,7 +96,10 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         await CompleteStopAsync(_applicationSource.DisposeAsync().AsTask()).ConfigureAwait(false);
     }
 
-    private ValueTask RunTurnAsync(ZLinkProcessExecutionPool.ApplicationTurn worker, CancellationToken cancellationToken)
+    private ValueTask RunTurnAsync(
+        ZLinkProcessExecutionPool.ApplicationTurn worker,
+        CancellationToken cancellationToken
+    )
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -120,7 +126,8 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             {
                 worker.Started = Environment.TickCount64;
                 var result = dispatch(work, cancellationToken);
-                if (result == default) continue;
+                if (result == default)
+                    continue;
                 if (!result.IsCompleted)
                     _applicationSource.Retain(result, worker);
                 else
@@ -162,7 +169,8 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
 
     private void Report(Exception exception)
     {
-        if (exception is OperationCanceledException && _stop.IsCancellationRequested) return;
+        if (exception is OperationCanceledException && _stop.IsCancellationRequested)
+            return;
         try
         {
             _errorSink.ReportRuntimeTaskException(_name, exception);

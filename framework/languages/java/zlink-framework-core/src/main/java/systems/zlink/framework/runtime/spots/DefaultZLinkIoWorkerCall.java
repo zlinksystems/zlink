@@ -70,13 +70,14 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     }
                 });
-        var worker = new ZLinkWorkerShutdown(work, "io-worker") {
-            @Override
-            public void run() {
-                result.cancel(false);
-                cancellation.cancel();
-            }
-        };
+        var worker =
+                new ZLinkWorkerShutdown(work, "io-worker") {
+                    @Override
+                    public void run() {
+                        result.cancel(false);
+                        cancellation.cancel();
+                    }
+                };
         Runnable unregister = pool.registerShutdownListener(worker);
         if (result.isDone()) {
             worker.finish();

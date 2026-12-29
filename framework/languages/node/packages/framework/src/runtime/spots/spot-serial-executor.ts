@@ -360,8 +360,10 @@ export class ZLinkSpotSerialExecutor {
   async waitForApplication(): Promise<void> {
     await Promise.all([
       this.spotSerial.whenIdle(),
-      ...[...this.actorSerials.values(), ...this.timerSerials.values()].map(serial => serial.whenIdle()),
-      ...[...this.actorExecutors.values()].map(executor => executor.scheduler.whenIdle())
+      ...[...this.actorSerials.values(), ...this.timerSerials.values()].map((serial) =>
+        serial.whenIdle()
+      ),
+      ...[...this.actorExecutors.values()].map((executor) => executor.scheduler.whenIdle())
     ]);
   }
 

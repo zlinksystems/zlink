@@ -37,7 +37,13 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
     public final void describe(List<String> items) {
         var start = started;
         if (start != 0 && !returned)
-            items.add("host " + kind + " " + work.getClass().getName() + " "
-                    + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + "ms");
+            items.add(
+                    "host "
+                            + kind
+                            + " "
+                            + work.getClass().getName()
+                            + " "
+                            + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                            + "ms");
     }
 }

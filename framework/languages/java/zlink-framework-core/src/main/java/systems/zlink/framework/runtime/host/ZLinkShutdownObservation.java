@@ -12,7 +12,9 @@ final class ZLinkShutdownObservation implements AutoCloseable {
     private final Consumer<List<String>> collect;
     private final Consumer<String> report;
 
-    ZLinkShutdownObservation(ScheduledExecutorService timer, Consumer<List<String>> collect,
+    ZLinkShutdownObservation(
+            ScheduledExecutorService timer,
+            Consumer<List<String>> collect,
             Consumer<String> report) {
         this.timer = timer;
         this.collect = collect;
