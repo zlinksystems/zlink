@@ -172,7 +172,12 @@ task_t<void> actor_transfer_coordinator_t::wait_for_source_completions (
         co_return;
     }
     for (const auto &completion : completions) {
-        const auto waited = co_await runtime::observe_until (completion->task (), deadline_at);
+        auto task = completion->task ();
+        if (task.await_ready ()) {
+            co_await task;
+            continue;
+        }
+        const auto waited = co_await runtime::observe_until (std::move (task), deadline_at);
         if (!waited)
             waited.value ();
     }

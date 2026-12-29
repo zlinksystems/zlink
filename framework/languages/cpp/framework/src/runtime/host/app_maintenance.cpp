@@ -1476,7 +1476,10 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                 if (runtime
                     && !runtime->close_all_spots (
                       deadline_at, state.termination_operation.deadline_at.value (),
-                      state.termination_operation.cleanup_cancellation)) {
+                      state.termination_operation.cleanup_cancellation, [&] {
+                          force ();
+                          cancel_waits ();
+                      })) {
                     spots_closed = false;
                     state.monitoring->diagnostics_logger.error (
                       "Host shutdown Spot teardown did not complete");

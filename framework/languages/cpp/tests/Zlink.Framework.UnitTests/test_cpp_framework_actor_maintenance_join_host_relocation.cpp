@@ -270,6 +270,43 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenTeardown)
     verify_shutdown_order (false);
 }
 
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenInventory)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    for (const auto *id : {"one", "two"})
+        ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                       .get_or_create (fw::spot_id_t (id), room_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto transfers = state->actor_transfer_coordinator;
+    ASSERT_TRUE (transfers->try_reserve_source ("other", "tx"));
+    ASSERT_TRUE (transfers->try_begin_source_remote ("other", "tx", 1));
+    ASSERT_FALSE (transfers->wait_for_source_completions ().await_ready ());
+    std::stop_source cleanup;
+    cleanup.request_stop ();
+    const auto closed = fw::detail::spot_node_runtime_t (state).close_all_spots (
+      std::chrono::steady_clock::now (), std::chrono::system_clock::now (), cleanup);
+    transfers->cancel_move ("other");
+    EXPECT_FALSE (closed);
+    // Inspect the shutdown stage before host destruction can close leftover Spots.
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->closings.size (), 2);
+    for (const auto &closing : evidence->closings)
+        EXPECT_EQ (closing.first, fw::spot_close_reason_t::host_shutdown);
+}
+
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
