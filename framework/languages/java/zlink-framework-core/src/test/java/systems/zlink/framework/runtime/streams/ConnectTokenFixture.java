@@ -208,7 +208,8 @@ final class ConnectTokenFixture {
                         bindingGenerations::incrementAndGet,
                         null,
                         () -> true,
-                        Map.of(ACTOR.meshName(), ACTOR_SPOT_NODE));
+                        Map.of(ACTOR.meshName(), ACTOR_SPOT_NODE),
+                        ignored -> {});
         return new ZLinkStreamSessionContextState(
                 "test-stream",
                 stream,

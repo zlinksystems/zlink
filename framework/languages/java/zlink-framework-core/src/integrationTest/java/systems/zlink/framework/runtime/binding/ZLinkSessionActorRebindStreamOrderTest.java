@@ -138,7 +138,8 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                     new AtomicLong()::incrementAndGet,
                                     null,
                                     () -> true,
-                                    Map.of(MESH, spots));
+                                    Map.of(MESH, spots),
+                                    ignored -> {});
                     var original = await(session.bind(ref(old)));
                     var initial = readSkippingHeartbeatPings(upstream);
                     assertControl(
