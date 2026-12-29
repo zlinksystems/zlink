@@ -2821,6 +2821,8 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() != AGGREGATE_STAGING) {
                                 return completed(false);
                             }
+                            var aborted = aggregateRecord(found.value().bytes());
+                            aborted.put("state", "aborted");
                             return writeStoredAggregate(
                                             fence,
                                             aggregate,
@@ -2829,26 +2831,27 @@ final class ZLinkProviderAuthorityRepository {
                                                     List.of(
                                                             new ZLinkStoreVersionCondition(
                                                                     key, found.value().version())),
-                                                    List.of(new ZLinkStoreDelete(key))),
+                                                    List.of(
+                                                            new ZLinkStorePut(
+                                                                    key,
+                                                                    ZLinkAggregateInventoryStore
+                                                                            .canonical(aborted),
+                                                                    null))),
                                             cancellation)
                                     .thenCompose(
                                             result -> {
                                                 if (!(result instanceof ZLinkStoreWriteApplied)) {
                                                     return completed(false);
                                                 }
-                                                return clearAggregateMarkersByScan(
-                                                                fence, cancellation)
-                                                        .thenCompose(
-                                                                cleaned ->
-                                                                        cleaned
-                                                                                ? aggregateInventory
-                                                                                        .delete(
-                                                                                                fence,
-                                                                                                cancellation)
-                                                                                        .thenApply(
-                                                                                                ignored ->
-                                                                                                        true)
-                                                                                : completed(false));
+                                                return cleanUpAbortedAggregate(
+                                                                fence,
+                                                                cancellation
+                                                                        ::isCancellationRequested)
+                                                        .thenApply(
+                                                                cleanup ->
+                                                                        cleanup
+                                                                                == ZLinkAggregateAbortResult
+                                                                                        .ABORTED);
                                             });
                         });
     }
@@ -3362,13 +3365,59 @@ final class ZLinkProviderAuthorityRepository {
                                 return completed(Optional.empty());
                             }
                             return loadAggregateParticipants(fence, aggregate, adapt(cancellation))
-                                    .thenApply(
-                                            participants ->
-                                                    Optional.of(
-                                                            new ZLinkAggregateProgressSnapshot(
-                                                                    fence,
-                                                                    found.value().version().value(),
-                                                                    participants.request())));
+                                    .handle(
+                                            (participants, failure) -> {
+                                                CompletionStage<
+                                                                Optional<
+                                                                        ZLinkAggregateProgressSnapshot>>
+                                                        progress;
+                                                if (failure == null) {
+                                                    progress =
+                                                            completed(
+                                                                    Optional.of(
+                                                                            new ZLinkAggregateProgressSnapshot(
+                                                                                    fence,
+                                                                                    found.value()
+                                                                                            .version()
+                                                                                            .value(),
+                                                                                    participants
+                                                                                            .request())));
+                                                } else if (!ZLinkAggregateInventoryStore
+                                                        .isMissingInventoryValue(failure)) {
+                                                    progress = failed(failure);
+                                                } else {
+                                                    progress =
+                                                            aggregateInventory
+                                                                    .rootMissing(
+                                                                            fence,
+                                                                            adapt(cancellation))
+                                                                    .thenCompose(
+                                                                            missing ->
+                                                                                    missing
+                                                                                            ? completed(
+                                                                                                    Optional
+                                                                                                            .empty())
+                                                                                            : failed(
+                                                                                                    failure));
+                                                }
+                                                return progress;
+                                            })
+                                    .thenCompose(stage -> stage);
+                        });
+    }
+
+    CompletionStage<Boolean> removeCommittedRemainder(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return provider.read(aggregateKey(fence), adapt(cancellation))
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkStoreReadFound found)
+                                    || decodeAggregate(found.value().bytes(), fence).state()
+                                            != AGGREGATE_COMMITTED) {
+                                return completed(true);
+                            }
+                            return removeAggregateProgress(
+                                    fence, found.value().version().value(), cancellation);
                         });
     }
 
@@ -3521,45 +3570,49 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() != AGGREGATE_ABORTED) {
                                 return abortAggregate(fence, cancellation);
                             }
-                            return aggregateInventory
-                                    .delete(fence, aggregate.inventoryDigest(), opaqueCancellation)
-                                    .thenCompose(
-                                            ignored ->
-                                                    clearAggregateMarkersByScan(
-                                                            fence, opaqueCancellation))
+                            return clearAggregateMarkersByScan(fence, opaqueCancellation)
                                     .thenCompose(
                                             cleaned -> {
                                                 if (!cleaned) {
                                                     return completed(
                                                             ZLinkAggregateAbortResult.STALE);
                                                 }
-                                                return write(
-                                                                new ZLinkStoreWriteRequest(
-                                                                        List.of(
-                                                                                new ZLinkStoreVersionCondition(
-                                                                                        key,
-                                                                                        found.value()
-                                                                                                .version())),
-                                                                        List.of(
-                                                                                new ZLinkStoreDelete(
-                                                                                        key))),
+                                                return aggregateInventory
+                                                        .delete(
+                                                                fence,
+                                                                aggregate.inventoryDigest(),
                                                                 opaqueCancellation)
                                                         .thenCompose(
-                                                                result ->
-                                                                        result
-                                                                                        instanceof
-                                                                                        ZLinkStoreWriteApplied
-                                                                                ? completed(
-                                                                                        ZLinkAggregateAbortResult
-                                                                                                .ABORTED)
-                                                                                : cancellation
-                                                                                                .isCancellationRequested()
-                                                                                        ? completed(
-                                                                                                ZLinkAggregateAbortResult
-                                                                                                        .STALE)
-                                                                                        : abortAggregate(
-                                                                                                fence,
-                                                                                                cancellation));
+                                                                ignored ->
+                                                                        write(
+                                                                                        new ZLinkStoreWriteRequest(
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                new ZLinkStoreVersionCondition(
+                                                                                                                        key,
+                                                                                                                        found.value()
+                                                                                                                                .version())),
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                new ZLinkStoreDelete(
+                                                                                                                        key))),
+                                                                                        opaqueCancellation)
+                                                                                .thenCompose(
+                                                                                        result ->
+                                                                                                result
+                                                                                                                instanceof
+                                                                                                                ZLinkStoreWriteApplied
+                                                                                                        ? completed(
+                                                                                                                ZLinkAggregateAbortResult
+                                                                                                                        .ABORTED)
+                                                                                                        : cancellation
+                                                                                                                        .isCancellationRequested()
+                                                                                                                ? completed(
+                                                                                                                        ZLinkAggregateAbortResult
+                                                                                                                                .STALE)
+                                                                                                                : abortAggregate(
+                                                                                                                        fence,
+                                                                                                                        cancellation)));
                                             });
                         });
     }

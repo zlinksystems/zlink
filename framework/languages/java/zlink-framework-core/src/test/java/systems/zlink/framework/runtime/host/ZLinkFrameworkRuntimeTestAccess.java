@@ -445,14 +445,7 @@ public final class ZLinkFrameworkRuntimeTestAccess {
     /** A failed store call precedes registration of its retry on the renewal path. */
     public static void awaitCleanupRetry(ZLinkFrameworkRuntime runtime, Duration timeout)
             throws Exception {
-        var location = locationRuntime(runtime);
-        long start = System.nanoTime();
-        while (!ZLinkLocationRuntimeTestAccess.hasCleanupRetry(location)) {
-            if (System.nanoTime() - start >= timeout.toNanos()) {
-                throw new AssertionError("No committed cleanup registered for renewal");
-            }
-            TimeUnit.MILLISECONDS.sleep(1);
-        }
+        ZLinkLocationRuntimeTestAccess.awaitCleanupRetry(locationRuntime(runtime), timeout);
     }
 
     /** Runs one owner lease renewal now; completes after any republication it triggers. */

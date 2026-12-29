@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 
 import java.nio.charset.StandardCharsets;
@@ -27,6 +28,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -52,7 +54,8 @@ public final class ZLinkAggregateRelocationCoordinator {
     public interface Cleanup {
         CompletionStage<Void> submit(
                 ZLinkLocationOwnerToken owner,
-                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation);
+                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+                Consumer<Throwable> onTimeout);
     }
 
     public ZLinkAggregateRelocationCoordinator(
@@ -167,7 +170,6 @@ public final class ZLinkAggregateRelocationCoordinator {
      */
     public CompletionStage<Void> normalizePublished(
             Prepared prepared, ZLinkStoreCancellation cancellation) {
-        var owner = prepared.request().targetOwner();
         // Dispatch waits for first results. The next Join waits for all successful writes.
         var markers = new ArrayList<CompletableFuture<Void>>();
         var authorities = new ArrayList<CompletableFuture<Void>>();
@@ -178,7 +180,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             authorities.add(row.firstAuthority);
             var write =
                     ZLinkHandlerStages.fromStageSupplier(
-                                    () -> submitCleanup(owner, cancellation, row::normalize))
+                                    () -> submitCleanup(prepared, cancellation, row::normalize))
                             .toCompletableFuture();
             write.whenComplete(row::recordAuthority);
             writes.add(write);
@@ -189,21 +191,24 @@ public final class ZLinkAggregateRelocationCoordinator {
                 .thenRun(() -> prepared.firstAuthority().complete(null));
         var normalized = CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new));
         if (prepared.markerless()) return normalized;
-        normalized.thenRun(() -> discardProgress(owner, cancellation, prepared));
+        normalized.thenRun(() -> discardProgress(prepared, cancellation));
         return normalized;
     }
 
-    private void discardProgress(
-            ZLinkLocationOwnerToken owner, ZLinkStoreCancellation cancellation, Prepared prepared) {
+    private void discardProgress(Prepared prepared, ZLinkStoreCancellation cancellation) {
+        var owner = prepared.request().targetOwner();
         var fence = prepared.fence();
         InventoryCleanup inventory =
                 signal ->
                         removeProgress(fence, signal)
                                 .whenComplete(
                                         (ignored, error) -> {
-                                            if (error != null) prepared.warnOnce(error);
+                                            if (error != null
+                                                    && !signal.isCancellationRequested()
+                                                    && ownerLeaseValid.test(owner))
+                                                prepared.warnOnce(error);
                                         });
-        ZLinkHandlerStages.fromStageSupplier(() -> submitCleanup(owner, cancellation, inventory))
+        ZLinkHandlerStages.fromStageSupplier(() -> submitCleanup(prepared, cancellation, inventory))
                 .exceptionally(
                         failure -> {
                             prepared.warnOnce(failure);
@@ -216,13 +221,15 @@ public final class ZLinkAggregateRelocationCoordinator {
             extends Function<ZLinkStoreCancellation, CompletionStage<Void>> {}
 
     private CompletionStage<Void> submitCleanup(
-            ZLinkLocationOwnerToken owner,
+            Prepared prepared,
             ZLinkStoreCancellation cancellation,
             Function<ZLinkStoreCancellation, CompletionStage<Void>> operation) {
-        return cleanup == null ? operation.apply(cancellation) : cleanup.submit(owner, operation);
+        return cleanup == null
+                ? operation.apply(cancellation)
+                : cleanup.submit(prepared.request().targetOwner(), operation, prepared::warnOnce);
     }
 
-    private CompletionStage<Void> removeProgress(
+    CompletionStage<Void> removeProgress(
             ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
         return authorityStore
                 .readAggregateProgress(fence, cancellation)
@@ -257,7 +264,9 @@ public final class ZLinkAggregateRelocationCoordinator {
                                             fence, key, cancellation));
             return marker.whenComplete(
                             (ignored, error) -> {
-                                if (error != null) prepared.warnOnce(error);
+                                if (error != null
+                                        && !cancellation.isCancellationRequested()
+                                        && ownerLeaseValid.test(owner)) prepared.warnOnce(error);
                                 firstMarker.complete(null);
                             })
                     .thenCompose(ignored -> prepared.publication().dispatch)
@@ -266,7 +275,7 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
 
         private void recordAuthority(Void ignored, Throwable error) {
-            if (error != null) prepared.warnOnce(error);
+            if (error != null && ownerLeaseValid.test(owner)) prepared.warnOnce(error);
             firstMarker.complete(null);
             firstAuthority.complete(null);
         }
@@ -375,12 +384,12 @@ public final class ZLinkAggregateRelocationCoordinator {
             ZLinkAggregateFence fence,
             Optional<ZLinkAggregateProgressSnapshot> marker,
             ZLinkStoreCancellation cancellation) {
-        if (marker.isEmpty()) {
-            return CompletableFuture.completedFuture(null);
-        }
         if (cancellation.isCancellationRequested()) return failed(new CancellationException());
-        return authorityStore
-                .removeAggregateProgress(fence, marker.get().storeVersion(), cancellation)
+        return marker.map(
+                        snapshot ->
+                                authorityStore.removeAggregateProgress(
+                                        fence, snapshot.storeVersion(), cancellation))
+                .orElseGet(() -> authorityStore.removeCommittedRemainder(fence, cancellation))
                 .thenAccept(
                         removed -> {
                             if (!removed) {
@@ -427,7 +436,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     if (current.storeVersion().equals(source.storeVersion())) {
                                         return failed(
                                                 new IllegalStateException(
-                                                        "Abort CAS conflict left the prepared authority unchanged"));
+                                                        "Abort CAS conflict left the prepared"
+                                                                + " authority unchanged"));
                                     }
                                 }
                                 return CompletableFuture.completedFuture(null);
@@ -636,7 +646,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                                 .ownerLeaseGeneration())) {
                                                     return failed(
                                                             new IllegalStateException(
-                                                                    "Source capture owner differs"));
+                                                                    "Source capture owner"
+                                                                            + " differs"));
                                                 }
                                                 var previous = primary.relocation();
                                                 if (previous != null) {
@@ -646,7 +657,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                     .equals(digest)) {
                                                         return failed(
                                                                 new IllegalStateException(
-                                                                        "Another relocation owns the authority"));
+                                                                        "Another relocation owns"
+                                                                                + " the authority"));
                                                     }
                                                     if (previous.hasReached(phase)
                                                             && !previous.phase()
@@ -657,7 +669,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     if (!previous.phase().equals("preparing")) {
                                                         return failed(
                                                                 new IllegalStateException(
-                                                                        "Source capture phase differs"));
+                                                                        "Source capture phase"
+                                                                                + " differs"));
                                                     }
                                                     return writePhase(
                                                             primaryKey,
@@ -668,7 +681,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                 if (!phase.equals("preparing")) {
                                                     return failed(
                                                             new RelocationDataLostException(
-                                                                    "source inventory is not sealed"));
+                                                                    "source inventory is not"
+                                                                            + " sealed"));
                                                 }
                                                 return writePhase(
                                                         primaryKey,
@@ -844,7 +858,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     || snapshot.ownerLeaseGeneration()
                                                             != primary.ownerLeaseGeneration()) {
                                                 throw new RelocationDataLostException(
-                                                        "participant authority differs from sealed inventory: "
+                                                        "participant authority differs from sealed"
+                                                                + " inventory: "
                                                                 + entry.authorityKey());
                                             }
                                             result.add(
@@ -1301,7 +1316,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 instanceof
                                                                 ZLinkAuthoritySnapshot snapshot))
                                                             throw new RelocationDataLostException(
-                                                                    "Relocation source authority is missing");
+                                                                    "Relocation source authority is"
+                                                                            + " missing");
                                                         snapshots.add(snapshot);
                                                         mutations.add(
                                                                 new ZLinkAggregateParticipant(
@@ -1427,7 +1443,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                         ? failed(original)
                                                                         : failed(
                                                                                 new PreparationOutcomeUnknownException(
-                                                                                        "aggregate prepare outcome could not be reconciled",
+                                                                                        "aggregate"
+                                                                                                + " prepare"
+                                                                                                + " outcome"
+                                                                                                + " could"
+                                                                                                + " not be"
+                                                                                                + " reconciled",
                                                                                         original,
                                                                                         new Prepared(
                                                                                                 expectedFence,
@@ -1801,7 +1822,13 @@ public final class ZLinkAggregateRelocationCoordinator {
             CompletableFuture<Void> firstAuthority,
             Publication publication) {
         public void warnOnce(Throwable failure) {
+            if (unwrap(failure) instanceof CancellationException) return;
             if (publication.warned.compareAndSet(false, true)) {
+                ZLinkRuntimeMetrics.increment(
+                        ZLinkRuntimeMetrics.Metric.RELOCATION_PUBLICATION_CLEAR_FAILED.metricName(),
+                        Map.of(
+                                ZLinkRuntimeMetrics.Tag.MESH_NAME.wire(),
+                                request.targetDescriptor().meshName()));
                 ZLinkTelemetryOwner.log(
                         null,
                         Logger.getLogger(ZLinkAggregateRelocationCoordinator.class.getName()),
@@ -2038,7 +2065,11 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                                                 .targetDescriptor()
                                                                                                                 .rid())) {
                                                                                     throw new RelocationDataLostException(
-                                                                                            "target owner generation differs: "
+                                                                                            "target"
+                                                                                                    + " owner"
+                                                                                                    + " generation"
+                                                                                                    + " differs:"
+                                                                                                    + " "
                                                                                                     + participant
                                                                                                             .authorityKey());
                                                                                 }
