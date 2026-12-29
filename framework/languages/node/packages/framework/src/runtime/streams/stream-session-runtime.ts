@@ -143,7 +143,6 @@ interface WaitingPacket {
   readonly packet: ZLinkBackendStreamPacket;
   readonly permit: ApplicationJobPermitPort;
   readonly header: ZLinkStreamFrameHeader;
-  readonly deadline: number;
 }
 
 interface ZLinkStreamSessionCreation {
@@ -1634,6 +1633,8 @@ export class ZLinkStreamSessionNodeRuntime {
   // Live sessions and retired admission tombstones have separate lifetimes.
   private readonly sessions = new Map<string, ZLinkStreamSessionRuntime>();
   private readonly retiredAdmissions = new Map<string, 'rejected' | 'disconnected' | 'expired'>();
+  private readonly deadlines = new Map<string, number>();
+  private readonly confirming = new Map<string, number>();
   private readonly waiting = new Map<string, WaitingPacket[]>();
   private readonly creating = new Map<string, ZLinkStreamSessionAdmission>();
   private readonly clock: ZLinkStreamLivenessClock;
@@ -1674,13 +1675,11 @@ export class ZLinkStreamSessionNodeRuntime {
     });
     this.receiveLoop = running;
     if (monitor !== undefined) {
-      this.monitorLoop = this.runMonitorLoop(monitor, this.receiveAbortController.signal).catch(
-        (error) => {
-          if (!this.stopped) {
-            this.options.onError?.(error);
-          }
+      this.monitorLoop = this.runMonitorLoop(this.receiveAbortController.signal).catch((error) => {
+        if (!this.stopped) {
+          this.options.onError?.(error);
         }
-      );
+      });
     }
   }
 
@@ -1703,6 +1702,8 @@ export class ZLinkStreamSessionNodeRuntime {
     }
     session.enqueueConnected(localAddr, remoteAddr, connectedAt);
     if (admission.pending === true) {
+      this.deadlines.delete(id);
+      this.confirming.delete(id);
       this.creating.set(id, admission);
       void session.session.then((created) => {
         if (this.creating.get(id) !== admission) return;
@@ -1720,6 +1721,8 @@ export class ZLinkStreamSessionNodeRuntime {
   private takeWaiting(id: string): WaitingPacket[] | undefined {
     const packets = this.waiting.get(id);
     if (packets === undefined) return;
+    this.deadlines.delete(id);
+    this.confirming.delete(id);
     this.waiting.delete(id);
     if (this.waiting.size === 0 && this.readyTimer !== undefined) {
       this.clock.clearTimer(this.readyTimer);
@@ -1763,47 +1766,74 @@ export class ZLinkStreamSessionNodeRuntime {
       () => {
         this.readyTimer = undefined;
         if (this.stopped) return;
-        // Deadlines crossed during this drain need their own monitor observation.
-        const now = this.clock.now();
-        try {
-          this.options.monitor?.drain(
-            () => this.waiting.size > 0 && this.clock.now() - now < this.readyTimeout
-          );
-        } catch (error) {
-          this.options.onError?.(error);
-        }
-        // First packets arrive in deadline order. An asynchronous factory already
-        // owns its Ready edge and is outside the preparation deadline.
-        for (const [id, packets] of this.waiting) {
-          if (this.creating.has(id)) continue;
-          const first = packets[0];
-          if (first.deadline > now) {
-            this.scheduleReadyCheck(first.deadline);
-            break;
-          }
-          const routingId = first.packet.routingId!;
-          this.retiredAdmissions.set(id, 'expired');
-          this.trimRetiredAdmissions();
-          this.discardWaiting(id);
-          try {
-            this.options.socket.disconnectPeer(routingId);
-          } catch (error) {
-            diag.debug('STREAM admission disconnect failed.', error);
-          }
-          STREAM_RUNTIME_LOGGER.emit({
-            severityNumber: SeverityNumber.DEBUG,
-            severityText: 'DEBUG',
-            body: 'Timed out waiting for STREAM ConnectionReady.',
-            attributes: {
-              node_name: this.options.nodeName,
-              state: ZLinkSocketEventKind.HandshakeFailed,
-              peer_session_rid: id
-            }
-          });
-        }
+        this.drainMonitorTurn(true);
+        const first = this.deadlines.values().next().value ?? Infinity;
+        const limit = this.confirming.values().next().value ?? Infinity;
+        const next = Math.min(first, limit);
+        if (next !== Infinity) this.scheduleReadyCheck(next);
       },
       Math.max(0, deadline - this.clock.now())
     );
+  }
+
+  // The timer and normal monitor loop share one bounded read. Only an empty
+  // read covers all decisions that started before that read.
+  private drainMonitorTurn(timer = false): number {
+    const monitor = this.options.monitor;
+    if (!this.deadlines.size && !this.confirming.size)
+      return monitor?.drain(withinMonitorBatch) ?? 0;
+    let full = false;
+    this.observeDeadlines();
+    if (timer && !this.confirming.size) return 0;
+    let count = 0;
+    try {
+      count =
+        monitor?.drain((read) => {
+          full = !withinMonitorBatch(read);
+          if (!full && (this.deadlines.size || this.confirming.size)) this.observeDeadlines();
+          return !full && (!timer || this.confirming.size > 0);
+        }) ?? 0;
+    } catch (error) {
+      this.options.onError?.(error);
+    }
+    if (!full) this.finishDecisions(Infinity);
+    return count;
+  }
+
+  private observeDeadlines(): void {
+    const now = this.clock.now();
+    for (const [id, deadline] of this.deadlines) {
+      if (deadline > now) break;
+      this.deadlines.delete(id);
+      this.confirming.set(id, now + this.readyTimeout);
+    }
+    this.finishDecisions(now);
+  }
+
+  private finishDecisions(now: number): void {
+    for (const [id, limit] of this.confirming) {
+      if (limit > now) break;
+      const first = this.waiting.get(id)![0];
+      const routingId = first.packet.routingId!;
+      this.retiredAdmissions.set(id, 'expired');
+      this.trimRetiredAdmissions();
+      this.discardWaiting(id);
+      try {
+        this.options.socket.disconnectPeer(routingId);
+      } catch (error) {
+        diag.debug('STREAM admission disconnect failed.', error);
+      }
+      STREAM_RUNTIME_LOGGER.emit({
+        severityNumber: SeverityNumber.DEBUG,
+        severityText: 'DEBUG',
+        body: 'Timed out waiting for STREAM ConnectionReady.',
+        attributes: {
+          node_name: this.options.nodeName,
+          state: ZLinkSocketEventKind.HandshakeFailed,
+          peer_session_rid: id
+        }
+      });
+    }
   }
 
   markDisconnected(routingId: unknown, error?: unknown): void {
@@ -1876,13 +1906,10 @@ export class ZLinkStreamSessionNodeRuntime {
   // push-only console - would stay unknown to the node until it happened to
   // write something. The .NET runtime already drains the monitor in its own
   // loop (ZLinkStreamNodeRuntime.RunMonitorLoopAsync); this is the same rule.
-  private async runMonitorLoop(
-    monitor: ZLinkBackendSocketMonitor,
-    signal: AbortSignal
-  ): Promise<void> {
+  private async runMonitorLoop(signal: AbortSignal): Promise<void> {
     let misses = 0;
     while (!this.isReceiveStopped(signal)) {
-      if (monitor.drain(withinMonitorBatch) > 0) {
+      if (this.drainMonitorTurn() > 0) {
         misses = 0;
         // Yield so a burst of monitor events cannot starve the event loop.
         await this.monitorIdleDelay(0, signal);
@@ -2142,14 +2169,17 @@ export class ZLinkStreamSessionNodeRuntime {
           if (queuedHeader !== undefined || this.options.acceptNewSession?.() === false)
             return bytes;
           permit.markApplicationQueued(bytes);
-          const deadline = this.clock.now() + this.readyTimeout;
-          const entry = { packet, permit, header: decodedHeader, deadline };
+          const entry = { packet, permit, header: decodedHeader };
           const waiting = this.waiting.get(id);
           if (waiting === undefined) this.waiting.set(id, [entry]);
           else waiting.push(entry);
           packetTransferred = true;
           if (creating !== undefined) creating.triggeringHeader ??= decodedHeader;
-          else this.scheduleReadyCheck(deadline);
+          else if (waiting === undefined) {
+            const deadline = this.clock.now() + this.readyTimeout;
+            this.deadlines.set(id, deadline);
+            this.scheduleReadyCheck(deadline);
+          }
           return bytes;
         }
       }

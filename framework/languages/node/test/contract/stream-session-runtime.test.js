@@ -714,7 +714,7 @@ for (const outcome of ['connected', 'timeout', 'shutdown', 'disconnected']) {
       assert.equal(queue.snapshot().permitsInUse, 2n);
       events.length = 0;
       pending = ready;
-      clock.current = 5001;
+      clock.current = 12001;
       await clock.advance(0);
       await waitForCondition(() => events.includes('Two'), 'ordered dispatch');
       assert.deepEqual(events, ['peer', 'One', 'Two']);
@@ -734,6 +734,64 @@ for (const outcome of ['connected', 'timeout', 'shutdown', 'disconnected']) {
     assert.equal(queue.snapshot().permitsInUse, 0n);
   });
 }
+
+test('STREAM admission progresses between monitor turns', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let flood = false;
+  let reads = 0;
+  let dispatched = false;
+  const monitor = nodeMonitorBackend.wrapMonitorSocket({
+    close() {},
+    recv() {
+      if (!flood || ++reads > 4096) return null;
+      if (reads === 1) {
+        socket.emitPacket('live', fakeHeader({ name: 'Other' }), fakeJsonMessage('3'));
+        socket.emitPacket('live', fakeHeader({
+          kind: connector.ZlinkStreamMessageKind.Control,
+          codec: connector.ZlinkStreamCodec.Raw,
+          flags: connector.ZlinkStreamHeaderFlags.None,
+          name: '$zlink.heartbeat.ping'
+        }), fakeMessage(''));
+      }
+      return { event: zlink.MonitorEventType.Disconnected, routingId: 'unrelated',
+        value: 0n, localAddr: 'tcp://local', remoteAddr: 'tcp://remote' };
+    }
+  });
+  const runtime = createStreamRuntime({
+    socket, monitor, livenessClock: clock, applicationJobQueue: queue,
+    sessionFactory(context) {
+      return { context, onDispatch() { dispatched = true; } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  for (const id of ['first', 'second']) {
+    socket.emitPacket(id, fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+    await waitForReceive(socket);
+    clock.current++;
+  }
+  clock.current = 4999;
+  runtime.markConnected('live', 'tcp://local', 'tcp://remote');
+  flood = true;
+  await clock.advance(1);
+  await waitForCondition(() => dispatched && socket.sent.length > 0, 'independent control');
+  assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.pong');
+  assert.ok(reads <= 4096);
+  await clock.advance(1);
+  await clock.advance(2499);
+  socket.emitPacket('live', fakeHeader({ name: 'More' }), fakeJsonMessage('4'));
+  await waitForReceive(socket);
+  await clock.advance(2500);
+  assert.deepEqual(socket.disconnects, ['first']);
+  assert.equal(queue.snapshot().permitsInUse, 1n);
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['first', 'second']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+  assert.ok(reads <= 4096);
+  flood = false;
+});
 
 test('STREAM admission observes the monitor clock', async (t) => {
   const socket = new FakeStreamSocket();
