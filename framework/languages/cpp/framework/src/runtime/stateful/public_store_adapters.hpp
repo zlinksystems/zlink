@@ -614,11 +614,13 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 const auto &snapshot = std::get<authority_snapshot_t> (read);
                 const auto exchanged =
                   co_await preserve_source (key, snapshot, fence, cancellation);
-                if (cancellation.stop_requested ())
-                    co_return source_relocation_settlement_t{};
+                // exchange_relocation_authority checks the deadline at the CAS
+                // reply. Subsequent inventory cleanup cannot undo that decision.
                 if (std::holds_alternative<authority_stored_t> (exchanged))
                     co_return source_relocation_settlement_t{
                       relocation_authority_t::source_preserved, {}};
+                if (cancellation.stop_requested ())
+                    co_return source_relocation_settlement_t{};
                 if (const auto *conflict = std::get_if<authority_conflict_t> (&exchanged)) {
                     read = conflict->current;
                     result = source_settlement_of (read, fence, primary);

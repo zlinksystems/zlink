@@ -743,8 +743,6 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         if (!missing_observed_at) {
             const auto settled = co_await settlement_wait (
               _authority->settle_source_relocation (fence, participants, preserve, cancellation));
-            if (cancellation.stop_requested ())
-                co_return source_relocation_settlement_t{};
             if (settled.outcome == relocation_authority_t::source_lease_expired
                 && settled.authority_missing && !before_cutover
                 && state->context.observe_target_actor_leave) {

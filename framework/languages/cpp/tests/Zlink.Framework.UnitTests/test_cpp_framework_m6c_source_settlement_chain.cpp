@@ -468,6 +468,9 @@ void test_source_settlement_stop_deadline (test_context_t &test)
     auto inventory = preserve;
     inventory.push_back ("inventory-read");
     run ({.expected = inventory, .applied = true, .spot = true, .hold_inventory_read = true});
+    // The cleanup read itself can also finish at the cutoff. The CAS was
+    // acknowledged on time, and no subsequent scan may start.
+    run ({.expire_after = inventory.size (), .expected = inventory, .applied = true, .spot = true});
     inventory.push_back ("scan");
     run ({.expire_after = inventory.size (), .expected = inventory, .applied = true, .spot = true});
     // A singleton inventory has payload, membership, page and root records.
