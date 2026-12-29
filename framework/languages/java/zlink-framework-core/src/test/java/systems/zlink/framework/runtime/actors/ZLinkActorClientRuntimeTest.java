@@ -54,6 +54,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.OneWayTestStatus;
@@ -756,6 +757,71 @@ final class ZLinkActorClientRuntimeTest {
     }
 
     @Test
+    void actorRequestTerminatesWhenRuntimeClosesDuringRouteLookup() throws Exception {
+        var routeReadStarted = new CompletableFuture<Void>();
+        var pendingRouteRead = new CompletableFuture<ZLinkAuthoritySnapshot>();
+        ZLinkLocationRepository store =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkActorClientRuntimeTest.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, arguments) ->
+                                        switch (method.getName()) {
+                                            case "read" -> {
+                                                routeReadStarted.complete(null);
+                                                yield pendingRouteRead;
+                                            }
+                                            case "readOwnerLease" ->
+                                                    CompletableFuture.completedFuture(
+                                                            new ZLinkOwnerLeaseFound(
+                                                                    new ZLinkLocationOwnerToken(
+                                                                            "owner", 1),
+                                                                    Instant.now().plusSeconds(60),
+                                                                    Instant.now()));
+                                            default ->
+                                                    throw new UnsupportedOperationException(
+                                                            method.getName());
+                                        });
+        var closeFailure =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN, "runtime is closed");
+        var operations = new ZLinkServiceOperationRegistry(closeFailure);
+        RecordingSpotNode node =
+                new RecordingSpotNode() {
+                    @Override
+                    public ZLinkServiceOperationRegistry operationRegistry() {
+                        return operations;
+                    }
+                };
+        var client =
+                new ZLinkActorClientRuntime(
+                        () -> node,
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(store),
+                                new ZLinkLocationOptions()),
+                        new ZLinkJsonMessageSerializer(),
+                        Duration.ofSeconds(5));
+
+        var request =
+                client.requestToActor("actor-1", new Ping("hello"))
+                        .submit(Pong.class)
+                        .toCompletableFuture();
+        try {
+            routeReadStarted.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            operations.close();
+
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> request.get(1, java.util.concurrent.TimeUnit.SECONDS));
+            assertSame(closeFailure, failure.getCause());
+        } finally {
+            operations.close();
+            pendingRouteRead.cancel(false);
+        }
+    }
+
+    @Test
     void globalActorIdRequiresCanonicalAuthorityResolution() {
         RecordingSpotNode node = new RecordingSpotNode(reply("pong"));
         ZLinkActorClientRuntime client =
@@ -1351,6 +1417,11 @@ final class ZLinkActorClientRuntimeTest {
     }
 
     private static ZLinkAuthoritySnapshot actorSnapshot(String actorId, long generation) {
+        return actorSnapshot(actorId, generation, "mesh");
+    }
+
+    private static ZLinkAuthoritySnapshot actorSnapshot(
+            String actorId, long generation, String meshName) {
         var codec = new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
         return authoritySnapshot(
                 "v1",
@@ -1364,7 +1435,7 @@ final class ZLinkActorClientRuntimeTest {
                         1,
                         "owner",
                         1,
-                        "mesh",
+                        meshName,
                         RoutingId.from("actor-node"),
                         3),
                 generation,
@@ -1375,7 +1446,7 @@ final class ZLinkActorClientRuntimeTest {
                         ZLinkPlacementAllocationState.ACTIVE,
                         ZLinkPlacementObjectKind.ACTOR,
                         "test",
-                        new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.from("actor-node")),
+                        new ZLinkMeshNodeDescriptorKey(meshName, RoutingId.from("actor-node")),
                         3,
                         ZLinkPlacementCapacityBundle.actor(1)),
                 Instant.now());

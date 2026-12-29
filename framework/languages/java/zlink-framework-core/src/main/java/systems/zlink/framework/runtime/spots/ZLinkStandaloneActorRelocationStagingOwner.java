@@ -57,7 +57,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         Objects.requireNonNull(targetNode, "targetNode"),
                         Objects.requireNonNull(actors, "actors"),
                         Objects.requireNonNull(adapters, "adapters"),
-                        Objects.requireNonNull(spots, "spots"));
+                        Objects.requireNonNull(spots, "spots"),
+                        Objects.requireNonNull(meshName, "meshName"));
         activationAdmission = spots.activationAdmission(meshName);
     }
 
@@ -1089,22 +1090,26 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         private final ZLinkActorSessionCoordinator actors;
         private final ZLinkRelocationAdapterRegistry adapters;
         private final ZLinkSpotRuntime spots;
+        private final String meshName;
 
         private ProductionBackend(
                 ZLinkInternalSpotNode targetNode,
                 ZLinkActorSessionCoordinator actors,
                 ZLinkRelocationAdapterRegistry adapters,
-                ZLinkSpotRuntime spots) {
+                ZLinkSpotRuntime spots,
+                String meshName) {
             this.targetNode = targetNode;
             this.actors = actors;
             this.adapters = adapters;
             this.spots = spots;
+            this.meshName = meshName;
         }
 
         @Override
         public CompletionStage<Object> prepare(
                 Request request, byte[] state, ZLinkRelocationCancellation cancellation) {
             return actors.prepareRelocatedActor(
+                            meshName,
                             request.actorId(),
                             request.stableType(),
                             state,

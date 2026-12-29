@@ -467,7 +467,7 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                             admissionPermit.close();
                         }
                     });
-            host.actorAdmissions().attach(actors, host::isDraining, null);
+            host.actorAdmissions().attach(actors, host::isDraining);
         }
 
         CompletionStage<ZLinkSpotActorJoinResult> local() {

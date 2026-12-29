@@ -75,6 +75,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
             ZLinkSpotHandlerLoader handlerLoader,
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot) {
         this.host = host;
@@ -91,7 +92,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         this.serials =
                 ZLinkSpotSerialExecutor.forEntrySpot(
                         dispatchQueue, infrastructureQueue, host.serialExecutor());
-        this.outbound = host.createContextOutbound(backendSpot, nodeRid);
+        this.outbound = host.createContextOutbound(meshName, backendSpot, nodeRid);
         this.handlerInstances = host.createHandlerInstances();
         this.timerSurface = new ZLinkEntrySpotTimerSurface(this);
         this.timers =
@@ -487,12 +488,14 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
             ZLinkSpotHandlerLoader handlerLoader,
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot) {
         this(
                 host,
                 workerPool,
                 handlerLoader,
+                meshName,
                 nodeRid,
                 backendSpot,
                 new ZLinkSerialExecutionQueue(
@@ -505,6 +508,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
             ZLinkSpotHandlerLoader handlerLoader,
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot,
             ZLinkSerialExecutionQueue dispatchQueue) {
@@ -512,6 +516,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 host,
                 workerPool,
                 handlerLoader,
+                meshName,
                 nodeRid,
                 backendSpot,
                 dispatchQueue,
@@ -523,6 +528,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
             ZLinkSpotHandlerLoader handlerLoader,
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot,
             ZLinkSerialExecutionQueue dispatchQueue,
@@ -532,6 +538,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 host,
                 workerPool,
                 handlerLoader,
+                meshName,
                 nodeRid,
                 backendSpot,
                 dispatchQueue,
@@ -544,6 +551,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             ZLinkSpotContextHost host,
             ZLinkWorkerPool workerPool,
             ZLinkSpotHandlerLoader handlerLoader,
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot,
             ZLinkSerialExecutionQueue dispatchQueue,
@@ -568,7 +576,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                         executionMode,
                         instanceSpot);
         this.handlerInstances = host.createHandlerInstances();
-        this.outbound = host.createContextOutbound(backendSpot, nodeRid);
+        this.outbound = host.createContextOutbound(meshName, backendSpot, nodeRid);
         execution = instanceSpot ? null : host.execution(this);
         this.timers =
                 host.createTimerRegistry(
