@@ -844,7 +844,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     {
         try
         {
-            var admittedPeerFound = false;
+            var disconnected = true;
             foreach (var peer in _node.Peers())
             {
                 if (
@@ -857,17 +857,13 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     )
                 )
                     continue;
-                if (peer.State is MeshPeerState.Admitted or MeshPeerState.Draining)
-                {
-                    admittedPeerFound = true;
-                    continue;
-                }
-                _node.RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId);
+                if (!_node.RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId))
+                    disconnected = false;
             }
             // Keep the reconciler target until an admitted peer loses liveness.
             // That transition can leave a Connecting intent behind, which the
             // next tick must still remove after the descriptor has disappeared.
-            return !admittedPeerFound;
+            return disconnected;
         }
         catch (ZlinkException)
         {

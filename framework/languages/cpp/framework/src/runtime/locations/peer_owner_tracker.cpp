@@ -77,9 +77,11 @@ struct peer_entry_t
     std::mutex mutex;
     descriptor_ptr_t descriptor;
     std::uint64_t applied_descriptor_seq = 0;
+    std::uint64_t token_since_seq = 0;
     std::optional<verified_owner_t> verified;
     std::uint64_t applied_lease_seq = 0;
     completion_ptr_t in_flight;
+    bool missing = false;
     bool removed = false;
 };
 
@@ -213,14 +215,18 @@ struct peer_owner_tracker_t::context_t
         const auto previous = entry.descriptor;
         entry.applied_descriptor_seq = sequence;
         entry.descriptor = descriptor;
+        entry.missing = false;
         if (!previous || previous->owner_id != descriptor->owner_id) {
             if (previous)
                 unindex_owner_locked (state, previous->owner_id, key);
             index_owner_locked (state, descriptor->owner_id, key);
         }
-        if (entry.verified && entry.verified->token != token_of (*descriptor))
+        // A repeated descriptor does not supersede an in-flight lease read (§4.1).
+        if (!previous || token_of (*previous) != token_of (*descriptor)) {
+            entry.token_since_seq = sequence;
+            entry.applied_lease_seq = 0;
             entry.verified.reset ();
-        else if (entry.verified && entry.verified->token == token_of (*descriptor))
+        } else if (entry.verified)
             entry.verified->descriptor = descriptor;
     }
 
@@ -236,6 +242,7 @@ struct peer_owner_tracker_t::context_t
         if (lease_token_mismatch)
             *lease_token_mismatch = false;
         if (!entry.descriptor || token_of (*entry.descriptor) != expected_token
+            || sequence < entry.token_since_seq
             || !owner_lease_read_order_t::should_apply (entry.applied_lease_seq, sequence)) {
             return std::nullopt;
         }
@@ -471,16 +478,14 @@ struct peer_owner_tracker_t::context_t
                 && is_connected (zlink::routing_id_t::from (key.node_rid), key.node_generation))
                 continue;
             const auto usable = load_usable_verified (entry);
-            if (usable)
-                continue;
             const std::lock_guard map_lock (expected_state->map_mutex);
             const auto found = expected_state->peers.find (key);
             if (found == expected_state->peers.end () || found->second != entry)
                 continue;
             const std::lock_guard entry_lock (entry->mutex);
             if (entry->applied_descriptor_seq > read_identity.sequence
-                || entry->applied_lease_seq > read_identity.sequence || entry->verified
-                || entry->in_flight) {
+                || entry->applied_lease_seq > read_identity.sequence
+                || (!entry->missing && (usable || entry->verified)) || entry->in_flight) {
                 continue;
             }
             if (entry->descriptor)
@@ -607,6 +612,30 @@ peer_owner_tracker_t::cached (const std::string &mesh_name,
     return entry->verified->descriptor;
 }
 
+bool peer_owner_tracker_t::excludes_channel_target (const std::string &mesh_name,
+                                                    const std::vector<std::uint8_t> &rid,
+                                                    std::uint64_t generation) const
+{
+    const auto state = _ctx->current_state ();
+    std::chrono::system_clock::time_point expires;
+    {
+        const std::lock_guard map_lock (state->map_mutex);
+        const auto found = state->peers.find ({mesh_name, rid, generation});
+        if (found == state->peers.end ())
+            return false;
+        const auto &entry = *found->second;
+        const std::lock_guard entry_lock (found->second->mutex);
+        if (!_ctx->is_current_entry (state, entry))
+            return false;
+        if (entry.missing)
+            return true;
+        if (!entry.verified)
+            return entry.applied_lease_seq != 0;
+        expires = entry.verified->expires_at;
+    }
+    return _ctx->has_store_time_reached (expires);
+}
+
 void peer_owner_tracker_t::prefetch (const std::string &mesh_name,
                                      const std::vector<std::uint8_t> &rid,
                                      std::uint64_t node_generation)
@@ -708,6 +737,24 @@ void peer_owner_tracker_t::observe_descriptors (
                                            shared_descriptor);
     }
     _ctx->prune_absent_entries (state, mesh_name, read_identity, seen, is_connected);
+}
+
+void peer_owner_tracker_t::confirm_absence (const std::string &mesh_name,
+                                            owner_lease_read_order_t::read_identity_t read_identity)
+{
+    const auto state = _ctx->current_state ();
+    if (read_identity.store_epoch != state->epoch)
+        return;
+    const std::lock_guard map_lock (state->map_mutex);
+    for (const auto &[key, entry] : state->peers) {
+        if (key.mesh_name != mesh_name)
+            continue;
+        const std::lock_guard entry_lock (entry->mutex);
+        if (entry->applied_descriptor_seq < read_identity.sequence) {
+            entry->applied_descriptor_seq = read_identity.sequence;
+            entry->missing = true;
+        }
+    }
 }
 
 void peer_owner_tracker_t::on_mesh_nodes_read (

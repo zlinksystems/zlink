@@ -119,6 +119,37 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
     }
 
     @Test
+    void automaticMembershipRevision() {
+        var registry = new ZLinkServiceTopologyRegistry(weightedDescriptor("local", 1));
+        var old = weightedDescriptor("peer", 10);
+        var current = weightedDescriptor("peer", 10, 8);
+        registry.admit(old, "first", ServiceRecord.ADMIT_FIELD_NUMBER);
+        assertTrue(registry.disconnect(old.nodeRoutingId(), "first"));
+        registry.admit(current, "second", ServiceRecord.ADMIT_FIELD_NUMBER);
+        assertFalse(registry.disconnect(old.nodeRoutingId(), "first"));
+        assertEquals(current, registry.selectReadyChannel("orders").orElseThrow().descriptor());
+    }
+
+    @Test
+    void automaticChannelSelection() {
+        var registry = new ZLinkServiceTopologyRegistry(weightedDescriptor("local", 1));
+        var peer = weightedDescriptor("peer", 10);
+        registry.admit(peer, "1", ServiceRecord.ADMIT_FIELD_NUMBER);
+        var eligible = new java.util.concurrent.atomic.AtomicBoolean(true);
+        registry.channelEligibility(ignored -> eligible.get());
+        assertTrue(registry.selectReadyChannel("orders").isPresent());
+        eligible.set(false);
+        assertFalse(registry.hasReadyChannel("orders"));
+        assertFalse(registry.hasSelectableChannel("orders"));
+        assertTrue(registry.selectChannel("orders").isEmpty());
+        assertTrue(registry.selectReadyChannel("orders").isEmpty());
+        assertTrue(registry.selectReadyChannel("orders").isEmpty());
+        assertTrue(registry.isReady(peer.nodeRoutingId()));
+        eligible.set(true);
+        assertTrue(registry.selectReadyChannel("orders").isPresent());
+    }
+
+    @Test
     void anUpdateThatArrivesAfterTheAdmitWithTheSameRevisionChangesNothing() {
         var registry =
                 new ZLinkServiceTopologyRegistry(
@@ -269,10 +300,15 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
     }
 
     private static ZLinkServiceNodeDescriptor weightedDescriptor(String id, int weight) {
+        return weightedDescriptor(id, weight, 7);
+    }
+
+    private static ZLinkServiceNodeDescriptor weightedDescriptor(
+            String id, int weight, long generation) {
         return new ZLinkServiceNodeDescriptor(
                 "mesh",
                 RoutingId.from(id),
-                7,
+                generation,
                 1,
                 "inproc://" + id,
                 List.of(new ZLinkServiceNodeDescriptor.Channel("orders", weight)),

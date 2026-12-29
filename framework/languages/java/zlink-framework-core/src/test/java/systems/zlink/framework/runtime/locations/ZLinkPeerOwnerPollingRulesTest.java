@@ -63,6 +63,120 @@ final class ZLinkPeerOwnerPollingRulesTest {
     private static final Instant T0 = Instant.parse("2026-12-26T00:00:00Z");
 
     @Test
+    void ownerObservationRevision() {
+        var rid = RoutingId.from("revision");
+        var first = descriptor(rid, 1, "owner", 1);
+        var next = descriptor(rid, 1, "owner", 2);
+        var store = new ControlledStore(List.of(first), "owner", 1, T0, T0.plusSeconds(30));
+        var fixture = new Fixture(store, new AtomicReference<>(T0), (id, gen) -> true);
+        var resolver = fixture.peerResolver;
+        fixture.listPeers().join();
+        var leaseRead = ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch());
+        resolver.observeDescriptors(
+                MESH,
+                ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                List.of(first),
+                (id, gen) -> true);
+        resolver.onOwnerLeaseRead("owner", leaseRead, new ZLinkOwnerLeaseMissing());
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        var pending = ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch());
+        resolver.observeDescriptors(
+                MESH,
+                ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                List.of(next),
+                (id, gen) -> true);
+        resolver.onOwnerLeaseRead(
+                "owner",
+                pending,
+                new ZLinkOwnerLeaseFound(
+                        new ZLinkLocationOwnerToken("owner", 1), T0.plusSeconds(60), T0));
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 1));
+        resolver.onOwnerLeaseRead(
+                "owner",
+                ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                new ZLinkOwnerLeaseMissing());
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+    }
+
+    @Test
+    void placementAndDiscoveryObservations() {
+        var rid = RoutingId.from("placement");
+        var row = descriptor(rid, 1, "owner", 1);
+        var store = new ControlledStore(List.of(row), "owner", 1, T0, T0.plusSeconds(30));
+        var fixture = new Fixture(store, new AtomicReference<>(T0), (id, gen) -> true);
+        fixture.listPeers().join();
+        store.descriptors.set(List.of());
+        fixture.resolvers
+                .scanPeers(ZLinkAutoConnectType.ROUTE_MESH, MESH, null, () -> false)
+                .toCompletableFuture()
+                .join();
+        fixture.resolvers
+                .listPeers(ZLinkAutoConnectType.ROUTE_MESH, MESH, ZLinkLocationRole.ROUTER)
+                .toCompletableFuture()
+                .join();
+        assertFalse(fixture.peerResolver.excludesChannelTarget(MESH, rid, 1));
+        fixture.listPeers().join();
+        assertTrue(fixture.peerResolver.excludesChannelTarget(MESH, rid, 1));
+    }
+
+    @Test
+    void automaticSelectionObservation() {
+        var rows =
+                java.util.stream.IntStream.range(0, 1000)
+                        .mapToObj(i -> descriptor(RoutingId.from("peer-" + i), 1, "owner", 1))
+                        .toList();
+        var now = new AtomicReference<>(T0);
+        var store = new ControlledStore(rows, "owner", 1, T0, T0.plusSeconds(30));
+        var connected = new AtomicBoolean(true);
+        var fixture = new Fixture(store, now, (rid, gen) -> connected.get());
+        var resolver = fixture.peerResolver;
+        fixture.listPeers().join();
+        store.resetCounts();
+        int lists = store.listCalls.get();
+        for (var row : rows) assertFalse(resolver.excludesChannelTarget(MESH, row.rid(), 1));
+        assertEquals(0, store.leaseReads.get());
+        assertEquals(lists, store.listCalls.get());
+        assertEquals(0, store.descriptorReads.get());
+        var rid = rows.getFirst().rid();
+        var earlier = ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch());
+        resolver.onOwnerLeaseRead(
+                "owner",
+                ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                new ZLinkOwnerLeaseMissing());
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        resolver.onOwnerLeaseRead(
+                "owner",
+                earlier,
+                new ZLinkOwnerLeaseFound(
+                        new ZLinkLocationOwnerToken("owner", 1), T0.plusSeconds(60), T0));
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 2));
+        resolver.onOwnerLeaseRead(
+                "owner",
+                ZLinkOwnerLeaseReadOrder.begin(resolver.storeEpoch()),
+                new ZLinkOwnerLeaseFound(
+                        new ZLinkLocationOwnerToken("owner", 2), T0.plusSeconds(30), T0));
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        fixture.listPeers().join();
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 1));
+        store.descriptors.set(List.of());
+        fixture.resolvers
+                .scanPeers(ZLinkAutoConnectType.ROUTE_MESH, MESH, null, () -> false)
+                .toCompletableFuture()
+                .join();
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 1));
+        now.set(T0.plusSeconds(30));
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        now.set(T0);
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 1));
+        fixture.listPeers().join();
+        assertTrue(resolver.excludesChannelTarget(MESH, rid, 1));
+        connected.set(false);
+        fixture.listPeers().join();
+        assertFalse(resolver.excludesChannelTarget(MESH, rid, 1));
+    }
+
+    @Test
     void lateDescriptorMissingDoesNotDropNewerVerifiedValue() throws Exception {
         RoutingId peer = RoutingId.from("peer-late-missing");
         var desc = descriptor(peer, 1, "owner-late-missing", 1);
@@ -939,6 +1053,12 @@ final class ZLinkPeerOwnerPollingRulesTest {
                         }
 
                         @Override
+                        public void onFullScan(
+                                String meshName, ZLinkOwnerLeaseReadOrder.ReadIdentity identity) {
+                            peerResolver.completeScan(meshName, identity);
+                        }
+
+                        @Override
                         public void onListed(
                                 String meshName,
                                 ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
@@ -955,11 +1075,16 @@ final class ZLinkPeerOwnerPollingRulesTest {
 
         CompletableFuture<?> listPeers(Supplier<Boolean> cancelled) {
             return resolvers
-                    .listPeers(
+                    .scanPeers(
                             ZLinkAutoConnectType.ROUTE_MESH,
                             MESH,
                             ZLinkLocationRole.ROUTER,
                             cancelled::get)
+                    .thenApply(
+                            scan -> {
+                                scan.confirmAbsence().run();
+                                return scan.rows();
+                            })
                     .toCompletableFuture();
         }
     }

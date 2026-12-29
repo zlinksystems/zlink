@@ -37,6 +37,11 @@ namespace zlink::framework
 class zlink_builder_t;
 }
 
+namespace zlink::framework::runtime
+{
+class peer_owner_tracker_t;
+}
+
 namespace zlink::framework::detail
 {
 framework_error_kind_t classify_remote_actor_join_target_failure (
@@ -480,6 +485,8 @@ class mesh_node_runtime_t
     /* Admitted RouteMesh membership size. Vertical and E2E checks wait on this
      * instead of reaching into the transport topology. */
     std::size_t admitted_peer_count () const;
+    bool retains_admission (const zlink::routing_id_t &rid, std::uint64_t generation) const;
+    void bind_channel_owners (std::shared_ptr<runtime::peer_owner_tracker_t> owners);
     bool has_admitted_peer (const zlink::routing_id_t &peer_rid,
                             std::uint64_t lifecycle_generation) const;
     bool has_admitted_peer (const zlink::routing_id_t &peer_rid) const;
