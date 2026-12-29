@@ -3,7 +3,10 @@ using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.UnitTests.ActorDestroyAcceptance;
 
@@ -233,6 +236,58 @@ public sealed class EntrySpotGateTests
         }
     }
 
+    [Fact]
+    public async Task A_deadline_after_materialization_discards_the_actor_before_the_next_create()
+    {
+        var time = new AdjustableWallClockTimeProvider();
+        var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(Created)
+        );
+        var store = new AbortGateStore(new ZLinkInMemoryProviderLocationStore(), authorityKey);
+        await using var host = await StartAsync("create", store, time);
+        var callbackEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ZLinkActorRuntimeState? staleState = null;
+        host.Probe.OnCreate = () =>
+        {
+            Assert.True(host.Runtime.TryGetActorState(Created, out var state));
+            staleState = state;
+            Assert.NotNull(state.Actor);
+            callbackEntered.TrySetResult();
+            time.Advance(TimeSpan.FromSeconds(1));
+            return Task.CompletedTask;
+        };
+
+        var first = host
+            .Actors.Create(Created, DestroyHost.ActorType)
+            .InMesh(DestroyHost.Mesh)
+            .Timeout(TimeSpan.FromMilliseconds(250))
+            .Async()
+            .AsTask();
+        try
+        {
+            await Bounded(callbackEntered.Task);
+            await Bounded(store.AbortApplied.Task);
+            Assert.NotNull(staleState);
+            Assert.Null(staleState.Actor);
+            store.ReleaseAbort.TrySetResult();
+            AssertDeadline(true, await Record.ExceptionAsync(() => first));
+
+            var retry = host.CreateAsync(Created).WaitAsync(DestroyHost.Limit);
+            var created = await retry;
+            Assert.Equal(Created, created.ActorId);
+            Assert.True(host.Runtime.TryGetCreatedActorState(Created, out var currentState));
+            Assert.NotSame(staleState, currentState);
+            Assert.IsType<ZLinkActorCreateResult.Existing>(await host.GetOrCreateAsync(Created));
+            Assert.Empty(host.Failures);
+        }
+        finally
+        {
+            store.ReleaseAbort.TrySetResult();
+        }
+    }
+
     private static void AssertDeadline(bool expected, Exception? result)
     {
         var deadline =
@@ -243,9 +298,13 @@ public sealed class EntrySpotGateTests
         );
     }
 
-    private static async Task<DestroyHost> StartAsync(string callback)
+    private static async Task<DestroyHost> StartAsync(
+        string callback,
+        IZLinkLocationStore? store = null,
+        TimeProvider? timeProvider = null
+    )
     {
-        var host = await DestroyHost.StartAsync();
+        var host = await DestroyHost.StartAsync(store, timeProvider: timeProvider);
         try
         {
             await host.CreateAsync(DestroyHost.Target);
@@ -367,5 +426,63 @@ public sealed class EntrySpotGateTests
         foreach (var callback in callbacks)
             data.Add(turn, callback);
         return data;
+    }
+
+    private sealed class AbortGateStore(IZLinkLocationStore inner, ZLinkStoreKey authorityKey)
+        : IZLinkLocationStore
+    {
+        internal TaskCompletionSource AbortApplied { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseAbort { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var abortsAuthority = request.Mutations.Any(mutation =>
+                mutation is ZLinkStoreMutation.Delete delete && delete.Key == authorityKey
+            );
+            var result = await inner.WriteAsync(request, cancellationToken);
+            if (abortsAuthority && result is ZLinkStoreWriteResult.Applied)
+            {
+                AbortApplied.TrySetResult();
+                await ReleaseAbort.Task;
+            }
+            return result;
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
+    }
+
+    private sealed class AdjustableWallClockTimeProvider : TimeProvider
+    {
+        private long _offsetTicks;
+
+        public override DateTimeOffset GetUtcNow() =>
+            TimeProvider.System.GetUtcNow()
+            + TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
+
+        public override long GetTimestamp() => TimeProvider.System.GetTimestamp();
+
+        public override long TimestampFrequency => TimeProvider.System.TimestampFrequency;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) => TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+
+        internal void Advance(TimeSpan amount) => Interlocked.Add(ref _offsetTicks, amount.Ticks);
     }
 }

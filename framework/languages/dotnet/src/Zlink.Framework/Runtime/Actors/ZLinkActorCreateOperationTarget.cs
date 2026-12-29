@@ -306,10 +306,10 @@ internal sealed class ZLinkActorOperationTarget(
         }
     }
 
-    private static void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
+    private void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
     {
         if (
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            runtime.Registration.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
             >= checked((long)operation.DeadlineUnixMs)
         )
             throw new ZLinkFrameworkException(
@@ -381,10 +381,10 @@ internal sealed class ZLinkActorOperationTarget(
 
         if (!commitSubmitted)
         {
+            await ConcludeAsync(null).ConfigureAwait(false);
             await authorityStore
                 .AbortAsync(reservation, CancellationToken.None)
                 .ConfigureAwait(false);
-            await ConcludeAsync(null).ConfigureAwait(false);
             failure?.Throw();
             throw CreationStale(
                 operation.ActorId,
