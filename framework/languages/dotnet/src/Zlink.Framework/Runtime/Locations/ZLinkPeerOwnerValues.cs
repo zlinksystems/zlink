@@ -34,6 +34,8 @@ internal sealed class ZLinkPeerOwnerValues
     {
         internal volatile ZLinkMeshNodeDescriptor? Descriptor;
         internal long AppliedDescriptorSequence;
+        internal long TokenSinceSequence;
+        internal bool MissingFromScan;
         internal volatile VerifiedOwner? Verified;
         internal long AppliedLeaseSequence;
         internal TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>? InFlight;
@@ -53,6 +55,7 @@ internal sealed class ZLinkPeerOwnerValues
     private long _sequence;
     private volatile StoreState _state = new(0);
     private volatile Func<DateTimeOffset, bool>? _hasStoreTimeReached;
+    internal event Action? TargetEligibilityChanged;
 
     internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
         _hasStoreTimeReached = hasStoreTimeReached;
@@ -105,7 +108,8 @@ internal sealed class ZLinkPeerOwnerValues
         string meshName,
         ReadIdentity readIdentity,
         IReadOnlyList<ZLinkMeshNodeDescriptor> descriptors,
-        bool trackNew = true
+        bool trackNew = true,
+        bool deferMissingUntilRecoveryGrace = false
     )
     {
         var currentState = _state;
@@ -132,6 +136,26 @@ internal sealed class ZLinkPeerOwnerValues
                     ApplyDescriptor(currentState, key, entry, readIdentity.Sequence, descriptor);
             }
         }
+
+        foreach (var (key, entry) in currentState.Peers)
+        {
+            if (deferMissingUntilRecoveryGrace || key.MeshName != meshName)
+                continue;
+            lock (entry)
+            {
+                if (
+                    IsCurrentEntry(currentState, entry)
+                    && entry.AppliedDescriptorSequence < readIdentity.Sequence
+                )
+                {
+                    // Absence affects new selections only. Location runtime §4.1 still
+                    // permits existing traffic to use the remembered owner.
+                    entry.AppliedDescriptorSequence = readIdentity.Sequence;
+                    entry.MissingFromScan = true;
+                }
+            }
+        }
+        TargetEligibilityChanged?.Invoke();
     }
 
     internal void ObserveOwnerLease(
@@ -162,6 +186,7 @@ internal sealed class ZLinkPeerOwnerValues
             VerifiedOwner Verified
         )>? completions = null;
 
+        var changed = false;
         foreach (var key in keys)
         {
             if (!currentState.Peers.TryGetValue(key, out var entry))
@@ -174,7 +199,9 @@ internal sealed class ZLinkPeerOwnerValues
                     || !string.Equals(descriptor.OwnerId, ownerId, StringComparison.Ordinal)
                 )
                     continue;
+                var wasInvalid = IsInvalid(entry);
                 var updated = ApplyLease(entry, readIdentity.Sequence, TokenOf(descriptor), result);
+                changed |= wasInvalid != IsInvalid(entry);
                 if (updated is { } verified && entry.InFlight is { } waiter)
                     (completions ??= []).Add((entry, key, waiter, verified));
             }
@@ -185,6 +212,8 @@ internal sealed class ZLinkPeerOwnerValues
             foreach (var (entry, key, waiter, verified) in completions)
                 CompleteIfStillCurrent(currentState, key, entry, waiter, verified);
         }
+        if (changed)
+            TargetEligibilityChanged?.Invoke();
     }
 
     internal ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
@@ -214,6 +243,75 @@ internal sealed class ZLinkPeerOwnerValues
             }
         }
         return null;
+    }
+
+    internal bool IsTargetOwnerKnownInvalid(
+        string meshName,
+        RoutingId nodeRid,
+        ulong nodeGeneration
+    )
+    {
+        if (nodeRid.IsEmpty || nodeGeneration == 0)
+            return false;
+
+        var currentState = _state;
+        var key = new Key(meshName, nodeRid, nodeGeneration);
+        if (!currentState.Peers.TryGetValue(key, out var entry) || entry.Removed)
+            return false;
+
+        lock (entry)
+        {
+            if (!IsCurrentEntry(currentState, entry))
+                return false;
+            return IsInvalid(entry);
+        }
+    }
+
+    private bool IsInvalid(PeerEntry entry) =>
+        entry.MissingFromScan
+        || (
+            entry.Verified is { } verified
+                ? HasStoreTimeReached(verified.ExpiresAt)
+                : entry.AppliedLeaseSequence != 0
+        );
+
+    internal void PruneMissingDescriptors(string meshName, Func<RoutingId, ulong, bool> admitted)
+    {
+        foreach (var (key, entry) in _state.Peers)
+        {
+            if (key.MeshName == meshName && !admitted(key.NodeRid, key.NodeGeneration))
+                PruneMissingDescriptorEntry(meshName, key.NodeRid, key.NodeGeneration);
+        }
+    }
+
+    internal void PruneMissingDescriptorEntry(
+        string meshName,
+        RoutingId nodeRid,
+        ulong nodeGeneration
+    )
+    {
+        var currentState = _state;
+        var key = new Key(meshName, nodeRid, nodeGeneration);
+        if (!currentState.Peers.TryGetValue(key, out var entry))
+            return;
+
+        lock (entry)
+        {
+            if (
+                !IsCurrentEntry(currentState, entry)
+                || !entry.MissingFromScan
+                || entry.InFlight is not null
+                || !((ICollection<KeyValuePair<Key, PeerEntry>>)currentState.Peers).Remove(
+                    new KeyValuePair<Key, PeerEntry>(key, entry)
+                )
+            )
+                return;
+            if (entry.Descriptor is { } descriptor)
+                lock (currentState.OwnerIndexGate)
+                    UnindexOwnerLocked(currentState, descriptor.OwnerId, key);
+            entry.Removed = true;
+            entry.Verified = null;
+        }
     }
 
     internal async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> ResolveAsync(
@@ -545,6 +643,7 @@ internal sealed class ZLinkPeerOwnerValues
         var previous = entry.Descriptor;
         entry.AppliedDescriptorSequence = sequence;
         entry.Descriptor = descriptor;
+        entry.MissingFromScan = false;
         if (
             previous is null
             || !string.Equals(previous.OwnerId, descriptor.OwnerId, StringComparison.Ordinal)
@@ -559,8 +658,12 @@ internal sealed class ZLinkPeerOwnerValues
         }
         // Location runtime §4.1: a descriptor owner token change drops the remembered value
         // immediately, even before the new token's lease is verified.
-        if (entry.Verified is { } current && current.Token != TokenOf(descriptor))
+        if (previous is null || TokenOf(previous) != TokenOf(descriptor))
+        {
+            entry.TokenSinceSequence = sequence;
+            entry.AppliedLeaseSequence = 0;
             entry.Verified = null;
+        }
     }
 
     private VerifiedOwner? ApplyLease(
@@ -574,6 +677,7 @@ internal sealed class ZLinkPeerOwnerValues
             entry.Descriptor is not { } descriptor
             || TokenOf(descriptor) != expectedToken
             || !ShouldApply(entry.AppliedLeaseSequence, sequence)
+            || sequence < entry.TokenSinceSequence
         )
             return null;
         entry.AppliedLeaseSequence = sequence;

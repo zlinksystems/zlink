@@ -2,6 +2,7 @@
 
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/service_topology_registry.hpp"
+#include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/client_server/weighted_selector.hpp"
@@ -718,6 +719,23 @@ void service_topology_registry_t::rebuild_selection_schedule (selection_state_t 
     state.precomputed_schedule = std::move (schedule);
 }
 
+void service_topology_registry_t::bind_channel_owners (std::shared_ptr<peer_owner_tracker_t> owners)
+{
+    std::atomic_store_explicit (&_channel_owners, std::move (owners), std::memory_order_release);
+}
+
+bool service_topology_registry_t::eligible (const topology_state_t &snapshot,
+                                            const admitted_peer_t &peer) const
+{
+    const auto &descriptor = peer.descriptor;
+    if (!snapshot.expected_peers.contains (descriptor.node_routing_id))
+        return true;
+    const auto owners = std::atomic_load_explicit (&_channel_owners, std::memory_order_acquire);
+    return !owners
+           || !owners->excludes_channel_target (descriptor.mesh_name, descriptor.node_routing_id,
+                                                descriptor.lifecycle_generation);
+}
+
 void service_topology_registry_t::rebuild_channel_selections ()
 {
     const auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
@@ -791,24 +809,29 @@ service_topology_registry_t::select (const std::string &channel_name,
           }
           auto &state = found->second;
 
-          if (state.precomputed) {
-              const auto selected_index = state.precomputed_schedule[state.precomputed_cursor++];
-              if (state.precomputed_cursor == state.precomputed_schedule.size ())
-                  state.precomputed_cursor = state.precomputed_cycle_start;
-              const auto &target = state.ordered_node_ids[selected_index];
-              if (admission)
-                  *admission = target.second;
-              return result_t<std::vector<std::uint8_t>>::success (target.first);
-          }
-
           const auto topology =
             std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+          if (state.precomputed) {
+              const auto selected_index = state.precomputed_schedule[state.precomputed_cursor];
+              const auto &target = state.ordered_node_ids[selected_index];
+              if (eligible (*topology, topology->peers.at (target.first))) {
+                  if (++state.precomputed_cursor == state.precomputed_schedule.size ())
+                      state.precomputed_cursor = state.precomputed_cycle_start;
+                  if (admission)
+                      *admission = target.second;
+                  return result_t<std::vector<std::uint8_t>>::success (target.first);
+              }
+              materialize_selection_state (state);
+          }
+
+          std::uint64_t eligible_weight = 0;
           const admitted_peer_t *selected = nullptr;
           std::int64_t selected_cumulative = std::numeric_limits<std::int64_t>::min ();
           for (const auto &[node_id, weight] : state.weights) {
               const auto peer = topology->peers.find (node_id);
-              if (peer == topology->peers.end ())
+              if (peer == topology->peers.end () || !eligible (*topology, peer->second))
                   continue;
+              eligible_weight += weight;
               auto &cumulative = state.cumulative[node_id];
               if (cumulative > std::numeric_limits<std::int64_t>::max ()
                                  - static_cast<std::int64_t> (weight)) {
@@ -841,7 +864,7 @@ service_topology_registry_t::select (const std::string &channel_name,
           }
 
           auto &selected_value = state.cumulative[selected->descriptor.node_routing_id];
-          selected_value -= static_cast<std::int64_t> (state.total_weight);
+          selected_value -= static_cast<std::int64_t> (eligible_weight);
           if (admission)
               *admission = selected->liveness;
           return result_t<std::vector<std::uint8_t>>::success (
@@ -908,7 +931,8 @@ service_topology_registry_t::multicast_targets (const std::string &channel_name)
           std::vector<admitted_peer_t> result;
           result.reserve (topology->peers.size ());
           for (const auto &[_, peer] : topology->peers) {
-              if (peer.ready && selectable (peer.descriptor, channel_name))
+              if (peer.ready && selectable (peer.descriptor, channel_name)
+                  && eligible (*topology, peer))
                   result.push_back (peer);
           }
           return result;

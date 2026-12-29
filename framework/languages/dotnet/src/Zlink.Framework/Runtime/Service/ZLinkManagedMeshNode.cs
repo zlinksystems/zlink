@@ -32,6 +32,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
     internal Action<string, RoutingId, ulong>? PeerOwnerPrefetchCallback { get; set; }
+    internal ZLinkPeerOwnerValues? PeerOwnerValues { get; set; }
     internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
     internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
     internal Action<
@@ -893,7 +894,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return RunState(() =>
             {
                 if (!_peersByIntent.TryGetValue(connectionIntentId, out var intent))
-                    return true;
+                    return !_peersByRid.Values.Any(peer =>
+                        peer.SnapshotId == connectionIntentId && peer.Admitted
+                    );
                 var target = intent.ResolvedRid.IsEmpty
                     ? intent.ExpectedRid ?? default
                     : intent.ResolvedRid;
@@ -4142,11 +4145,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             {
                 if (target.RoutingId == _routingId)
                     continue;
-                var peer = RunState(() =>
+                var (peer, ownerInvalid) = RunState(() =>
                 {
                     _peersByRid.TryGetValue(target.RoutingId, out var value);
-                    return value;
+                    return (value, IsPeerOwnerKnownInvalidUnderLock(target.RoutingId));
                 });
+                if (ownerInvalid)
+                    continue;
                 if (peer is null || !peer.Admitted)
                 {
                     ObserveLogicalMulticastFailure(
@@ -14647,16 +14652,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )> TrySelectChannelTargetAsync(string channelName) =>
         _lane.RunAsync(() =>
         {
-            if (_channelSelection.TrySelect(channelName, out var targetRid))
-                return (
-                    Selected: true,
-                    TargetRid: targetRid,
-                    PhysicalRid: RequireDirectPeer(targetRid).PhysicalRoutingId,
-                    Failure: default(SubmitResult),
-                    FailureReason: string.Empty,
-                    Wait: false,
-                    Changed: Task.CompletedTask
-                );
+            while (_channelSelection.TrySelect(channelName, out var targetRid))
+            {
+                if (!IsPeerOwnerKnownInvalidUnderLock(targetRid))
+                    return (
+                        Selected: true,
+                        TargetRid: targetRid,
+                        PhysicalRid: RequireDirectPeer(targetRid).PhysicalRoutingId,
+                        Failure: default(SubmitResult),
+                        FailureReason: string.Empty,
+                        Wait: false,
+                        Changed: Task.CompletedTask
+                    );
+
+                // A remembered lease can expire between Store observations.
+                // Rebuild after rejecting its selection so the cached plan
+                // stops spending turns on that peer.
+                RebuildChannelSelectionPlansUnderLock();
+            }
             var failure = ChannelSelectionFailureResultUnderLock(channelName);
             var failureReason = ChannelSelectionFailureReasonUnderLock(channelName);
             // Only a first admission epoch can make this request selectable.
@@ -14773,6 +14786,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SignalChannelSelectionChangedUnderLock();
     }
 
+    internal void RefreshChannelSelectionPlans() =>
+        RunState(() =>
+        {
+            PeerOwnerValues?.PruneMissingDescriptors(
+                _meshName,
+                (rid, generation) =>
+                    _peersByRid.TryGetValue(rid, out var peer)
+                    && peer.Admitted
+                    && peer.LifecycleGeneration == generation
+            );
+            RebuildChannelSelectionPlansUnderLock();
+        });
+
     private void SignalChannelSelectionChangedUnderLock()
     {
         var previous = _channelSelectionChanged;
@@ -14790,6 +14816,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 !peer.Admitted
                 || peer.State == MeshPeerState.Draining
+                || IsPeerOwnerKnownInvalidUnderLock(peer.RoutingId)
                 || !peer.Channels.TryGetValue(channelName, out var weight)
                 || weight == 0
             )
@@ -14800,6 +14827,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             .OrderBy(static target => target.SelectionKey, StringComparer.Ordinal)
             .ToArray();
     }
+
+    private bool IsPeerOwnerKnownInvalidUnderLock(RoutingId peerRid) =>
+        _peerExpectations.ContainsKey(peerRid)
+        && _peersByRid.TryGetValue(peerRid, out var peer)
+        && PeerOwnerValues?.IsTargetOwnerKnownInvalid(_meshName, peerRid, peer.LifecycleGeneration)
+            == true;
 
     private void ConnectPeerCore(ZLinkMeshConnectionIntent intent)
     {
@@ -15382,6 +15415,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             _peersByRid.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
+        PeerOwnerValues?.PruneMissingDescriptorEntry(
+            _meshName,
+            peer.RoutingId,
+            peer.LifecycleGeneration
+        );
         RebuildChannelSelectionPlansUnderLock();
         Publish(MeshMonitorEventKind.PeerClosed, peerRid: peer.RoutingId);
     }

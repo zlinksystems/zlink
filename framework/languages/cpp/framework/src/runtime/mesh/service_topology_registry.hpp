@@ -39,6 +39,11 @@ namespace zlink::framework::runtime::protocol
 using service_command_t = service::v1::ServiceRecord::CommandCase;
 }
 
+namespace zlink::framework::runtime
+{
+class peer_owner_tracker_t;
+}
+
 namespace zlink::framework::runtime::mesh
 {
 
@@ -183,6 +188,7 @@ class service_topology_registry_t
     };
     monitoring_view_t monitoring_snapshot () const;
     task_t<monitoring_view_t> monitoring_snapshot_async () const;
+    void bind_channel_owners (std::shared_ptr<peer_owner_tracker_t> owners);
     void set_change_handler (std::function<void ()> handler);
     // The node, its connection ID and whether that connection is ready now.
     using peer_changed_t = std::function<void (
@@ -296,6 +302,8 @@ class service_topology_registry_t
     // Monitoring samples on the lane, then retains the immutable publication.
     metric_provider_t _metric_provider;
     peer_changed_t _peer_changed;
+    std::shared_ptr<peer_owner_tracker_t> _channel_owners;
+    bool eligible (const topology_state_t &snapshot, const admitted_peer_t &peer) const;
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
     service_liveness_registry_t *const _liveness_owner;
     struct selection_state_t

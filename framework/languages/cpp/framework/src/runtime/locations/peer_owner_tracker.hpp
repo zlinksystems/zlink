@@ -69,6 +69,10 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
     std::optional<location_owner_token_t> resolve_self (const std::vector<std::uint8_t> &rid,
                                                         std::uint64_t node_generation) const;
 
+    bool excludes_channel_target (const std::string &mesh_name,
+                                  const std::vector<std::uint8_t> &rid,
+                                  std::uint64_t generation) const;
+
     // Returns the remembered verified descriptor without querying or waiting on the Store (§4.1).
     descriptor_ptr_t cached (const std::string &mesh_name,
                              const std::vector<std::uint8_t> &rid,
@@ -92,6 +96,10 @@ class peer_owner_tracker_t final : public peer_owner_observer_t
                               owner_lease_read_order_t::read_identity_t read_identity,
                               const std::vector<mesh_node_descriptor_t> &descriptors,
                               const is_connected_t &is_connected);
+
+    // Only the discovery observer can confirm absence after a complete scan (§10).
+    void confirm_absence (const std::string &mesh_name,
+                          owner_lease_read_order_t::read_identity_t read_identity);
 
     // Applies descriptors read from any Store path to already-tracked entries only (§4.1).
     void on_mesh_nodes_read (owner_lease_read_order_t::read_identity_t read_identity,

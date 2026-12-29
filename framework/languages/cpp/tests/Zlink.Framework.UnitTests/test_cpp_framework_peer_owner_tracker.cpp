@@ -350,6 +350,77 @@ TEST (PeerOwnerTracker, StoreObservationObservesOwnerLeaseReadScanAndMeshNode)
     EXPECT_EQ (observer->mesh_events[0].descriptors[0].owner_id, "owner-a");
 }
 
+TEST (PeerOwnerTracker, AutomaticSelectionObservation)
+{
+    controlled_repository_t store;
+    auto now = at_sec (10);
+    peer_owner_tracker_t tracker (store, [&] (auto expires) { return now >= expires; });
+    std::vector<mesh_node_descriptor_t> rows;
+    for (int i = 0; i < 1000; ++i)
+        rows.push_back (make_descriptor ("mesh-a", "peer-" + std::to_string (i), 1, "owner-a", 1));
+    const auto read = [&] { return owner_lease_read_order_t::begin (tracker.store_epoch ()); };
+    bool admitted = true;
+    const auto connected = [&] (const auto &, auto) { return admitted; };
+    const auto rid = rows.front ().rid.to_bytes ();
+    auto excluded = [&] { return tracker.excludes_channel_target ("mesh-a", rid, 1); };
+    tracker.observe_descriptors ("mesh-a", read (), rows, connected);
+    const owner_lease_found_t lease{{"owner-a", 1}, at_sec (50), at_sec (10)};
+    tracker.on_owner_lease_read ("owner-a", read (), lease);
+    for (const auto &row : rows)
+        EXPECT_FALSE (tracker.excludes_channel_target ("mesh-a", row.rid.to_bytes (), 1));
+    EXPECT_EQ (0, store.lease_reads.load ());
+    EXPECT_EQ (0, store.descriptor_reads.load ());
+    EXPECT_EQ (0, store.authority_reads.load ());
+    const auto earlier = read ();
+    tracker.on_owner_lease_read ("owner-a", read (), owner_lease_missing_t{});
+    EXPECT_TRUE (excluded ());
+    tracker.on_owner_lease_read ("owner-a", earlier, lease);
+    EXPECT_TRUE (excluded ());
+    EXPECT_FALSE (tracker.excludes_channel_target ("mesh-a", rid, 2));
+    tracker.on_owner_lease_read ("owner-a", read (),
+                                 owner_lease_found_t{{"owner-a", 2}, at_sec (50), at_sec (10)});
+    EXPECT_TRUE (excluded ());
+    tracker.on_owner_lease_read ("owner-a", read (), lease);
+    EXPECT_FALSE (excluded ());
+    tracker.observe_descriptors ("mesh-a", read (), {}, connected);
+    EXPECT_FALSE (excluded ());
+    now = at_sec (50);
+    EXPECT_TRUE (excluded ());
+    now = at_sec (10);
+    EXPECT_FALSE (excluded ());
+    const auto full_scan = read ();
+    tracker.observe_descriptors ("mesh-a", full_scan, {}, connected);
+    tracker.confirm_absence ("mesh-a", full_scan);
+    EXPECT_TRUE (excluded ());
+    admitted = false;
+    tracker.observe_descriptors ("mesh-a", read (), {}, connected);
+    EXPECT_FALSE (excluded ());
+}
+
+TEST (PeerOwnerTracker, OwnerObservationRevision)
+{
+    controlled_repository_t store;
+    peer_owner_tracker_t tracker (store);
+    const auto read = [&] { return owner_lease_read_order_t::begin (tracker.store_epoch ()); };
+    const auto connected = [] (const auto &, auto) { return true; };
+    auto row = make_descriptor ("mesh-a", "peer", 1, "owner", 1);
+    tracker.observe_descriptors ("mesh-a", read (), {row}, connected);
+    tracker.on_owner_lease_read ("owner", read (),
+                                 owner_lease_found_t{{"owner", 1}, at_sec (50), at_sec (10)});
+    const auto lease_read = read ();
+    tracker.observe_descriptors ("mesh-a", read (), {row}, connected);
+    tracker.on_owner_lease_read ("owner", lease_read, owner_lease_missing_t{});
+    EXPECT_TRUE (tracker.excludes_channel_target ("mesh-a", row.rid.to_bytes (), 1));
+    const auto pending = read ();
+    row.lease_generation = 2;
+    tracker.observe_descriptors ("mesh-a", read (), {row}, connected);
+    tracker.on_owner_lease_read ("owner", pending,
+                                 owner_lease_found_t{{"owner", 1}, at_sec (50), at_sec (10)});
+    EXPECT_FALSE (tracker.excludes_channel_target ("mesh-a", row.rid.to_bytes (), 1));
+    tracker.on_owner_lease_read ("owner", read (), owner_lease_missing_t{});
+    EXPECT_TRUE (tracker.excludes_channel_target ("mesh-a", row.rid.to_bytes (), 1));
+}
+
 TEST (PeerOwnerTracker, ReadOrderDropsStaleResponses)
 {
     controlled_repository_t store;

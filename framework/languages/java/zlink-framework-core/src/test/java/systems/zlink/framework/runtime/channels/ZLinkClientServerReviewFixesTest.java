@@ -505,6 +505,220 @@ final class ZLinkClientServerReviewFixesTest {
     }
 
     @Test
+    void localEndpointReconciliation() throws Exception {
+        for (long weight : List.of(100L, 0L)) {
+            ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                    new ConcurrentLinkedQueue<>();
+            PollerControlledDealer dealer =
+                    new PollerControlledDealer(events, new AtomicReference<>(List.of()));
+            String automatic = "tcp://127.0.0.1:45310";
+            String manual = "tcp://localhost:45310";
+            try (ZLinkClientServerClientRuntime client =
+                    new ZLinkClientServerClientRuntime(
+                            "remove-scope", dealer, null, null, System::nanoTime)) {
+                client.replaceAutomaticDescriptors(
+                        List.of(
+                                new ZLinkClientServerServerDescriptor(
+                                        "remove-scope",
+                                        RoutingId.from("auto"),
+                                        1L,
+                                        1L,
+                                        automatic,
+                                        100,
+                                        ZLinkFrameworkRuntimeState.SERVING,
+                                        "default",
+                                        "owner",
+                                        1,
+                                        Instant.EPOCH)));
+                client.addManualEndpoint(manual);
+                events.add(
+                        monitorEvent(
+                                MonitorEventType.PEER_WEIGHT_CHANGED,
+                                "auto",
+                                automatic,
+                                weight,
+                                1L));
+                events.add(
+                        monitorEvent(
+                                MonitorEventType.PEER_WEIGHT_CHANGED, "manual", manual, 0L, 2L));
+                dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+                dealer.awaitTriggeredTurns();
+
+                client.setLocalServer("tcp://0.0.0.0:45310", "tcp://localhost:45310");
+                assertEquals(Set.of(manual), client.connectedEndpointsSnapshot());
+                client.replaceAutomaticDescriptors(List.of());
+                assertEquals(Set.of(manual), client.connectedEndpointsSnapshot());
+            }
+        }
+    }
+
+    @Test
+    void manualEndpointScope() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, new AtomicReference<>(List.of()));
+        String automatic = "tcp://127.0.0.1:45310";
+        String manual = "tcp://127.0.0.1:45311";
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "remove-scope", dealer, null, null, System::nanoTime)) {
+            client.replaceAutomaticDescriptors(
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "remove-scope",
+                                    RoutingId.from("auto"),
+                                    1L,
+                                    1L,
+                                    automatic,
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+            client.addManualEndpoint(manual);
+            events.add(
+                    monitorEvent(MonitorEventType.PEER_WEIGHT_CHANGED, "auto", automatic, 0L, 1L));
+            events.add(
+                    monitorEvent(MonitorEventType.PEER_WEIGHT_CHANGED, "manual", manual, 0L, 2L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitTriggeredTurns();
+
+            client.replaceAutomaticDescriptors(List.of());
+            assertEquals(Set.of(automatic, manual), client.connectedEndpointsSnapshot());
+            client.removeManualEndpoint(manual);
+
+            assertEquals(Set.of(automatic), client.connectedEndpointsSnapshot());
+        }
+    }
+
+    @Test
+    void automaticEndpointLifecycle() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, new AtomicReference<>(List.of()));
+        String endpoint = "tcp://127.0.0.1:45312";
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "weight-zero", dealer, null, null, System::nanoTime)) {
+            client.replaceAutomaticDescriptors(
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "weight-zero",
+                                    RoutingId.from("zero-server"),
+                                    1L,
+                                    1L,
+                                    endpoint,
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED, "zero-server", endpoint, 0L, 1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitTriggeredTurns();
+
+            client.replaceAutomaticDescriptors(List.of());
+            assertEquals(Set.of(endpoint), client.connectedEndpointsSnapshot());
+
+            events.add(
+                    monitorEvent(MonitorEventType.DISCONNECTED, "zero-server", endpoint, 0L, 1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitTriggeredTurns();
+            client.replaceAutomaticDescriptors(List.of());
+
+            assertTrue(client.connectedEndpointsSnapshot().isEmpty());
+        }
+    }
+
+    @Test
+    void automaticEndpointRefresh() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, new AtomicReference<>(List.of()));
+        String endpoint = "tcp://127.0.0.1:45313";
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "weight-return", dealer, null, null, System::nanoTime)) {
+            client.replaceAutomaticDescriptors(
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "weight-return",
+                                    RoutingId.from("return-server"),
+                                    1L,
+                                    1L,
+                                    endpoint,
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "return-server",
+                            endpoint,
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitTriggeredTurns();
+            client.replaceAutomaticDescriptors(List.of());
+            assertEquals(Set.of(endpoint), client.connectedEndpointsSnapshot());
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "return-server",
+                            endpoint,
+                            100L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitTriggeredTurns();
+            client.replaceAutomaticDescriptors(List.of());
+
+            assertTrue(client.connectedEndpointsSnapshot().isEmpty());
+        }
+    }
+
+    @Test
+    void automaticEndpointInitialObservation() {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, new AtomicReference<>(List.of()));
+        String endpoint = "tcp://127.0.0.1:45314";
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "weight-unreported", dealer, null, null, System::nanoTime)) {
+            client.replaceAutomaticDescriptors(
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "weight-unreported",
+                                    RoutingId.from("unknown-weight"),
+                                    1L,
+                                    1L,
+                                    endpoint,
+                                    0,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+
+            client.replaceAutomaticDescriptors(List.of());
+
+            assertTrue(client.connectedEndpointsSnapshot().isEmpty());
+        }
+    }
+
+    @Test
     void disconnectedManualTargetRetainsLastRidAndResetWeightWhileAutoPrefersDescriptorRid()
             throws Exception {
         ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =

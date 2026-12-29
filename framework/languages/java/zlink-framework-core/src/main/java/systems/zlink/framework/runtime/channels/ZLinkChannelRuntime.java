@@ -802,6 +802,8 @@ public final class ZLinkChannelRuntime
                         timeoutExecutor,
                         infrastructureExecutor,
                         configuration.options().pollingInterval(),
+                        configuration.options().ownerLeaseTtl(),
+                        System::nanoTime,
                         DESCRIPTOR_SCAN_PAGE_SIZE);
         clientServerLocationRuntime = runtime;
         List<AutoConnectSurface> surfaces = autoConnectSurfaces();
