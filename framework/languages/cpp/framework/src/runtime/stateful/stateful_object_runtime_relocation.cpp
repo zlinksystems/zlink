@@ -800,58 +800,29 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
   const std::function<void (bool)> &before_actor_join_completion,
   const std::function<void ()> &actor_join_dispatch_open)
 {
-    relocation_state_commit_t commit;
-    const auto preflight = _lane.run_sync ([&, this] {
-        stateful_error_t error = stateful_error_t::none;
-        auto *record = find_record_locked (target, error);
-        if (!record)
-            return error;
-        if (record->state == object_state_t::ready && !record->restore_identity)
-            return stateful_error_t::already_exists;
-        if (record->state != object_state_t::recovering
-            || record->restore_identity != std::optional<relocation_restore_identity_t>{identity})
-            return stateful_error_t::conflict;
-        commit = _relocation_state_commit;
-        return stateful_error_t::none;
-    });
-    if (preflight != stateful_error_t::none)
-        return preflight;
-    if (commit) {
-        try {
-            if (!commit ({target}, before_actor_join_completion, actor_join_dispatch_open))
-                return stateful_error_t::conflict;
-        }
-        catch (const framework_exception_t &) {
-            throw;
-        }
-        catch (...) {
-            return stateful_error_t::conflict;
-        }
-    }
-    return _lane.run_sync ([&, this] {
-        stateful_error_t error = stateful_error_t::none;
-        auto *record = find_record_locked (target, error);
-        if (!record)
-            return error;
-        if (record->state != object_state_t::recovering
-            || record->restore_identity != std::optional<relocation_restore_identity_t>{identity})
-            return stateful_error_t::conflict;
-        move_held_application_locked (*record);
-        activate_object_on_lane (*record);
-        record->committed_restore_identity = std::move (record->restore_identity);
-        record->restore_identity.reset ();
-        notify_quiescence ();
-        return stateful_error_t::none;
-    });
+    return commit_restored_objects ({target}, identity, before_actor_join_completion,
+                                    actor_join_dispatch_open);
 }
 
 stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate (
-  const std::vector<object_ref_t> &targets, const relocation_restore_identity_t &identity)
+  const std::vector<object_ref_t> &targets,
+  const relocation_restore_identity_t &identity,
+  const std::function<void (bool)> &before_lifecycle)
+{
+    if (targets.size () < 2)
+        return stateful_error_t::invalid;
+    return commit_restored_objects (targets, identity, before_lifecycle, {});
+}
+
+stateful_error_t stateful_object_runtime_t::commit_restored_objects (
+  const std::vector<object_ref_t> &targets,
+  const relocation_restore_identity_t &identity,
+  const std::function<void (bool)> &before_lifecycle,
+  const std::function<void ()> &actor_join_dispatch_open)
 {
     relocation_state_commit_t commit;
     const auto preflight = _lane.run_sync ([&, this] {
-        if (targets.size () < 2)
-            return stateful_error_t::invalid;
+        std::vector<object_record_t *> records;
         std::size_t already_ready = 0;
         for (const auto &target : targets) {
             stateful_error_t error = stateful_error_t::none;
@@ -862,14 +833,23 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
                 ++already_ready;
                 continue;
             }
+            records.push_back (record);
             if (record->state != object_state_t::recovering
-                || record->restore_identity
-                     != std::optional<relocation_restore_identity_t>{identity})
+                || (record->restore_identity != identity
+                    && record->committed_restore_identity != identity))
                 return stateful_error_t::conflict;
         }
         if (already_ready != 0)
             return already_ready == targets.size () ? stateful_error_t::already_exists
                                                     : stateful_error_t::conflict;
+        // Install the saved, boundary and temporary prefix in one owner turn.
+        // New admissions append to the regular FIFO while recovering still blocks claims.
+        for (auto *record : records) {
+            move_held_application_locked (*record);
+            if (record->restore_identity)
+                record->committed_restore_identity = std::move (record->restore_identity);
+            record->restore_identity.reset ();
+        }
         commit = _relocation_state_commit;
         return stateful_error_t::none;
     });
@@ -877,7 +857,7 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         return preflight;
     if (commit) {
         try {
-            if (!commit (targets, {}, {}))
+            if (!commit (targets, before_lifecycle, actor_join_dispatch_open))
                 return stateful_error_t::conflict;
         }
         catch (const framework_exception_t &) {
@@ -886,6 +866,8 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         catch (...) {
             return stateful_error_t::conflict;
         }
+    } else if (before_lifecycle) {
+        before_lifecycle (false);
     }
     return _lane.run_sync ([&, this] {
         std::vector<object_record_t *> records;
@@ -896,17 +878,13 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
             if (!record)
                 return error;
             if (record->state != object_state_t::recovering
-                || record->restore_identity
+                || record->committed_restore_identity
                      != std::optional<relocation_restore_identity_t>{identity})
                 return stateful_error_t::conflict;
             records.push_back (record);
         }
-        for (auto *record : records) {
-            move_held_application_locked (*record);
+        for (auto *record : records)
             activate_object_on_lane (*record);
-            record->committed_restore_identity = std::move (record->restore_identity);
-            record->restore_identity.reset ();
-        }
         notify_quiescence ();
         return stateful_error_t::none;
     });
@@ -923,8 +901,8 @@ stateful_object_runtime_t::abort_relocation_restore_async (object_ref_t target,
             return stateful_error_t::already_exists;
         if (!same_exact_ref (found->second.reference, target)
             || found->second.state != object_state_t::recovering
-            || found->second.restore_identity
-                 != std::optional<relocation_restore_identity_t>{identity})
+            || (found->second.restore_identity != identity
+                && found->second.committed_restore_identity != identity))
             return stateful_error_t::conflict;
         abort = _relocation_state_abort;
         return stateful_error_t::none;
@@ -946,8 +924,8 @@ stateful_object_runtime_t::abort_relocation_restore_async (object_ref_t target,
             return stateful_error_t::already_exists;
         if (!same_exact_ref (found->second.reference, target)
             || found->second.state != object_state_t::recovering
-            || found->second.restore_identity
-                 != std::optional<relocation_restore_identity_t>{identity})
+            || (found->second.restore_identity != identity
+                && found->second.committed_restore_identity != identity))
             return stateful_error_t::conflict;
         erase_object_on_lane (found);
         const auto generation = _last_generation.find (key);
@@ -969,8 +947,8 @@ task_t<stateful_error_t> stateful_object_runtime_t::abort_relocation_restore_agg
             const auto found = _objects.find (key_for (target));
             if (found == _objects.end () || !same_exact_ref (found->second.reference, target)
                 || found->second.state != object_state_t::recovering
-                || found->second.restore_identity
-                     != std::optional<relocation_restore_identity_t>{identity})
+                || (found->second.restore_identity != identity
+                    && found->second.committed_restore_identity != identity))
                 return stateful_error_t::conflict;
         }
         abort = _relocation_state_abort;
@@ -993,8 +971,8 @@ task_t<stateful_error_t> stateful_object_runtime_t::abort_relocation_restore_agg
             const auto found = _objects.find (key);
             if (found == _objects.end () || !same_exact_ref (found->second.reference, target)
                 || found->second.state != object_state_t::recovering
-                || found->second.restore_identity
-                     != std::optional<relocation_restore_identity_t>{identity})
+                || (found->second.restore_identity != identity
+                    && found->second.committed_restore_identity != identity))
                 return stateful_error_t::conflict;
             keys.push_back (key);
         }

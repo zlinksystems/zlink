@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -708,6 +709,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Remote Actor create is unavailable"));
     }
 
+    default CompletionStage<ActorCreateResponse> requestAcceptedActorCreate(
+            RoutingId targetNodeRid,
+            ActorCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application,
+            ZLinkLocationRuntime.Creation creation) {
+        return requestActorCreate(targetNodeRid, intent, timeout, application);
+    }
+
     /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<UserSpotCreateResponse> requestUserSpotCreate(
             RoutingId targetNodeRid,
@@ -716,6 +726,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot create is unavailable"));
+    }
+
+    default CompletionStage<UserSpotCreateResponse> requestAcceptedUserSpotCreate(
+            RoutingId targetNodeRid,
+            UserSpotCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application,
+            ZLinkLocationRuntime.Creation creation) {
+        return requestUserSpotCreate(targetNodeRid, intent, timeout, application);
     }
 
     default CompletionStage<Void> sendActorDestroy(ZLinkServiceM6BWireCodec.ActorRouteFence actor) {
@@ -864,11 +883,21 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface UserSpotOperationHandler {
         CompletionStage<UserSpotCreateResponse> create(UserSpotCreateRequest request);
 
+        default CompletionStage<UserSpotCreateResponse> create(
+                UserSpotCreateRequest request, ZLinkLocationRuntime.Creation creation) {
+            return create(request);
+        }
+
         CompletionStage<UserSpotCloseResponse> close(UserSpotCloseRequest request);
     }
 
     interface ActorCreateOperationHandler {
         CompletionStage<ActorCreateResponse> create(ActorCreateRequest request);
+
+        default CompletionStage<ActorCreateResponse> create(
+                ActorCreateRequest request, ZLinkLocationRuntime.Creation creation) {
+            return create(request);
+        }
     }
 
     @FunctionalInterface

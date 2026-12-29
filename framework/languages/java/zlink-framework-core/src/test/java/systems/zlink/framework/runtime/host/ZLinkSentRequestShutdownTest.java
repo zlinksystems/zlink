@@ -824,7 +824,12 @@ class ZLinkSentRequestShutdownTest {
     /** Holds the reply of an object request between its transport and the application's result. */
     private static final class HeldReply {
         private static final Set<String> REQUESTS =
-                Set.of("requestActorCreate", "requestUserSpotCreate", "requestUserSpotClose");
+                Set.of(
+                        "requestActorCreate",
+                        "requestAcceptedActorCreate",
+                        "requestUserSpotCreate",
+                        "requestAcceptedUserSpotCreate",
+                        "requestUserSpotClose");
         private final CompletableFuture<Void> arrived = new CompletableFuture<>();
         private final CompletableFuture<Void> release = new CompletableFuture<>();
 

@@ -5,6 +5,7 @@
 #include "m6c_memory_authority_fixture.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -103,10 +105,18 @@ class settlement_authority_t final : public authority_relocation_port_t
     std::mutex mutex;
     std::optional<relocation_authority_fence_t> observed;
     relocation_authority_t observed_authority = relocation_authority_t::unsettled;
+    bool authority_missing = false;
     relocation_authority_t preserved_authority = relocation_authority_t::unsettled;
     int preserve_calls = 0;
     int observe_calls = 0;
     int settle_after_observes = 0;
+    int settlement_calls = 0;
+    int settle_after_calls = 0;
+    bool gate_other_thread_settlement = false;
+    bool allow_other_thread_settlement = false;
+    bool immediate_settlement_reentry = false;
+    std::thread::id first_settlement_thread;
+    std::condition_variable settlement_changed;
 };
 
 } // namespace m6c_test

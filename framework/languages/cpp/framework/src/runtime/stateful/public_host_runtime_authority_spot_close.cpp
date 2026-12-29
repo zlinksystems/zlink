@@ -11,6 +11,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
@@ -235,8 +236,17 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
              authority_owner_generation] (const authority_snapshot_t *read) {
                 if (!read || read->allocation.object_kind != placement_object_kind_t::instance_spot
                     || read->allocation.stable_type != stable_type
-                    || read->object_generation != object_generation
-                    || read->authority_owner_generation <= authority_owner_generation)
+                    || read->object_generation != object_generation)
+                    return false;
+                // The source keeps its owner generation through capture and prepare.
+                const auto *record = read->aggregate && read->aggregate->relocation
+                                       ? &*read->aggregate->relocation
+                                       : nullptr;
+                const bool sealed = read->authority_owner_generation == authority_owner_generation
+                                    && record
+                                    && (record->phase == "preparing" || record->phase == "captured"
+                                        || record->phase == "prepared");
+                if (!sealed && read->authority_owner_generation <= authority_owner_generation)
                     return false;
                 complete_close_step (
                   completion,

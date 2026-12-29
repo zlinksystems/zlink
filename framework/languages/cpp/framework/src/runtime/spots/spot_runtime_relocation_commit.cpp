@@ -278,6 +278,15 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         if (!updated)
             return false;
     }
+    // The coordinator owns the prefix until dispatch opens. Once committed, only
+    // tail appends are allowed, including Session traffic during lifecycle.
+    for (const auto &completion : actor_join_completions) {
+        if (!_state->actor_transfer_coordinator->mark_target_committed (
+              completion.handoff_id, completion.source_actor, completion.target_spot_id))
+            return false;
+    }
+    if (before_actor_join_completion)
+        before_actor_join_completion (skip_before_join_normalization);
     for (const auto &state : ready) {
         if (const auto preparation = state->spot_serial_executor->preparation_lifecycle ()) {
             const auto initialized =
@@ -313,8 +322,6 @@ bool spot_node_runtime_t::commit_relocation_materialization (
           .get ();
         state->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
     }
-    if (before_actor_join_completion)
-        before_actor_join_completion (skip_before_join_normalization);
     for (auto &completion : actor_join_completions) {
         if (actor_transfer_marker_enabled ()) {
             emit_actor_transfer_marker ("location_committed", completion.actor,
@@ -331,8 +338,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         auto fail_commit = [node = _state, completion_record, actor_join_dispatch_open,
                             report_join_failure] (result_t<void> failed) noexcept {
             try {
-                (void) node->actor_transfer_coordinator->fail_commit (completion_record->handoff_id,
-                                                                      true);
+                fail_handoff_backlog (node,
+                                      node->actor_transfer_coordinator->fail_commit (
+                                        completion_record->handoff_id, true),
+                                      &completion_record->actor);
             }
             catch (...) {
                 failed = detail::current_exception_result<void> ();
@@ -443,6 +452,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                   if (sealed)
                                       replay.emplace (std::move (*sealed));
                               }
+                              const bool sealed =
+                                !replay
+                                && coordinator.phase (key)
+                                     == actor_move_phase_t::remote_join_completion_sealed;
                               co_await node->lane.run_task ([&] {
                                   if (replay) {
                                       const auto context = node->spot_contexts_by_id.find (
@@ -465,6 +478,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                               }
                                           }
                                       }
+                                  }
+                                  if (replay || sealed) {
                                       const auto found =
                                         node->actor_join_relocation_recoveries.find (key);
                                       if (found != node->actor_join_relocation_recoveries.end ()
@@ -472,10 +487,16 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                           node->actor_join_relocation_recoveries.erase (found);
                                   }
                               });
-                              if (!replay)
+                              if (!replay) {
+                                  if (sealed) {
+                                      if (dispatch_open)
+                                          dispatch_open ();
+                                      co_return;
+                                  }
                                   throw framework_exception_t (
                                     framework_error_kind_t::internal_failure,
                                     "Actor Join completion commit failed");
+                              }
                               if (prefix_refused)
                                   throw framework_exception_t (
                                     framework_error_kind_t::shutting_down,

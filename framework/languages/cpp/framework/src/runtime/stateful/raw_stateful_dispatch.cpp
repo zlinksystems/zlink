@@ -400,6 +400,60 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (turn_record_t &turn,
     };
 }
 
+namespace
+{
+void describe_accepted_application (message_flow_event_t &event,
+                                    const protocol::application_payload_t &application,
+                                    bool actor,
+                                    bool request,
+                                    const detail::message_flow_tracer_t &tracer)
+{
+    event.packet_name = application.packet_name ();
+    event.flow_id = application.flow_id;
+    event.flow_origin = application.flow_origin;
+    if (application.packet_name () == protocol::framework_multipart_packet_name_text ()
+        && application.content_type () == protocol::framework_multipart_content_type_text ()) {
+        const messaging::message_parts_t parts (protocol::decode_application_parts (application));
+        if (parts.size () != 0) {
+            const auto header =
+              actor
+                ? detail::decode_actor_packet_header (parts,
+                                                      request
+                                                        ? detail::stream_message_kind_t::request
+                                                        : detail::stream_message_kind_t::send,
+                                                      tracer.capture_enabled ())
+                : messaging::envelope_codec_t{}.decode_header (parts[0], tracer.capture_enabled ());
+            if (header) {
+                event.packet_name = header.value ().message_name;
+                event.channel_name = header.value ().channel_name;
+                if (!header.value ().correlation_id.empty ())
+                    event.correlation_id = header.value ().correlation_id;
+                event.flow_id = header.value ().flow_id;
+                event.flow_origin = header.value ().flow_origin;
+            }
+        }
+    }
+}
+void trace_discarded_actor_turn (const dispatch_options_t &options,
+                                 const object_ref_t &owner,
+                                 turn_record_t &discarded)
+{
+    detail::message_flow_tracer_t tracer (options);
+    tracer.trace (message_flow_outcome_t::dropped, [&] {
+        message_flow_event_t event{message_flow_outcome_t::dropped,
+                                   dispatch_error_surface_t::spot_actor,
+                                   dispatch_message_kind_t::actor_send,
+                                   {}};
+        event.actor_id = owner.key;
+        event.reason = message_flow_reason_t::stale_target;
+        with_accepted_application (discarded, [&] (auto, const auto &application) {
+            describe_accepted_application (event, application, true, false, tracer);
+        });
+        return event;
+    });
+}
+} // namespace
+
 template <class Take>
 task_t<stateful_error_t> raw_stateful_dispatch_t::commit_accepted_ingress (
   const object_ref_t &owner,
@@ -426,6 +480,9 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::commit_accepted_ingress (
     const auto resolved_owner =
       outcome.error == stateful_error_t::none && !outcome.owner.key.empty () ? outcome.owner
                                                                              : fallback_owner;
+    if (outcome.error == stateful_error_t::unavailable && owner.kind == object_kind_t::actor
+        && !admission.registered && !pending.request)
+        trace_discarded_actor_turn (_transport->dispatch_options (), owner, turn);
     const auto finished = finish_accepted_ingress (resolved_owner, std::move (outcome), admission);
     if (finished == stateful_error_t::none && accepted_owner_out)
         *accepted_owner_out = resolved_owner;
@@ -546,34 +603,8 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
                     event.actor_id = owner.key;
                 else
                     event.spot_id = owner.key;
-                event.packet_name = admission.admitted_application->packet_name ();
-                event.flow_id = admission.admitted_application->flow_id;
-                event.flow_origin = admission.admitted_application->flow_origin;
-                if (admission.admitted_application->packet_name ()
-                      == protocol::framework_multipart_packet_name_text ()
-                    && admission.admitted_application->content_type ()
-                         == protocol::framework_multipart_content_type_text ()) {
-                    const messaging::message_parts_t parts (
-                      protocol::decode_application_parts (*admission.admitted_application));
-                    if (parts.size () != 0) {
-                        const auto header = actor
-                                              ? detail::decode_actor_packet_header (
-                                                  parts,
-                                                  request ? detail::stream_message_kind_t::request
-                                                          : detail::stream_message_kind_t::send,
-                                                  tracer.capture_enabled ())
-                                              : messaging::envelope_codec_t{}.decode_header (
-                                                  parts[0], tracer.capture_enabled ());
-                        if (header) {
-                            event.packet_name = header.value ().message_name;
-                            event.channel_name = header.value ().channel_name;
-                            if (!header.value ().correlation_id.empty ())
-                                event.correlation_id = header.value ().correlation_id;
-                            event.flow_id = header.value ().flow_id;
-                            event.flow_origin = header.value ().flow_origin;
-                        }
-                    }
-                }
+                describe_accepted_application (event, *admission.admitted_application, actor,
+                                               request, tracer);
                 if (tracer.enabled (message_flow_log_mode_t::detailed)) {
                     event.detail_stage = "canonical_application.commit_accepted_ingress";
                     event.detail_result =
@@ -1102,13 +1133,22 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
         reservation = std::exchange (taken->transferred, {});
         rejected.emplace (std::move (*taken));
     }
-    if (rejected && rejected->reply_token () && rejected->correlation)
-        reply_failure_then_release_claim (
-          *_transport, std::move (*rejected),
-          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
-          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
-          reservation);
-    else
+    if (rejected && rejected->reply_token () && rejected->correlation) {
+        if (enqueued == stateful_error_t::unavailable) {
+            const auto failure = messaging::request_failure_mapper_t{}
+                                   .target_failure_reply (framework_error_kind_t::unavailable)
+                                   .value ();
+            reply_failure_then_release_claim (*_transport, std::move (*rejected),
+                                              failure.terminal_result, failure.failure_code,
+                                              reservation);
+        } else {
+            reply_failure_then_release_claim (
+              *_transport, std::move (*rejected),
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+              reservation);
+        }
+    } else
         mailbox_claim_release_guard_t release (std::move (reservation));
     co_return enqueued;
 }
@@ -1714,7 +1754,13 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
         }
     }
     for (auto &item : cleanup) {
-        (void) _objects->discard_application (owner, item.sequence);
+        const bool dropped = reply_unavailable && owner.kind == object_kind_t::actor
+                             && !item.request && !item.relocated_failure;
+        turn_record_t discarded;
+        const auto removed =
+          _objects->discard_application (owner, item.sequence, dropped ? &discarded : nullptr);
+        if (dropped && removed == stateful_error_t::none)
+            trace_discarded_actor_turn (_transport->dispatch_options (), owner, discarded);
         if (item.relocated_failure) {
             const auto failure = messaging::request_failure_mapper_t{}
                                    .target_failure_reply (framework_error_kind_t::unavailable)
