@@ -154,12 +154,41 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.EmitDisconnected(peer);
         await fixture.ConnectAsync(RoutingId.From("packet-order-creation-barrier"));
         fixture.EmitReady(peer);
-        await fixture.WaitCreatedAsync(peer);
+        await fixture.WaitCreatedCountAsync(peer, 2);
         await fixture.WaitConnectedAsync(peer);
         await fixture.AdmitAsync(peer, "fresh-after-creation-ready");
+        await fixture.AdmitAsync(peer, "after-stale-packet-barrier");
 
         hold.Released.Set();
-        Assert.Equal(new[] { "fresh-after-creation-ready" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(
+            new[] { "fresh-after-creation-ready", "after-stale-packet-barrier" },
+            await fixture.ReceiveAsync(2)
+        );
+    }
+
+    [Fact]
+    public async Task Previous_session_creation_failure_does_not_close_reconnected_session()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-creation-failure-disconnect");
+        var hold = fixture.HoldCreation(peer, failAfterRelease: true);
+        await fixture.AdmitAsync(peer, "stale-failing-creation");
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+
+        fixture.EmitDisconnected(peer);
+        await fixture.ConnectAsync(RoutingId.From("packet-order-failure-barrier"));
+        fixture.EmitReady(peer);
+        await fixture.WaitCreatedCountAsync(peer, 2);
+        await fixture.WaitConnectedAsync(peer);
+        await fixture.AdmitAsync(peer, "fresh-after-ready");
+        await fixture.AdmitAsync(peer, "packet-after-failed-creation");
+
+        hold.Released.Set();
+        await hold.Failed.Task.WaitAsync(PacketOrderWait);
+        Assert.Equal(
+            new[] { "fresh-after-ready", "packet-after-failed-creation" },
+            await fixture.ReceiveAsync(2)
+        );
     }
 
     [Fact]
@@ -376,6 +405,9 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal int CreatedCount(RoutingId peer) => _sessions.CreatedCount(peer);
 
+        internal Task WaitCreatedCountAsync(RoutingId peer, int count) =>
+            WaitUntilAsync(() => _sessions.CreatedCount(peer) >= count);
+
         internal async Task WaitCreatedAsync(RoutingId peer)
         {
             while (
@@ -386,7 +418,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             ) { }
         }
 
-        internal PacketOrderHold HoldCreation(RoutingId peer) => _sessions.Hold(peer, () => { });
+        internal PacketOrderHold HoldCreation(RoutingId peer, bool failAfterRelease = false) =>
+            _sessions.Hold(peer, () => { }, failAfterRelease);
 
         internal PacketOrderHold HoldConnected(RoutingId peer) => _sessions.HoldConnected(peer);
 
@@ -468,8 +501,11 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal int CreatedCount(RoutingId peer) => _created.GetValueOrDefault(peer);
 
-        internal PacketOrderHold Hold(RoutingId peer, Action released) =>
-            _holds[peer] = new PacketOrderHold(released);
+        internal PacketOrderHold Hold(
+            RoutingId peer,
+            Action released,
+            bool failAfterRelease = false
+        ) => _holds[peer] = new PacketOrderHold(released, failAfterRelease);
 
         internal PacketOrderHold HoldConnected(RoutingId peer) =>
             _connectedHolds[peer] = new PacketOrderHold(() => { });
@@ -499,6 +535,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                 return null;
             hold.Entered.TrySetResult();
             Assert.True(hold.Released.Wait(PacketOrderHoldLimit));
+            if (hold.FailAfterRelease)
+            {
+                hold.Failed.TrySetResult();
+                throw new InvalidOperationException("The held session creation failed.");
+            }
             return hold;
         }
 
@@ -530,8 +571,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
-    private sealed class PacketOrderHold(Action released) : IAsyncDisposable
+    private sealed class PacketOrderHold(Action released, bool failAfterRelease = false)
+        : IAsyncDisposable
     {
+        internal bool FailAfterRelease => failAfterRelease;
+        internal TaskCompletionSource Failed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Connected { get; } =
