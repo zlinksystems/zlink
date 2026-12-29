@@ -936,11 +936,14 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
      */
     public CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
             handleSessionRelocationSeal(
+                    String receivingMeshName,
                     RoutingId receivingNodeRid,
                     RoutingId transportSource,
                     ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
         var traceEnabled = flow.begin(ZLinkMessageFlowOutcome.DROPPED) != null;
-        var received = receiveSessionRelocationSeal(receivingNodeRid, transportSource, command);
+        var received =
+                receiveSessionRelocationSeal(
+                        receivingMeshName, receivingNodeRid, transportSource, command);
         if (!traceEnabled) return received;
         return received.whenComplete(
                 (reply, failure) -> {
@@ -970,6 +973,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
             receiveSessionRelocationSeal(
+                    String receivingMeshName,
                     RoutingId receivingNodeRid,
                     RoutingId transportSource,
                     ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
@@ -985,7 +989,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             "command 42 transport source differs from the sender fence"));
         }
         var session = command.session();
-        ZLinkInternalMeshNode receivingNode = localSessionOwnerNode(receivingNodeRid);
+        ZLinkInternalMeshNode receivingNode =
+                localSessionOwnerNode(receivingMeshName, receivingNodeRid);
         // Session-Actor binding §4: without this host's own descriptor the seal is Unavailable.
         if (receivingNode == null || receivingNode.localSessionOwner().isEmpty()) {
             return CompletableFuture.failedFuture(
@@ -1015,11 +1020,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 });
     }
 
-    private ZLinkInternalMeshNode localSessionOwnerNode(RoutingId nodeRid) {
-        return meshNodes.values().stream()
-                .filter(node -> node.routingId().equals(nodeRid))
-                .findFirst()
-                .orElse(null);
+    private ZLinkInternalMeshNode localSessionOwnerNode(String meshName, RoutingId nodeRid) {
+        ZLinkInternalMeshNode node = meshNodes.get(meshName);
+        return node != null && node.routingId().equals(nodeRid) ? node : null;
     }
 
     private boolean matchesLocalSessionOwner(
@@ -1164,6 +1167,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     public CompletionStage<java.util.OptionalLong> refreshSessionActorFence(
+            String ownerMeshName,
             RoutingId ownerNodeRid,
             ZLinkBackendStreamSocket stream,
             RoutingId sessionRid,
@@ -1178,7 +1182,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 if (entry.getValue().stream != stream) continue;
                                 var session = findSessionState(entry.getKey(), sessionRid);
                                 if (session != null
-                                        && localSessionOwnerNode(ownerNodeRid) != null
+                                        && localSessionOwnerNode(ownerMeshName, ownerNodeRid)
+                                                != null
                                         && session.actorRuntime() != null)
                                     return session.actorRuntime()
                                             .refreshActorLease(
@@ -1194,21 +1199,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> handleBoundSessionClose(
-            RoutingId receivingNodeRid,
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
-                            .BoundSessionClose
-                    request) {
-        return handleBoundSessionClose(receivingNodeRid, request, () -> true);
-    }
-
-    public CompletionStage<Void> handleBoundSessionClose(
+            String receivingMeshName,
             RoutingId receivingNodeRid,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .BoundSessionClose
                     request,
             BooleanSupplier requestPending) {
         var ownerFence = request.session();
-        ZLinkInternalMeshNode receivingNode = localSessionOwnerNode(receivingNodeRid);
+        ZLinkInternalMeshNode receivingNode =
+                localSessionOwnerNode(receivingMeshName, receivingNodeRid);
         SessionState state =
                 inStateLane(
                         () ->
@@ -1247,10 +1246,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Boolean> unbindActorForDestroy(
-            ZLinkBackendActorRef actor, ZLinkInternalSpotNode.BoundSessionRoute route) {
+            String actorMeshName,
+            ZLinkBackendActorRef actor,
+            ZLinkInternalSpotNode.BoundSessionRoute route) {
         Objects.requireNonNull(actor, "actor");
         Objects.requireNonNull(route, "route");
-        ZLinkInternalMeshNode ownerNode = localSessionOwnerNode(route.sessionOwnerNodeRid());
+        ZLinkInternalMeshNode ownerNode =
+                localSessionOwnerNode(actorMeshName, route.sessionOwnerNodeRid());
         SessionState state =
                 inStateLane(
                         () ->
@@ -1278,6 +1280,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
      * close timers are observed by the runtime scheduler so the lane is returned immediately.
      */
     public void handleBoundSessionReplaced(
+            String receivingMeshName,
             RoutingId transportSource,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .BoundSessionReplaced
@@ -1289,7 +1292,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (!transportSource.equals(actor.nodeRid())) {
             return;
         }
-        SessionState state = inStateLane(() -> replacementTarget(transportSource, replacement));
+        SessionState state =
+                inStateLane(
+                        () -> replacementTarget(receivingMeshName, transportSource, replacement));
         if (state == null) return;
         ReplacementIdentity identity =
                 new ReplacementIdentity(
@@ -1358,7 +1363,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private SessionState replacementTarget(
-            RoutingId transportSource, ZLinkServiceM6BWireCodec.BoundSessionReplaced replacement) {
+            String receivingMeshName,
+            RoutingId transportSource,
+            ZLinkServiceM6BWireCodec.BoundSessionReplaced replacement) {
         var actor = replacement.actorAuthority().actor();
         var retired = replacement.retiredSession();
         SessionState state =
@@ -1367,7 +1374,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         .findFirst()
                         .orElse(null);
         if (state == null) return null;
-        ZLinkInternalMeshNode ownerNode = localSessionOwnerNode(retired.sessionOwnerNodeRid());
+        ZLinkInternalMeshNode ownerNode =
+                localSessionOwnerNode(receivingMeshName, retired.sessionOwnerNodeRid());
         var owner = ownerNode == null ? null : ownerNode.localSessionOwner().orElse(null);
         if (owner == null || !matchesLocalSessionOwner(ownerNode, retired)) {
             flow.traceBindingControlDrop(

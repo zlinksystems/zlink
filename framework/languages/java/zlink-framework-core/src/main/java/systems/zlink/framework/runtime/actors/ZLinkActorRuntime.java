@@ -135,7 +135,7 @@ import java.util.stream.Collectors;
 public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDirectory {
     private final ZLinkActorManagerCalls callFactories;
     private volatile LocalSessionBindingDestroyer localSessionBindingDestroyer =
-            (actor, route) -> CompletableFuture.completedFuture(false);
+            (meshName, actor, route) -> CompletableFuture.completedFuture(false);
 
     private static final Logger LOGGER = Logger.getLogger(ZLinkActorRuntime.class.getName());
 
@@ -152,7 +152,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     @FunctionalInterface
     public interface LocalSessionBindingDestroyer {
         CompletionStage<Boolean> destroy(
-                ZLinkBackendActorRef actor, ZLinkInternalSpotNode.BoundSessionRoute route);
+                String actorMeshName,
+                ZLinkBackendActorRef actor,
+                ZLinkInternalSpotNode.BoundSessionRoute route);
     }
 
     /**
@@ -1701,7 +1703,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         : CompletableFuture.completedFuture(preparedActorRef);
         return reentry.thenCompose(
                 reentryActorRef -> {
-                    String targetMeshName = meshNameForActorRef(reentryActorRef);
+                    String targetMeshName =
+                            meshNameForActorRef(
+                                    actorRegistry
+                                            .currentContext(reentryActorRef.actorId())
+                                            .meshName(),
+                                    reentryActorRef);
                     Class<? extends ZLinkActorFactory> factoryType =
                             requireFactory(actorType, factoriesFor(targetMeshName));
                     if (actorRegistry.contains(actorId)) {
@@ -1732,6 +1739,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
      * local registry.
      */
     public CompletionStage<PreparedTransferredActor> prepareRelocatedActor(
+            String targetMeshName,
             String actorId,
             String actorType,
             byte[] applicationState,
@@ -1746,9 +1754,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Objects.requireNonNull(adapters, "adapters");
         }
         Objects.requireNonNull(cancellation, "cancellation");
-        String targetMeshName = meshNameForActorRef(preparedActorRef);
+        String resolvedTargetMeshName = meshNameForActorRef(targetMeshName, preparedActorRef);
         Class<? extends ZLinkActorFactory> factoryType =
-                requireFactory(actorType, factoriesFor(targetMeshName));
+                requireFactory(actorType, factoriesFor(resolvedTargetMeshName));
         return awaitActorRetirement(actorId, preparedActorRef)
                 .thenCompose(
                         ignored -> {
@@ -1760,7 +1768,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             }
                             ZLinkBackendActorRef actorRef =
                                     prepareTransferredActorRef(
-                                            actorId, preparedActorRef, targetMeshName);
+                                            actorId, preparedActorRef, resolvedTargetMeshName);
                             return attemptPrepareRelocatedActor(
                                     actorId,
                                     actorType,
@@ -1770,8 +1778,28 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     adapters,
                                     cancellation,
                                     actorRef,
-                                    targetMeshName);
+                                    resolvedTargetMeshName);
                         });
+    }
+
+    public CompletionStage<PreparedTransferredActor> prepareRelocatedActor(
+            String actorId,
+            String actorType,
+            byte[] applicationState,
+            boolean restoreSnapshot,
+            systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry
+                    adapters,
+            ZLinkRelocationCancellation cancellation,
+            ZLinkBackendActorRef preparedActorRef) {
+        return prepareRelocatedActor(
+                meshName,
+                actorId,
+                actorType,
+                applicationState,
+                restoreSnapshot,
+                adapters,
+                cancellation,
+                preparedActorRef);
     }
 
     private CompletionStage<Void> awaitActorRetirement(
@@ -2008,10 +2036,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     .removeAsync(actorId)
                                     .thenApply(
                                             ignored -> {
-                                                ownerNode(
-                                                                meshNameForActorRef(
-                                                                        detached.source()
-                                                                                .sourceActorRef()))
+                                                ownerNode(detached.context().meshName())
                                                         .closeActorBoundSession(
                                                                 detached.source().sourceActorRef(),
                                                                 detached.context()
@@ -2480,7 +2505,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkBackendActorRef sourceActorRef = source.sourceActorRef();
         ZLinkHandlerStages.fromStageSupplier(
                         () ->
-                                ownerNode(meshNameForActorRef(sourceActorRef))
+                                ownerNode(
+                                                actorRegistry
+                                                        .currentContext(sourceActorRef.actorId())
+                                                        .meshName())
                                         .destroyActor(
                                                 sourceActorRef,
                                                 source.sourceRoute().authorityOwnerGeneration(),
@@ -3340,7 +3368,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkStreamHeader header,
             Message payload) {
         ZLinkPayloadEncoding.requireOpenMessage(payload);
-        return ownerNode(meshNameForActorRef(actor))
+        return ownerNode(actorRegistry.currentContext(actor.actorId()).meshName())
                 .encodeLocalSessionActorAccepted(
                         actor,
                         sourceNodeRid,
@@ -3401,7 +3429,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         return closeNativeSessionForDestroy(actorRef, node, timeout);
                     }
                     return localSessionBindingDestroyer
-                            .destroy(actorRef, route.orElseThrow())
+                            .destroy(
+                                    requireContext(actor).meshName(), actorRef, route.orElseThrow())
                             .thenCompose(
                                     handled ->
                                             handled
@@ -4369,7 +4398,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (local.isEmpty() || !currentRef(local.orElseThrow()).equals(route.actor())) {
             return false;
         }
-        ZLinkInternalSpotNode routeSpotNode = ownerNode(meshNameForActorRef(route.actor()));
+        ZLinkInternalSpotNode routeSpotNode = ownerNode(local.orElseThrow().context().meshName());
         return routeSpotNode.actorNodeGeneration(route.actor()) == route.targetNodeGeneration()
                 && routeSpotNode.actorAuthorityOwnerGeneration(route.actor())
                         == route.authorityOwnerGeneration()
@@ -4379,7 +4408,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     private ZLinkServiceMessageFollowWireCodec.ActorRoute localMessageFollowSourceRoute(
             ZLinkBackendActorRef sourceActor) {
-        ZLinkInternalSpotNode sourceSpotNode = ownerNode(meshNameForActorRef(sourceActor));
+        ZLinkInternalSpotNode sourceSpotNode =
+                ownerNode(actorRegistry.currentContext(sourceActor.actorId()).meshName());
         long nodeGeneration = sourceSpotNode.actorNodeGeneration(sourceActor);
         long authorityOwnerGeneration = sourceSpotNode.actorAuthorityOwnerGeneration(sourceActor);
         long ownerLeaseGeneration = sourceSpotNode.actorAuthorityOwnerLeaseGeneration(sourceActor);
@@ -5167,26 +5197,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return mesh == null ? factories : mesh.factories();
     }
 
-    private String meshNameForActorRef(ZLinkBackendActorRef actorRef) {
+    private String meshNameForActorRef(String meshName, ZLinkBackendActorRef actorRef) {
         if (actorRef == null) {
             throw new ZLinkConfigurationException(
                     "Actor reference is required to resolve its Mesh");
         }
-        var registeredMesh =
-                creationMeshes.entrySet().stream()
-                        .filter(
-                                entry ->
-                                        entry.getValue()
-                                                .node()
-                                                .routingId()
-                                                .equals(actorRef.nodeRid()))
-                        .map(Map.Entry::getKey)
-                        .findFirst()
-                        .orElse(null);
-        if (registeredMesh != null) return registeredMesh;
-        if (primarySpotNode.routingId().equals(actorRef.nodeRid())) return meshName;
-        throw new ZLinkConfigurationException(
-                "target Actor node is not registered: " + actorRef.nodeRid());
+        if (meshName == null || meshName.isBlank()) {
+            throw new ZLinkConfigurationException("Actor MeshName is required to resolve its node");
+        }
+        return meshName;
     }
 
     private ZLinkActorTransferRegistry actorTransfers(String name) {
@@ -5588,7 +5607,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private CompletionStage<Void> retireDepartedActor(DepartedStay departed) {
         return departed == null
                 ? CompletableFuture.completedFuture(null)
-                : ownerNode(meshNameForActorRef(departed.actorRef()))
+                : ownerNode(departed.meshName())
                         .retireDepartedActor(
                                 departed.actorRef(),
                                 departed.sessionRid(),
@@ -5605,13 +5624,16 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 : new DepartedStay(
                         actorRef,
                         sessionRid,
-                        ownerNode(meshNameForActorRef(actorRef))
-                                .actorAuthorityOwnerGeneration(actorRef));
+                        context.meshName(),
+                        ownerNode(context.meshName()).actorAuthorityOwnerGeneration(actorRef));
     }
 
     /** The ActorRef, optional Session and authority generation of a committed relocation source. */
     private record DepartedStay(
-            ZLinkBackendActorRef actorRef, RoutingId sessionRid, long authorityOwnerGeneration) {}
+            ZLinkBackendActorRef actorRef,
+            RoutingId sessionRid,
+            String meshName,
+            long authorityOwnerGeneration) {}
 
     private CompletionStage<Void> closeActorEntry(ActorEntry entry) {
         ZLinkActor actor = entry.actor();

@@ -121,6 +121,54 @@ final class ZLinkActorMultiMeshTest {
     }
 
     @Test
+    void secondMeshWithSameRidOwnsActorCreation() throws Exception {
+        var connected = new CompletableFuture<ZLinkSessionContext>();
+        var relayReceived = new CompletableFuture<Void>();
+        SESSION_CONNECTED.set(connected);
+        RELAY_RECEIVED.put("shared-rid-actor", relayReceived);
+        try (var host = startWithSharedRid("first", "second")) {
+            var created =
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class,
+                            await(
+                                    host.actorManager()
+                                            .create("shared-rid-actor", "second")
+                                            .inMesh("second")
+                                            .submit()));
+            assertEquals("second", created.actor().meshName());
+            assertEquals(RoutingId.from("shared-node"), created.actor().nodeRid());
+
+            var endpoint =
+                    java.net.URI.create(
+                            host.listenerStatus(ZLinkListenerKind.STREAM, "multi-mesh-stream")
+                                    .endpoint());
+            try (var client = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
+                client.setSoTimeout(5_000);
+                var session = connected.get(5, TimeUnit.SECONDS);
+                var sessionActors =
+                        host.sessionActors("multi-mesh-stream", session.routingId().orElseThrow());
+                var bound = await(sessionActors.bind(created.actor()));
+                assertEquals("second", bound.ref().meshName());
+
+                await(
+                        host.actorClient()
+                                .sendToActor("shared-rid-actor", new RelayProbe("shared-rid-actor"))
+                                .submit());
+                relayReceived.get(5, TimeUnit.SECONDS);
+                var pushed = readStreamFrame(client, RelayProbe.class.getSimpleName());
+                assertEquals(
+                        RelayProbe.class.getSimpleName(),
+                        ZLinkStreamHeaderCodec.decodeOrPlain(pushed.header()).name());
+
+                assertTrue(await(host.actorManager().destroy(created.actor())));
+            }
+        } finally {
+            SESSION_CONNECTED.compareAndSet(connected, null);
+            RELAY_RECEIVED.remove("shared-rid-actor", relayReceived);
+        }
+    }
+
+    @Test
     void missingAndAmbiguousMeshesFailBeforePlacement() throws Exception {
         try (var host = start("first", "second")) {
             var manager = host.actorManager();
@@ -826,9 +874,22 @@ final class ZLinkActorMultiMeshTest {
         return start(new ZLinkInMemoryLocationStore(), null, names);
     }
 
+    private static ZLinkFrameworkRuntime startWithSharedRid(String... names) throws Exception {
+        return start(new ZLinkInMemoryLocationStore(), null, true, names);
+    }
+
     private static ZLinkFrameworkRuntime start(
             ZLinkInMemoryLocationStore locations,
             ZLinkFrameworkRuntimeTestAccess.Construction construction,
+            String... names)
+            throws Exception {
+        return start(locations, construction, false, names);
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            ZLinkInMemoryLocationStore locations,
+            ZLinkFrameworkRuntimeTestAccess.Construction construction,
+            boolean sharedRid,
             String... names)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
@@ -842,7 +903,11 @@ final class ZLinkActorMultiMeshTest {
         }
         for (String name : names) {
             var node = options.addRouteMesh(name);
-            node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from("node-" + name));
+            node.listen("tcp://127.0.0.1:0")
+                    .setRoutingId(
+                            sharedRid
+                                    ? RoutingId.from("shared-node")
+                                    : RoutingId.from("node-" + name));
             node.objects()
                     .server()
                     .addEntrySpot(Entry.class)

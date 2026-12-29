@@ -2828,6 +2828,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 ZLinkRelocationCancellation cancellation) {
             EVENTS.add("target.prepare");
             return actors.prepareRelocatedActor(
+                            MESH,
                             request.actorId(),
                             request.stableType(),
                             state,

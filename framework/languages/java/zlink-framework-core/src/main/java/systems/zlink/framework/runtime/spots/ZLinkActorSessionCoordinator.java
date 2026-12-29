@@ -198,6 +198,7 @@ final class ZLinkActorSessionCoordinator {
     }
 
     CompletionStage<ZLinkActorRuntime.PreparedTransferredActor> prepareRelocatedActor(
+            String targetMeshName,
             String actorId,
             String actorType,
             byte[] state,
@@ -208,6 +209,7 @@ final class ZLinkActorSessionCoordinator {
             ZLinkBackendActorRef actorRef) {
         return requireActors()
                 .prepareRelocatedActor(
+                        targetMeshName,
                         actorId,
                         actorType,
                         state,

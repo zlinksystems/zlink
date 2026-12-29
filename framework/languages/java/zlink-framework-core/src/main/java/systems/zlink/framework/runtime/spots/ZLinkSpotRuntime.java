@@ -2785,6 +2785,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         throw new ZLinkConfigurationException("unknown SpotNode routing id: " + nodeRid);
     }
 
+    private ZLinkInternalSpotNode nodeByRid(String meshName, RoutingId nodeRid) {
+        ZLinkInternalSpotNode node = node(meshName);
+        if (!node.routingId().equals(nodeRid)) {
+            throw new ZLinkConfigurationException(
+                    "SpotNode routing id does not match Mesh '" + meshName + "': " + nodeRid);
+        }
+        return node;
+    }
+
     public void attachActorRuntime(ZLinkActorRuntime actorRuntime) {
         actorRuntime.setActorDispatchTargetResolver(this::actorDispatchTargetFor);
         actorRuntime.setCurrentDispatchTarget(this::currentActorDispatchTarget);
@@ -4723,7 +4732,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             submission =
                     sendActorBoundSessionWithRetry(
-                            nodeByRid(targetActorRef.nodeRid()),
+                            nodeByRid(
+                                    actorSessions
+                                            .runtime()
+                                            .localActor(targetActorRef.actorId())
+                                            .orElseThrow()
+                                            .context()
+                                            .meshName(),
+                                    targetActorRef.nodeRid()),
                             targetActorRef,
                             targetActorRef.actorId(),
                             frameBytes,
@@ -5081,7 +5097,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             int flags,
             boolean noBindRequest,
             byte[] frameBytes) {
-        ZLinkInternalSpotNode actorNode = nodeByRid(actorRef.nodeRid());
+        ZLinkInternalSpotNode actorNode =
+                nodeByRid(
+                        actorSessions
+                                .runtime()
+                                .localActor(actorRef.actorId())
+                                .orElseThrow()
+                                .context()
+                                .meshName(),
+                        actorRef.nodeRid());
         if (noBindRequest) {
             try (Message frame = Message.from(frameBytes)) {
                 actorNode.replyActorNoBind(
@@ -5486,8 +5510,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         try {
             var target = join.getTargetSpot();
             RoutingId targetNode = RoutingId.from(target.getTargetNodeRid().toByteArray());
+            String targetMeshName = meshNameForSpot(target.getSpotId());
+            if (targetMeshName == null) {
+                admission.close();
+                return CompletableFuture.failedFuture(
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                "canonical actor Join target Mesh is not available"));
+            }
+            ZLinkInternalMeshNode targetMesh = routeMeshNodesByName.get(targetMeshName);
             boolean localTargetMesh =
-                    routeMeshNodes.stream().anyMatch(node -> targetNode.equals(node.routingId()));
+                    targetMesh != null && targetNode.equals(targetMesh.routingId());
             if (!localTargetMesh) {
                 admission.close();
                 return CompletableFuture.failedFuture(
