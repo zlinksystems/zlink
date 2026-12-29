@@ -1937,13 +1937,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             endedAdmissions.remove(target);
                             if (disconnectAdmitted(target, admittedConnectionId(target)))
                                 restartAdmission(target);
-                            return topology == null || topology.peer(target).isEmpty();
+                            return topology == null || topology.peer(target).isEmpty()
+                                    ? lifecycleRecipients(waiting)
+                                    : List.<StateObserver>of();
                         })
                 .thenCompose(
-                        absent ->
+                        recipients ->
                                 runDescriptorTurn(
                                         () -> {
-                                            if (absent) signalLifecycleEnded(waiting);
+                                            signalLifecycleEnded(recipients);
                                             return CompletableFuture.completedStage(null);
                                         }));
     }
@@ -1960,26 +1962,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private record StateObserver(
-            RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {}
+            RoutingId target,
+            Runnable routeChanged,
+            Runnable lifecycleEnded,
+            ZLinkServiceOperationRegistry.Operation<?> request) {}
 
     @Override
     public AutoCloseable onStateChanged(Runnable listener) {
-        return observeState(null, listener, listener);
+        return observeState(null, listener, listener, null);
     }
 
     @Override
     public AutoCloseable onPeerStateChanged(
             RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {
-        return observeState(Objects.requireNonNull(target, "target"), routeChanged, lifecycleEnded);
+        return observeState(
+                Objects.requireNonNull(target, "target"), routeChanged, lifecycleEnded, null);
     }
 
     private AutoCloseable observeState(
-            RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {
+            RoutingId target,
+            Runnable routeChanged,
+            Runnable lifecycleEnded,
+            ZLinkServiceOperationRegistry.Operation<?> request) {
         var observer =
                 new StateObserver(
                         target,
                         Objects.requireNonNull(routeChanged, "routeChanged"),
-                        Objects.requireNonNull(lifecycleEnded, "lifecycleEnded"));
+                        Objects.requireNonNull(lifecycleEnded, "lifecycleEnded"),
+                        request);
         stateListeners.add(observer);
         deliverStateSignal(() -> notifyStateChanged(observer));
         return () -> stateListeners.removeIf(current -> current == observer);
@@ -2014,7 +2024,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     CompletionStage<Void> signalLifecycleEnded(RoutingId target) {
-        return signalLifecycleEnded(observersOf(target));
+        return signalLifecycleEnded(lifecycleRecipients(observersOf(target)));
+    }
+
+    // Decide in the turn that confirms removal, before asynchronous delivery.
+    // On local close the binding owns the terminal of each submitted request (§5).
+    private List<StateObserver> lifecycleRecipients(List<StateObserver> observers) {
+        if (observers.isEmpty() || logicalClose.get() == null) return observers;
+        return observers.stream()
+                .filter(
+                        observer ->
+                                observer.request() == null
+                                        || observer.request().wasDefinitelyNotSubmitted())
+                .toList();
     }
 
     private List<StateObserver> observersOf(RoutingId target) {
@@ -10374,15 +10396,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             Runnable changed,
             Runnable ended) {
         caller.retractSent(port.sentRequests);
-        // A local close terminates submitted requests through the binding (§5).
-        // Only requests still waiting for a route need the local lifecycle signal.
-        Runnable peerEnded =
-                () -> {
-                    if (logicalClose.get() == null || caller.wasDefinitelyNotSubmitted())
-                        ended.run();
-                };
-        AutoCloseable peerObserver = onPeerStateChanged(target, changed, peerEnded);
-        if (logicalClose.get() != null) peerEnded.run();
+        AutoCloseable peerObserver =
+                observeState(Objects.requireNonNull(target, "target"), changed, ended, caller);
+        if (logicalClose.get() != null && caller.wasDefinitelyNotSubmitted()) ended.run();
         Runnable unregisterDrain = drainWaiters.register(changed);
         return () -> {
             unregisterDrain.run();
