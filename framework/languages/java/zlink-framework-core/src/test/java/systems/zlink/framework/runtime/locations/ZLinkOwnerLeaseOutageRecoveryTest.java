@@ -2467,9 +2467,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                     },
                                     null)
                             .toCompletableFuture();
-            ZLinkTimerAdmissionTestRuntime.stall(f.runtime, f.now);
-            assertTrue(f.execution.paused(), "a stall closes execution until a renewal");
+            // §5.1: leave the heartbeat and the deadline timer idle until a turn checks the clock.
+            f.now.addAndGet(ZLinkTimerAdmissionTestRuntime.STALL.toNanos());
             while (!scheduled.isEmpty()) scheduled.remove().run();
+            assertTrue(f.execution.paused(), "a stall closes execution until a renewal");
             assertFalse(accepted.isDone(), "accepted work waits while the host is closed");
             assertEquals(0, calls.get());
             assertFalse(queuedTick.isDone());

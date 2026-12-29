@@ -606,9 +606,33 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         if (owned is null)
             arrival.StartDeadline();
         var requestSource = await arrival.SourceAsync().ConfigureAwait(false);
+        var spot = owned is null
+            ? null
+            : await FindReadyAsync(operation, owned, snapshot!).ConfigureAwait(false);
+        if (catalog.Runtime.DrainAdmission.IsShuttingDown)
+        {
+            if (snapshot is not null)
+            {
+                if (
+                    snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
+                    || snapshot.Allocation.StableType != operation.Target.StableType
+                )
+                    throw TypeMismatch(operation);
+                var token = owner();
+                if (
+                    snapshot.OwnerId != token.OwnerId
+                    || snapshot.OwnerLeaseGeneration != token.LeaseGeneration
+                )
+                    throw ReserveFailure(operation, new ZLinkObjectReserveResult.Conflict(read));
+            }
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Instance Spot activation is closed on this host."
+            );
+        }
         if (owned is not null)
         {
-            if (await FindReadyAsync(operation, owned, snapshot!).ConfigureAwait(false) is { } spot)
+            if (spot is not null)
             {
                 await arrival.TakeAsync().ConfigureAwait(false);
                 await AdmitAsync(

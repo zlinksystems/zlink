@@ -960,11 +960,12 @@ export class DefaultZLinkSpotManager {
   async discardInstance(meshName: string, spotId: RoutingId): Promise<void> {
     const activation = this.activations.activationForClose(meshName, spotId);
     if (activation === undefined) return;
+    const published = this.activations.has(meshName, spotId);
     activation.requestClose();
     const operation = this.activations.startClose(
       meshName,
       spotId,
-      (current) => this.activationLifecycle.discardInstance(current),
+      (current) => this.activationLifecycle.discardInstance(current, published),
       () => true
     );
     await operation?.ready;

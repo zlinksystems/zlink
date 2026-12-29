@@ -19,6 +19,94 @@ public sealed class InstanceSpotActivationTests
 {
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(5);
 
+    [Theory]
+    [InlineData(false, SpotCloseHost.InstanceType, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(false, "another-type", ZLinkFrameworkErrorKind.TypeMismatch)]
+    [InlineData(true, SpotCloseHost.InstanceType, ZLinkFrameworkErrorKind.ShuttingDown)]
+    public async Task Location_runtime_section_7_1_case_3(
+        bool local,
+        string type,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        await using var owner = await ActivationHost.StartAsync();
+        await using var peer = await owner.StartPeerAsync();
+        var target = local ? owner : peer;
+        var held = owner.HoldInitialization();
+        var first = owner.Arrive("a");
+        await held.Entered;
+        var reservation = await owner.ReservationIdAsync();
+        Assert.NotNull(reservation);
+        target.BeginShutdown();
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            target.Arrive("b", stableType: type, independent: true).WaitAsync(TestTimeouts.Hang)
+        );
+        Assert.Equal(expected, failure.Kind);
+        Assert.Equal(reservation, await owner.ReservationIdAsync());
+        Assert.Empty(target.Handled);
+        held.Release();
+        if (local)
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                first.WaitAsync(TestTimeouts.Hang)
+            );
+        else
+            await AssertOkAsync(first);
+    }
+
+    [Fact]
+    public async Task Location_runtime_section_7_1()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var submissions = 0;
+        host.Store.OnReserve = (apply, _) =>
+        {
+            Interlocked.Increment(ref submissions);
+            return apply();
+        };
+        var read = host.Hold();
+        host.Store.BeforeAuthorityRead = read.PassAsync;
+        var first = host.Arrive("a");
+        await read.Entered;
+        var second = host.Arrive("b");
+        var last = host.Entering;
+        host.BeginShutdown();
+        read.Release();
+
+        foreach (var request in new[] { first, second })
+        {
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                request.WaitAsync(TestTimeouts.Hang)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        }
+        await last!.WaitAsync(TestTimeouts.Hang);
+        Assert.Null(host.Entering);
+        Assert.Equal(0, submissions);
+        Assert.Empty(host.State.InitializedGenerations);
+        Assert.Empty(host.Handled);
+        Assert.Equal("Missing", await host.AuthorityAsync());
+    }
+
+    [Fact]
+    public async Task Location_runtime_section_7_1_case_2()
+    {
+        await using var owner = await ActivationHost.StartAsync();
+        await using var other = await owner.StartPeerAsync();
+        await AssertOkAsync(owner.Arrive("a"));
+        var before = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            other.Arrive("b").WaitAsync(TestTimeouts.Hang)
+        );
+        other.BeginShutdown();
+        var after = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            other.Arrive("c").WaitAsync(TestTimeouts.Hang)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, before.Kind);
+        Assert.Equal(before.Kind, after.Kind);
+        Assert.Empty(other.State.InitializedGenerations);
+        Assert.Empty(other.Handled);
+        Assert.Equal("Ready", await owner.AuthorityAsync());
+    }
+
     [Fact]
     public async Task Messages_run_in_arrival_order_after_ready()
     {
@@ -475,8 +563,14 @@ internal sealed class ActivationHost : IAsyncDisposable
         _records = records;
         Store = store;
         _node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        _target = NewTarget();
+    }
+
+    private ZLinkInstanceSpotActivationTarget NewTarget()
+    {
+        var host = _host;
         var locations = host.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
-        _target = new ZLinkInstanceSpotActivationTarget(
+        return new ZLinkInstanceSpotActivationTarget(
             host.Runtime.Registration.Locations.ResolveStore()!,
             _node.Catalog,
             _node.Node,
@@ -503,6 +597,9 @@ internal sealed class ActivationHost : IAsyncDisposable
         );
     }
 
+    internal async Task<ActivationHost> StartPeerAsync() =>
+        new(await SpotCloseHost.StartAsync(new SpotCloseFaultStore(Store)), Store, _records);
+
     internal IInstanceSpotTurn Enter() => _target.Enter(SpotId);
 
     internal Task<InstanceSpotActivationTerminal?> Arrive(
@@ -513,7 +610,8 @@ internal sealed class ActivationHost : IAsyncDisposable
         string stableType = SpotCloseHost.InstanceType,
         TimeSpan? timeout = null,
         IInstanceSpotTurn? turn = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        bool independent = false
     )
     {
         var node = _node.Node;
@@ -534,7 +632,7 @@ internal sealed class ActivationHost : IAsyncDisposable
         try
         {
             var generation = node.MeshStatus().LifecycleGeneration;
-            return _target
+            return (independent ? NewTarget() : _target)
                 .ActivateAsync(
                     new InstanceSpotActivationOperation(
                         new InstanceSpotActivationTarget(
@@ -603,7 +701,11 @@ internal sealed class ActivationHost : IAsyncDisposable
         return held;
     }
 
-    private HeldStep Hold()
+    internal Task? Entering => _target.Entering(SpotId);
+
+    internal void BeginShutdown() => _host.Runtime.DrainAdmission.ClaimShutdown();
+
+    internal HeldStep Hold()
     {
         var held = new HeldStep();
         _held.Add(held);
