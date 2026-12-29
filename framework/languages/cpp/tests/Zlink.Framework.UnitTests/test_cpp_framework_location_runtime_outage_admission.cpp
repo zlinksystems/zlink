@@ -146,7 +146,7 @@ TEST_P (StoreOutage, StalledHostHoldsTurnsAndTimersUntilTheNextRenewal)
         ASSERT_TRUE (actor->try_post ("queued-before-deadline", [&] { ++actor_calls; }));
         detail::timer_runtime_t::post_fire_count (context, timer, timer_queue, 1);
         advance (1ns);
-        expire (runtime);
+        // §5.1: the first queued turn must notice the stall before the deadline timer runs.
         scheduler->run_all ();
         EXPECT_EQ (1, actor_calls);
         EXPECT_EQ (1, timer_calls);
@@ -154,7 +154,15 @@ TEST_P (StoreOutage, StalledHostHoldsTurnsAndTimersUntilTheNextRenewal)
                    actor->execution_status ());
         EXPECT_EQ (serial_execution_queue_t::execution_status_t::stopped,
                    timer_queue->execution_status ());
-        EXPECT_FALSE (actor->try_post ("new-while-stalled", [&] { ++actor_calls; }));
+        auto refused = actor->try_post_cancellable_async (
+          "new-while-stalled",
+          [&] (auto complete) {
+              ++actor_calls;
+              complete ([] {});
+          },
+          [] {});
+        ASSERT_FALSE (refused);
+        EXPECT_EQ (framework_error_kind_t::shutting_down, refused.error_kind ());
         renew (runtime);
         scheduler->run_all ();
         EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed,

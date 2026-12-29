@@ -7,7 +7,7 @@ const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const tick = () => new Promise((r) => setImmediate(r));
 
 async function open(t) {
-  const c = { mono: 1000, fail: false, failProvider: false };
+  const c = { mono: 1000, wallShift: 0, fail: false, failProvider: false };
   const backing = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(1000));
   const provider = {
     read: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.read(...a)),
@@ -38,6 +38,7 @@ async function open(t) {
     meshNames: ['m'],
     hostsObjects: true,
     monotonicNowMs: () => c.mono,
+    elapsedClock: { monotonicMs: () => c.mono, wallMs: () => c.mono + c.wallShift },
     setTimer: (cb) => ({ cb }),
     clearTimer: () => {},
     options: {
@@ -394,3 +395,72 @@ test('work continuing after yield stops with target unavailable when execution r
   );
   assert.deepEqual(steps, ['before']);
 });
+
+for (const [index, mode, lost] of [
+  [1, internal.ZLinkUserSpotExecutionMode.SpotWide, false],
+  [2, internal.ZLinkUserSpotExecutionMode.PerActor, false],
+  [3, internal.ZLinkUserSpotExecutionMode.SpotWide, true]
+]) {
+  test(`Location runtime §5.1 (${index})`, { timeout: 5000 }, async (t) => {
+    const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
+    const {
+      ZLinkSpotSerialExecutor
+    } = require('../../packages/framework/dist/runtime/spots/spot-serial-executor');
+    const { c, runtime, policy } = await open(t);
+    const owner = {};
+    runtime.trackExecution(
+      owner,
+      () => true,
+      () => {}
+    );
+    runtime.peerReady('peer');
+    runtime.probeAcknowledged('peer', 0, runtime.directNews());
+    const gate = new ZLinkRuntimeAdmissionGate(() => runtime.ownerAdmissionOpen);
+    gate.register('m');
+    const serial = new ZLinkSpotSerialExecutor(
+      new internal.ZLinkSpotSerialTurnExecutor(false),
+      mode,
+      's'
+    );
+    const barrier = new internal.ZLinkExecutionBarrier();
+    barrier.setExecutionPolicy(() => policy, () => owner);
+    serial.setExecutionBarrier(barrier);
+    serial.setActorExecutionPolicy(() => policy, () => owner);
+    t.after(() => serial.close());
+
+    const calls = [];
+    gate.requireRequest('request', 'm');
+    const work = Promise.allSettled([
+      serial.executeSpot(() => calls.push('spot')),
+      serial.executeActor('member', () => calls.push('actor')),
+      serial.executeTimer('timer', () => calls.push('timer'))
+    ]);
+    // The queue runs first. No admission query or heartbeat has noticed the elapsed time.
+    c.wallShift += 9000;
+    await tick();
+    assert.deepEqual(calls, []);
+    const confirmation = runtime.confirmation();
+    assert.ok(confirmation);
+    assert.throws(
+      () => {
+        gate.requireRequest('request', 'm');
+        calls.push('new');
+      },
+      { kind: internal.ZLinkFrameworkErrorKind.ShuttingDown }
+    );
+
+    if (lost) {
+      runtime.discardExecution(owner);
+      for (const result of await work) {
+        assert.equal(result.status, 'rejected');
+        assert.equal(result.reason.kind, internal.ZLinkFrameworkErrorKind.NotFound);
+      }
+      assert.deepEqual(calls, []);
+    } else {
+      await runtime.renewOwnerLeaseOnce();
+      runtime.probeAcknowledged('peer', confirmation.number, runtime.directNews());
+      for (const result of await work) assert.equal(result.status, 'fulfilled');
+      assert.deepEqual(calls.sort(), ['actor', 'spot', 'timer']);
+    }
+  });
+}
