@@ -5,6 +5,11 @@ else()
   set(arguments -std=c++20 -fsyntax-only "-DCASE=${CASE}"
     "-I${COMMON_INCLUDE}" "-I${JSON_INCLUDE}")
 endif()
+if(CASE EQUAL 18)
+  foreach(dir framework connector/core)
+    list(APPEND arguments "-I${COMMON_INCLUDE}/../../${dir}/include")
+  endforeach()
+endif()
 execute_process(COMMAND "${COMPILER}" ${arguments} "${SOURCE}"
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
 file(WRITE "${LOG}" "${output}")
@@ -12,7 +17,9 @@ if(result EQUAL 0)
   message(FATAL_ERROR "Invalid typed JSON declaration compiled: case ${CASE}")
 endif()
 set(expected "framework-json-v1:")
-if(CASE GREATER 11) # The Protobuf cases fail for one reason only.
+if(CASE EQUAL 18)
+  set(expected "Unsupported MessagePack type")
+elseif(CASE GREATER 11) # The Protobuf cases fail for one reason only.
   string(APPEND expected " dto_traits is required")
 endif()
 if(NOT output MATCHES "${expected}")
