@@ -249,10 +249,13 @@ export class ZLinkSpotActorMembership {
       // the gate while that Framework operation is in flight.
       const turn = activation.serial.currentTurn;
       const pending = awaitWithAbort(joinEntry, signal);
-      if (turn !== undefined) {
-        await turn.yieldFrameworkPromise(pending);
-      } else {
-        await pending;
+      const accepted =
+        turn !== undefined ? await turn.yieldFrameworkPromise(pending) : await pending;
+      if (!accepted) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'The Entry Spot did not accept the Actor.'
+        );
       }
     } finally {
       request.close();
