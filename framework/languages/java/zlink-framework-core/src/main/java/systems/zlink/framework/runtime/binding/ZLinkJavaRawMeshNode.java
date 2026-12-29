@@ -9,7 +9,9 @@ import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ConnectResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
@@ -1756,30 +1758,38 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     });
             return;
         }
-        PeerIntent removed = peerIntents.remove(connectionIntentId);
+        PeerIntent removed = peerIntents.get(connectionIntentId);
+        if (removed == null) return;
+        boolean disconnected = false;
+        if (router != null && disconnectEndpoint) {
+            try {
+                router.disconnect(removed.endpoint());
+                disconnected = true;
+            } catch (ZlinkConnectException failure) {
+                if (failure.getResult() != ConnectResult.NOT_FOUND) throw failure;
+            }
+        }
+        peerIntents.remove(connectionIntentId);
         closedPeerIntents.remove(connectionIntentId);
         closeRequestedPeerIntents.remove(connectionIntentId);
         RoutingId learnedRoutingId = peerIntentRoutingIds.remove(connectionIntentId);
-        if (removed == null) return;
         RoutingId target =
                 removed.expectedRoutingId() == null
                         ? learnedRoutingId
                         : removed.expectedRoutingId();
-        if (target != null) {
-            notRequiredPeers.remove(target);
-            rejectedPeers.remove(target);
-        }
-        if (router != null && disconnectEndpoint) {
-            router.disconnect(removed.endpoint());
-        }
         // Core reports the removal later. A request that starts now must not wait on this intent.
         // A snapshot read after this count holds no row of this intent, but can hold a row of a new
         // connection to the same endpoint: that connection is made only after this turn.
         long removal = ++connectionRemovals;
+        boolean awaitObservation = disconnected;
         port.stateLane()
                 .runNowOrQueue(
                         () -> {
                             if (connectionAttemptsReadAt >= removal) return null;
+                            if (target != null
+                                    && awaitObservation
+                                    && selectedRoutes.containsKey(target))
+                                pendingRouteRemovals.add(target);
                             connectionAttempts =
                                     connectionAttempts.stream()
                                             .filter(
@@ -1923,36 +1933,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private CompletionStage<Void> retireUnownedPeer(RoutingId target) {
-        if (target == null || hasPeerExpectation(target)) {
+        if (target == null || state == MeshNodeState.STOPPED || hasPeerExpectation(target)) {
             signalStateChanged(target);
             return CompletableFuture.completedStage(null);
         }
-        knownPeerChannels.remove(target);
         // Only requests already waiting at this removal end with it (submit-and-completion §5).
         // Retirement can finish after a later request has started to wait.
         var waiting = observersOf(target);
         return port.stateLane()
                 .runNowOrQueue(
                         () -> {
-                            endedAdmissions.remove(target);
-                            if (disconnectAdmitted(target, admittedConnectionId(target)))
-                                restartAdmission(target);
-                            return topology == null || topology.peer(target).isEmpty();
+                            // MeshNode §7.1 ties the exchange to Core's route, even while
+                            // one side's ADMIT is still in flight.
+                            notRequiredPeers.remove(target);
+                            if (rejectedPeers.remove(target)
+                                    || !selectedRoutes.containsKey(target)) {
+                                knownPeerChannels.remove(target);
+                                endedAdmissions.remove(target);
+                                if (disconnectAdmitted(target, admittedConnectionId(target)))
+                                    restartAdmission(target);
+                            }
+                            return null;
                         })
-                .thenCompose(
-                        absent ->
-                                runDescriptorTurn(
-                                        () -> {
-                                            if (absent) signalLifecycleEnded(waiting);
-                                            return CompletableFuture.completedStage(null);
-                                        }));
+                .thenCompose(ignored -> signalLifecycleEnded(waiting));
     }
 
-    /**
-     * The peer's own connection can keep the route after this node removed its side. The peer stays
-     * Ready there and starts no handshake, so this node sends HELLO again (MeshNode §7.1). The
-     * exchange can still be open: the removal took back the ADMIT that would have ended it.
-     */
+    /** A rejected peer can start again after its last admission constraint is removed. */
     private void restartAdmission(RoutingId target) {
         helloExchanges.computeIfPresent(target, (ignored, exchange) -> exchange.next(null));
         // Core reports no change for this route. Management sends the HELLO.
@@ -6136,6 +6142,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             }
                             helloExchanges.clear();
                             endedAdmissions.clear();
+                            pendingRouteRemovals.clear();
                             selectedRoutes = Map.of();
                             publishPeerObservation();
                             return null;
@@ -9737,23 +9744,29 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         var changes =
                 port.inStateLane(
                         () -> {
-                            if (connectionsChanged) readConnectionAttemptsOnLane();
-                            return (readiness & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED) != 0
-                                    ? observeSelectedRoutesOnLane()
-                                    : List.<RoutingId>of();
+                            boolean refreshRemoved =
+                                    connectionsChanged && readConnectionAttemptsOnLane();
+                            boolean routesChanged =
+                                    (readiness & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED) != 0;
+                            if (!refreshRemoved && !routesChanged) return List.<RoutingId>of();
+                            var observed = observeSelectedRoutesOnLane();
+                            if (refreshRemoved) pendingRouteRemovals.clear();
+                            return observed;
                         });
         if (connectionsChanged) publishStateChanged(observer -> true);
         finishSelectedRouteObservation(changes);
     }
 
-    private void readConnectionAttemptsOnLane() {
+    private boolean readConnectionAttemptsOnLane() {
         long removals;
         // A removal during the read leaves it unknown whether its row is in the snapshot.
         do {
             removals = connectionRemovals;
             connectionAttempts = List.copyOf(requireStarted().connectionAttemptsSnapshot());
         } while (removals != connectionRemovals);
+        boolean removed = connectionAttemptsReadAt != removals;
         connectionAttemptsReadAt = removals;
+        return removed;
     }
 
     private List<RoutingId> observeSelectedRoutesOnLane() {
@@ -9801,6 +9814,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
      * expected RID resolves it through the new handshake.
      */
     private boolean endRouteAdmission(RoutingId peerRid, long generation) {
+        pendingRouteRemovals.remove(peerRid);
         helloExchanges.computeIfPresent(
                 peerRid,
                 (ignored, exchange) -> exchange.routeGeneration() == generation ? null : exchange);
@@ -9819,6 +9833,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         } else if (peer != null) {
             return false;
         }
+        if (!hasPeerExpectation(peerRid)) knownPeerChannels.remove(peerRid);
         peerIntents.forEach(
                 (intentId, intent) -> {
                     if (intent.expectedRoutingId() == null) {
@@ -10247,7 +10262,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     return prepared;
                 },
                 submit,
-                () -> observePeerRoute(target, targetLifecycleGeneration),
+                () -> requestRoute(target, targetLifecycleGeneration),
                 (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 timeout,
@@ -10280,6 +10295,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private List<ConnectionAttempt> connectionAttempts = List.of();
     // The removals Core had applied before that read. Owned by the transport lane.
     private long connectionAttemptsReadAt;
+    // A reconnect may already have replaced the generation the receive pump last observed.
+    private final Set<RoutingId> pendingRouteRemovals = new java.util.HashSet<>();
+
+    private PeerRouteObservation requestRoute(RoutingId target, long generation) {
+        var route = observePeerRoute(target, generation);
+        if (route.ready() && pendingRouteRemovals.contains(target))
+            return new PeerRouteObservation(route.selectedGeneration(), false, route.expectation());
+        return route;
+    }
+
     // Written by the descriptor lane after Core applied the removal.
     private volatile long connectionRemovals;
 
@@ -10354,7 +10379,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     caller.markSubmissionAccepted();
                     return submitted;
                 },
-                () -> observePeerRoute(target, targetLifecycleGeneration),
+                () -> requestRoute(target, targetLifecycleGeneration),
                 () -> connectionAttemptsFor(target),
                 (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
