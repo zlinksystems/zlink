@@ -74,6 +74,7 @@ function fakeCore(options = {}) {
     connect() {},
     connectToRoutingId() {},
     disconnect() {
+      options.disconnect?.();
       if (options.keepsRoute === false) routes.delete('peer');
       if (options.promote) routes.set('peer', ROUTE + 1n);
     },
@@ -420,8 +421,8 @@ const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 
-async function backendFixture(connects) {
-  const core = fakeCore();
+async function backendFixture(connects, options) {
+  const core = fakeCore(options);
   const node = new ZLinkNodeRawMeshBackend(
     'connection-removal',
     'local',
@@ -652,3 +653,45 @@ test(
     assert.deepEqual(mesh.failures, []);
   }
 );
+
+test('MeshNode endpoint registration follows §7.1', async () => {
+  let attempts = 0;
+  const f = await backendFixture(true, {
+    disconnect() {
+      if (++attempts === 1) throw new Error('disconnect failed');
+    }
+  });
+  try {
+    const expected = f.node.runtime.expectedPeers.get('peer');
+    assert.ok(expected);
+    assert.throws(() => f.node.removePeerConnection(f.intent), /disconnect failed/);
+    assert.equal(f.node.runtime.expectedPeers.get('peer'), expected);
+    f.node.removePeerConnection(f.intent);
+    assert.equal(attempts, 2);
+    assert.equal(f.node.runtime.expectedPeers.has('peer'), false);
+    assert.equal(f.node.isPeerRouteReady('peer'), true);
+  } finally {
+    await f.node.close();
+  }
+});
+
+test('MeshNode endpoint removal is idempotent', async () => {
+  let attempts = 0;
+  const f = await backendFixture(true, {
+    disconnect() {
+      attempts++;
+      throw Object.assign(new Error('absent'), {
+        nativeErrno: require('node:os').constants.errno.ENOENT
+      });
+    }
+  });
+  try {
+    f.node.removePeerConnection(f.intent);
+    f.node.removePeerConnection(f.intent);
+    assert.equal(attempts, 1);
+    assert.equal(f.node.runtime.expectedPeers.has('peer'), false);
+    assert.equal(f.node.isPeerRouteReady('peer'), true);
+  } finally {
+    await f.node.close();
+  }
+});

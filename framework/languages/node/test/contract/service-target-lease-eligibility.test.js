@@ -786,3 +786,110 @@ test('1000 unchanged owner reads do not rebuild target candidates; one eligibili
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer-500', 1n), true);
   sources.dispose();
 });
+
+test('automatic connection intent lifetime follows MeshNode §7.1', async () => {
+  const attempts = [];
+  const { executor } = spotNodeAutoConnectCapability(
+    'mesh',
+    { router: true },
+    {
+      status: () => ({ routingId: 'local', localEndpoint: 'tcp://local:9000' }),
+      peers: () => [],
+      connectPeer: async () => 42n,
+      removePeerConnection(id) {
+        attempts.push(id);
+        if (attempts.length === 1) throw new Error('disconnect failed');
+      }
+    }
+  );
+  const target = { ...autoPeerLocation(), targetKey: 'peer', lifecycleGeneration: 1n };
+  await executor.connect(target);
+  assert.throws(() => executor.disconnect(target), /disconnect failed/);
+  executor.disconnect(target);
+  assert.deepEqual(attempts, [42n, 42n]);
+});
+
+test('RouteMesh uses one admission snapshot per scan', async () => {
+  let rows = Array.from({ length: 100 }, (_, i) => ({
+    ...autoPeerLocation(),
+    nodeRid: 'z-peer-' + i,
+    endpoint: 'tcp://peer:' + (9000 + i)
+  }));
+  const peers = rows.map((row) => ({
+    routingId: row.nodeRid,
+    endpoint: row.endpoint,
+    lifecycleGeneration: 1n,
+    state: MeshPeerRuntimeState.Serving
+  }));
+  let reads = 0;
+  const { local, executor } = spotNodeAutoConnectCapability(
+    'mesh',
+    { router: true },
+    {
+      status: () => ({ routingId: 'a-local', localEndpoint: 'tcp://local:9000' }),
+      peers: () => {
+        reads++;
+        return peers;
+      },
+      hasPeerRouteOrConnectionIntent: () => true
+    }
+  );
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local,
+    runtime: {},
+    peerResolver: { listLivePeers: async () => rows },
+    executor,
+    errorSink: {}
+  });
+  await reconciler.tick();
+  rows = [];
+  for (let i = 0; i < 3; i++) {
+    reads = 0;
+    await reconciler.tick();
+    assert.equal(reads, 1);
+  }
+});
+
+test('weighted target plans follow Location runtime §4.1 and §10', async () => {
+  const sources = new ZLinkRequestSourceResolver({
+    listMeshNodes: async () => [],
+    readOwnerLease: async () => liveLease('owner', 1n)
+  });
+  let defer = false;
+  const registry = selectedPeerRegistry(sources);
+  registry.setTargetCandidateEligibility((rid, generation) =>
+    sources.isTargetCandidateEligible('mesh', rid, generation, defer)
+  );
+  assert.ok(registry.selectChannel('work'));
+  let builds = 0;
+  const { selection } = registry.selections.get('channel:work');
+  const rebuild = selection.rebuild.bind(selection);
+  selection.rebuild = () => {
+    builds++;
+    rebuild();
+  };
+  sources.onPlacementChanged('mesh', () => registry.refreshTargetCandidates());
+  async function scan(rows) {
+    await sources.observeLiveDescriptors('mesh', rows);
+    registry.replaceDiscoveredNotRequired([]);
+    registry.refreshTargetCandidates();
+  }
+  for (let i = 0; i < 10; i++) await scan([locationDescriptor()]);
+  assert.equal(builds, 0);
+  await scan([]);
+  assert.equal(registry.selectChannel('work'), undefined);
+  assert.equal(builds, 1);
+  defer = true;
+  await scan([]);
+  assert.ok(registry.selectChannel('work'));
+  assert.equal(builds, 2);
+  defer = false;
+  await scan([]);
+  assert.equal(registry.selectChannel('work'), undefined);
+  await scan([]);
+  assert.equal(builds, 3);
+  await scan([locationDescriptor()]);
+  assert.ok(registry.selectChannel('work'));
+  assert.equal(builds, 4);
+  sources.dispose();
+});

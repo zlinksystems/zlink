@@ -32,6 +32,7 @@ export interface ZLinkAutoConnectTarget {
 export interface IZLinkAutoConnectExecutor {
   connect(target: ZLinkAutoConnectTarget): Promise<boolean>;
   disconnect(target: ZLinkAutoConnectTarget): void;
+  admissionSnapshot?(): (target: ZLinkAutoConnectTarget) => boolean;
   isAdmitted?(target: ZLinkAutoConnectTarget): boolean;
   isDisconnected?(target: ZLinkAutoConnectTarget): boolean;
   onDisconnected?(handler: (endpoint: string) => void): void;

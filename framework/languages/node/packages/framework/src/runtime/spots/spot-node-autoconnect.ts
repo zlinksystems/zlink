@@ -1,4 +1,4 @@
-import { routingIdsEqual } from '../routing-id';
+import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../contracts/Configuration/RegistrationBuilderPolicy';
 import type { ZLinkLocationOptionOverrides } from '../../contracts/Locations/Options';
 import type { ZLinkPeerLocationFilter } from '../../contracts/Locations/Keys';
@@ -251,24 +251,36 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     const key = connectionKey(target);
     const intent = this.connectionIntents.get(key);
     if (intent !== undefined) {
-      this.connectionIntents.delete(key);
       if (intent.connectionIntentId !== undefined) {
         this.node.removePeerConnection(intent.connectionIntentId);
       }
+      this.connectionIntents.delete(key);
     }
     this.onTargetDisconnected?.(target);
   }
 
-  isAdmitted(target: ZLinkAutoConnectTarget): boolean {
-    return this.node
-      .peers()
-      .some(
-        (peer) =>
-          peer.routingId !== null &&
-          isAdmittedPeerState(peer.state) &&
-          peer.lifecycleGeneration === target.lifecycleGeneration &&
-          (target.nodeRid === undefined || routingIdsEqual(peer.routingId, target.nodeRid))
+  admissionSnapshot(): (target: ZLinkAutoConnectTarget) => boolean {
+    const admitted = new Map<bigint, Set<string>>();
+    for (const peer of this.node.peers()) {
+      if (peer.routingId === null || !isAdmittedPeerState(peer.state)) continue;
+      let ids = admitted.get(peer.lifecycleGeneration);
+      if (ids === undefined) {
+        ids = new Set();
+        admitted.set(peer.lifecycleGeneration, ids);
+      }
+      ids.add(encodeRoutingIdStorageHex(peer.routingId));
+    }
+    return (target) => {
+      const ids = admitted.get(target.lifecycleGeneration);
+      return (
+        ids !== undefined &&
+        (target.nodeRid === undefined || ids.has(encodeRoutingIdStorageHex(target.nodeRid)))
       );
+    };
+  }
+
+  isAdmitted(target: ZLinkAutoConnectTarget): boolean {
+    return this.admissionSnapshot()(target);
   }
 
   isDisconnected(target: ZLinkAutoConnectTarget): boolean {

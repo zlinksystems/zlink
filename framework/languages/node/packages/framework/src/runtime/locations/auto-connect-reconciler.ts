@@ -194,22 +194,20 @@ export class ZLinkAutoConnectReconciler {
     }
     const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);
     const candidateTargets = [...candidates.values()];
+    // All omissions in this scan use the same view of admitted lifecycles.
+    let snapshot: ((target: ZLinkAutoConnectTarget) => boolean) | undefined;
+    const isAdmitted = (target: ZLinkAutoConnectTarget): boolean => {
+      snapshot ??= this.executor.admissionSnapshot?.();
+      return snapshot?.(target) ?? this.executor.isAdmitted?.(target) === true;
+    };
     const expected = new Map(candidates);
     for (const [key, target] of previous) {
-      if (
-        !expected.has(key) &&
-        !hasReplacement(target, candidateTargets) &&
-        this.executor.isAdmitted?.(target) === true
-      ) {
+      if (!expected.has(key) && !hasReplacement(target, candidateTargets) && isAdmitted(target)) {
         expected.set(key, target);
       }
     }
     for (const [key, target] of await this.lane.run(() => [...this.active])) {
-      if (
-        !expected.has(key) &&
-        !hasReplacement(target, candidateTargets) &&
-        this.executor.isAdmitted?.(target) === true
-      ) {
+      if (!expected.has(key) && !hasReplacement(target, candidateTargets) && isAdmitted(target)) {
         expected.set(key, target);
       }
     }
@@ -221,9 +219,7 @@ export class ZLinkAutoConnectReconciler {
     const retainedAdmitted = [...previous]
       .filter(
         ([key, target]) =>
-          !reportedKeys.has(key) &&
-          !hasReplacement(target, candidateTargets) &&
-          this.executor.isAdmitted?.(target) === true
+          !reportedKeys.has(key) && !hasReplacement(target, candidateTargets) && isAdmitted(target)
       )
       .flatMap(([key]) => {
         const peer = previousPeersByKey.get(key);
@@ -314,10 +310,7 @@ export class ZLinkAutoConnectReconciler {
     const activeTargets = await this.lane.run(() => [...this.active]);
     for (const [key, target] of activeTargets) {
       if (!desired.has(key)) {
-        if (
-          this.executor.isAdmitted?.(target) === true &&
-          !hasReplacement(target, candidateTargets)
-        ) {
+        if (isAdmitted(target) && !hasReplacement(target, candidateTargets)) {
           continue;
         }
         this.disconnectIfNeeded(target);

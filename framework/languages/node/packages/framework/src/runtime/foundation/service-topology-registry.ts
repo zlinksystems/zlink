@@ -91,6 +91,7 @@ export class ServiceTopologyRegistry {
   private readonly endedByRid = new Map<string, EndedServiceAdmission>();
   private readonly notRequiredByRid = new Map<string, ServiceRouteAdmission>();
   private readonly knownByRid = new Map<string, ServiceNodeDescriptor>();
+  private excludedTargets = new Set<string>();
   private readonly selections = new Map<string, ServiceSelectionCacheEntry>();
   private targetCandidateEligible: (nodeRoutingId: string, generation: bigint) => boolean = () =>
     true;
@@ -111,7 +112,27 @@ export class ServiceTopologyRegistry {
   }
 
   refreshTargetCandidates(): void {
-    this.rebuildSelections();
+    if (this.selections.size === 0) return;
+    const excluded = this.excludedTargetIds();
+    if (
+      excluded.size === this.excludedTargets.size &&
+      [...excluded].every((rid) => this.excludedTargets.has(rid))
+    )
+      return;
+    this.rebuildSelections(excluded);
+  }
+
+  // Topology changes rebuild the plans directly. Between those changes the
+  // local and admitted descriptors are fixed, only their eligibility can vary.
+  private excludedTargetIds(): Set<string> {
+    const excluded = new Set<string>();
+    const check = (descriptor: ServiceNodeDescriptor): void => {
+      if (!this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration))
+        excluded.add(descriptor.nodeRoutingId);
+    };
+    check(this.local);
+    for (const peer of this.peersByRid.values()) check(peer.descriptor);
+    return excluded;
   }
 
   publishLocal(descriptor: ServiceNodeDescriptor): void {
@@ -397,7 +418,7 @@ export class ServiceTopologyRegistry {
       this.notRequiredByRid.set(nodeRoutingId, admission);
       this.remember(admission.descriptor);
     }
-    this.rebuildSelections();
+    // Only admitted peers and the local descriptor participate in selection.
   }
 
   forgetNotRequired(nodeRoutingId: string): void {
@@ -620,6 +641,8 @@ export class ServiceTopologyRegistry {
   ): T | undefined {
     let entry = this.selections.get(key);
     if (entry === undefined) {
+      if (this.selections.size === 0) this.excludedTargets = this.excludedTargetIds();
+      else this.refreshTargetCandidates();
       const selection = new SmoothWeightedSelection<unknown>(() =>
         eligible()
           .map((value) => ({
@@ -635,7 +658,9 @@ export class ServiceTopologyRegistry {
     return entry.selection.select((value) => accept(value as T)) as T | undefined;
   }
 
-  private rebuildSelections(): void {
+  private rebuildSelections(excluded?: Set<string>): void {
+    if (this.selections.size === 0) return;
+    this.excludedTargets = excluded ?? this.excludedTargetIds();
     for (const entry of this.selections.values()) entry.selection.rebuild();
   }
 }
