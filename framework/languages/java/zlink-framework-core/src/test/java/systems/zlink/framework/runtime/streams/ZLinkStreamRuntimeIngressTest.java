@@ -1624,7 +1624,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     () -> {
                         throw new IllegalStateException("monitor");
                     };
-        clock.set(Duration.ofSeconds(4).toNanos());
+        clock.set(Duration.ofSeconds(8).toNanos());
         runLivenessTimers(runtime);
         awaitCondition(() -> closes.get() == 2);
         assertEquals(0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
@@ -1637,6 +1637,62 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             assertTrue(TestSession.created.isEmpty());
         }
+    }
+
+    @Test
+    void streamAdmissionMonitorProgress() throws Exception {
+        record Turn(java.util.function.BooleanSupplier waiting, CompletableFuture<Void> end) {}
+        var turns = new java.util.concurrent.ConcurrentHashMap<RoutingId, Turn>();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> drainMonitor(
+                            RoutingId id, java.util.function.BooleanSupplier waiting) {
+                        var turn = new Turn(waiting, new CompletableFuture<>());
+                        turns.put(id, turn);
+                        return turn.end();
+                    }
+                };
+        stream.manualReady = true;
+        var clock = new AtomicLong();
+        var runtime =
+                startDeterministic(
+                        stream,
+                        clock,
+                        b -> b.heartbeat(Duration.ofSeconds(1), Duration.ofSeconds(5)));
+        var closes = new AtomicInteger();
+        stream.enqueueTracked(PEER_A, frame("first", "{}"), closes);
+        stream.awaitReaderProgress();
+        clock.set(TimeUnit.MILLISECONDS.toNanos(1));
+        stream.enqueueTracked(PEER_B, frame("second", "{}"), closes);
+        stream.awaitReaderProgress();
+        clock.set(TimeUnit.MILLISECONDS.toNanos(5000));
+        fireLivenessTimers(runtime);
+        assertEquals(java.util.Set.of(PEER_A), turns.keySet());
+        clock.set(TimeUnit.MILLISECONDS.toNanos(5001));
+        fireLivenessTimers(runtime);
+        var a = turns.get(PEER_A);
+        var b = turns.get(PEER_B);
+        assertTrue(a.waiting().getAsBoolean());
+        assertTrue(b.waiting().getAsBoolean());
+        var live = RoutingId.from("live");
+        stream.errorHandler.handle(live, MonitorEventType.CONNECTION_READY, 0, "ready");
+        stream.enqueue(live, frame("other", "{}"));
+        stream.enqueue(live, controlFrame(HEARTBEAT_PING));
+        assertTrue(stream.heartbeatPongAsyncAttempted.await(5, TimeUnit.SECONDS));
+        awaitCondition(() -> TestSession.created.getFirst().packetNames.contains("other"));
+        clock.set(TimeUnit.MILLISECONDS.toNanos(10000));
+        assertFalse(a.waiting().getAsBoolean());
+        assertTrue(b.waiting().getAsBoolean());
+        a.end().complete(null);
+        assertEquals(1, closes.get());
+        assertEquals(1, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        clock.set(TimeUnit.MILLISECONDS.toNanos(10001));
+        assertFalse(b.waiting().getAsBoolean());
+        b.end().complete(null);
+        assertEquals(2, closes.get());
+        assertEquals(0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        assertEquals(2, stream.disconnectCalls.get());
     }
 
     @Test
