@@ -361,7 +361,8 @@ private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private fun <T> coroutineStage(block: suspend () -> T): CompletionStage<T> =
     bridgeScope.applicationStage(Dispatchers.Default, block = block)
 
-// Keep the original future so explicit stage cancellation reaches the coroutine.
+// Direct calls outside a runtime turn expose the coroutine future for explicit cancellation.
+// Inside a turn, the host cancels the Job and observes the separate reply stage.
 @Suppress("UNCHECKED_CAST")
 private fun coroutineVoidStage(
     closing: Boolean = false,
