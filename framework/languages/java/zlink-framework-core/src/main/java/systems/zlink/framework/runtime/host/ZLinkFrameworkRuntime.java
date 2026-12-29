@@ -238,6 +238,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         @Override
                         public void releaseWaits() {
                             try {
+                                if (registration.serialExecutor()
+                                        instanceof
+                                        systems.zlink.framework.runtime.internal.handlers
+                                                        .ZLinkSerialTaskExecutor
+                                                serial) serial.expire();
                                 meshDispatchers.forEach(ZLinkMeshApplicationDispatcher::expire);
                                 if (channels() != null) channels().releaseClientServerWaits();
                             } finally {

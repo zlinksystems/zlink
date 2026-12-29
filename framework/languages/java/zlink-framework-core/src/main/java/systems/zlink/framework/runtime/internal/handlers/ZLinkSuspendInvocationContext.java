@@ -134,8 +134,16 @@ public final class ZLinkSuspendInvocationContext {
         void requireYieldAllowed(String operation);
     }
 
+    public interface ShutdownSource {
+        Scope onShutdown(Runnable cancel);
+
+        default boolean shutdownStarted() {
+            return false;
+        }
+    }
+
     /** Gate-free record context, also carried by coroutine resumes and managed completions. */
-    public interface ApplicationTurn {
+    public interface ApplicationTurn extends ShutdownSource {
         default Scope onShutdown(Runnable cancel) {
             return () -> {};
         }

@@ -307,7 +307,7 @@ final class ZLinkApplicationExecutionScheduler {
                     cancel = cancellation;
                     cancellation = null;
                 }
-                if (cancel != null) CompletableFuture.runAsync(cancel);
+                if (cancel != null) Thread.startVirtualThread(cancel);
             }
 
             final Executor executor;

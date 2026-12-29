@@ -4,10 +4,13 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -151,15 +154,17 @@ class CleanupHandler : ZLinkSuspendingRequestHandler<HeldRequest, HeldReply> {
     val cleaning = CompletableFuture<Unit>()
 
     override suspend fun handle(request: HeldRequest, context: ZLinkMessageContext): HeldReply {
-        entered.complete(this)
-        try {
-            pending.await()
-        } catch (_: CancellationException) {
-            withContext(NonCancellable) {
-                cleaning.complete(Unit)
-                release.await()
+        CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                pending.await()
+            } finally {
+                withContext(NonCancellable) {
+                    cleaning.complete(Unit)
+                    release.await()
+                }
             }
         }
+        entered.complete(this)
         return HeldReply(request.value)
     }
 

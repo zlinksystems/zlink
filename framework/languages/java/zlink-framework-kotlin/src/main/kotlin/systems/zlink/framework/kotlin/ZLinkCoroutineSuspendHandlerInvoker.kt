@@ -47,32 +47,9 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         method: Method,
         logicalArguments: Array<Any>,
     ): CompletionStage<Any> {
-        val invocationContext = ZLinkCoroutineInvocationContext.capture(dispatcher)
-        val turn = ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
-        if (turn is ZLinkSuspendInvocationContext.ApplicationTurn) {
-            // A cancelled job can still return a reply. Await child cleanup before publishing
-            // the body outcome, and keep cancellation connected until all children return.
-            var body: Result<Any?>? = null
-            var registration: ZLinkSuspendInvocationContext.Scope? = null
-            val completed =
-                scope.future(invocationContext) {
-                    val job = coroutineContext.job
-                    registration = turn.onShutdown { job.cancel() }
-                    val outcome = runCatching { invokeSuspend(handler, method, logicalArguments) }
-                    body = outcome
-                    outcome.getOrThrow()
-                }
-            return completed.handle { value, failure ->
-                registration?.close()
-                when {
-                    failure == null -> value
-                    failure is CancellationException && body != null -> body!!.getOrThrow()
-                    else -> throw failure
-                }
-            } as CompletionStage<Any>
-        }
-        return (scope.future(invocationContext) { invokeSuspend(handler, method, logicalArguments) }
-            as CompletionStage<Any>)
+        return scope.applicationStage(dispatcher) {
+            invokeSuspend(handler, method, logicalArguments)
+        } as CompletionStage<Any>
     }
 
     private suspend fun invokeSuspend(
@@ -95,6 +72,41 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
             continuation.resumeWithException(ex.targetException ?: ex)
         } catch (ex: Throwable) {
             continuation.resumeWithException(ex)
+        }
+    }
+}
+
+internal fun <T> CoroutineScope.applicationStage(
+    dispatcher: CoroutineDispatcher,
+    closing: Boolean = false,
+    block: suspend () -> T,
+): CompletionStage<T> {
+    val context = ZLinkCoroutineInvocationContext.capture(dispatcher)
+    val turn = ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
+    if (
+        turn !is ZLinkSuspendInvocationContext.ShutdownSource || (closing && turn.shutdownStarted())
+    ) {
+        return future(context) { block() }
+    }
+    // A cancelled job can still return a reply. Wait for child cleanup before publishing the
+    // body outcome. Only this turn's host cancellation may recover a normal reply.
+    var body: Result<T>? = null
+    var registration: ZLinkSuspendInvocationContext.Scope? = null
+    val shutdown = CancellationException("Host shutdown deadline expired")
+    val completed =
+        future(context) {
+            val job = coroutineContext.job
+            registration = turn.onShutdown { job.cancel(shutdown) }
+            val outcome = runCatching { block() }
+            body = outcome
+            outcome.getOrThrow()
+        }
+    return completed.handle { value, failure ->
+        registration?.close()
+        when {
+            failure == null -> value
+            failure === shutdown && body != null -> body!!.getOrThrow()
+            else -> throw failure
         }
     }
 }
