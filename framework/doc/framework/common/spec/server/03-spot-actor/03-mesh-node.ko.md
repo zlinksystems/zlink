@@ -294,11 +294,17 @@ Peer handshake에서는 다음 정보를 교환한다.
 하나를 선택하며([Core ROUTER §10.1](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#101-선택-route-관찰)), Framework는 선택된 route에서 받은
 handshake만 admission한다.
 
-**선택 route에서 상대의 admission 수락(ADMIT)을 아직 받지 못한 node는 그 route로 HELLO를 기존 liveness
+**선택 route에서 상대의 admission 수락(ADMIT)을 아직 인정하지 못한 node는 그 route로 HELLO를 기존 liveness
 관리 주기마다 다시 보낸다.** 선택이 바뀔 때 Core는 승격 직전 standby pipe의 대기 record를 버리므로
 ([Core ROUTER §10.1](../../../../../../../core/doc/spec/core/socket/07-router.ko.md#101-선택-route-관찰)), 새 route로 먼저 보낸 HELLO가 상대에 도착하지
-않을 수 있다. HELLO는 같은 identity에 대해 멱등이다. 이를 위해 별도 timer를 두지 않으며, ADMIT을 받으면
+않을 수 있다. HELLO는 같은 identity에 대해 멱등이다. 이를 위해 별도 timer를 두지 않으며, ADMIT을 인정하면
 다시 보내지 않는다.
+
+**선택 route에서 받은 ADMIT은 그 route로 보낸 자기 HELLO를 Core가 수락한 뒤에 받은 것만 인정한다.** 선택이
+바뀌는 동안에는 앞 route로 보낸 HELLO에 대한 ADMIT이 새 route로 먼저 도착할 수 있다. 상대는 새 route에서
+이 node의 HELLO를 아직 admit하지 않았으므로, 그 ADMIT으로는 peer를 admitted로 보지 않고 request를 시작하지
+않고 HELLO 재송신도 멈추지 않는다. Node는 위의 규칙대로 새 route에 HELLO를 보내고, 그 뒤에 받은 ADMIT으로
+admission을 마친다.
 
 **HELLO 송신과 수락은 host의 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal)(shutdown·drain)에서만 닫는다.**
 Owner lease를 잃어 새 owner 작업을 받지 못하는 상태에서도 HELLO를 보내고 받는다. 그 상태에서도 이미 수락한
@@ -532,6 +538,9 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   보고되지 않는다.
 - 수신 node가 상대의 HELLO를 admit했지만 자기 HELLO에 대한 상대의 ADMIT를 아직 받지 못한 동안, 상대가
   그 route로 보낸 Spot·Actor send와 Logical Multicast는 수신 node의 handler에 각각 한 번 전달된다.
+- 선택 route가 바뀐 뒤 새 route로 자기 HELLO를 보내기 전에 ADMIT을 받은 node는 그 peer를 admitted로 보고하지
+  않고 request를 시작하지 않는다. 새 route에서 HELLO를 보내고 ADMIT을 받은 뒤 시작한 첫 request는 상대
+  handler에 한 번 전달되고 답을 받는다.
 - 선택 route가 바뀐 뒤 새 route의 handshake보다 먼저 도착한 application record는 handler에 전달되지 않고
   응답도 오지 않는다.
 
