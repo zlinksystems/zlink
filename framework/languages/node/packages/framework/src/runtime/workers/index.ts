@@ -1,3 +1,4 @@
+import type { SpotWorkers } from './spot-workers';
 import type { RunningApplication } from '../host/shutdown-observation';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { Worker } from 'node:worker_threads';
@@ -59,6 +60,7 @@ function shuttingDown(): ZLinkFrameworkException {
 }
 
 interface ZLinkCpuJob<T> {
+  readonly owner?: SpotWorkers;
   readonly name: string;
   started?: number;
   readonly source: string;
@@ -104,7 +106,12 @@ class ZLinkCpuWorkerPool {
   collectRunning(items: RunningApplication[]): void {
     for (const { job } of this.slots) {
       if (job?.started !== undefined)
-        items.push({ owner: 'host', kind: 'cpu-worker', name: job.name, started: job.started });
+        items.push({
+          owner: job.owner ? 'spot=' + String(job.owner.id) : 'host',
+          kind: 'cpu-worker',
+          name: job.name,
+          started: job.started
+        });
     }
   }
 
@@ -145,7 +152,12 @@ class ZLinkCpuWorkerPool {
     return this.inFlight;
   }
 
-  schedule<T>(work: ZLinkCpuWorkerWork<T>, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+  schedule<T>(
+    work: ZLinkCpuWorkerWork<T>,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    owner?: SpotWorkers
+  ): Promise<T> {
     if (this.stopping) return Promise.reject(shuttingDown());
     if (work.constructor.name === 'AsyncFunction') {
       return Promise.reject(
@@ -160,6 +172,7 @@ class ZLinkCpuWorkerPool {
     return new Promise<T>((resolve, reject) => {
       const job = {
         name: work.name || 'anonymous',
+        owner,
         source: work.toString(),
         timeoutMs,
         signal,
@@ -236,6 +249,12 @@ class ZLinkCpuWorkerPool {
   }
 
   private assign(slot: ZLinkCpuWorkerSlot, job: ZLinkCpuJob<unknown>): void {
+    if (job.owner && !job.owner.start()) {
+      if (job.abortListener) job.signal?.removeEventListener('abort', job.abortListener);
+      job.settled = true;
+      job.reject(shuttingDown());
+      return;
+    }
     slot.job = job;
     job.slot = slot;
     job.running = true;
@@ -323,7 +342,8 @@ class ZLinkCpuWorkerPool {
     if (job.abortState !== undefined) Atomics.store(job.abortState, 0, 1);
     if (this.stopping) return;
     this.terminateSlot(slot);
-    this.finishJob(slot, job, () => job.reject(error), false);
+    // Exit, not the termination request, releases the Spot worker.
+    job.reject(error);
   }
 
   private terminateSlot(slot: ZLinkCpuWorkerSlot): void {
@@ -353,6 +373,7 @@ class ZLinkCpuWorkerPool {
     job.abortState = undefined;
     job.slot = undefined;
     slot.job = undefined;
+    job.owner?.finish();
     this.inFlight -= 1;
     if (this.inFlight === 0 && this.queueCount === 0) this.idle?.();
     complete();
@@ -468,7 +489,8 @@ class IoWork extends AbortController {
 
   constructor(
     readonly name: string,
-    readonly reject: (reason: unknown) => void
+    readonly reject: (reason: unknown) => void,
+    readonly owner?: SpotWorkers
   ) {
     super();
   }
@@ -483,7 +505,12 @@ class ZLinkIoWorkerRuntime {
   collectRunning(items: RunningApplication[]): void {
     for (let job = this.first; job !== undefined; job = job.next)
       if (job.started !== undefined)
-        items.push({ owner: 'host', kind: 'io-worker', name: job.name, started: job.started });
+        items.push({
+          owner: job.owner ? 'spot=' + String(job.owner.id) : 'host',
+          kind: 'io-worker',
+          name: job.name,
+          started: job.started
+        });
   }
 
   stop(): Promise<void> {
@@ -507,6 +534,7 @@ class ZLinkIoWorkerRuntime {
   private finish(job: IoWork): void {
     if (job.started === undefined) return;
     job.started = undefined;
+    job.owner?.finish();
     if (job.previous === undefined) this.first = job.next;
     else job.previous.next = job.next;
     if (job.next !== undefined) job.next.previous = job.previous;
@@ -518,13 +546,20 @@ class ZLinkIoWorkerRuntime {
     }
   }
 
-  schedule<T>(work: ZLinkIoWorkerWork<T>, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+  schedule<T>(
+    work: ZLinkIoWorkerWork<T>,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    owner?: SpotWorkers
+  ): Promise<T> {
     if (signal?.aborted === true) {
       return Promise.reject(createAbortError());
     }
     return new Promise<T>((resolve, reject) => {
-      const controller = new IoWork(work.name || 'anonymous', (reason) =>
-        settle(() => reject(reason))
+      const controller = new IoWork(
+        work.name || 'anonymous',
+        (reason) => settle(() => reject(reason)),
+        owner
       );
       let settled = false;
       let timeout: ReturnType<typeof scheduleDeadline> | undefined;
@@ -554,6 +589,7 @@ class ZLinkIoWorkerRuntime {
       Promise.resolve()
         .then(() => {
           if (this.stopping || settled) throw shuttingDown();
+          if (owner && !owner.start()) throw shuttingDown();
           controller.started = performance.now();
           controller.next = this.first;
           if (this.first !== undefined) this.first.previous = controller;
@@ -609,13 +645,19 @@ export class ZLinkWorkerRuntime {
   scheduleCpu<T>(
     work: ZLinkCpuWorkerWork<T>,
     timeoutMs?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    owner?: SpotWorkers
   ): Promise<T> {
-    return this.cpu.schedule(work, timeoutMs, signal);
+    return this.cpu.schedule(work, timeoutMs, signal, owner);
   }
 
-  scheduleIo<T>(work: ZLinkIoWorkerWork<T>, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
-    return this.io.schedule(work, timeoutMs, signal);
+  scheduleIo<T>(
+    work: ZLinkIoWorkerWork<T>,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    owner?: SpotWorkers
+  ): Promise<T> {
+    return this.io.schedule(work, timeoutMs, signal, owner);
   }
 }
 

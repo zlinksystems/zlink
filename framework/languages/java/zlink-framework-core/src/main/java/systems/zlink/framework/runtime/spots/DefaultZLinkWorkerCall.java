@@ -27,7 +27,15 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
     private final AtomicBoolean terminated = new AtomicBoolean();
     private Duration timeout;
 
+    private final ZLinkWorkerShutdown.Owner owner;
+
     DefaultZLinkWorkerCall(ZLinkWorkerPool pool, ZLinkWorkerTask<T> work) {
+        this(pool, work, null);
+    }
+
+    DefaultZLinkWorkerCall(
+            ZLinkWorkerPool pool, ZLinkWorkerTask<T> work, ZLinkWorkerShutdown.Owner owner) {
+        this.owner = owner;
         this.pool = Objects.requireNonNull(pool, "pool");
         this.work = Objects.requireNonNull(work, "work");
     }
@@ -80,7 +88,7 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                     }
                 });
         var worker =
-                new ZLinkWorkerShutdown(work, "cpu-worker") {
+                new ZLinkWorkerShutdown(work, "cpu-worker", owner) {
                     @Override
                     public void run() {
                         result.cancel(false);
@@ -93,9 +101,9 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                     () -> {
                         try {
                             if (settled.get()) return;
-                            worker.start();
                             T value;
                             try {
+                                worker.start();
                                 value = work.run(cancellation);
                             } catch (CancellationException ex) {
                                 if (settled.compareAndSet(false, true)) {

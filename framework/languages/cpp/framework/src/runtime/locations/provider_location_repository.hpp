@@ -480,7 +480,8 @@ class provider_location_repository_t final : public location_repository_t
                  std::optional<isolation_attempt_t> attempt = std::nullopt);
 
     task_t<store_write_result_t>
-    apply_write_async (const store_write_request_t &request,
+    apply_write_async (provider_boundary_t &store,
+                       const store_write_request_t &request,
                        const char *operation,
                        std::chrono::steady_clock::time_point deadline,
                        location_store_cancellation_t cancellation,
@@ -752,7 +753,7 @@ class provider_location_repository_t final : public location_repository_t
         lease_tokens_t acknowledged;
         lease_tokens_t live_unacknowledged;
     };
-    task_t<isolation_scan_t> scan_isolation (bool renewal = false);
+    task_t<isolation_scan_t> scan_isolation (provider_boundary_t &store);
     void schedule_isolation_cleanup (isolation_scan_t scan);
     void wait_isolation_cleanup ();
     static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
@@ -766,7 +767,7 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> finish_isolations (const isolation_scan_t &scan);
     task_t<bool> release_isolated_authority (const store_scan_item_t &item,
                                              std::chrono::system_clock::time_point isolated_at);
-    task_t<isolation_rows_t> isolation_rows (std::string prefix, bool renewal = false);
+    task_t<isolation_rows_t> isolation_rows (std::string prefix, provider_boundary_t &store);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);
@@ -778,7 +779,7 @@ class provider_location_repository_t final : public location_repository_t
     acknowledge_isolation (const location_owner_token_t &token,
                            store_write_request_t &batch,
                            isolation_attempt_t &attempt,
-                           bool renewal = false);
+                           provider_boundary_t &store);
     task_t<bool> guard_authority_mutations (store_write_request_t &request);
     task_t<bool> guard_authorities (store_write_request_t &batch,
                                     std::span<const aggregate_participant_t> participants = {},

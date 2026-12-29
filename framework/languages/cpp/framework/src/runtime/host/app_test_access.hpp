@@ -19,7 +19,9 @@ namespace zlink::framework::detail
 {
 struct app_test_access_t
 {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     static inline std::atomic<std::promise<void> *> stream_retirement{nullptr};
+#endif
     static runtime::mesh_node_host_service_t *mesh_host (app_t &app);
     static std::shared_ptr<runtime::application_job_queue_t> application_jobs (app_t &app);
     static task_t<bool> startup_publication (app_t &app);

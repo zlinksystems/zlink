@@ -2740,7 +2740,7 @@ void serial_execution_queue_t::close_locked (execution_status_t status)
     }
 }
 
-task_t<std::string> serial_execution_queue_t::running_application (std::string owner)
+std::string serial_execution_queue_t::running_application (std::string owner)
 {
     auto describe = [owner = std::move (owner)] (const auto &turn) -> std::string {
         if (!turn)
@@ -2771,19 +2771,15 @@ task_t<std::string> serial_execution_queue_t::running_application (std::string o
         std::string record;
         for (const auto &turn : turns)
             record += describe (turn);
-        return task_t<std::string> (result_t<std::string>::success (std::move (record)));
-    }
-    return control_async<std::string> ([this, describe = std::move (describe)] {
-        std::unique_lock lock (_mutex, std::defer_lock);
-        if (!owns_shared_gate ())
-            lock.lock ();
-        std::string record;
-        for (const auto &entry : _handler_turns)
-            record += describe (entry.turn);
-        if (_suspended_lifecycle)
-            record += describe (_suspended_lifecycle->turn);
         return record;
-    });
+    }
+    std::lock_guard lock (_mutex);
+    std::string record;
+    for (const auto &entry : _handler_turns)
+        record += describe (entry.turn);
+    if (_suspended_lifecycle)
+        record += describe (_suspended_lifecycle->turn);
+    return record;
 }
 
 void serial_execution_queue_t::cancel_waits () noexcept

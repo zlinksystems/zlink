@@ -4,6 +4,68 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class WorkerPoolTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Host_relocation_section_14_spot_workers(bool io)
+    {
+        using var pool = CreatePool(1);
+        using var stop = new CancellationTokenSource();
+        var a = new ZLinkSpotWorkers("a");
+        var b = new ZLinkSpotWorkers("b");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var counts = new int[2];
+        async Task Close(ZLinkSpotWorkers workers, int index)
+        {
+            await workers.DrainAsync();
+            counts[index]++;
+        }
+        Zlink.Framework.Contracts.Workers.IZLinkWorkerCall<int> call = io
+            ? new ZLinkIoWorkerCall<int>(
+                pool,
+                _ =>
+                {
+                    entered.SetResult();
+                    return new(release.Task);
+                },
+                a
+            )
+            : new ZLinkWorkerCall<int>(
+                pool,
+                _ =>
+                {
+                    entered.SetResult();
+                    return release.Task.GetAwaiter().GetResult();
+                },
+                a
+            );
+        var handler = call.Async(stop.Token).AsTask();
+        Task? first = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                handler.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            first = Close(a, 0);
+            await Close(b, 1).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(new[] { 0, 1 }, counts);
+            var items = new List<string>();
+            pool.CollectRunning(items);
+            Assert.Contains("spot=a", Assert.Single(items));
+        }
+        finally
+        {
+            release.TrySetResult(42);
+        }
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { 1, 1 }, counts);
+    }
+
     [Fact]
     public async Task Host_relocation_section_14_worker_name()
     {

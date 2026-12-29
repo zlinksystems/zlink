@@ -9,6 +9,7 @@ internal abstract class ZLinkIoWork
     internal ZLinkIoWork? Previous;
     internal ZLinkIoWork? Next;
     internal long StartedAt;
+    internal abstract ZLinkSpotWorkers? Owner { get; }
     internal abstract string Name { get; }
 }
 
@@ -30,6 +31,7 @@ internal sealed class ZLinkIoWorkerShard
                     ZLinkFrameworkErrorKind.ShuttingDown,
                     "Worker pool is closed."
                 );
+            work.Owner?.Start();
             work.StartedAt = Stopwatch.GetTimestamp();
             work.Next = _first;
             if (_first is not null)
@@ -50,6 +52,7 @@ internal sealed class ZLinkIoWorkerShard
             if (work.Next is { } next)
                 next.Previous = work.Previous;
             work.Previous = work.Next = null;
+            work.Owner?.Finish();
             if (--_running == 0)
                 _drained?.TrySetResult();
         }
@@ -72,7 +75,7 @@ internal sealed class ZLinkIoWorkerShard
         lock (_gate)
             for (var item = _first; item is not null; item = item.Next)
                 items.Add(
-                    $"host io-worker {item.Name} {Stopwatch.GetElapsedTime(item.StartedAt).TotalMilliseconds:F0}ms"
+                    $"{(item.Owner is { } owner ? "spot=" + owner.SpotId : "host")} io-worker {item.Name} {Stopwatch.GetElapsedTime(item.StartedAt).TotalMilliseconds:F0}ms"
                 );
     }
 }

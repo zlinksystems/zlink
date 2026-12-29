@@ -115,13 +115,12 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
         return false;
     entered.get_future ().wait ();
     auto snapshot = queue.running_application ("spot=one");
-    const bool ready = snapshot.await_ready ();
     release.set_value ();
     finish ([] {});
     queue.drain ();
-    if (!ready || snapshot.result ().value ().find ("spot=one handler waiting") == std::string::npos
-        || !queue.running_application ("spot=one").result ().value ().empty ()
-        || snapshot.result ().value ().find ("spot=one handler synchronous") == std::string::npos)
+    if (snapshot.find ("spot=one handler waiting") == std::string::npos
+        || !queue.running_application ("spot=one").empty ()
+        || snapshot.find ("spot=one handler synchronous") == std::string::npos)
         return false;
     auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto context = context_with_scheduler (scheduler);
@@ -168,8 +167,60 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     return succeeded.load () && follower_ran.load ();
 }
 
+bool verify_spot_worker_closing (bool io)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto first = std::make_shared<detail::spot_context_state_t> ();
+    auto other = std::make_shared<detail::spot_context_state_t> ();
+    first->worker_scheduler = scheduler;
+    other->worker_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto context = detail::spot_context_access_t::create (first);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    task_completion_source_t<int> pending;
+    auto handler = io ? context
+                          .run_io_worker ([&] {
+                              entered.set_value ();
+                              return pending.task ();
+                          })
+                          .async ()
+                      : context
+                          .run_cpu_worker ([&] {
+                              entered.set_value ();
+                              released.wait ();
+                              return 42;
+                          })
+                          .async ();
+    std::jthread worker ([&] { scheduler->run_worker_job (); });
+    entered.get_future ().wait ();
+    scheduler->request_stop ();
+    std::atomic_int a{0}, b{0};
+    auto close = [&] (auto &state, std::atomic_int &count) {
+        return state->invoke_spot_closing (
+          [] (void *instance, const spot_closing_context_t &, std::stop_token) {
+              ++*static_cast<std::atomic_int *> (instance);
+              return task_t<void> (result_t<void>::success ());
+          },
+          &count, {spot_close_reason_t::host_shutdown, std::chrono::system_clock::now ()},
+          scheduler->stop_token ());
+    };
+    auto closing = close (first, a);
+    auto independent = close (other, b);
+    const bool ordered = handler.await_ready () && !handler.result () && !closing.await_ready ()
+                         && independent.await_ready () && independent.result () && a == 0 && b == 1;
+    release.set_value ();
+    pending.complete (result_t<int>::success (42));
+    worker.join ();
+    auto terminal = closing.result_for (std::chrono::seconds (5));
+    return ordered && terminal && *terminal && a == 1 && b == 1;
+}
+
 int verify_workers_and_spot_gate ()
 {
+    if (!verify_spot_worker_closing (false) || !verify_spot_worker_closing (true))
+        return 36;
     zlink::framework::runtime::running_calls_t slots;
     const std::string first = "first";
     const std::string next = "next";

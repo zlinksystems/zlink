@@ -67,7 +67,9 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 } // namespace
 
 task_t<void> client_server_location_runtime_t::dispatch_server_record (
-  std::shared_ptr<raw_client_server_server_t> owner, mesh::service_mailbox_record_t record)
+  std::shared_ptr<raw_client_server_server_t> owner,
+  mesh::service_mailbox_record_t record,
+  running_calls_t::name_t *name)
 {
     if (_expired.load () || _stopping.load (std::memory_order_acquire)) {
         if (record.reply_token ()) {
@@ -89,6 +91,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         auto message = std::move (record.body_parts ()[0]);
         detail::inbound_message_context_t inbound{
           .message = {.received_at = record.application_received_at ()}};
+        inbound.registration_name = name;
         inbound.before_application_handler = record.before_application_handler;
         inbound.message.channel_name = record.owner;
         inbound.message.packet_name = request_envelope.message_name;
@@ -333,17 +336,12 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
 #endif
                 // The hot task enters the pipeline in FIFO order and owns the original
                 // through its reply terminal. The claim only reserves the FIFO prefix.
-                if (name) {
-                    if (const auto *entry =
-                          _handlers->find (original->owner, original->envelope_header.message_name))
-                        name->store (&entry->packet_name, std::memory_order_release);
-                }
                 auto terminal = [&] {
                     // A suspended record retains its own flow through task continuations.
                     // Restore the drain context before entering the next pipeline.
                     runtime::flow_context_t::scope_t flow_scope (
                       runtime::flow_context_t::current ());
-                    return dispatch_server_record (owner, std::move (*original));
+                    return dispatch_server_record (owner, std::move (*original), name);
                 }();
                 detail::observe_task_terminal (
                   terminal, [this, ticket] (const result_t<void> &result) {

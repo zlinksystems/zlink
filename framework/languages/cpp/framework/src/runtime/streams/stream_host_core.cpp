@@ -6,7 +6,9 @@
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
 #include "runtime/host/app_test_access.hpp"
+#endif
 #include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/streams/stream_startup_test_probe.hpp"
@@ -936,8 +938,10 @@ void stream_host_service_t::listener_t::begin_core_session_close (
                                  disconnect_reason, stop_reason] {
             auto finalize = [this, retirement_id, current, stop_reason] (const result_t<void> &) {
                 finalize_core_session (retirement_id, current, stop_reason);
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
                 if (auto *probe = detail::app_test_access_t::stream_retirement.exchange (nullptr))
                     probe->set_value ();
+#endif
             };
             if (dispatch_disconnected) {
                 auto disconnected = [this, current, finalize] (const result_t<void> &) {

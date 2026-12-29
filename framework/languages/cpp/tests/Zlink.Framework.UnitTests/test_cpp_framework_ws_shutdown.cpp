@@ -200,8 +200,10 @@ int ws_session_shutdown (bool force, bool check_order = false)
         return fail_setup ();
 
     std::promise<void> retired;
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     if (check_order)
         detail::app_test_access_t::stream_retirement.store (&retired);
+#endif
     auto shutdown = app->shutdown (deadline);
     bool order_ok = true;
     if (check_order) {
@@ -218,7 +220,9 @@ int ws_session_shutdown (bool force, bool check_order = false)
     const auto retirement_observed = std::chrono::system_clock::now ();
     const bool sink_waiting = shutdown_log_delivered.wait_for (0ms) == std::future_status::timeout;
     resume_delivery.set_value ();
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     detail::app_test_access_t::stream_retirement.store (nullptr);
+#endif
     if (!result) {
         std::cerr << "WS shutdown still pending after watchdog (deadline=" << deadline.count ()
                   << " ms)\n";
@@ -304,8 +308,10 @@ int main (int argc, char **argv)
     zlink::framework::completion_owner_t completion_owner;
     if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-force")
         return ws_session_shutdown (true);
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-order")
         return ws_session_shutdown (true, true);
+#endif
     if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-drain")
         return ws_session_shutdown (false);
     return 1;

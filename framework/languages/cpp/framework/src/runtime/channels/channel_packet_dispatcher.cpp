@@ -380,20 +380,19 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
         if (header.value ().kind == runtime::messaging::message_kind_t::request) {
             std::optional<result_t<zlink::message_t>> reply;
             try {
+                std::atomic<const std::string *> name{nullptr};
+                auto inbound =
+                  make_inbound_context (channel_name, header.value (),
+                                        std::move (before_application_handler), received_at);
+                inbound.registration_name = &name;
                 auto pending = _runtime.dispatch_request_in_handler (
                   channel_name, header.value ().topic.value_or (""), header.value ().message_name,
                   invocation_services, serializers, handlers, std::move (body.value ()),
-                  make_inbound_context (channel_name, header.value (),
-                                        std::move (before_application_handler), received_at));
+                  std::move (inbound));
                 if (!pending.await_ready ()) {
-                    const auto *handler = handlers.find (
-                      channel_name,
-                      header.value ().topic ? std::string_view (*header.value ().topic)
-                                            : std::string_view{},
-                      header.value ().message_name);
                     auto physical_work =
                       executor
-                        ? executor->retain_internal_work (handler ? &handler->packet_name : nullptr)
+                        ? executor->retain_internal_work (name.load (std::memory_order_relaxed))
                         : runtime::offload_executor_t::retained_work_t{};
                     return await_pending_channel_request (
                       _runtime, std::move (channel_name), std::move (parts),
@@ -414,20 +413,19 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
             || header.value ().kind == runtime::messaging::message_kind_t::publish) {
             auto result = result_t<void>::success ();
             try {
+                std::atomic<const std::string *> name{nullptr};
+                auto inbound =
+                  make_inbound_context (channel_name, header.value (),
+                                        std::move (before_application_handler), received_at);
+                inbound.registration_name = &name;
                 auto pending = _runtime.dispatch_send_in_handler (
                   channel_name, header.value ().topic.value_or (""), header.value ().message_name,
                   invocation_services, serializers, handlers, std::move (body.value ()),
-                  make_inbound_context (channel_name, header.value (),
-                                        std::move (before_application_handler), received_at));
+                  std::move (inbound));
                 if (!pending.await_ready ()) {
-                    const auto *handler = handlers.find (
-                      channel_name,
-                      header.value ().topic ? std::string_view (*header.value ().topic)
-                                            : std::string_view{},
-                      header.value ().message_name);
                     auto physical_work =
                       executor
-                        ? executor->retain_internal_work (handler ? &handler->packet_name : nullptr)
+                        ? executor->retain_internal_work (name.load (std::memory_order_relaxed))
                         : runtime::offload_executor_t::retained_work_t{};
                     return await_pending_channel_send (
                       _runtime, std::move (channel_name), std::move (parts),

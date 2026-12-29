@@ -7,9 +7,11 @@ namespace Zlink.Framework.Runtime.Execution;
 /// </summary>
 internal sealed class ZLinkIoWorkerCall<TResult>(
     ZLinkWorkerPool pool,
-    Func<CancellationToken, ValueTask<TResult>> work
+    Func<CancellationToken, ValueTask<TResult>> work,
+    ZLinkSpotWorkers? owner = null
 ) : ZLinkIoWork, IZLinkWorkerCall<TResult>
 {
+    internal override ZLinkSpotWorkers? Owner => owner;
     internal override string Name => work.Method.Name;
     private readonly CancellationToken runtimeStopToken = pool.ShutdownToken;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;

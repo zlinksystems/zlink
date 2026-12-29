@@ -110,6 +110,8 @@ public sealed class ShutdownHeldHandlerTests
         Reply,
         Throw,
         UseClient,
+        CpuWorker,
+        IoWorker,
     }
 
     [Theory]
@@ -118,6 +120,8 @@ public sealed class ShutdownHeldHandlerTests
     [InlineData(Work.MeshNode, Late.Reply)]
     [InlineData(Work.MeshChannel, Late.Reply)]
     [InlineData(Work.SpotLocal, Late.Reply)]
+    [InlineData(Work.SpotLocal, Late.CpuWorker)]
+    [InlineData(Work.SpotLocal, Late.IoWorker)]
     [InlineData(Work.SpotRemote, Late.Reply)]
     [InlineData(Work.ActorLocal, Late.Reply)]
     [InlineData(Work.ActorRemote, Late.Reply)]
@@ -159,6 +163,14 @@ public sealed class ShutdownHeldHandlerTests
                     .Request(ZLinkMessage.Empty)
                     .Timeout(Limit)
                     .Async();
+            if (late is Late.CpuWorker or Late.IoWorker)
+                await server
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate("other-spot", TypeName)
+                    .InMesh(Mesh)
+                    .Request(ZLinkMessage.Empty)
+                    .Timeout(Limit)
+                    .Async();
             if (work is Work.ActorLocal or Work.ActorRemote)
                 Assert.IsType<ZLinkActorCreateResult.Created>(
                     await server
@@ -187,10 +199,22 @@ public sealed class ShutdownHeldHandlerTests
             probe.UseClientAsync = () => SendAsync(server.Services);
             shutdown = runtime.ShutdownAsync(Deadline).AsTask();
             await probe.Cancelled.Task.WaitAsync(Deadline + AfterDeadline);
+            if (late is Late.CpuWorker or Late.IoWorker)
+            {
+                await probe.OtherClosed.Task.WaitAsync(Limit);
+                Assert.True(probe.Ended.Task.IsCompleted);
+                Assert.Equal(0, probe.HeldClosing);
+                Assert.Equal(1, probe.OtherClosing);
+            }
             Assert.False(shutdown.IsCompleted);
             probe.Release.TrySetResult();
             var result = await shutdown.WaitAsync(Limit);
             AssertForcedAtDeadline(server, result);
+            if (late is Late.CpuWorker or Late.IoWorker)
+            {
+                Assert.Equal(1, probe.HeldClosing);
+                Assert.Equal(1, probe.OtherClosing);
+            }
             Assert.True(probe.Ended.Task.IsCompleted);
             if (caller is not null && late == Late.Reply)
                 await calls.Last().WaitAsync(Limit);
@@ -492,6 +516,39 @@ public sealed class ShutdownHeldHandlerTests
     public sealed class Probe
     {
         internal Late Late { get; init; }
+        internal int OtherClosing;
+        internal int HeldClosing;
+        internal TaskCompletionSource OtherClosed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal async ValueTask<Held> RunWorker(IZLinkSpotContext context, CancellationToken token)
+        {
+            var call =
+                Late == Late.CpuWorker
+                    ? context.RunCpuWorker(_ =>
+                    {
+                        Entered.TrySetResult();
+                        Release.Task.GetAwaiter().GetResult();
+                        return 42;
+                    })
+                    : context.RunIoWorker<int>(async _ =>
+                    {
+                        Entered.TrySetResult();
+                        await Release.Task;
+                        return 42;
+                    });
+            var error = await Record.ExceptionAsync(() => call.Async(token).AsTask());
+            Ended.TrySetResult(
+                error
+                    is OperationCanceledException
+                        or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
+                    ? null
+                    : error ?? new InvalidOperationException("Worker was not cancelled")
+            );
+            Cancelled.TrySetResult();
+            return new Held("held");
+        }
+
         internal Func<Task>? UseClientAsync { get; set; }
         internal Func<Task>? WaitOnPeerAsync { get; set; }
         internal TaskCompletionSource Entered { get; } =
@@ -548,8 +605,20 @@ public sealed class ShutdownHeldHandlerTests
         ) => await probe.RunAsync(cancellationToken);
     }
 
-    public sealed class HoldSpot(IZLinkSpotContext context) : IZLinkSpot
+    public sealed class HoldSpot(IZLinkSpotContext context, Probe probe) : IZLinkSpot
     {
+        public ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken token)
+        {
+            if (Context.SpotId == "held-spot")
+                Interlocked.Increment(ref probe.HeldClosing);
+            else
+            {
+                Interlocked.Increment(ref probe.OtherClosing);
+                probe.OtherClosed.TrySetResult();
+            }
+            return ValueTask.CompletedTask;
+        }
+
         public IZLinkSpotContext Context { get; } = context;
 
         public ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
@@ -566,7 +635,10 @@ public sealed class ShutdownHeldHandlerTests
             IZLinkMessageContext context,
             Hold request,
             CancellationToken cancellationToken
-        ) => probe.RunAsync(cancellationToken);
+        ) =>
+            probe.Late is Late.CpuWorker or Late.IoWorker
+                ? probe.RunWorker(spot.Context, cancellationToken)
+                : probe.RunAsync(cancellationToken);
     }
 
     public sealed class HoldActor(IZLinkActorContext context) : IZLinkActor

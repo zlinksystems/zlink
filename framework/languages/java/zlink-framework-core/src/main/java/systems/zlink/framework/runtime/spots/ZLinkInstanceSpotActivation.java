@@ -472,12 +472,16 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     CompletionStage<Void> closingStage(ZLinkSpotCloseReason reason, Instant deadline) {
-        return context.runClosing(
+        Supplier<CompletionStage<Void>> callback =
                 () ->
                         closingCallback(
                                 () ->
                                         spot.onClosing(
-                                                new ZLinkSpotClosingContext(reason, deadline))));
+                                                new ZLinkSpotClosingContext(reason, deadline)));
+        return context.runClosing(
+                reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                        ? () -> context.workers.beforeClosing(callback)
+                        : callback);
     }
 
     CompletionStage<Boolean> closeExplicit() {

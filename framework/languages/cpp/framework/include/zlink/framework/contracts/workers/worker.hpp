@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <thread>
@@ -157,6 +158,45 @@ class worker_scheduler_t
     virtual bool try_schedule (std::function<void (std::stop_token)> work) = 0;
     virtual std::shared_ptr<void> retain_io () { return {}; }
     virtual std::stop_token stop_token () const noexcept { return {}; }
+
+    // The scheduler belongs to one activation, even when its pool is shared.
+    bool start_work ()
+    {
+        std::lock_guard lock (_gate);
+        if (_closing)
+            return false;
+        ++_running;
+        return true;
+    }
+
+    void finish_work ()
+    {
+        std::shared_ptr<task_completion_source_t<void>> drained;
+        {
+            std::lock_guard lock (_gate);
+            if (--_running == 0)
+                drained = std::move (_drained);
+        }
+        if (drained)
+            drained->complete (result_t<void>::success ());
+    }
+
+    task_t<void> drain ()
+    {
+        std::lock_guard lock (_gate);
+        _closing = true;
+        if (_running == 0)
+            return task_t<void> (result_t<void>::success ());
+        if (!_drained)
+            _drained = std::make_shared<task_completion_source_t<void>> ();
+        return _drained->task ();
+    }
+
+  private:
+    std::mutex _gate;
+    std::size_t _running = 0;
+    bool _closing = false;
+    std::shared_ptr<task_completion_source_t<void>> _drained;
 };
 
 template <typename TResult, typename TWork>

@@ -283,7 +283,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
             foreach (var slot in _threads.Values)
                 if (slot.Current is { } item)
                     items.Add(
-                        $"host worker {(item.Run.Target as IZLinkWorkerOperation)?.Name ?? item.Run.Method.Name} {Stopwatch.GetElapsedTime(slot.StartedAt).TotalMilliseconds:F0}ms"
+                        $"{((item.Run.Target as IZLinkWorkerOperation)?.Owner is { } owner ? "spot=" + owner.SpotId : "host")} worker {(item.Run.Target as IZLinkWorkerOperation)?.Name ?? item.Run.Method.Name} {Stopwatch.GetElapsedTime(slot.StartedAt).TotalMilliseconds:F0}ms"
                     );
     }
 

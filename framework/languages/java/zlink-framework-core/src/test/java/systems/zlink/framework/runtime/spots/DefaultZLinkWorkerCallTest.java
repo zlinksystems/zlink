@@ -15,6 +15,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.spots.ZLinkIoWorkerTask;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkWorkerCancellation;
@@ -33,6 +34,63 @@ import java.util.function.Supplier;
 
 class DefaultZLinkWorkerCallTest {
     private ZLinkWorkerPool pool;
+
+    @Test
+    void hostRelocationSection14SpotWorkers() throws Exception {
+        for (boolean io : new boolean[] {false, true}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var first = new ZLinkWorkerShutdown.Owner("one");
+                var second = new ZLinkWorkerShutdown.Owner("two");
+                var entered = new CountDownLatch(1);
+                var release = new CompletableFuture<Integer>();
+                var a = new AtomicInteger();
+                var b = new AtomicInteger();
+                var handle =
+                        io
+                                ? new DefaultZLinkIoWorkerCall<Integer>(
+                                                workers,
+                                                token -> {
+                                                    entered.countDown();
+                                                    return release;
+                                                },
+                                                first)
+                                        .submit()
+                                : new DefaultZLinkWorkerCall<Integer>(
+                                                workers,
+                                                token -> {
+                                                    entered.countDown();
+                                                    return release.join();
+                                                },
+                                                first)
+                                        .submit();
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    handle.toCompletableFuture().cancel(false);
+                    assertTrue(handle.toCompletableFuture().isDone());
+                    var closing =
+                            first.beforeClosing(
+                                    () -> {
+                                        a.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                    second.beforeClosing(
+                                    () -> {
+                                        b.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+                    assertEquals(0, a.get());
+                    assertEquals(1, b.get());
+                    release.complete(42);
+                    closing.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(1, a.get());
+                } finally {
+                    release.complete(42);
+                }
+            }
+        }
+    }
 
     @AfterEach
     void closePool() {

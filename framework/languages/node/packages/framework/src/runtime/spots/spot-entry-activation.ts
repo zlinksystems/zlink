@@ -354,7 +354,8 @@ export class ZLinkEntrySpotActivation {
   notifyClosing(deadline?: SpotClosingDeadline): Promise<void> {
     if (!this.initialized) return Promise.resolve();
     return (this.closing ??= this.spotSerialExecutor.waitForApplication().then(() =>
-      this.spotSerialExecutor.executeLifecycle(() => {
+      this.spotSerialExecutor.executeLifecycle(async () => {
+        await this.serial.workers.drain();
         const close = (closingDeadline: SpotClosingDeadline) =>
           invokeSpotClosing(
             this.entrySpot.onClosing?.bind(this.entrySpot),

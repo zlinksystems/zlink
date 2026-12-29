@@ -23,7 +23,15 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
     private final AtomicBoolean terminated = new AtomicBoolean();
     private Duration timeout;
 
+    private final ZLinkWorkerShutdown.Owner owner;
+
     DefaultZLinkIoWorkerCall(ZLinkWorkerPool pool, ZLinkIoWorkerTask<T> work) {
+        this(pool, work, null);
+    }
+
+    DefaultZLinkIoWorkerCall(
+            ZLinkWorkerPool pool, ZLinkIoWorkerTask<T> work, ZLinkWorkerShutdown.Owner owner) {
+        this.owner = owner;
         this.pool = Objects.requireNonNull(pool, "pool");
         this.work = Objects.requireNonNull(work, "work");
     }
@@ -71,7 +79,7 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                     }
                 });
         var worker =
-                new ZLinkWorkerShutdown(work, "io-worker") {
+                new ZLinkWorkerShutdown(work, "io-worker", owner) {
                     @Override
                     public void run() {
                         result.cancel(false);

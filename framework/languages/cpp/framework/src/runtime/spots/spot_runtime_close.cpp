@@ -78,6 +78,10 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
   spot_closing_context_t context,
   std::stop_token cleanup_cancellation)
 {
+    if (context.reason == spot_close_reason_t::host_shutdown && worker_scheduler)
+        co_await worker_scheduler->drain ();
+    if (!callback || !instance)
+        co_return;
     if (cleanup_cancellation.stop_requested ()
         && context.reason != spot_close_reason_t::host_shutdown)
         std::rethrow_exception (make_cancellation_exception (
@@ -94,11 +98,8 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
         auto closing = is_entry_spot () && serial_queue && !owns_current_serial_turn ()
                          ? serial_queue->run_drained_lifecycle (std::move (invoke))
                          : invoke ();
-        observe_task_terminal (
-          closing, [self = shared_from_this (), closing_context] (const result_t<void> &) {
-              self->closing_started.store ({});
-          });
-        return closing;
+        co_await closing;
+        closing_started.store ({});
     }
     catch (...) {
         closing_started.store ({});
@@ -542,7 +543,8 @@ void spot_context_state_t::run_local_close_steps (
         const auto instance = spot_instance;
         auto on_closing =
           owner->lane.run ([&] { return std::exchange (lifecycle.on_closing, {}); }).get ();
-        if (on_closing && instance) {
+        if ((on_closing && instance)
+            || (reason == spot_close_reason_t::host_shutdown && worker_scheduler)) {
             runtime::host::after_close_step (
               invoke_spot_closing (std::move (on_closing), instance.get (),
                                    spot_closing_context_t{reason, deadline}, cleanup_cancellation),

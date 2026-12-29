@@ -5,6 +5,7 @@
 #include <zlink/detail/stream_packet_name.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -127,6 +128,8 @@ struct inbound_message_context_t
     std::string topic;
     std::optional<std::string> source;
     std::function<void ()> before_application_handler;
+    // Only the synchronous registration lookup writes this observation slot.
+    std::atomic<const std::string *> *registration_name = nullptr;
 
     publish_message_context_t as_publish_context () const
     {

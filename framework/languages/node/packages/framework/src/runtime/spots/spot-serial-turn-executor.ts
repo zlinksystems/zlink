@@ -1,3 +1,4 @@
+import { SpotWorkers } from '../workers/spot-workers';
 import type { RunningApplication } from '../host/shutdown-observation';
 import { awaitWithAbort } from '../abort';
 import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
@@ -43,6 +44,7 @@ export class ZLinkSpotSerialTurnExecutor {
       'SPOT is closing.'
     );
   }
+  readonly workers: SpotWorkers;
   private readonly scheduler: ZLinkSerialExecutionQueue;
   private depth = 0;
   private running?: ZLinkSpotSerialTurn;
@@ -71,6 +73,7 @@ export class ZLinkSpotSerialTurnExecutor {
     readonly sourceSpotId?: SpotId,
     schedulerOptions?: ZLinkSerialSchedulerOptions
   ) {
+    this.workers = new SpotWorkers(sourceSpotId);
     this.scheduler = new ZLinkSerialExecutionQueue(
       (record) => this.runQueuedRecord(record),
       schedulerOptions,

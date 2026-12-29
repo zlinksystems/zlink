@@ -1002,10 +1002,16 @@ class spot_context_t
               auto task = completion->task ();
               auto shared_work = std::make_shared<TWork> (std::move (work));
               const auto scheduled = scheduler->try_schedule (
-                [shared_work, completion, cancellation] (std::stop_token) mutable {
+                [scheduler, shared_work, completion, cancellation] (std::stop_token) mutable {
                     if (cancellation.stop_requested ())
                         return;
+                    if (!scheduler->start_work ()) {
+                        completion->complete (result_t<result_type>::failure (
+                          framework_error_kind_t::shutting_down, "Spot is closing"));
+                        return;
+                    }
                     auto result = detail::run_worker_body<result_type> (*shared_work, cancellation);
+                    scheduler->finish_work ();
                     if (cancellation.stop_requested ()) {
                         return;
                     }
@@ -1053,6 +1059,11 @@ class spot_context_t
                                           cancellation] (std::stop_token) mutable {
                     if (cancellation.stop_requested ())
                         return;
+                    if (!scheduler->start_work ()) {
+                        completion->complete (result_t<result_type>::failure (
+                          framework_error_kind_t::shutting_down, "Spot is closing"));
+                        return;
+                    }
                     try {
                         auto retained = scheduler->retain_io ();
                         auto pending = detail::invoke_worker_async (*shared_work, cancellation);
@@ -1061,27 +1072,27 @@ class spot_context_t
                          * I/O task retain its own state after the wrapper has
                          * timed out. */
                         detail::observe_task_terminal (
-                          pending,
-                          [completion, completed, shared_work, retained = std::move (retained),
-                           cancellation] (const result_t<result_type> &value) mutable {
-                              retained.reset ();
-                              if (cancellation.stop_requested ()) {
-                                  completed->store (true);
+                          pending, [scheduler, completion, completed, shared_work,
+                                    retained = std::move (retained),
+                                    cancellation] (const result_t<result_type> &value) mutable {
+                              if (completed->exchange (true))
                                   return;
-                              }
-                              if (!completed->exchange (true)) {
+                              retained.reset ();
+                              scheduler->finish_work ();
+                              if (!cancellation.stop_requested ())
                                   completion->complete (value);
-                              }
                           });
                     }
                     catch (const framework_exception_t &) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               std::current_exception ()));
                         }
                     }
                     catch (const std::exception &error) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, error.what ()))));
@@ -1089,6 +1100,7 @@ class spot_context_t
                     }
                     catch (...) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, "I/O worker failed"))));

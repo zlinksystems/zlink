@@ -142,7 +142,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     boost::asio::awaitable<result_t<void>>
     drain_server_owner (std::shared_ptr<raw_client_server_server_t> server, std::string owner);
     task_t<void> dispatch_server_record (std::shared_ptr<raw_client_server_server_t> server,
-                                         mesh::service_mailbox_record_t record);
+                                         mesh::service_mailbox_record_t record,
+                                         running_calls_t::name_t *name);
     void stop_servers (std::chrono::steady_clock::time_point deadline);
     void stop_clients ();
 

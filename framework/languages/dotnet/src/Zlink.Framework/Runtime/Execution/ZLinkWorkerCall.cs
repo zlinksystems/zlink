@@ -2,9 +2,52 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Execution;
 
+// One activation owns this barrier. A caller timeout cannot release its worker.
+internal sealed class ZLinkSpotWorkers(string spotId)
+{
+    private int _running;
+    private bool _closed;
+    private TaskCompletionSource? _drained;
+
+    internal string SpotId => spotId;
+
+    internal void Start()
+    {
+        lock (this)
+        {
+            if (_closed)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "Spot is closing."
+                );
+            _running++;
+        }
+    }
+
+    internal void Finish()
+    {
+        lock (this)
+            if (--_running == 0)
+                _drained?.TrySetResult();
+    }
+
+    internal Task DrainAsync()
+    {
+        lock (this)
+        {
+            _closed = true;
+            if (_running == 0)
+                return Task.CompletedTask;
+            _drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _drained.Task;
+        }
+    }
+}
+
 internal interface IZLinkWorkerOperation
 {
     string Name { get; }
+    ZLinkSpotWorkers? Owner { get; }
 }
 
 /// <summary>
@@ -15,7 +58,8 @@ internal interface IZLinkWorkerOperation
 /// </summary>
 internal sealed class ZLinkWorkerCall<TResult>(
     ZLinkWorkerPool pool,
-    Func<CancellationToken, TResult> work
+    Func<CancellationToken, TResult> work,
+    ZLinkSpotWorkers? owner = null
 ) : IZLinkWorkerCall<TResult>
 {
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
@@ -70,7 +114,7 @@ internal sealed class ZLinkWorkerCall<TResult>(
         CancellationToken callerToken
     )
     {
-        var execution = new Execution(work, complete, fail, cancel, _timeout);
+        var execution = new Execution(work, complete, fail, cancel, _timeout, owner);
         execution.Start(pool, callerToken);
     }
 
@@ -87,10 +131,12 @@ internal sealed class ZLinkWorkerCall<TResult>(
         Action<TResult> complete,
         Action<Exception> fail,
         Action<CancellationToken> cancel,
-        TimeSpan? timeout
+        TimeSpan? timeout,
+        ZLinkSpotWorkers? workers
     ) : IZLinkWorkerOperation
     {
         public string Name => work.Method.Name;
+        public ZLinkSpotWorkers? Owner => workers;
 
         private readonly ZLinkStateLane _lane = new();
         private readonly Action<CancellationToken> _cancel = cancel;
@@ -184,7 +230,26 @@ internal sealed class ZLinkWorkerCall<TResult>(
                         _workTokenSource!.Token,
                         _timeoutSource.Token
                     );
-                var result = work(linked?.Token ?? _workTokenSource!.Token);
+                if (Volatile.Read(ref _settled) != 0)
+                    return;
+                try
+                {
+                    workers?.Start();
+                }
+                catch (ZLinkFrameworkException)
+                {
+                    FailStopped();
+                    return;
+                }
+                TResult result;
+                try
+                {
+                    result = work(linked?.Token ?? _workTokenSource!.Token);
+                }
+                finally
+                {
+                    workers?.Finish();
+                }
                 TrySettle(static (self, state) => self._complete((TResult)state!), this, result);
             }
             catch (OperationCanceledException) when (_workTokenSource!.IsCancellationRequested)

@@ -868,11 +868,8 @@ std::string fanout_location_runtime_t::running_application ()
     std::string record;
     const auto resources = std::atomic_load_explicit (&_resources, std::memory_order_acquire);
     for (const auto &subscriber : resources->subscribers) {
-        auto snapshot =
-          subscriber.dispatch_queue->running_application ("host " + subscriber.channel_name)
-            .result_for (std::chrono::milliseconds (50));
-        if (snapshot && *snapshot)
-            record += snapshot->value ();
+        record +=
+          subscriber.dispatch_queue->running_application ("host " + subscriber.channel_name);
     }
     return record;
 }
