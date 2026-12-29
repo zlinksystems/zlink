@@ -199,7 +199,7 @@ test('overlapping Prepare waits for Actor Restore and holds no participants whil
   assert.deepEqual(events, ['restore', 'discard']);
 });
 
-for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence']) {
+for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence', 'rollback']) {
   test('relocation flow section 4.4 target attempt ' + outcome, async (t) => {
     const f = fixture();
     f.connect();
@@ -225,6 +225,7 @@ for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence'])
     const abort = prior.owner.abort.bind(prior.owner);
     prior.owner.abort = async (...args) => {
       await release.promise;
+      if (outcome === 'rollback') throw new Error('rollback failed');
       return abort(...args);
     };
     if (outcome === 'verified') prior.cutoverReceived = true;
@@ -245,7 +246,12 @@ for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence'])
     release.resolve();
     await turn();
     t.mock.timers.tick(Number(f.prepare.deadlineUnixMs) - Date.now());
-    if (replacing) {
+    if (outcome === 'rollback') {
+      assert.match((await result).message, /rollback failed/);
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      assert.equal(prior.phase, 'failed');
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    } else if (replacing) {
       assert.equal((await result).targetAttemptGeneration, 2n);
       assert.equal(f.runtime.targetStages.has('attempt'), false);
       assert.equal(f.runtime.targetStages.get('next').phase, 'ready');

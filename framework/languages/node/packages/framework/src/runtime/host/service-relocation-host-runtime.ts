@@ -4582,6 +4582,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const fingerprint = stringifyWire(request);
     const existing = this.targetStages.get(stagingId);
     if (existing !== undefined) {
+      if (existing.phase === 'failed') {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Relocation target staging has not been released.'
+        );
+      }
       return relocationReady(request);
     }
     const terminal = this.terminalTargets.get(stagingId);
@@ -6554,9 +6560,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     });
     try {
       await this.abortTargetStage(stage, signal, disposition);
-    } finally {
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
       this.targetStages.delete(stagingId);
+      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+    } finally {
       this.targetAssemblies.delete(stagingId);
     }
   }
