@@ -60,7 +60,10 @@ foreach(_target IN LISTS _sample_targets)
   endif()
   get_target_property(_target_type ${_target} TYPE)
   if(WIN32 AND _target_type STREQUAL "EXECUTABLE"
-      AND NOT TARGET zlink_framework_cpp_stage_native_runtime)
+      AND NOT TARGET zlink_framework_cpp_stage_native_runtime) # The Framework build copies them itself.
+    # Windows has no RPATH: the loader looks next to the executable. Core is a
+    # DLL (zlink.dll) that no package manager deploys for us, so copy every
+    # runtime DLL this target links, Core included, beside it.
     list(APPEND _runtime_targets ${_target})
   endif()
 endforeach()
@@ -71,7 +74,7 @@ if(_runtime_targets)
   endforeach()
   list(GET _runtime_targets 0 _runtime_reference_target)
   set(_runtime_copy_target "${PROJECT_NAME}_runtime_dlls")
-  string(JOIN ";" _runtime_dlls_expr ${_runtime_dlls})
+  string(JOIN "" _runtime_dlls_expr ${_runtime_dlls})
   add_custom_target(${_runtime_copy_target}
     COMMAND "${CMAKE_COMMAND}" -E make_directory
       "$<TARGET_FILE_DIR:${_runtime_reference_target}>"

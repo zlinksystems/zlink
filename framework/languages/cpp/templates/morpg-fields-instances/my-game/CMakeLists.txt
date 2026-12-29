@@ -22,7 +22,6 @@ if(BUILD_TESTING)
 endif()
 add_executable(my-game-e2e e2e/main.cpp)
 target_link_libraries(my-game-e2e PRIVATE MyGame.Shared zlink::stream_connector zlink::framework)
-set(_runtime_targets)
 foreach(target my-game-session my-game-field my-game-instance my-game-e2e)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   if(MSVC)
@@ -30,25 +29,20 @@ foreach(target my-game-session my-game-field my-game-instance my-game-e2e)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
-  if(WIN32)
-    list(APPEND _runtime_targets ${target})
-  endif()
 endforeach()
-if(_runtime_targets)
-  set(_runtime_dlls)
-  foreach(target IN LISTS _runtime_targets)
-    list(APPEND _runtime_dlls "$<TARGET_RUNTIME_DLLS:${target}>")
-  endforeach()
-  list(GET _runtime_targets 0 _runtime_reference_target)
-  string(JOIN ";" _runtime_dlls_expr ${_runtime_dlls})
+if(WIN32)
   add_custom_target(MyGame_runtime_dlls
     COMMAND "${CMAKE_COMMAND}" -E make_directory
-      "$<TARGET_FILE_DIR:${_runtime_reference_target}>"
+      "$<TARGET_FILE_DIR:my-game-session>"
     COMMAND "${CMAKE_COMMAND}" -E
-      "$<IF:$<BOOL:${_runtime_dlls_expr}>,copy_if_different,true>"
-      ${_runtime_dlls} "$<TARGET_FILE_DIR:${_runtime_reference_target}>"
+      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:my-game-session>$<TARGET_RUNTIME_DLLS:my-game-field>$<TARGET_RUNTIME_DLLS:my-game-instance>$<TARGET_RUNTIME_DLLS:my-game-e2e>>,copy_if_different,true>"
+      $<TARGET_RUNTIME_DLLS:my-game-session>
+      $<TARGET_RUNTIME_DLLS:my-game-field>
+      $<TARGET_RUNTIME_DLLS:my-game-instance>
+      $<TARGET_RUNTIME_DLLS:my-game-e2e> "$<TARGET_FILE_DIR:my-game-session>"
     COMMAND_EXPAND_LISTS VERBATIM)
-  foreach(target IN LISTS _runtime_targets)
-    add_dependencies(${target} MyGame_runtime_dlls)
-  endforeach()
+  add_dependencies(my-game-session MyGame_runtime_dlls)
+  add_dependencies(my-game-field MyGame_runtime_dlls)
+  add_dependencies(my-game-instance MyGame_runtime_dlls)
+  add_dependencies(my-game-e2e MyGame_runtime_dlls)
 endif()
