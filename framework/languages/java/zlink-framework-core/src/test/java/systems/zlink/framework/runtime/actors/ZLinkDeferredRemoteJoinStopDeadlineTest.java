@@ -56,7 +56,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     private static Observations observations;
 
     @Test
-    void unsettledRemoteJoinNotifiesTheSourceActorOnceAtTheStopDeadline() throws Exception {
+    void unsettledRemoteJoinReportsOneDiagnosticWithoutNotifyingTheSourceActor() throws Exception {
         var evidence = new Observations();
         observations = evidence;
         var locations = new ZLinkInMemoryLocationStore();
