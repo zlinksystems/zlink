@@ -315,6 +315,11 @@ public final class ZLinkRuntimeMetrics {
                 "zlink.relocation.route_convergence", Kind.HISTOGRAM, Unit.SECONDS, Tag.UNIT_KIND),
         RELOCATION_CUTOVER_TIMEOUT(
                 "zlink.relocation.cutover_timeout", Kind.COUNTER, Unit.WARNING, Tag.UNIT_KIND),
+        RELOCATION_PUBLICATION_CLEAR_FAILED(
+                "zlink.relocation.publication_clear_failed",
+                Kind.COUNTER,
+                Unit.FAILURE,
+                Tag.MESH_NAME),
         HOST_SHUTDOWN_DURATION(
                 "zlink.host.shutdown.duration", Kind.HISTOGRAM, Unit.SECONDS, Tag.OUTCOME),
         HOST_SHUTDOWN_FORCED(

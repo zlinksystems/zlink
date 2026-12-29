@@ -49,6 +49,8 @@ import systems.zlink.framework.testing.ZLinkReplaceableStore;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -61,6 +63,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -68,6 +71,104 @@ import java.util.logging.Logger;
 final class ZLinkLocationRuntimeRecoveryTest {
     private static final Duration HEARTBEAT = Duration.ofSeconds(1);
     private static final Duration CLAIM_TIMEOUT = Duration.ofSeconds(5);
+
+    @Test
+    void committedCleanupFailureEmitsWarningAndMeshCounter() throws Exception {
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var owner = new ZLinkLocationOwnerToken("cleanup-metrics-owner", 1);
+        var now = Instant.now();
+        var store =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                            String ownerId, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseClaimed(owner, now.plus(ttl), now));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(now.plus(ttl), now));
+                    }
+
+                    @Override
+                    public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken token) {
+                        return CompletableFuture.completedFuture(0L);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
+                            ZLinkLocationOwnerToken token) {
+                        return CompletableFuture.completedFuture(
+                                ZLinkOwnerLeaseReleaseResult.RELEASED);
+                    }
+                };
+        var recorded = new CountDownLatch(1);
+        var tags = new AtomicReference<Map<String, String>>();
+        var warnings = new CopyOnWriteArrayList<LogRecord>();
+        Logger logger = Logger.getLogger(ZLinkLocationRuntime.class.getName());
+        Handler capture =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage()
+                                .equals("[zlink.runtime.relocation.publication_clear_failed]")) {
+                            warnings.add(record);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(capture);
+        try (var runtime =
+                        new ZLinkLocationRuntime(
+                                ZLinkRegisteredLocationStores.fromUnified(store),
+                                "cleanup-metrics-owner",
+                                Duration.ofSeconds(15),
+                                Duration.ofSeconds(1),
+                                Duration.ofSeconds(5),
+                                clock::get,
+                                scheduler);
+                var metrics =
+                        systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics
+                                .install(
+                                        new systems.zlink.framework.runtime.internal.metrics
+                                                .ZLinkRuntimeMetrics.Sink() {
+                                            @Override
+                                            public void increment(
+                                                    String name, Map<String, String> labels) {
+                                                if (name.equals(
+                                                        "zlink.relocation.publication_clear_failed")) {
+                                                    tags.set(labels);
+                                                    recorded.countDown();
+                                                }
+                                            }
+                                        })) {
+            runtime.metricScopes(List.of(Map.of("mesh_name", "cleanup-metrics")));
+            runtime.start(RoutingId.from("cleanup-metrics-node")).toCompletableFuture().join();
+
+            runtime.cleanCommitted(
+                    runtime.currentOwnerToken(),
+                    ignored ->
+                            CompletableFuture.failedFuture(
+                                    new IllegalStateException("cleanup provider unavailable")),
+                    () -> false);
+
+            assertTrue(recorded.await(3, TimeUnit.SECONDS), "cleanup failure counter was not emitted");
+            assertEquals(Map.of("mesh_name", "cleanup-metrics"), tags.get());
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.getFirst().getThrown() != null);
+        } finally {
+            logger.removeHandler(capture);
+        }
+    }
 
     @Test
     void descriptorPublicationDeadlineEndsOnlyTheWaitAndNextRenewalCanRepublish() throws Exception {

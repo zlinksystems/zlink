@@ -494,6 +494,14 @@
       }
     },
     {
+      "name": "zlink.relocation.publication_clear_failed",
+      "kind": "counter",
+      "unit": "{failure}",
+      "labels": [
+        "mesh_name"
+      ]
+    },
+    {
       "name": "zlink.relocation.duration",
       "kind": "histogram",
       "unit": "s",

@@ -115,6 +115,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     tags);
     }
 
+    private void reportPublicationClearFailure(Throwable failure) {
+        LOGGER.log(
+                Level.WARNING,
+                "[zlink.runtime.relocation.publication_clear_failed]",
+                failure);
+        for (var tags : metricScopes)
+            ZLinkRuntimeMetrics.increment(
+                    ZLinkRuntimeMetrics.Metric.RELOCATION_PUBLICATION_CLEAR_FAILED.metricName(),
+                    tags);
+    }
+
     private final Duration ownerLeaseTtl;
     private final Duration heartbeatInterval;
     private final Duration ownerLeaseRenewTimeout;
@@ -1255,6 +1266,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     pendingCleanup.remove(this);
                                     done.complete(null);
                                 } else {
+                                    reportPublicationClearFailure(failure);
                                     expired.set(true);
                                     pendingCleanup.replace(this, true);
                                     cancelIfStopped();
