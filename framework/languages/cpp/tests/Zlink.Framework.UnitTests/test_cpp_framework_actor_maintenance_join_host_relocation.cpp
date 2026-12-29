@@ -919,15 +919,20 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
     ASSERT_TRUE (host_lifecycle::wait_until (
       [&] { return store->preparing_entered.task ().await_ready (); }, wait_budget));
     const auto closing = services.get_required<fw::spot_manager_t> ().close (created.value ().spot);
-    ASSERT_TRUE (host_lifecycle::wait_until (
-      [&] { return closing_entered->task ().await_ready (); }, wait_budget));
+    // The close callback sits behind the readiness barrier, so it runs after
+    // the seal aborts on the Preparing conflict, not while Preparing is gated.
     store->preparing_release.complete (fw::result_t<void>::success ());
     const auto moved = moving.result_for (wait_budget);
     ASSERT_TRUE (moved.has_value () && *moved);
     EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (moved->value ().reason);
     EXPECT_EQ (moved->value ().reason, fw::relocation_reason_t::none);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return closing_entered->task ().await_ready (); }, wait_budget));
     closing_release->complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->delete_entered.task ().await_ready (); }, wait_budget));
+    store->delete_release.complete (fw::result_t<void>::success ());
     const auto closed = closing.result ();
     ASSERT_TRUE (closed);
     ASSERT_TRUE (closed.value ());
