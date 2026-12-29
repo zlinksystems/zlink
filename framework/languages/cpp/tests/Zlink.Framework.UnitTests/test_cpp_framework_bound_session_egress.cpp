@@ -466,12 +466,11 @@ int session_actor_relay_requests_complete_with_bound_push ()
                         .async ();
                     const auto first_reply = co_await first;
                     const auto second_reply = co_await second;
-                    if (!first_reply || !second_reply
-                        || first_reply.value ().decode<std::string> () != "first"
-                        || second_reply.value ().decode<std::string> () != "second")
+                    if (first_reply.decode<std::string> () != "first"
+                        || second_reply.decode<std::string> () != "second")
                         throw framework_exception_t (framework_error_kind_t::unavailable,
                                                      "concurrent relay replies did not complete");
-                    co_await stream.reply_packet (second_reply.value ()).async ();
+                    co_await stream.reply_packet (second_reply).async ();
                     co_return;
                 }
                 const auto first_reply =
@@ -479,7 +478,7 @@ int session_actor_relay_requests_complete_with_bound_push ()
                     .relay_request ("FirstRelay", message_t::from (std::string ("first")))
                     .timeout (std::chrono::seconds (2))
                     .async ();
-                if (!first_reply || first_reply.value ().decode<std::string> () != "first")
+                if (first_reply.decode<std::string> () != "first")
                     throw framework_exception_t (framework_error_kind_t::unavailable,
                                                  "first relay reply did not complete");
                 const auto second_reply =
@@ -487,10 +486,10 @@ int session_actor_relay_requests_complete_with_bound_push ()
                     .relay_request ("SecondRelay", message_t::from (std::string ("second")))
                     .timeout (std::chrono::seconds (2))
                     .async ();
-                if (!second_reply || second_reply.value ().decode<std::string> () != "second")
+                if (second_reply.decode<std::string> () != "second")
                     throw framework_exception_t (framework_error_kind_t::unavailable,
                                                  "second relay reply did not complete");
-                co_await stream.reply_packet (second_reply.value ()).async ();
+                co_await stream.reply_packet (second_reply).async ();
             }
 
           private:
@@ -625,8 +624,8 @@ int session_relay_other_path_observation ()
                       if (!request_seen->exchange (true, std::memory_order_acq_rel)) {
                           const auto pushed =
                             bound_session.send (std::string ("push-first")).async ().result ();
-                          observation->push_first_ok->store (static_cast<bool> (pushed),
-                                                             std::memory_order_release);
+                          observation->push_first_ok.store (static_cast<bool> (pushed),
+                                                            std::memory_order_release);
                           (void) host::reply (
                             record.reply_token,
                             {zlink::message_t::from (std::string ("boundary-first"))});
@@ -635,10 +634,10 @@ int session_relay_other_path_observation ()
                       second_seen->store (true, std::memory_order_release);
                       auto push_task = bound_session.send (std::string ("push-second")).async ();
                       const auto pushed = push_task.result_for (std::chrono::seconds (6));
-                      observation->push_second_ok->store (pushed.has_value ()
-                                                            && static_cast<bool> (*pushed),
-                                                          std::memory_order_release);
-                      observation->push_second_settled->store (true, std::memory_order_release);
+                      observation->push_second_ok.store (pushed.has_value ()
+                                                           && static_cast<bool> (*pushed),
+                                                         std::memory_order_release);
+                      observation->push_second_settled.store (true, std::memory_order_release);
                       (void) host::reply (record.reply_token, {zlink::message_t::from (
                                                                 std::string ("boundary-second"))});
                   },
@@ -677,30 +676,29 @@ int session_relay_other_path_observation ()
                 .relay_request ("FirstBoundary", message_t::from (std::string ("first")))
                 .timeout (std::chrono::seconds (2))
                 .async ();
-            observation->first_ok->store (static_cast<bool> (first_reply),
-                                          std::memory_order_release);
+            observation->first_ok.store (true, std::memory_order_release);
             host::pending_operation_t operation;
             const auto started_at = std::chrono::steady_clock::now ();
             const auto submitted = co_await owner->request_to_actor (
               local_actor_ref, {zlink::message_t::from (std::string ("boundary-second"))},
               operation, std::chrono::milliseconds (1500));
-            observation->second_submitted->store (submitted == zlink::submit_result_t::ok,
-                                                  std::memory_order_release);
+            observation->second_submitted.store (submitted == zlink::submit_result_t::ok,
+                                                 std::memory_order_release);
             const auto completed = co_await operation.completion->task ();
             const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
                                       std::chrono::steady_clock::now () - started_at)
                                       .count ();
-            observation->second_completed->store (static_cast<bool> (completed),
-                                                  std::memory_order_release);
+            observation->second_completed.store (static_cast<bool> (completed),
+                                                 std::memory_order_release);
             if (!completed && completed.error ()) {
-                observation->second_error_kind->store (
+                observation->second_error_kind.store (
                   static_cast<int> (completed.error ()->kind ()), std::memory_order_release);
                 observation->second_error_message = completed.error ()->what ();
             }
-            observation->second_elapsed_ms->store (static_cast<long long> (elapsed_ms),
-                                                   std::memory_order_release);
-            observation->push_second_before_reply->store (
-              observation->push_second_settled->load (std::memory_order_acquire),
+            observation->second_elapsed_ms.store (static_cast<long long> (elapsed_ms),
+                                                  std::memory_order_release);
+            observation->push_second_before_reply.store (
+              observation->push_second_settled.load (std::memory_order_acquire),
               std::memory_order_release);
             auto reply_submission = current_stream_reply_submission ();
             if (!reply_submission) {
@@ -713,10 +711,7 @@ int session_relay_other_path_observation ()
                 (void) terminal;
                 (void) sessions.complete_inbound (dispatch);
             });
-            if (first_reply)
-                co_await stream.reply_packet (first_reply.value ()).async ();
-            else
-                co_await stream.reply_packet (message_t::from (std::string ("none"))).async ();
+            co_await stream.reply_packet (first_reply).async ();
         }
 
       private:
@@ -746,7 +741,7 @@ int session_relay_other_path_observation ()
     }
     const auto dispatch_result = dispatch_done->task ().result_for (std::chrono::seconds (8));
     const auto settle_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (7);
-    while (!observation->push_second_settled->load (std::memory_order_acquire)
+    while (!observation->push_second_settled.load (std::memory_order_acquire)
            && std::chrono::steady_clock::now () < settle_deadline)
         std::this_thread::yield ();
     worker_stop->store (true, std::memory_order_release);
@@ -755,32 +750,32 @@ int session_relay_other_path_observation ()
     const auto replies = streams.written_payloads (stream);
     std::cerr
       << "session relay other-path observation"
-      << " first_ok=" << observation->first_ok->load (std::memory_order_acquire)
-      << " second_submitted=" << observation->second_submitted->load (std::memory_order_acquire)
-      << " second_completed=" << observation->second_completed->load (std::memory_order_acquire)
-      << " second_error_kind=" << observation->second_error_kind->load (std::memory_order_acquire)
+      << " first_ok=" << observation->first_ok.load (std::memory_order_acquire)
+      << " second_submitted=" << observation->second_submitted.load (std::memory_order_acquire)
+      << " second_completed=" << observation->second_completed.load (std::memory_order_acquire)
+      << " second_error_kind=" << observation->second_error_kind.load (std::memory_order_acquire)
       << " second_error_message=" << observation->second_error_message
-      << " second_elapsed_ms=" << observation->second_elapsed_ms->load (std::memory_order_acquire)
-      << " push_first_ok=" << observation->push_first_ok->load (std::memory_order_acquire)
+      << " second_elapsed_ms=" << observation->second_elapsed_ms.load (std::memory_order_acquire)
+      << " push_first_ok=" << observation->push_first_ok.load (std::memory_order_acquire)
       << " push_second_settled="
-      << observation->push_second_settled->load (std::memory_order_acquire)
-      << " push_second_ok=" << observation->push_second_ok->load (std::memory_order_acquire)
+      << observation->push_second_settled.load (std::memory_order_acquire)
+      << " push_second_ok=" << observation->push_second_ok.load (std::memory_order_acquire)
       << " push_second_before_reply="
-      << observation->push_second_before_reply->load (std::memory_order_acquire)
+      << observation->push_second_before_reply.load (std::memory_order_acquire)
       << " pushes=" << push_calls->load (std::memory_order_acquire)
       << " replies=" << replies.size ()
       << " reply_payload=" << (replies.empty () ? std::string{} : replies.front ().to_string ())
       << " dispatch_ok=" << (dispatch_result.has_value () && static_cast<bool> (*dispatch_result))
       << '\n';
     if (!dispatch_result || !static_cast<bool> (*dispatch_result)
-        || !observation->first_ok->load (std::memory_order_acquire)
-        || !observation->push_first_ok->load (std::memory_order_acquire) || replies.size () != 1)
+        || !observation->first_ok.load (std::memory_order_acquire)
+        || !observation->push_first_ok.load (std::memory_order_acquire) || replies.size () != 1)
         return 6;
-    const bool waited = !observation->second_completed->load (std::memory_order_acquire)
-                        && observation->second_error_kind->load (std::memory_order_acquire)
+    const bool waited = !observation->second_completed.load (std::memory_order_acquire)
+                        && observation->second_error_kind.load (std::memory_order_acquire)
                              == static_cast<int> (framework_error_kind_t::deadline_exceeded)
-                        && observation->second_elapsed_ms->load (std::memory_order_acquire) >= 1000
-                        && !observation->push_second_before_reply->load (std::memory_order_acquire);
+                        && observation->second_elapsed_ms.load (std::memory_order_acquire) >= 1000
+                        && !observation->push_second_before_reply.load (std::memory_order_acquire);
     return waited ? 0 : 7;
 }
 
