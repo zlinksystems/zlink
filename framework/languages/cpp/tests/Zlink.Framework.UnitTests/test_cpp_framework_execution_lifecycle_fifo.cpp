@@ -1610,7 +1610,7 @@ bool verify_deferred_settlement_terminal (bool fail_work,
 
 // Handler turn and execution gate §3–4. A resume finishes one segment.
 // Only the callback terminal gives the next lifecycle operation its turn.
-bool verify_lifecycle_resumes ()
+bool verify_lifecycle_resumes (bool close_before_last)
 {
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
@@ -1638,11 +1638,21 @@ bool verify_lifecycle_resumes ()
           release ();
       },
       lifecycle);
-    queue->post ("next-join", [&] { order.push_back (4); }, lifecycle);
+    if (!close_before_last)
+        queue->post ("next-join", [&] { order.push_back (4); }, lifecycle);
     worker.run_all ();
+    int shutdowns = 0;
     for (int step = 1; step <= 3; ++step) {
+        if (close_before_last && step == 3)
+            queue->close ();
         if (auto next = std::exchange (resume, {}))
             next ([&, step] {
+                const auto failure = fw::detail::take_serial_resume_failure ();
+                if (failure && failure->kind == fw::framework_error_kind_t::shutting_down
+                    && step == 3)
+                    ++shutdowns;
+                else if (failure)
+                    order.push_back (-1);
                 order.push_back (step);
                 if (step < 3)
                     release ();
@@ -1651,7 +1661,10 @@ bool verify_lifecycle_resumes ()
             });
         worker.run_all ();
     }
-    const bool passed = order == std::vector<int>{1, 2, 3, 4} && queue->pending_count () == 0;
+    const auto expected =
+      close_before_last ? std::vector<int>{1, 2, 3} : std::vector<int>{1, 2, 3, 4};
+    const bool passed = order == expected && shutdowns == int (close_before_last)
+                        && queue->pending_count () == 0 && spot->pending_count () == 0;
     if (!passed) {
         std::cerr << "lifecycle resume order=";
         for (auto step : order)
@@ -1667,7 +1680,8 @@ bool verify_lifecycle_resumes ()
 bool verify_deferred_extra_boundaries ()
 {
     bool passed = verify_generic_defer_registered_after_yield ();
-    passed = verify_lifecycle_resumes () && passed;
+    passed = verify_lifecycle_resumes (false) && passed;
+    passed = verify_lifecycle_resumes (true) && passed;
     for (const bool fail_work : {false, true})
         for (const bool fail_settlement : {false, true})
             passed = verify_deferred_settlement_terminal (fail_work, fail_settlement) && passed;

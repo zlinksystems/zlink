@@ -1009,6 +1009,14 @@ bool verify_real_join_completion_callback_owner (int policy,
                 const auto submitted = scheduler->run_until ([&] { return actor->submitted > i; },
                                                              std::chrono::seconds (5));
                 passed = passed && submitted && !terminal.await_ready () && same_actor_suffix == 0;
+                if (i > 0) {
+                    other_queue->post ("other-actor-between-yields", [&] { ++other_payload; });
+                    root->post ("spot-between-yields", [&] { ++spot_payload; });
+                    scheduler->run_all ();
+                    const auto expected = static_cast<int> (i + 1);
+                    passed = passed && other_payload == expected && spot_payload == expected
+                             && same_actor_suffix == 0;
+                }
                 actor->replies[i].complete (fw::result_t<int>::success (7));
             }
         }
@@ -1017,10 +1025,12 @@ bool verify_real_join_completion_callback_owner (int policy,
         passed = passed && terminal.await_ready ();
         if (terminal.await_ready ())
             passed = passed && static_cast<bool> (terminal.result ());
-        const int expected_payload = close_before_callback ? 0 : 1;
+        const int expected_payload = close_before_callback ? 0
+                                     : yield_callback ? static_cast<int> (actor->replies.size ())
+                                                      : 1;
         passed = passed && actor->entered == 1 && actor->returned == 1
                  && other_payload == expected_payload && spot_payload == expected_payload
-                 && same_actor_suffix == expected_payload;
+                 && same_actor_suffix == (close_before_callback ? 0 : 1);
     }
     const auto root_pending = root->pending_count ();
     const auto actor_pending = actor_queue->pending_count ();

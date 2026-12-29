@@ -328,14 +328,16 @@ TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
     // Keep the first target uncommitted until the source has suspended on
     // successive settlement retries. No client traffic is needed to drive it.
     fw::task_completion_source_t<void> commit;
-    std::atomic_int waits{0};
+    std::atomic_int turns{0};
     scope_exit_t reset ([] {
         fw::runtime::before_target_authority_commit = {};
         fw::runtime::settlement_wait_owner_source = {};
     });
     fw::runtime::before_target_authority_commit = [&] { return commit.task (); };
     fw::runtime::settlement_wait_owner_source = [&] {
-        if (++waits == 3)
+        // Reaching a fourth live turn proves three releases and reacquisitions.
+        const auto turn = fw::detail::capture_current_serial_turn ();
+        if (turn && !turn->released () && ++turns == 4)
             commit.complete (fw::result_t<void>::success ());
         return fw::detail::current_wait_owner ();
     };
@@ -380,7 +382,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
                                            [&] { return evidence->destroyed.size () >= count; });
     };
     ASSERT_TRUE (move_to (sender, *evidence, current_spot, 2));
-    ASSERT_GE (waits.load (), 3);
+    ASSERT_GE (turns.load (), 4);
     ASSERT_TRUE (left (1));
     ASSERT_TRUE (move_to (b.get_required<fw::actor_client_t> (), *evidence, local_spot, 3));
     ASSERT_TRUE (left (2));
