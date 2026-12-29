@@ -184,6 +184,17 @@ class offload_executor_t
         offload_executor_t *_executor = nullptr;
     };
     retained_work_t retain_internal_work () noexcept;
+    std::string running_application (const std::string &kind);
+    std::shared_ptr<void> retain_io ();
+    struct io_work_t
+    {
+        explicit io_work_t (offload_executor_t &owner);
+        ~io_work_t ();
+        offload_executor_t &owner;
+        io_work_t *previous = nullptr;
+        io_work_t *next = nullptr;
+        std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now ();
+    };
     // Initial placement uses the workers already created by the constructor.
     bool start_role (std::shared_ptr<role_t> role);
     // A transport contributes its former dedicated poller thread to this pool.
@@ -260,6 +271,7 @@ class offload_executor_t
         std::thread thread;
         std::condition_variable ready;
         std::optional<work_item_t> assignment;
+        std::chrono::steady_clock::time_point started{};
         std::size_t first_batch_index = 0;
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
@@ -305,6 +317,7 @@ class offload_executor_t
     // [0, _live_workers) run worker_loop; the rest have returned.
     std::vector<std::shared_ptr<worker_t>> _workers;
     worker_t *_idle_head = nullptr;
+    io_work_t *_running_io = nullptr;
     std::vector<std::stop_source *> _active_cancellations;
     std::size_t _min_worker_count = 1;
     std::size_t _max_worker_count = 1;

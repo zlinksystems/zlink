@@ -274,6 +274,47 @@ offload_executor_t::retained_work_t offload_executor_t::retain_internal_work () 
     return retained_work_t (*this);
 }
 
+offload_executor_t::io_work_t::io_work_t (offload_executor_t &executor) : owner (executor)
+{
+    std::lock_guard lock (owner._mutex);
+    ++owner._active;
+    next = std::exchange (owner._running_io, this);
+    if (next)
+        next->previous = this;
+}
+
+offload_executor_t::io_work_t::~io_work_t ()
+{
+    std::lock_guard lock (owner._mutex);
+    (previous ? previous->next : owner._running_io) = next;
+    if (next)
+        next->previous = previous;
+    owner.complete_work_locked ();
+}
+
+std::shared_ptr<void> offload_executor_t::retain_io ()
+{
+    return std::make_shared<io_work_t> (*this);
+}
+
+std::string offload_executor_t::running_application (const std::string &kind)
+{
+    std::lock_guard lock (_mutex);
+    std::string record;
+    auto append = [&] (const std::string &name, auto started) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - started);
+        record +=
+          " [host " + name + " " + _thread_name + " " + std::to_string (elapsed.count ()) + "ms]";
+    };
+    for (const auto &worker : _workers)
+        if (worker && worker->started != std::chrono::steady_clock::time_point{})
+            append (kind, worker->started);
+    for (auto *work = _running_io; work; work = work->next)
+        append ("io-worker", work->started);
+    return record;
+}
+
 bool offload_executor_t::try_submit_cancellable (std::function<void (std::stop_token)> work)
 {
     return try_submit_application (std::move (work));
@@ -743,6 +784,8 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 continue;
             }
             begin_batch_locked (worker);
+            if (!std::holds_alternative<std::shared_ptr<role_t>> (worker.assignment->work))
+                worker.started = std::chrono::steady_clock::now ();
             // The next worker is on its way before this one can block.
             const auto following =
               std::holds_alternative<std::shared_ptr<native_batch_t>> (worker.assignment->work)
@@ -820,6 +863,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 if (active != _active_cancellations.end ())
                     _active_cancellations.erase (active);
             }
+            worker.started = {};
             worker.assignment.reset ();
             if (was_role)
                 --_role_active;

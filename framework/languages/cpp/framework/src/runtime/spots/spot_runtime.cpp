@@ -1285,6 +1285,17 @@ spot_serial_executor_t::actor_executor_on_lane (const std::string &actor_id)
     return _worker_executor ? replace_actor_queue_on_lane (actor_id, {}) : nullptr;
 }
 
+void spot_serial_executor_t::collect_callback_queues (
+  const std::string &owner, std::vector<std::pair<std::string, queue_ptr_t>> &queues) const
+{
+    assert_on_lane ();
+    const std::shared_lock lock (_actor_executors_mutex);
+    for (const auto &[id, executor] : _actor_executors)
+        queues.emplace_back (owner + " actor=" + id, executor->queue ());
+    for (const auto &[name, queue] : _timer_queues)
+        queues.emplace_back (owner + " timer=" + name, queue);
+}
+
 std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::actor_queues () const
 {
     const std::shared_lock lock (_actor_executors_mutex);

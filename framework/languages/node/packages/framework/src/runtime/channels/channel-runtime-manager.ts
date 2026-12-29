@@ -59,6 +59,10 @@ export class ZLinkChannelRuntimeManager {
     return this.lifecycle.waitForHandlers();
   }
 
+  expireApplication(): void {
+    this.lifecycle.expireApplication();
+  }
+
   collectRunning(items: RunningApplication[]): void {
     this.lifecycle.collectRunning(items);
   }

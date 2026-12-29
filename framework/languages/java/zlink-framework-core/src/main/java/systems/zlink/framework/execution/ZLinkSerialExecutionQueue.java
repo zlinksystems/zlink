@@ -53,6 +53,11 @@ public final class ZLinkSerialExecutionQueue {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
                     @Override
+                    public void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+                        pool.collectRunning(items);
+                    }
+
+                    @Override
                     public void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
                         var active = queue.active;
                         var lifecycle = queue.suspendedLifecycle;

@@ -294,6 +294,21 @@ final class ZLinkChannelDispatchRegistry {
                 .thenCompose(ignored -> handlerDrains.sealAndAwaitZero("channels"));
     }
 
+    void expire() {
+        closing = true;
+        clientServerQueues.values().forEach(ZLinkApplicationExecutionScheduler.Owner::expire);
+        routeQueues.values().forEach(ZLinkApplicationExecutionScheduler.Owner::expire);
+        queues().forEach(ZLinkSerialExecutionQueue::discardApplications);
+    }
+
+    void collectRunning(List<String> items) {
+        clientServerQueues.forEach((name, queue) -> queue.collectRunning(items, name));
+        routeQueues.forEach((name, queue) -> queue.collectRunning(items, name));
+        queues().forEach(queue ->
+                systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess
+                        .collectRunning(queue, items, "host channel"));
+    }
+
     boolean isClosing() {
         return closing;
     }

@@ -192,6 +192,24 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
+    public void Host_relocation_section_14_observation_order()
+    {
+        var calls = new ZLinkProcessExecutionPool.RunningCalls();
+        var first = calls.Start(Environment.TickCount64);
+        calls.Finish(first);
+        var next = calls.Start(Environment.TickCount64);
+        Assert.Equal(first.Index, next.Index);
+        calls.Finish(first);
+        var running = new List<string>();
+        calls.Collect(running, "channel");
+        Assert.Single(running);
+        calls.Finish(next);
+        running.Clear();
+        calls.Collect(running, "channel");
+        Assert.Empty(running);
+    }
+
+    [Fact]
     public async Task Host_relocation_section_14_dispatch_order()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -200,9 +218,10 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         using var deadline = new CancellationTokenSource();
         var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var replyGate = new ZLinkChannelReplyGate();
+        var reporter = new AuditRuntimeFailureReporter();
         var queue = new ZLinkChannelApplicationDispatchQueue<int>(
             "deadline-test",
-            new AuditRuntimeFailureReporter(),
+            reporter,
             CancellationToken.None,
             deadline.Token,
             async (_, _) =>
@@ -222,6 +241,9 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         deadline.Cancel();
         try
         {
+            var items = new List<string>();
+            ZLinkProcessExecutionPool.CollectRunning(reporter, items);
+            Assert.Contains(items, item => item.Contains("deadline-test"));
             Assert.False(dispose.IsCompleted);
             Assert.True(replyGate.TryInvoke(static () => { }));
         }

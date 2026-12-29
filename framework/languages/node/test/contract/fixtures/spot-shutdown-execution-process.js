@@ -150,9 +150,20 @@ async function main() {
     await timerCancelled;
   }
   console.log('shutdown-started');
-  const result = await (mode === 'completed'
+  const shutdown = (mode === 'completed'
     ? runtime.shutdown()
     : runtime.shutdown({ deadlineMs: 50 }));
+  if (mode !== 'completed') {
+    let returned = false;
+    shutdown.then(() => { returned = true; });
+    await sourceCompleted.promise;
+    if (mode !== 'seal') await sourceClosed.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(returned, false);
+    assert.deepEqual(events, mode === 'seal' ? [] : ['target-started']);
+    targetRelease.resolve();
+  }
+  const result = await shutdown;
   console.log('shutdown-returned:' + JSON.stringify(result));
   if (mode !== 'completed') {
     if (
@@ -166,11 +177,6 @@ async function main() {
     result.reason !== framework.ZLinkFrameworkTerminationReason.None
   ) {
     throw new Error('A completed handler must report Stopped/None.');
-  }
-  if (mode !== 'completed') {
-    assert.deepEqual(events, mode === 'seal' ? [] : ['target-started']);
-    targetRelease.resolve();
-    targetRelease.resolve();
   }
   if (mode !== 'seal') await targetScopeDisposed.promise;
   await sourceClosed.promise;

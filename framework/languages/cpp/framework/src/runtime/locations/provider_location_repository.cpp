@@ -455,7 +455,8 @@ provider_location_repository_t::provider_location_repository_t (
     _monitoring (monitoring ? std::move (monitoring)
                             : std::make_shared<framework::detail::monitoring_runtime_state_t> ()),
     _capacity_metrics (_monitoring),
-    _store (std::move (store), *this)
+    _store (store, *this),
+    _renewal_store (store.for_renewal (), *this)
 {
     auto listener = std::make_shared<store_observation_t::listener_t> ();
     listener->answered = [this] (const store_time_t &answer) {
@@ -669,14 +670,14 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
         if (!attempt.active ())
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease renewal is no longer active");
-        auto current = co_await _store.read (key);
+        auto current = co_await _renewal_store.read (key);
         const auto *found = std::get_if<store_found_t> (&current);
         if (!found || owner_generation (found->value.bytes) != token.lease_generation)
             co_return owner_lease_renew_result_t{owner_lease_stale_t{}};
         store_write_request_t request;
         request.conditions.push_back (version_condition (key, found->value.version));
         request.mutations.push_back (store_put_t{key, found->value.bytes, lease_ttl});
-        auto scan = co_await acknowledge_isolation (token, request, attempt);
+        auto scan = co_await acknowledge_isolation (token, request, attempt, true);
         if (!scan || !attempt.active ())
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease renewal is no longer active");
@@ -2633,8 +2634,9 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
     if (attempt && !attempt->active ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "owner lease isolation attempt is no longer active");
+    auto &store = std::string_view (operation) == "lease_renew" ? _renewal_store : _store;
     auto result =
-      co_await await_result (_store.write_as (request, operation, cancellation, attempt));
+      co_await await_result (store.write_as (request, operation, cancellation, attempt));
     if (!result && attempt && !attempt->active ()
         && detail::failure_kind (result) == framework_error_kind_t::deadline_exceeded)
         (void) result.value ();
@@ -2776,21 +2778,22 @@ provider_location_repository_t::store_now_of (const store_read_result_t &read)
 }
 
 task_t<provider_location_repository_t::isolation_scan_t>
-provider_location_repository_t::scan_isolation ()
+provider_location_repository_t::scan_isolation (bool renewal)
 {
-    const auto revision = co_await _store.read (isolation_revision_key);
-    auto markers = co_await isolation_rows (preimage ({isolation_domain, ""}));
+    auto &store = renewal ? _renewal_store : _store;
+    const auto revision = co_await store.read (isolation_revision_key);
+    auto markers = co_await isolation_rows (preimage ({isolation_domain, ""}), renewal);
     co_return isolation_scan_t{condition_for (isolation_revision_key, revision),
                                std::move (markers.items)};
 }
 
 task_t<provider_location_repository_t::isolation_rows_t>
-provider_location_repository_t::isolation_rows (std::string prefix)
+provider_location_repository_t::isolation_rows (std::string prefix, bool renewal)
 {
     isolation_rows_t result;
     store_scan_request_t request{std::move (prefix), {}, location_page_item_limit};
     do {
-        auto response = co_await _store.scan (request);
+        auto response = co_await (renewal ? _renewal_store : _store).scan (request);
         auto *page = std::get_if<store_scan_page_t> (&response);
         if (!page)
             throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -2942,14 +2945,15 @@ isolation_attempt_t provider_location_repository_t::begin_isolation_attempt (
 task_t<std::optional<provider_location_repository_t::isolation_scan_t>>
 provider_location_repository_t::acknowledge_isolation (const location_owner_token_t &token,
                                                        store_write_request_t &batch,
-                                                       isolation_attempt_t &attempt)
+                                                       isolation_attempt_t &attempt,
+                                                       bool renewal)
 {
     for (;;) {
         if (!attempt.active ())
             co_return std::nullopt;
         if (attempt.creation_watermark == 0)
             attempt.creation_watermark = current_local_object_sequence ();
-        auto scan = co_await scan_isolation ();
+        auto scan = co_await scan_isolation (renewal);
         if (!attempt.active ())
             co_return std::nullopt;
         if (scan.markers.empty ()) {
@@ -2979,7 +2983,7 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
             const auto isolated = authority_from_store_key (authority).value;
             ids->insert (isolated);
             auto ack = isolation_ack (marker, token);
-            const auto observed = co_await _store.read (ack.key);
+            const auto observed = co_await (renewal ? _renewal_store : _store).read (ack.key);
             if (!attempt.active ())
                 co_return std::nullopt;
             if (const auto *found = std::get_if<store_found_t> (&observed)) {
@@ -3032,9 +3036,10 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
                                                  "Authority isolation ACK batch is invalid");
                 if (!attempt.active ())
                     co_return std::nullopt;
-                auto written = co_await write_async (
-                  std::move (acknowledgments), nullptr, {}, "compare_exchange",
-                  std::chrono::steady_clock::time_point::max (), {}, attempt);
+                auto written =
+                  co_await write_async (std::move (acknowledgments), nullptr, {},
+                                        renewal ? "lease_renew" : "compare_exchange",
+                                        std::chrono::steady_clock::time_point::max (), {}, attempt);
                 if (!attempt.active ())
                     co_return std::nullopt;
                 if (std::holds_alternative<store_write_conflict_t> (written)) {

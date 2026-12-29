@@ -267,7 +267,19 @@ class DefaultZLinkWorkerCallTest {
         assertInstanceOf(ZLinkWorkerTimeoutException.class, failure.getCause());
         assertTrue(cancellation.get().isCancellationRequested());
 
-        pending.complete(42);
+        var stopping = new CompletableFuture<Void>();
+        pool.registerShutdownListener(() -> stopping.complete(null));
+        var closing = CompletableFuture.supplyAsync(() -> {
+            pool.close();
+            return pending.isDone();
+        });
+        try {
+            stopping.get(5, TimeUnit.SECONDS);
+            assertFalse(closing.isDone());
+        } finally {
+            pending.completeExceptionally(new IllegalStateException());
+        }
+        assertTrue(closing.get(5, TimeUnit.SECONDS));
         assertTrue(result.isCompletedExceptionally());
     }
 

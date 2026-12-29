@@ -320,8 +320,19 @@ class channel_host_service_t::server_loop_t
         _shutdown_deadline = deadline;
         if (_handler_executor->wait_for_application_until (deadline))
             return _source->wait_for_replies_until (deadline);
-        _source->finish_replies ();
         return false;
+    }
+
+    std::string running_application ()
+    {
+        return _handler_executor->running_application ("channel");
+    }
+
+    void wait_for_application_return ()
+    {
+        _shutdown_deadline = std::chrono::steady_clock::now ();
+        _handler_executor->wait_for_application_until (
+          std::chrono::steady_clock::time_point::max ());
     }
 
     void stop ()
@@ -985,6 +996,20 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
             settled = loop->wait_for_accepted_callbacks_until (deadline);
         }) && settled;
     });
+}
+
+std::string channel_host_service_t::running_application ()
+{
+    std::string record;
+    for (auto &loop : _loops)
+        record += loop->running_application ();
+    return record;
+}
+
+void channel_host_service_t::wait_for_application_return () noexcept
+{
+    for (const auto &loop : _loops)
+        _runtime_failures->capture ([&] { loop->wait_for_application_return (); });
 }
 
 void channel_host_service_t::request_stop () noexcept

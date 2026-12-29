@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/execution_cases.hpp"
+#include "runtime/host/shutdown_observation.hpp"
 #include "../support/execution_signal.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -45,6 +46,14 @@ class controlled_worker_scheduler_t final : public zlink::framework::detail::wor
         std::lock_guard lock (mutex);
         worker_jobs.push (std::move (work));
         return true;
+    }
+
+    std::weak_ptr<void> retained;
+    std::shared_ptr<void> retain_io () override
+    {
+        auto claim = std::make_shared<int> (0);
+        retained = claim;
+        return claim;
     }
 
     void run_worker_job ()
@@ -133,6 +142,18 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
 
 int verify_workers_and_spot_gate ()
 {
+    std::vector<std::chrono::seconds> observations;
+    auto elapsed = std::chrono::seconds::zero ();
+    zlink::framework::detail::shutdown_observation_t::observe (
+      [&] { observations.push_back (elapsed); },
+      [&] (auto interval) {
+          elapsed += interval;
+          return observations.size () < 3;
+      });
+    if (observations
+        != std::vector{std::chrono::seconds (0), std::chrono::seconds (30),
+                       std::chrono::seconds (60)})
+        return 33;
     std::atomic_int unsupported_submit_count = 0;
     zlink::framework::request_call_t<int> unsupported_yield (
       "UnsupportedYield", [&unsupported_submit_count] (const auto &, auto, const auto &) {
@@ -267,9 +288,9 @@ int verify_workers_and_spot_gate ()
 
     auto timeout_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto timeout_context = context_with_scheduler (timeout_scheduler);
-    std::atomic_bool timeout_saw_cancellation = false;
+    std::atomic_bool timeout_started = false;
     auto timeout_call = timeout_context.run_cpu_worker ([&] (std::stop_token cancellation) {
-        timeout_saw_cancellation.store (cancellation.stop_requested ());
+        timeout_started.store (true);
         return 9;
     });
     auto timeout_task = timeout_call.timeout (std::chrono::milliseconds (5)).async ();
@@ -286,7 +307,7 @@ int verify_workers_and_spot_gate ()
         return 19;
     }
     timeout_scheduler->run_worker_job ();
-    if (!timeout_saw_cancellation.load ()
+    if (timeout_started.load ()
         || timeout_task.result ().error_kind ()
              != zlink::framework::framework_error_kind_t::deadline_exceeded) {
         return 20;
@@ -294,9 +315,9 @@ int verify_workers_and_spot_gate ()
 
     auto shutdown_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto shutdown_context = context_with_scheduler (shutdown_scheduler);
-    std::atomic_bool shutdown_saw_cancellation = false;
+    std::atomic_bool shutdown_started = false;
     auto shutdown_call = shutdown_context.run_cpu_worker ([&] (std::stop_token cancellation) {
-        shutdown_saw_cancellation.store (cancellation.stop_requested ());
+        shutdown_started.store (true);
         return 11;
     });
     auto shutdown_task = shutdown_call.async ();
@@ -311,7 +332,7 @@ int verify_workers_and_spot_gate ()
         return 22;
     }
     shutdown_scheduler->run_worker_job ();
-    if (!shutdown_saw_cancellation.load ()
+    if (shutdown_started.load ()
         || shutdown_task.result ().error_kind ()
              != zlink::framework::framework_error_kind_t::shutting_down) {
         return 23;
@@ -383,6 +404,20 @@ int verify_workers_and_spot_gate ()
                   << " ready=" << io_timeout_task.await_ready () << '\n';
         return 30;
     }
+
+    if (io_scheduler->retained.expired ())
+        return 31;
+    io_timeout_source->complete (zlink::framework::result_t<int>::success (42));
+    if (!io_scheduler->retained.expired ()) {
+        std::cerr << "I/O worker claim survived terminal delivery\n";
+        return 32;
+    }
+    auto failed_io = io_context.run_io_worker (
+      [] () -> zlink::framework::task_t<int> { throw std::runtime_error ("worker failure"); });
+    auto failed_task = failed_io.async ();
+    io_scheduler->run_worker_job ();
+    if (failed_task.result () || !io_scheduler->retained.expired ())
+        return 33;
 
     {
         zlink::framework::runtime::offload_executor_t deferred_executor (1);

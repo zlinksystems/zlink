@@ -356,7 +356,7 @@ export class DefaultZLinkSpotManager {
 
   private readonly factories: ReadonlySet<Type<ZLinkSpot>>;
   readonly activations: ZLinkSpotActivationRegistry;
-  private readonly workerRuntime: ZLinkWorkerRuntime;
+  readonly workerRuntime: ZLinkWorkerRuntime;
   private readonly locationClaim: ZLinkSpotLocationClaim;
   private readonly routedSpotPackets: ZLinkRoutedSpotPacketDispatch;
   private readonly actorMembership: ZLinkSpotActorMembership;

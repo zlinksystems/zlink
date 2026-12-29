@@ -48,3 +48,35 @@ test('Host relocation section 14 lease scope', async () => {
   await assert.rejects(store.invoke(read, [], renew.signal), StoreHandoffError);
   await store.dispose();
 });
+
+for (const failure of [false, true]) {
+  test(`Host relocation section 14 worker (failure=${failure})`, { timeout: 5000 }, async () => {
+    const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/workers');
+    const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const call = pool.scheduleIo(async function run(signal) {
+      started.resolve(signal);
+      return pending.promise;
+    }, 20);
+    const signal = await started.promise;
+    await assert.rejects(call, /timed out/);
+    assert.equal(signal.aborted, true);
+    let closed = false;
+    try {
+      const closing = pool.stop().then(() => { closed = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed, false);
+      const running = [];
+      pool.collectRunning(running);
+      assert.equal(running.length, 1);
+      assert.equal(running[0].name, 'run');
+      if (failure) pending.reject(new Error('worker'));
+      else pending.resolve();
+      await closing;
+      assert.equal(closed, true);
+    } finally {
+      pending.resolve();
+    }
+  });
+}

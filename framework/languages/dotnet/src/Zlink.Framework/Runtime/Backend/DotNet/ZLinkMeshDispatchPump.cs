@@ -161,7 +161,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     )
                     : RunTurn(worker, _stop.Token),
             ReportWorkerFailure,
-            maximumConcurrentTurns: ApplicationWorkerCount
+            maximumConcurrentTurns: ApplicationWorkerCount,
+            owner: _applicationTaskRunner?.ErrorSink,
+            name: "mesh"
         );
         if (_applicationTaskRunner is { } taskRunner)
             _sourceExecution = taskRunner.RegisterSource(
@@ -446,6 +448,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        worker.Started = Environment.TickCount64;
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.CompletedTask;
         worker.Ready.MaximumRecords = ReadyOwnersPerBatch;
@@ -464,7 +467,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 worker.Pending
             );
             worker.Transfer();
-            _applicationSource!.Retain(completion);
+            _applicationSource!.Retain(completion, worker);
             return ValueTask.CompletedTask;
         }
         (worker.Ready, worker.Received, worker.Pending) = draining.Result;
@@ -479,7 +482,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             return ValueTask.CompletedTask;
         var pending = worker.Pending;
         worker.Pending = [];
-        _applicationSource!.Retain(new ValueTask(Task.WhenAll(pending)));
+        _applicationSource!.Retain(new ValueTask(Task.WhenAll(pending)), worker);
         return ValueTask.CompletedTask;
     }
 

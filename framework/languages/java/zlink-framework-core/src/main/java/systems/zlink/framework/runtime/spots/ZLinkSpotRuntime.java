@@ -2471,6 +2471,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     public void collectRunning(List<String> items) {
+        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectWorkers(workerPool, items);
         spotLifecycle.collectRunning(items);
         instanceSpotActivations.values().forEach(activation ->
             systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectRunning(

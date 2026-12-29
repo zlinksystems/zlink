@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/host/shutdown_observation.hpp"
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
@@ -1318,6 +1319,23 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     auto monitoring = detail::monitoring_runtime_t (state.monitoring);
     monitoring.publish_drain (detail::drain_state_t::draining);
 
+    std::vector<detail::spot_node_runtime_t> nodes;
+    for (const auto &snapshot : detail::spot_node_runtime_t::snapshots (state.zlink)) {
+        if (auto node = detail::spot_node_runtime_t::from (state.zlink, snapshot.name))
+            nodes.push_back (*node);
+    }
+    detail::shutdown_observation_t observation (
+      state.termination_operation.cleanup_cancellation.get_token (), [&] {
+          std::string record;
+          for (auto &node : nodes)
+              record += node.running_application ();
+          for (const auto &service : state.hosted_services) {
+              if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                  record += lifecycle->running_application ();
+          }
+          if (!record.empty ())
+              state.monitoring->diagnostics_logger.error ("shutdown_pending" + record);
+      });
     const auto deadline_expired = [&] {
         return state.termination_operation.cleanup_cancellation.stop_requested ()
                || std::chrono::steady_clock::now () >= deadline_at;
@@ -1452,6 +1470,8 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     const auto cancel_waits = [&] {
         if (std::exchange (waits_cancelled, true))
             return;
+        for (auto &node : nodes)
+            node.cancel_application_waits ();
         detail::cancel_handler_waits (state.handlers);
         for (const auto &service : state.hosted_services) {
             if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
@@ -1469,41 +1489,48 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         cancel_waits ();
 
     {
-        bool spots_closed = true;
-        try {
-            for (const auto &snapshot : detail::spot_node_runtime_t::snapshots (state.zlink)) {
-                auto runtime = detail::spot_node_runtime_t::from (state.zlink, snapshot.name);
-                if (runtime
-                    && !runtime->close_all_spots (
-                      deadline_at, state.termination_operation.deadline_at.value (),
-                      state.termination_operation.cleanup_cancellation, [&] {
-                          force ();
-                          cancel_waits ();
-                      })) {
-                    spots_closed = false;
-                    state.monitoring->diagnostics_logger.error (
-                      "Host shutdown Spot teardown did not complete");
-                    cancel_waits ();
-                }
+        std::vector<std::function<bool ()>> closes;
+        const auto force_and_cancel = [&] {
+            force ();
+            cancel_waits ();
+        };
+        for (auto &node : nodes) {
+            try {
+                closes.push_back (node.begin_close_all_spots (
+                  deadline_at, state.termination_operation.deadline_at.value (),
+                  state.termination_operation.cleanup_cancellation, force_and_cancel));
+            }
+            catch (const std::exception &error) {
+                force_and_cancel ();
+                state.monitoring->diagnostics_logger.error (
+                  std::string ("Host shutdown Spot teardown failed: ") + error.what ());
             }
         }
-        catch (const std::exception &error) {
-            spots_closed = false;
-            state.monitoring->diagnostics_logger.error (
-              std::string ("Host shutdown Spot teardown failed: ") + error.what ());
+        for (auto &wait : closes) {
+            if (!wait ()) {
+                force_and_cancel ();
+                state.monitoring->diagnostics_logger.error (
+                  "Host shutdown Spot teardown did not complete");
+            }
         }
-        if (!spots_closed)
-            force ();
+        for (auto &node : nodes) {
+            if (!node.wait_for_workers_until (deadline_at)) {
+                force_and_cancel ();
+                node.wait_for_workers_until (std::chrono::steady_clock::time_point::max ());
+            }
+        }
     }
 
     if (std::holds_alternative<shutdown_forced_t> (result)) {
         cancel_waits ();
         for (const auto &service : state.hosted_services) {
             if (auto *lifecycle = detail::lifecycle_of (service.get ()))
-                (void) lifecycle->wait_for_accepted_callbacks_until (deadline_at);
+                lifecycle->wait_for_application_return ();
         }
     }
 
+    observation.stop ();
+    state.termination_operation.renewal_cancellation.request_stop ();
     {
         try {
             auto provider = state.services.build_provider ();

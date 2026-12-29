@@ -161,6 +161,18 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return client_server_drained && fanout_drained;
     }
 
+    void wait_for_application_return () noexcept override
+    {
+        set_shutdown_deadline (std::chrono::steady_clock::now ());
+        if (_client_server && _client_server_started)
+            while (!_client_server->wait_for_handlers_until (std::chrono::steady_clock::now ()
+                                                             + std::chrono::seconds (30))) {
+            }
+        if (_fanout)
+            _fanout->wait_for_accepted_callbacks_until (
+              std::chrono::steady_clock::time_point::max ());
+    }
+
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override
     {
         bool published = true;

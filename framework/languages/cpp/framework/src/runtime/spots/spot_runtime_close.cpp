@@ -85,14 +85,25 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
     auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
     // Normal Close already holds the lifecycle turn. Teardown after drain
     // cannot post a new item or skip HostShutdown when its deadline expires.
-    if (is_entry_spot () && serial_queue && !owns_current_serial_turn ())
-        return serial_queue->run_drained_lifecycle (
-          [callback = std::move (callback), instance, closing_context, cleanup_cancellation] {
-              return callback (instance, *closing_context, cleanup_cancellation);
+    auto invoke = [callback = std::move (callback), instance, closing_context,
+                   cleanup_cancellation] {
+        return callback (instance, *closing_context, cleanup_cancellation);
+    };
+    closing_started.store (std::chrono::steady_clock::now ());
+    try {
+        auto closing = is_entry_spot () && serial_queue && !owns_current_serial_turn ()
+                         ? serial_queue->run_drained_lifecycle (std::move (invoke))
+                         : invoke ();
+        observe_task_terminal (
+          closing, [self = shared_from_this (), closing_context] (const result_t<void> &) {
+              self->closing_started.store ({});
           });
-    auto closing = callback (instance, *closing_context, cleanup_cancellation);
-    observe_task_terminal (closing, [closing_context] (const result_t<void> &) {});
-    return closing;
+        return closing;
+    }
+    catch (...) {
+        closing_started.store ({});
+        throw;
+    }
 }
 
 void spot_context_state_t::close_now (

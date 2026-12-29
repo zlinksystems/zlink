@@ -305,6 +305,32 @@ public sealed class WorkerPoolTests
         Assert.Equal(1, await call.Async());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostRelocationSection14Io(bool failed)
+    {
+        var pool = CreatePool(1);
+        var operation = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = TerminalCall(pool, true, _ => new ValueTask<int>(operation.Task))
+            .Timeout(TimeSpan.FromMilliseconds(50));
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => call.Async().AsTask());
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        var shutdown = pool.DisposeAsync().AsTask();
+        try
+        {
+            Assert.False(shutdown.IsCompleted);
+        }
+        finally
+        {
+            if (failed)
+                operation.SetException(new InvalidOperationException());
+            else
+                operation.SetResult(42);
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task WorkerTerminal_IoDeadline_IsDeadlineExceeded_AndCancelsWork()
     {
@@ -338,7 +364,7 @@ public sealed class WorkerPoolTests
     )
     {
         return io
-            ? new ZLinkIoWorkerCall<int>(pool.ShutdownToken, work)
+            ? new ZLinkIoWorkerCall<int>(pool, work)
             : new ZLinkWorkerCall<int>(
                 pool,
                 token => work(token).AsTask().GetAwaiter().GetResult()

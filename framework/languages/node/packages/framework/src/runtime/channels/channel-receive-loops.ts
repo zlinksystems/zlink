@@ -1,5 +1,5 @@
 import type { RunningApplication } from '../host/shutdown-observation';
-import type { RoutingId, ZLinkFrameworkErrorKind } from '../../contracts';
+import { type RoutingId, ZLinkFrameworkErrorKind } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import {
   RECEIVE_BATCH_MESSAGE_LIMIT,
@@ -124,7 +124,8 @@ interface ZLinkRoutePacketDispatchLoop {
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     infrastructureChecked?: boolean,
-    receivedAt?: Date
+    receivedAt?: Date,
+    expired?: boolean
   ): boolean | void | Promise<boolean | void>;
 }
 
@@ -338,6 +339,11 @@ export class ZLinkChannelReceiveLoop {
   //  The loop awaits between the two reads and stop() can land in that gap.
   //  Reading through a method keeps the second check honest; a field read stays
   //  narrowed to false across the await and is treated as dead code.
+  private expired = false;
+  expireApplication(): void {
+    this.expired = true;
+  }
+
   private stoppedFlag = false;
 
   private isStopped(): boolean {
@@ -531,7 +537,7 @@ export class ZLinkChannelReceiveLoop {
       signal,
       undefined,
       receivedAt,
-      arrivalRejectionKind,
+      this.expired ? ZLinkFrameworkErrorKind.ShuttingDown : arrivalRejectionKind,
       receivedAtMs
     );
   }
@@ -569,6 +575,11 @@ export class ZLinkSubscriberReceiveLoop {
   //  The loop awaits between the two reads and stop() can land in that gap.
   //  Reading through a method keeps the second check honest; a field read stays
   //  narrowed to false across the await and is treated as dead code.
+  private expired = false;
+  expireApplication(): void {
+    this.expired = true;
+  }
+
   private stoppedFlag = false;
 
   private isStopped(): boolean {
@@ -722,6 +733,7 @@ export class ZLinkSubscriberReceiveLoop {
     decodedHeader: ZLinkChannelEnvelopeHeader | undefined,
     receivedAt: Date
   ): void | Promise<void> {
+    if (this.expired) return;
     return this.dispatcher.dispatch(topicMessage, signal, decodedHeader, receivedAt);
   }
 
@@ -771,6 +783,11 @@ export class ZLinkRouteReceiveLoop {
   //  The loop awaits between the two reads and stop() can land in that gap.
   //  Reading through a method keeps the second check honest; a field read stays
   //  narrowed to false across the await and is treated as dead code.
+  private expired = false;
+  expireApplication(): void {
+    this.expired = true;
+  }
+
   private stoppedFlag = false;
 
   private isStopped(): boolean {
@@ -959,7 +976,8 @@ export class ZLinkRouteReceiveLoop {
       signal,
       tryDecodeChannelHeader(received.parts, this.dispatcher.flowEnabled?.() ?? true),
       true,
-      receivedAt
+      receivedAt,
+      this.expired
     );
   }
 

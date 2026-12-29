@@ -254,6 +254,21 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
     }
 }
 
+std::string mesh_node_host_service_t::running_application ()
+{
+    return _application_dispatch ? _application_dispatch->running_application ("mesh") : "";
+}
+
+void mesh_node_host_service_t::wait_for_application_return () noexcept
+{
+    std::unique_lock lock (_dispatch_gate_mutex);
+    while (_active_direct_dispatch != 0 || std::ranges::any_of (_nodes, [] (const auto &node) {
+               return node->pending_application_callbacks () != 0
+                      || node->active_application_callbacks () != 0;
+           }))
+        _dispatch_gate_changed.wait_for (lock, std::chrono::milliseconds (1));
+}
+
 void mesh_node_host_service_t::stop () noexcept
 {
     if (_actor_destroy_gate)

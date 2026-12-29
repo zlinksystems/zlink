@@ -315,7 +315,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         EnsureContextOperationAllowed();
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool.ShutdownToken, work);
+        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool, work);
     }
 
     internal async Task<ZLinkSpotRelocationSeal?> WaitForRelocationReadyTurnAsync(

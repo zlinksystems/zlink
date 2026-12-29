@@ -210,7 +210,7 @@ class host_cleanup_t
 
 // Contract/integration test: draining with a positive deadline still delivers
 // replies to a live DEALER client, and force-stop/stop transitions cleanly.
-TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientReply)
+void host_relocation_reply (bool expired)
 {
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
@@ -256,9 +256,11 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
 
     ASSERT_TRUE (state.wait_until_entered (1, 2s));
 
-    const auto drain_deadline = std::chrono::steady_clock::now () + 2s;
+    const auto drain_deadline = std::chrono::steady_clock::now () + (expired ? 0s : 2s);
     host.begin_drain (drain_deadline);
     host.seal_application_dispatch ();
+    if (expired)
+        EXPECT_FALSE (host.wait_for_accepted_callbacks_until (drain_deadline));
     state.release ();
 
     const auto response = await_reply_parts (std::move (pending)).result ();
@@ -274,9 +276,19 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     EXPECT_EQ ("42", std::string (reinterpret_cast<const char *> (record_view.payload.data ()),
                                   record_view.payload.size ()));
 
-    EXPECT_TRUE (host.wait_for_accepted_callbacks_until (drain_deadline));
+    EXPECT_TRUE (host.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + 2s));
     host.request_stop ();
     host.stop ();
+}
+
+TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientReply)
+{
+    host_relocation_reply (false);
+}
+
+TEST (ChannelShutdownReplyTimeout, HostRelocationSection14)
+{
+    host_relocation_reply (true);
 }
 
 // Deterministic regression test for #56: when a DEALER client sends 16

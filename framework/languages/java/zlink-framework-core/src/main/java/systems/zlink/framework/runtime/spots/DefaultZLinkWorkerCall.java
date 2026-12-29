@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.spots.ZLinkWorkerCall;
 import systems.zlink.framework.spots.ZLinkWorkerTask;
 
@@ -15,7 +16,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runtime {@code runWorker(...)} call. The work runs on the shared elastic worker pool. A late
@@ -72,27 +72,27 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                                     }
                                 },
                                 timeout);
-        AtomicReference<Runnable> unregisterShutdown = new AtomicReference<>(() -> {});
         result.whenComplete(
                 (ignored, error) -> {
                     if (result.isCancelled() && settled.compareAndSet(false, true)) {
                         cancellation.cancel();
                         cancelTimeout(timeoutFuture);
                     }
-                    unregisterShutdown.get().run();
                 });
-        unregisterShutdown.set(
-                pool.registerShutdownListener(
-                        () -> {
-                            result.cancel(false);
-                            cancellation.cancel();
-                        }));
-        if (result.isDone()) {
-            unregisterShutdown.get().run();
-        }
-        pool.execute(
+        var worker = new ZLinkWorkerShutdown(work, "cpu-worker") {
+            @Override
+            public void run() {
+                result.cancel(false);
+                cancellation.cancel();
+            }
+        };
+        Runnable unregister = pool.registerShutdownListener(worker);
+        try {
+            pool.execute(
                 () -> {
+                  try {
                     if (settled.get()) return;
+                    worker.start();
                     T value;
                     try {
                         value = work.run(cancellation);
@@ -116,7 +116,16 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                         cancelTimeout(timeoutFuture);
                         result.complete(value);
                     }
+                  } finally {
+                      worker.finish();
+                      unregister.run();
+                  }
                 });
+        } catch (RuntimeException | Error failure) {
+            worker.finish();
+            unregister.run();
+            if (!result.isDone()) throw failure;
+        }
     }
 
     private void ensureSingleTerminator() {

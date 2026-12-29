@@ -121,7 +121,7 @@ export class ZLinkEntrySpotActivation {
   private readonly actorHandlers = new ZLinkSpotActorHandlerRegistryRuntime();
   private readonly handlers: DefaultZLinkSpotHandlerRegistry;
   private readonly outbound: DefaultZLinkSpotOutbound;
-  private readonly workerRuntime: ZLinkWorkerRuntime;
+  readonly workerRuntime: ZLinkWorkerRuntime;
   private readonly packetDispatch: ZLinkRoutedSpotPacketDispatch;
   private readonly actorPacketDispatch: ZLinkSpotActorPacketDispatch;
   private initialized = false;

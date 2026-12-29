@@ -752,7 +752,7 @@ class provider_location_repository_t final : public location_repository_t
         lease_tokens_t acknowledged;
         lease_tokens_t live_unacknowledged;
     };
-    task_t<isolation_scan_t> scan_isolation ();
+    task_t<isolation_scan_t> scan_isolation (bool renewal = false);
     void schedule_isolation_cleanup (isolation_scan_t scan);
     void wait_isolation_cleanup ();
     static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
@@ -766,7 +766,7 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> finish_isolations (const isolation_scan_t &scan);
     task_t<bool> release_isolated_authority (const store_scan_item_t &item,
                                              std::chrono::system_clock::time_point isolated_at);
-    task_t<isolation_rows_t> isolation_rows (std::string prefix);
+    task_t<isolation_rows_t> isolation_rows (std::string prefix, bool renewal = false);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);
@@ -777,7 +777,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<isolation_scan_t>>
     acknowledge_isolation (const location_owner_token_t &token,
                            store_write_request_t &batch,
-                           isolation_attempt_t &attempt);
+                           isolation_attempt_t &attempt,
+                           bool renewal = false);
     task_t<bool> guard_authority_mutations (store_write_request_t &request);
     task_t<bool> guard_authorities (store_write_request_t &batch,
                                     std::span<const aggregate_participant_t> participants = {},
@@ -924,6 +925,7 @@ class provider_location_repository_t final : public location_repository_t
     store_observation_t _observation{&classify_counter,
                                      {&try_decode_owner_lease, &try_decode_mesh_node}};
     provider_boundary_t _store;
+    provider_boundary_t _renewal_store;
     mutable std::mutex _store_id_mutex;
     std::optional<joined_store_t> _joined_store;
     std::shared_ptr<std::atomic<std::uint64_t>> _store_join_generation =

@@ -213,6 +213,39 @@ bool stream_host_service_t::listener_t::wait_for_accepted_callbacks_until (
     return settled;
 }
 
+void stream_host_service_t::listener_t::wait_for_application_return ()
+{
+    wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point::max ());
+    for (auto &stream : callback_streams ())
+        _runtime.drain_async_dispatch (stream);
+}
+
+std::string stream_host_service_t::listener_t::running_application ()
+{
+    std::string record;
+    for (auto &stream : callback_streams ())
+        record += _runtime.running_application (stream);
+    return record;
+}
+
+std::vector<stream_t> stream_host_service_t::listener_t::callback_streams ()
+{
+    auto streams = _active_streams_lane
+                     .run ([this] {
+                         std::vector<stream_t> streams;
+                         for (const auto &[_, session] : _active_streams)
+                             streams.push_back (session.stream);
+                         return streams;
+                     })
+                     .get ();
+    {
+        std::lock_guard lock (_core_sessions_mutex);
+        for (const auto &[_, session] : _retiring_sessions)
+            streams.push_back (session.stream);
+    }
+    return streams;
+}
+
 void stream_host_service_t::listener_t::begin_drain_sessions ()
 {
     // The host has sealed new admission. An ingress that accepted a
@@ -869,6 +902,15 @@ void stream_host_service_t::listener_t::wait_for_retiring_sessions () noexcept
         }
         for (auto &stream : retiring) {
             _runtime.drain_async_dispatch (stream);
+            std::function<void ()> finalize;
+            {
+                std::lock_guard lock (_core_sessions_mutex);
+                auto found = _retiring_sessions.find (stream.session_id ());
+                if (found != _retiring_sessions.end ())
+                    finalize = std::move (found->second.after_callbacks);
+            }
+            if (finalize)
+                finalize ();
         }
         std::unique_lock lock (_core_sessions_mutex);
         if (_retiring_sessions.empty ()) {

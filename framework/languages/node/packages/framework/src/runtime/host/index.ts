@@ -1562,9 +1562,12 @@ export class ZLinkFrameworkRuntimeHost
               }
             }
           } finally {
+            const workers = this.workerPools();
+            if (!shutdownSignal.aborted) await Promise.all(workers.map(pool => pool.drain()));
             if (shutdownSignal.aborted) {
               await Promise.all([
                 this.channelRuntime?.waitForHandlers(),
+                ...workers.map(pool => pool.stop()),
                 ...[...this.options.registration.spotNodes.keys()].map((meshName) =>
                   this.admission.awaitZero(meshName)
                 )
@@ -1625,10 +1628,19 @@ export class ZLinkFrameworkRuntimeHost
     );
   }
 
+  private workerPools() {
+    const pools = new Set<import('../workers').ZLinkWorkerRuntime>();
+    if (this.spotManager?.workerRuntime !== undefined) pools.add(this.spotManager.workerRuntime);
+    for (const entry of this.spotNodeRuntime?.entryActivations?.values() ?? [])
+      if (entry.workerRuntime !== undefined) pools.add(entry.workerRuntime);
+    return [...pools];
+  }
+
   private runningApplication(): RunningApplication[] {
     const items: RunningApplication[] = [];
     this.channelRuntime?.collectRunning?.(items);
     this.streamRuntime?.collectRunning?.(items);
+    for (const pool of this.workerPools()) pool.collectRunning(items);
     for (const meshName of this.options.registration.spotNodes.keys()) {
       for (const activation of this.spotManager?.relocationActivations(meshName) ?? [])
         activation.serialExecutor.collectRunning(items, activation.spot.constructor.name);
@@ -1664,6 +1676,7 @@ export class ZLinkFrameworkRuntimeHost
       const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
       this.locationOwner.currentRuntime?.limitToRenewal();
       for (const store of this.ownedStores.values()) store.expire(reason);
+      this.channelRuntime?.expireApplication?.();
       deadline.abort(reason);
       const shutdownError = new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ShuttingDown, 'Host is shutting down.'
@@ -1674,6 +1687,7 @@ export class ZLinkFrameworkRuntimeHost
         this.spotNodeRuntime?.entryActivations.get(meshName)?.spotSerialExecutor
           .discardPendingApplication(shutdownError);
       }
+      for (const pool of this.workerPools()) void pool.stop();
       observation.start();
       this.requests.close(
         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')

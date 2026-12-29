@@ -88,6 +88,8 @@ class spot_worker_scheduler_t final : public detail::worker_scheduler_t
         return _workers && _workers->try_submit_cancellable (std::move (work));
     }
 
+    std::shared_ptr<void> retain_io () override { return _workers->retain_io (); }
+
     std::stop_token stop_token () const noexcept override
     {
         if (auto owner = _owner.lock (); owner && owner->node) {

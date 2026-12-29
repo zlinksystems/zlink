@@ -446,6 +446,12 @@ export class ZLinkChannelRuntimeLifecycle {
     await Promise.all(loops.map((loop) => loop.waitForHandlers()));
   }
 
+  expireApplication(): void {
+    for (const loop of this.channelReceiveLoops) loop.expireApplication();
+    for (const loop of this.routeReceiveLoops) loop.expireApplication();
+    for (const loop of this.subscriberReceiveLoops) loop.expireApplication();
+  }
+
   collectRunning(items: RunningApplication[]): void {
     for (const loop of this.channelReceiveLoops) loop.collectRunning(items);
     for (const loop of this.routeReceiveLoops) loop.collectRunning(items);

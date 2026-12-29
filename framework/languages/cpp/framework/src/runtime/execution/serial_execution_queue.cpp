@@ -1128,6 +1128,7 @@ class serial_turn_handle_impl_t final
     // Completion can outlive removal from the Actor executor snapshot.
     std::shared_ptr<serial_execution_queue_t> _queue_owner;
     std::string _name;
+    std::chrono::steady_clock::time_point _started{};
     serial_work_lane_t _lane = serial_work_lane_t::application;
     mutable std::stop_source _wait_stop{std::nostopstate};
     mutable std::mutex _mutex;
@@ -2705,6 +2706,34 @@ void serial_execution_queue_t::close_locked (execution_status_t status)
     }
 }
 
+task_t<std::string> serial_execution_queue_t::running_application (std::string owner)
+{
+    return control_async<std::string> ([this, owner = std::move (owner)] {
+        std::unique_lock lock (_mutex, std::defer_lock);
+        if (!owns_shared_gate ())
+            lock.lock ();
+        std::string record;
+        const auto append = [&] (const auto &turn) {
+            if (!turn)
+                return;
+            auto root = turn->handler ();
+            if (!root || root->_started == std::chrono::steady_clock::time_point{})
+                return;
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+              std::chrono::steady_clock::now () - root->_started);
+            record += " [" + owner
+                      + (root->_lane == serial_work_lane_t::lifecycle ? " lifecycle " : " handler ")
+                      + (root->_name.empty () ? "callback" : root->_name) + " "
+                      + std::to_string (elapsed.count ()) + "ms]";
+        };
+        for (const auto &entry : _handler_turns)
+            append (entry.turn);
+        if (_suspended_lifecycle)
+            append (_suspended_lifecycle->turn);
+        return record;
+    });
+}
+
 void serial_execution_queue_t::cancel_waits () noexcept
 {
     notify_control ("cancel-waits", [this] { cancel_waits_owned (); });
@@ -3449,6 +3478,8 @@ void serial_execution_queue_t::activate_turn_locked (work_item_t &item) noexcept
         }
     }
     auto &entry = _handler_turns.emplace_back ();
+    if (!item.turn->is_resume ())
+        item.turn->_started = std::chrono::steady_clock::now ();
     entry.submission_id = item.submission_id;
     entry.turn = item.turn;
     entry.cancel = std::move (item.cancel);

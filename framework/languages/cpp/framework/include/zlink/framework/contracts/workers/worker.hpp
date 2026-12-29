@@ -155,6 +155,7 @@ class worker_scheduler_t
     virtual ~worker_scheduler_t () = default;
 
     virtual bool try_schedule (std::function<void (std::stop_token)> work) = 0;
+    virtual std::shared_ptr<void> retain_io () { return {}; }
     virtual std::stop_token stop_token () const noexcept { return {}; }
 };
 
@@ -323,6 +324,9 @@ template <typename TResult> class worker_call_t
             return task_t<TResult> (result_t<TResult>::failure (
               framework_error_kind_t::internal_failure, "worker runtime is not configured"));
         }
+        if (_host_cancellation.stop_requested ())
+            return task_t<TResult> (result_t<TResult>::failure (
+              framework_error_kind_t::shutting_down, "worker host is shutting down"));
         auto control = std::make_shared<detail::worker_control_t> (_host_cancellation, _timeout);
         std::optional<task_t<TResult>> task;
         try {

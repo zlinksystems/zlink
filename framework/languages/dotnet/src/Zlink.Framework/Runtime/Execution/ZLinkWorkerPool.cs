@@ -10,6 +10,13 @@ namespace Zlink.Framework.Runtime.Execution;
 /// </summary>
 internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
 {
+    private readonly ZLinkIoWorkerShard[] _io = Enumerable
+        .Range(0, Math.Min(Environment.ProcessorCount, 16))
+        .Select(static _ => new ZLinkIoWorkerShard())
+        .ToArray();
+
+    internal ZLinkIoWorkerShard IoShard => _io[Thread.GetCurrentProcessorId() % _io.Length];
+
     private readonly TimeSpan _idleTimeout;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly int _minThreads;
@@ -41,13 +48,14 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         if (idleTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(idleTimeout));
 
+        ShutdownToken = _shutdownSource.Token;
         _minThreads = minThreads;
         MaxThreads = maxThreads;
         _idleTimeout = idleTimeout;
         _errorSink = errorSink;
     }
 
-    public CancellationToken ShutdownToken => _shutdownSource.Token;
+    public CancellationToken ShutdownToken { get; }
 
     public int MaxThreads { get; }
 
@@ -265,6 +273,8 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
 
     internal void CollectRunning(List<string> items)
     {
+        foreach (var shard in _io)
+            shard.CollectRunning(items);
         lock (_sync)
             foreach (var slot in _threads.Values)
                 if (slot.Current is { } item)
@@ -355,7 +365,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         var failures = new ZLinkFailureCollector(cancellationFailure);
         await failures
             .CaptureAsync(() =>
-                new ValueTask(Task.WhenAll(threads.Select(static thread => Task.Run(thread.Join))))
+                new ValueTask(Task.WhenAll(threads.Select(static thread => Task.Run(thread.Join)).Concat(_io.Select(static shard => shard.Close()))))
             )
             .ConfigureAwait(false);
         failures.Capture(_shutdownSource.Dispose);

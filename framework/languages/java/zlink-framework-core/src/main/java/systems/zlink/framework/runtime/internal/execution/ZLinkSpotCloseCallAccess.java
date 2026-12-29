@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.execution;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
@@ -29,7 +30,13 @@ public final class ZLinkSpotCloseCallAccess {
         selectedAccess().collectRunning(queue, items, owner);
     }
 
+    public static void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+        selectedAccess().collectWorkers(pool, items);
+    }
+
     public interface SpotCloseCallAccess {
+        void collectWorkers(ZLinkWorkerPool pool, List<String> items);
+
         void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner);
 
         CompletionStage<Void> enqueueMessage(

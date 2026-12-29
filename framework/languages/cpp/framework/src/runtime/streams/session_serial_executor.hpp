@@ -67,6 +67,13 @@ class session_serial_executor_t
         return execute_lane (std::move (work), std::move (cancelled), std::move (discarded));
     }
 
+    std::string running_application (const std::string &owner) const
+    {
+        auto snapshot =
+          _queue->running_application (owner).result_for (std::chrono::milliseconds (50));
+        return snapshot && *snapshot ? snapshot->value () : std::string{};
+    }
+
     void drain () const
     {
         if (_queue)

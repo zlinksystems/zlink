@@ -3,7 +3,6 @@ package systems.zlink.framework.execution;
 import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 
 import java.time.Duration;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -32,7 +31,7 @@ public final class ZLinkWorkerPool implements AutoCloseable {
     private final int minThreads;
     private final AtomicInteger inFlightTasks = new AtomicInteger();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
-    private final Set<Runnable> shutdownListeners = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Runnable, Boolean> shutdownListeners = new ConcurrentHashMap<>();
     private volatile ScheduledExecutorService timeoutScheduler;
 
     public ZLinkWorkerPool(int minThreads, int maxThreads, Duration idleTimeout) {
@@ -138,18 +137,24 @@ public final class ZLinkWorkerPool implements AutoCloseable {
             listener.run();
             return () -> {};
         }
-        shutdownListeners.add(listener);
-        if (shutdownRequested.get()) {
-            shutdownListeners.remove(listener);
+        shutdownListeners.put(listener, false);
+        if (shutdownRequested.get() && shutdownListeners.replace(listener, false, true)) {
             listener.run();
         }
         return () -> shutdownListeners.remove(listener);
     }
 
+    void collectRunning(java.util.List<String> items) {
+        for (Runnable listener : shutdownListeners.keySet())
+            if (listener instanceof ZLinkWorkerShutdown worker) worker.describe(items);
+    }
+
     @Override
     public void close() {
         if (shutdownRequested.compareAndSet(false, true)) {
-            shutdownListeners.forEach(Runnable::run);
+            for (Runnable listener : shutdownListeners.keySet()) {
+                if (shutdownListeners.replace(listener, false, true)) listener.run();
+            }
         }
         executor.shutdown();
         boolean interrupted = false;
@@ -160,7 +165,7 @@ public final class ZLinkWorkerPool implements AutoCloseable {
                 interrupted = true;
             }
         }
-        for (Runnable listener : shutdownListeners) {
+        for (Runnable listener : shutdownListeners.keySet()) {
             if (listener instanceof ZLinkWorkerShutdown worker) worker.awaitReturn();
         }
         if (interrupted) Thread.currentThread().interrupt();

@@ -4604,7 +4604,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_ws_shutdown
     tests/Zlink.Framework.UnitTests/test_cpp_framework_ws_shutdown.cpp)
   target_link_libraries(test_cpp_framework_ws_shutdown PRIVATE zlink::framework zlink::stream_connector)
-  foreach(shutdown_case IN ITEMS force drain)
+  foreach(shutdown_case IN ITEMS force drain order)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_ws_shutdown_${shutdown_case}
       COMMAND test_cpp_framework_ws_shutdown --ws-shutdown-${shutdown_case}

@@ -259,12 +259,29 @@ internal sealed class ZLinkProcessExecutionPool
         }
     }
 
+    internal static void CollectRunning(IZLinkRuntimeFailureReporter owner, List<string> items)
+    {
+        ZLinkProcessExecutionPool? pool;
+        lock (ProcessGate)
+            pool = _current;
+        if (pool is null) return;
+        lock (pool._gate)
+        {
+            foreach (var worker in pool._workers)
+                worker.Turn.Source?.Describe(owner, items, worker.Turn.Started);
+            foreach (var source in pool._applications)
+                source.CollectRetained(owner, items);
+        }
+    }
+
     internal static ApplicationSource CreateApplicationSource(
         Func<ApplicationTurn, ValueTask> turn,
         Action<Exception> report,
         Func<IPoller>? factory = null,
         int maximumConcurrentTurns = 1,
-        Func<bool>? hasMoreWork = null
+        Func<bool>? hasMoreWork = null,
+        IZLinkRuntimeFailureReporter? owner = null,
+        string? name = null
     )
     {
         var pool = Acquire(factory);
@@ -275,7 +292,9 @@ internal sealed class ZLinkProcessExecutionPool
                 turn,
                 report,
                 maximumConcurrentTurns,
-                hasMoreWork
+                hasMoreWork,
+                owner,
+                name
             );
             pool._applications.Add(source);
             if (pool._failure is not null)
@@ -372,6 +391,8 @@ internal sealed class ZLinkProcessExecutionPool
                     }
                     application = worker.Application;
                     worker.Application = null;
+                    worker.Turn.Source = application;
+
                     park = !worker.Receiving && application is null;
 #if DEBUG
                     if (park)
@@ -1072,6 +1093,8 @@ internal sealed class ZLinkProcessExecutionPool
     // attached to process resources. Async suspension transfers their ownership.
     internal sealed class ApplicationTurn : IDisposable
     {
+        internal long Started;
+        internal ApplicationSource? Source;
         internal MeshReadyBatch Ready = new();
         internal MeshReceiveBatch Received = new();
         internal List<Task> Pending = [];
@@ -1090,12 +1113,60 @@ internal sealed class ZLinkProcessExecutionPool
         }
     }
 
+    // The source owns these diagnostic slots under its existing retained-count lock.
+    // Index zero is reserved for an unobserved call.
+    internal struct RunningCalls
+    {
+        internal readonly record struct Ticket(int Index, uint Generation);
+        private (long Started, int Next, uint Generation)[]? _slots;
+        private int _free;
+        private int _used;
+
+        internal Ticket Start(long started)
+        {
+            int index;
+            if (_free == 0)
+            {
+                index = ++_used;
+                if (_slots is null || index > _slots.Length)
+                    Array.Resize(ref _slots, Math.Max(8, _used * 2));
+            }
+            else
+            {
+                index = _free;
+                _free = _slots![index - 1].Next;
+            }
+            ref var slot = ref _slots![index - 1];
+            slot.Next = -1;
+            slot.Started = started;
+            return new(index, ++slot.Generation);
+        }
+
+        internal void Finish(Ticket ticket)
+        {
+            if (ticket.Index == 0) return;
+            ref var slot = ref _slots![ticket.Index - 1];
+            if (slot.Next != -1 || slot.Generation != ticket.Generation) return;
+            slot.Next = _free;
+            _free = ticket.Index;
+        }
+
+        internal void Collect(List<string> items, string? name)
+        {
+            for (var i = 0; i < _used; i++)
+                if (_slots![i].Next == -1)
+                    items.Add($"host handler {name} {Environment.TickCount64 - _slots[i].Started}ms");
+        }
+    }
+
     internal sealed class ApplicationSource(
         ZLinkProcessExecutionPool pool,
         Func<ApplicationTurn, ValueTask> turn,
         Action<Exception> report,
         int maximumConcurrentTurns,
-        Func<bool>? hasMoreWork = null
+        Func<bool>? hasMoreWork = null,
+        IZLinkRuntimeFailureReporter? owner = null,
+        string? name = null
     ) : IAsyncDisposable
     {
 #if DEBUG
@@ -1185,7 +1256,7 @@ internal sealed class ZLinkProcessExecutionPool
                 if (result.IsCompleted)
                 {
                     result.GetAwaiter().GetResult();
-                    Complete();
+                    Complete(worker);
                 }
                 else
                     _ = ObserveAsync(result);
@@ -1193,18 +1264,35 @@ internal sealed class ZLinkProcessExecutionPool
             catch (Exception error)
             {
                 Report(error);
-                Complete();
+                Complete(worker);
             }
         }
 
-        internal void Retain(ValueTask result)
+        private RunningCalls _calls;
+        internal void Describe(IZLinkRuntimeFailureReporter expected, List<string> items, long started)
         {
-            lock (pool._gate)
-                _retained++;
-            _ = ObserveRetainedAsync(result);
+            if (ReferenceEquals(expected, owner))
+                items.Add($"host handler {name} {Environment.TickCount64 - started}ms");
         }
 
-        private async Task ObserveRetainedAsync(ValueTask result)
+        internal void CollectRetained(IZLinkRuntimeFailureReporter expected, List<string> items)
+        {
+            if (ReferenceEquals(expected, owner))
+                _calls.Collect(items, name);
+        }
+
+        internal void Retain(ValueTask result, ApplicationTurn? worker = null)
+        {
+            RunningCalls.Ticket slot;
+            lock (pool._gate)
+            {
+                _retained++;
+                slot = worker is not null && owner is not null ? _calls.Start(worker.Started) : default;
+            }
+            _ = ObserveRetainedAsync(result, slot);
+        }
+
+        private async Task ObserveRetainedAsync(ValueTask result, RunningCalls.Ticket slot)
         {
             try
             {
@@ -1218,6 +1306,7 @@ internal sealed class ZLinkProcessExecutionPool
             {
                 lock (pool._gate)
                 {
+                    _calls.Finish(slot);
                     _retained--;
                     CompleteDrainedUnderLock();
                 }
@@ -1266,10 +1355,13 @@ internal sealed class ZLinkProcessExecutionPool
                 _drained.TrySetResult();
         }
 
-        private void Complete()
+        private void Complete(ApplicationTurn? worker = null)
         {
             lock (pool._gate)
+            {
+                if (worker is not null) worker.Source = null;
                 CompleteUnderLock();
+            }
         }
 
         internal void CompleteUnderLock()

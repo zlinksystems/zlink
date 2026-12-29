@@ -165,6 +165,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return services;
     }
 
+    private final List<ZLinkMeshApplicationDispatcher> meshDispatchers = new java.util.concurrent.CopyOnWriteArrayList<>();
     final ZLinkMeshNodesRuntime meshNodes = new ZLinkMeshNodesRuntime();
     systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime spotRetire;
     private ZLinkActorDirectory actorDirectory;
@@ -236,6 +237,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         @Override
                         public void releaseWaits() {
                             try {
+                                meshDispatchers.forEach(ZLinkMeshApplicationDispatcher::expire);
                                 if (channels() != null) channels().releaseClientServerWaits();
                             } finally {
                                 meshNodes
@@ -247,15 +249,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
                         @Override
                         public CompletionStage<Throwable> closeForced() {
-                            return notifyStreamDrain()
-                                    .thenCompose(
-                                            notificationFailure ->
-                                                    closeAsync()
-                                                            .handle(
-                                                                    (closed, closeFailure) ->
-                                                                            closeFailure != null
-                                                                                    ? closeFailure
-                                                                                    : notificationFailure));
+                            return closeAsync().handle((closed, failure) -> failure);
                         }
                     });
     // Shared, runtime-mutable message-flow mode cell, installed into the diagnostics
@@ -463,13 +457,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         this.registration.meshNodes(),
                         meshAdapter,
                         this.backendContext,
-                        mesh ->
-                                new ZLinkMeshApplicationDispatcher(
+                        mesh -> {
+                                var dispatcher = new ZLinkMeshApplicationDispatcher(
                                         mesh,
                                         serializer,
                                         this.registration,
                                         runtimeHandlers,
-                                        this.meshDrains),
+                                        this.meshDrains);
+                                meshDispatchers.add(dispatcher);
+                                return dispatcher;
+                        },
                         true,
                         this.applicationJobQueue);
             }
@@ -2878,6 +2875,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 items -> {
                                     if (spots() != null) spots().collectRunning(items);
                                     if (streams != null) streams.collectRunning(items);
+                                    if (channels() != null) channels().collectRunning(items);
+                                    for (var mesh : meshDispatchers) mesh.collectRunning(items);
                                 },
                                 running -> Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
                                         .warning("Shutdown pending " + running));
@@ -3217,13 +3216,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     if (hostStop.settled()) return;
                     hostStop.settleDrain(traceDrainStage("owner_cleanup", closeAsync()));
                 });
-    }
-
-    /** Completes with the notification failure, or with null. */
-    private CompletionStage<Throwable> notifyStreamDrain() {
-        if (streams == null) return CompletableFuture.completedFuture(null);
-        return ZLinkFrameworkShutdown.atStage("stream_drain", streams::notifyServerDrain)
-                .handle((ignored, failure) -> failure);
     }
 
     private void closeHandlerExecutor() {

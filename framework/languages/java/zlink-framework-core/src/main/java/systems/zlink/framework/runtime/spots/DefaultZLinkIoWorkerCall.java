@@ -70,28 +70,11 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     }
                 });
-        var worker = new ZLinkWorkerShutdown() {
-            private volatile boolean returned;
-            private volatile CompletableFuture<Void> waiter;
-
+        var worker = new ZLinkWorkerShutdown(work, "io-worker") {
             @Override
             public void run() {
                 result.cancel(false);
                 cancellation.cancel();
-            }
-
-            void finish() {
-                returned = true;
-                var waiting = waiter;
-                if (waiting != null) waiting.complete(null);
-            }
-
-            @Override
-            public synchronized void awaitReturn() {
-                if (returned) return;
-                var waiting = new CompletableFuture<Void>();
-                waiter = waiting;
-                if (!returned) waiting.join();
             }
         };
         Runnable unregister = pool.registerShutdownListener(worker);
@@ -101,6 +84,7 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
             return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
         try {
+            worker.start();
             CompletionStage<T> stage =
                     Objects.requireNonNull(work.run(cancellation), "I/O worker result");
             stage.whenComplete(
@@ -133,6 +117,10 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                 }
                 result.cancel(false);
             }
+        } catch (Error fatal) {
+            worker.finish();
+            unregister.run();
+            throw fatal;
         } catch (Exception error) {
             worker.finish();
             unregister.run();

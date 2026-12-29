@@ -2018,6 +2018,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         Registration.TimeProvider,
                         items =>
                         {
+                            ZLinkProcessExecutionPool.CollectRunning(stateToDispose.ErrorSink, items);
                             _workerPool?.CollectRunning(items);
                             foreach (var stream in streams)
                                 stream.CollectRunning(items);

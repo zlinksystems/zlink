@@ -1060,7 +1060,8 @@ export class ZLinkRoutePacketDispatcher {
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     infrastructureChecked = false,
-    receivedAt: Date = this.receivedAtClock()
+    receivedAt: Date = this.receivedAtClock(),
+    expired = false
   ): Promise<boolean | void> {
     const channelHeader =
       decodedHeader ?? tryDecodeChannelHeader(received.parts, this.flowEnabled());
@@ -1107,6 +1108,16 @@ export class ZLinkRoutePacketDispatcher {
       throw new ZLinkConfigurationException('Route packet is missing packetName.');
     }
 
+    if (expired) {
+      if (envelope.header.kind === ZLinkChannelMessageKind.Request && received.replyToken !== null) {
+        submitRoutedReply(router, received.routingId, received.replyToken, encodeChannelErrorReplyParts(
+          envelope.header,
+          new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.'),
+          FRAMEWORK_ERROR_REPLY_METADATA
+        ));
+      }
+      return;
+    }
     const routeCorr = envelope.header.correlationId ?? undefined;
     const routeSource = String(received.routingId);
     if (envelope.header.kind === ZLinkChannelMessageKind.Command) {

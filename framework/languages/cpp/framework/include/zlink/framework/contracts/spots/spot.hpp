@@ -1003,6 +1003,8 @@ class spot_context_t
               auto shared_work = std::make_shared<TWork> (std::move (work));
               const auto scheduled = scheduler->try_schedule (
                 [shared_work, completion, cancellation] (std::stop_token) mutable {
+                    if (cancellation.stop_requested ())
+                        return;
                     auto result = detail::run_worker_body<result_type> (*shared_work, cancellation);
                     if (cancellation.stop_requested ()) {
                         return;
@@ -1046,17 +1048,23 @@ class spot_context_t
               auto result = completion->task ();
               auto completed = std::make_shared<std::atomic_bool> (false);
               auto shared_work = std::make_shared<TWork> (std::move (work));
-              const auto scheduled = scheduler->try_schedule (
-                [shared_work, completion, completed, cancellation] (std::stop_token) mutable {
+              const auto scheduled =
+                scheduler->try_schedule ([scheduler, shared_work, completion, completed,
+                                          cancellation] (std::stop_token) mutable {
+                    if (cancellation.stop_requested ())
+                        return;
                     try {
+                        auto retained = scheduler->retain_io ();
                         auto pending = detail::invoke_worker_async (*shared_work, cancellation);
                         /* The inner task state owns this observer. Capturing
                          * pending in the observer would make an incomplete
                          * I/O task retain its own state after the wrapper has
                          * timed out. */
-                        detail::observe_task_completion (
-                          pending, [completion, completed,
-                                    cancellation] (const result_t<result_type> &value) mutable {
+                        detail::observe_task_terminal (
+                          pending,
+                          [completion, completed, shared_work, retained = std::move (retained),
+                           cancellation] (const result_t<result_type> &value) mutable {
+                              retained.reset ();
                               if (cancellation.stop_requested ()) {
                                   completed->store (true);
                                   return;
