@@ -175,6 +175,22 @@ final class ZLinkUserSpotOperationHandler
                                 } catch (ZLinkFrameworkException lost) {
                                     return abortCreation(admission.reservation(), lost);
                                 }
+                                var previous =
+                                        creation.precedingLocalGeneration(
+                                                admission.reservation(), intent.deadlineUnixMs());
+                                if (previous != null)
+                                    return previous.exceptionallyCompose(
+                                                    failure ->
+                                                            abortCreation(
+                                                                            admission.reservation(),
+                                                                            failure)
+                                                                    .thenApply(
+                                                                            ignored -> (Void) null))
+                                            .thenCompose(
+                                                    ignored ->
+                                                            createWithoutTerminal(
+                                                                    request, operation, creation,
+                                                                    closed));
                             }
                             return activationAdmission.admit(
                                     "User Spot '" + intent.spotId() + "'",
@@ -1079,56 +1095,78 @@ final class ZLinkUserSpotOperationHandler
         }
         Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
                 () -> authorityStore.commit(admission.reservation(), ready, OPEN);
-        return (creation == null ? write.get() : creation.writeReady(write))
-                // Whatever the Store has recorded, this Spot never opens (§10).
-                .exceptionallyCompose(
-                        unanswered ->
-                                SpotActivationBase.finishCleanup(
-                                                unanswered, lifecycle.discardReserved(prepared))
-                                        .thenApply(ignored -> (ZLinkObjectCommitResult) null))
-                .thenCompose(
-                        result -> {
-                            if (result != ZLinkObjectCommitResult.COMMITTED
-                                    && result != ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                return SpotActivationBase.finishCleanup(
-                                                createStale(
-                                                        "User Spot Ready commit lost its"
-                                                                + " reservation"),
-                                                lifecycle.discardReserved(prepared))
-                                        .thenApply(
-                                                ignored ->
-                                                        (ZLinkInternalMeshNode
-                                                                        .UserSpotCreateResponse)
-                                                                null);
-                            }
-                            return lifecycle
-                                    .publishReserved(
-                                            prepared,
-                                            ZLinkAuthorityStored.created(snapshot, ready)
-                                                    .snapshot(
-                                                            admission.reservation().authorityKey()))
-                                    .thenApply(
-                                            ignored -> {
-                                                node.rememberSpotAuthority(
-                                                        new ZLinkInternalMeshNode
-                                                                .SpotAuthorityRoute(
-                                                                request.intent().spotId(),
-                                                                snapshot.objectGeneration(),
-                                                                node.status().routingId(),
-                                                                node.status().lifecycleGeneration(),
-                                                                snapshot.authorityOwnerGeneration(),
-                                                                snapshot.ownerLeaseGeneration(),
-                                                                snapshot.ownerId(),
-                                                                meshName,
-                                                                snapshot.storeVersion()));
-                                                return response(
-                                                        ZLinkServiceM6BWireCodec
-                                                                .UserSpotCreateResult.CREATED,
-                                                        request,
-                                                        snapshot.objectGeneration(),
-                                                        reply);
-                                            });
-                        });
+        Supplier<CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse>> publish =
+                () ->
+                        (creation == null ? write.get() : creation.writeReady(write))
+                                // Whatever the Store has recorded, this Spot never opens (§10).
+                                .exceptionallyCompose(
+                                        unanswered ->
+                                                SpotActivationBase.finishCleanup(
+                                                                unanswered,
+                                                                lifecycle.discardReserved(prepared))
+                                                        .thenApply(
+                                                                ignored ->
+                                                                        (ZLinkObjectCommitResult)
+                                                                                null))
+                                .thenCompose(
+                                        result -> {
+                                            if (result != ZLinkObjectCommitResult.COMMITTED
+                                                    && result
+                                                            != ZLinkObjectCommitResult
+                                                                    .ALREADY_COMMITTED) {
+                                                return SpotActivationBase.finishCleanup(
+                                                                createStale(
+                                                                        "User Spot Ready commit lost its"
+                                                                                + " reservation"),
+                                                                lifecycle.discardReserved(prepared))
+                                                        .thenApply(
+                                                                ignored ->
+                                                                        (ZLinkInternalMeshNode
+                                                                                        .UserSpotCreateResponse)
+                                                                                null);
+                                            }
+                                            return lifecycle
+                                                    .publishReserved(
+                                                            prepared,
+                                                            ZLinkAuthorityStored.created(
+                                                                            snapshot, ready)
+                                                                    .snapshot(
+                                                                            admission
+                                                                                    .reservation()
+                                                                                    .authorityKey()))
+                                                    .thenApply(
+                                                            ignored -> {
+                                                                node.rememberSpotAuthority(
+                                                                        new ZLinkInternalMeshNode
+                                                                                .SpotAuthorityRoute(
+                                                                                request.intent()
+                                                                                        .spotId(),
+                                                                                snapshot
+                                                                                        .objectGeneration(),
+                                                                                node.status()
+                                                                                        .routingId(),
+                                                                                node.status()
+                                                                                        .lifecycleGeneration(),
+                                                                                snapshot
+                                                                                        .authorityOwnerGeneration(),
+                                                                                snapshot
+                                                                                        .ownerLeaseGeneration(),
+                                                                                snapshot.ownerId(),
+                                                                                meshName,
+                                                                                snapshot
+                                                                                        .storeVersion()));
+                                                                return response(
+                                                                        ZLinkServiceM6BWireCodec
+                                                                                .UserSpotCreateResult
+                                                                                .CREATED,
+                                                                        request,
+                                                                        snapshot.objectGeneration(),
+                                                                        reply);
+                                                            });
+                                        });
+        return creation == null
+                ? publish.get()
+                : creation.publishSpot(admission.reservation(), publish);
     }
 
     private CompletionStage<Void> awaitOwnerAdmission(Creation creation, long deadlineUnixMs) {

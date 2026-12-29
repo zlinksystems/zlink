@@ -1,3 +1,4 @@
+import { createJoinDeadline } from './actor-context';
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkMessageSerializer } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
@@ -176,6 +177,15 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
+    timeoutMs ??= this.options.actorTransferTimeoutMs;
+    const deadline =
+      deadlineAtMs === undefined && timeoutMs !== undefined
+        ? createJoinDeadline(timeoutMs)
+        : undefined;
+    if (deadline !== undefined) {
+      signal = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
+      deadlineAtMs = deadline.atMs;
+    }
     let retained = false;
     try {
       const node = this.node();
@@ -222,7 +232,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         selectedNodeRid,
         target,
         request,
-        timeoutMs ?? this.options.actorTransferTimeoutMs,
+        timeoutMs,
         signal,
         completionOperationId,
         deadlineAtMs,
@@ -251,6 +261,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
       }
       return wrapped;
     } finally {
+      deadline?.close();
       if (!retained) release?.();
     }
   }

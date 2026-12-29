@@ -6,6 +6,8 @@ const protobufCli = require.resolve('protobufjs-cli/bin/pbjs');
 const probeSchema = `
   syntax = "proto3";
   package zlink.codec.generated;
+  message Ping {}
+  message Defaults { uint32 count = 1; string label = 2; }
   message Probe { string text = 1; uint32 number = 2; }
   message GetStatusRequest {}
   message BytesProbe { bytes data = 1; bytes extra = 2; }

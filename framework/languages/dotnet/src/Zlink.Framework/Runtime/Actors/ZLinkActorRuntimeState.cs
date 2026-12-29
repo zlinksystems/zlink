@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Identifiers;
@@ -1943,13 +1944,21 @@ internal sealed class ZLinkActorRuntimeState(
         ZLinkAuthorityReadResult? authority = null
     )
     {
+        if (Actor is null || NativeActorRef is null)
+            return new(ZLinkRelocationEligibility.Skip);
         if (
-            authority is ZLinkAuthorityReadResult.Missing
-            || authority is ZLinkAuthorityReadResult.Found found
-                && ZLinkActorAuthorityPayloadCodec.IsClosing(found.Snapshot)
-            || Actor is null
-            || NativeActorRef is null
+            authority is ZLinkAuthorityReadResult.Found closingAuthority
+            && ZLinkActorAuthorityPayloadCodec.IsClosing(closingAuthority.Snapshot)
         )
+        {
+            if (!IsLocalClosingAuthority(closingAuthority.Snapshot, Context, NativeActorRef))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    $"Closing authority for Actor '{ActorId}' does not match local generation or owner."
+                );
+            return new(ZLinkRelocationEligibility.Skip);
+        }
+        if (authority is ZLinkAuthorityReadResult.Missing)
             return new(ZLinkRelocationEligibility.Skip);
         if (
             _destroyPhase == ZLinkActorDestroyPhase.PublishingClosing
@@ -1959,6 +1968,41 @@ internal sealed class ZLinkActorRuntimeState(
         if (_destroyPhase != ZLinkActorDestroyPhase.None)
             return new(ZLinkRelocationEligibility.Skip);
         return new(ZLinkRelocationEligibility.Move);
+    }
+
+    private bool IsLocalClosingAuthority(
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkActorContext? sourceContext,
+        ZLinkBackendActorRef? sourceActorRef
+    )
+    {
+        if (
+            sourceContext is not { } context
+            || sourceActorRef is not { } actorRef
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
+            || authority.State != ZLinkActorAuthorityState.Closing
+        )
+            return false;
+
+        var owner = context.SourceOwnerToken;
+        var descriptor = snapshot.Allocation.Descriptor;
+        var nodeGeneration = context.SourceNodeLifecycleGeneration(actorRef.NodeRid);
+        return snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
+            && string.Equals(authority.ActorId, ActorId, StringComparison.Ordinal)
+            && snapshot.ObjectGeneration == actorRef.Generation
+            && owner is { } sourceOwner
+            && sourceOwner.LeaseGeneration > 0
+            && snapshot.OwnerLeaseGeneration > 0
+            && string.Equals(snapshot.OwnerId, sourceOwner.OwnerId, StringComparison.Ordinal)
+            && snapshot.OwnerLeaseGeneration == sourceOwner.LeaseGeneration
+            && string.Equals(authority.OwnerId, snapshot.OwnerId, StringComparison.Ordinal)
+            && authority.OwnerLeaseGeneration == (ulong)snapshot.OwnerLeaseGeneration
+            && string.Equals(authority.MeshName, context.MeshName, StringComparison.Ordinal)
+            && string.Equals(descriptor.MeshName, context.MeshName, StringComparison.Ordinal)
+            && descriptor.Rid == actorRef.NodeRid
+            && snapshot.Allocation.DescriptorLifecycleGeneration == nodeGeneration
+            && authority.NodeRid == actorRef.NodeRid
+            && authority.NodeGeneration == nodeGeneration;
     }
 
     internal ValueTask<ZLinkRelocationDecision> GetRelocationDecisionAsync(

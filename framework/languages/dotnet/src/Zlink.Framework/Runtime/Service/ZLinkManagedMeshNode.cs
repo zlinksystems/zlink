@@ -528,28 +528,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             catch (Exception error)
             {
-                _socket = socket;
-                _poller ??= poller;
-                _receiveFlowRegistration ??= receiveFlowRegistration;
-                _socketMonitor ??= socketMonitor;
-                _activeSocketGeneration = 0;
+                IRouterSocket failedSocket;
+                ZLinkProcessExecutionPool.ReceiveSource? failedPoller;
+                IAsyncDisposable? failedReceiveFlowRegistration;
+                ISocketMonitor? failedSocketMonitor;
+                lock (_socketGate)
+                {
+                    failedSocket = _socket ?? socket;
+                    failedPoller = _poller ?? poller;
+                    failedReceiveFlowRegistration =
+                        _receiveFlowRegistration ?? receiveFlowRegistration;
+                    failedSocketMonitor = _socketMonitor ?? socketMonitor;
+                    _socket = null;
+                    _poller = null;
+                    _receiveFlowRegistration = null;
+                    _socketMonitor = null;
+                    _activeSocketGeneration = 0;
+                }
                 TryTransitionStateUnderLock(MeshNodeState.Error);
                 cleanupFailure = async () =>
                 {
                     var failures = new ZLinkFailureCollector(error);
                     await failures
-                        .CaptureAsync(() => _poller?.DisposeAsync() ?? ValueTask.CompletedTask)
+                        .CaptureAsync(() => failedPoller?.DisposeAsync() ?? ValueTask.CompletedTask)
                         .ConfigureAwait(false);
                     await failures
                         .CaptureAsync(() =>
                             ZLinkReceiveFlowController.DisposeRegistrationAsync(
-                                _receiveFlowRegistration
+                                failedReceiveFlowRegistration
                             )
                         )
                         .ConfigureAwait(false);
-                    failures.Capture(() => _socketMonitor?.Dispose());
-                    failures.Capture(() => socket.Options.Linger = TimeSpan.Zero);
-                    failures.Capture(socket.Dispose);
+                    failures.Capture(() => failedSocketMonitor?.Dispose());
+                    failures.Capture(() => failedSocket.Options.Linger = TimeSpan.Zero);
+                    failures.Capture(failedSocket.Dispose);
                     failures.ThrowIfAny();
                 };
             }
@@ -7609,6 +7621,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         internal readonly Received Receipt =>
             _received ?? throw new ObjectDisposedException(nameof(RawIngressOwnership));
 
+        internal readonly ZLinkApplicationJobQueueLease? ApplicationAdmission => _admission;
+
         internal ZLinkSharedEnvelopeOwner ShareEnvelope()
         {
             var envelopeOwner = Receipt;
@@ -9589,6 +9603,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         var request = operation.IsRequest;
         var nativeReply = request ? received.Reply() : null;
+        var applicationAdmission = ownership.ApplicationAdmission;
         SubmitResult Reply(
             RequestResult result,
             uint failureCode,
@@ -9605,7 +9620,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         operation,
                         terminal,
                         _stop?.Token ?? CancellationToken.None,
-                        nativeReply
+                        nativeReply,
+                        applicationAdmission
                     )
                     .AsTask()
             )
@@ -9742,7 +9758,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         InstanceSpotActivationOperation operation,
         InstanceSpotActivationTerminal terminal,
         CancellationToken cancellationToken,
-        ReplyOperation? nativeReply
+        ReplyOperation? nativeReply,
+        ZLinkApplicationJobQueueLease? applicationAdmission = null
     )
     {
         if (!operation.IsRequest)
@@ -9761,7 +9778,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
         cancellationToken.ThrowIfCancellationRequested();
         var prepared = PrepareNativeReply(operation.SourceNodeRid, nativeReply, wire);
-        var submitted = SubmitPreparedNativeReply(prepared);
+        var submitted = SubmitPreparedNativeReply(prepared, applicationAdmission);
         if (submitted != SubmitResult.Ok)
             throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitted);
         return ValueTask.CompletedTask;
@@ -9785,6 +9802,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var received = ownership.Receipt;
         var request = stateful.Command is WireCommand.SpotRequest or WireCommand.ActorRequest;
         var nativeReply = request ? received.Reply() : null;
+        var applicationAdmission = ownership.ApplicationAdmission;
         var replied = 0;
         SubmitResult Reply(
             RequestResult result,
@@ -9827,7 +9845,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Volatile.Write(ref replied, 2);
                 return SubmitResult.Terminated;
             }
-            return SubmitPreparedNativeReply(pending);
+            return SubmitPreparedNativeReply(pending, applicationAdmission);
         }
         if (!MatchesStatefulTarget(stateful))
         {
@@ -13973,10 +13991,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             reply.Submit();
     }
 
-    private SubmitResult SubmitPreparedNativeReply(PendingNativeTerminalReply pending)
+    internal SubmitResult SubmitPreparedNativeReply(
+        PendingNativeTerminalReply pending,
+        ZLinkApplicationJobQueueLease? applicationAdmission = null
+    )
     {
         try
         {
+            applicationAdmission?.Dispose();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             var submit = SubmitNativeTerminalReply(pending.Submit);
             pending.Complete(submit);
             if (submit != SubmitResult.Ok)
@@ -16097,7 +16120,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class PendingNativeTerminalReply(
+    internal sealed class PendingNativeTerminalReply(
         RoutingId targetRid,
         ReplySubmitOperation submit,
         Message[] wire,
