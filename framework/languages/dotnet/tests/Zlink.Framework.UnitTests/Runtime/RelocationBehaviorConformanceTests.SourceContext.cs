@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
@@ -28,6 +29,15 @@ public sealed partial class RelocationBehaviorConformanceTests
             CaptureNodes = ["source", "target"],
             RestoreNodes = ["target", "source"],
         };
+        var previousContext = new TaskCompletionSource<IZLinkActorContext>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var actorContexts = new ConcurrentQueue<IZLinkActorContext>();
+        trace.OnActorContextCreated = context =>
+        {
+            actorContexts.Enqueue(context);
+            previousContext.TrySetResult(context);
+        };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
 
@@ -51,8 +61,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async()
         );
         Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
-        var state = source.Runtime.GetOrCreateActorState(actorId);
-        var previous = Assert.IsAssignableFrom<IZLinkActorContext>(state.Context);
+        var previous = await previousContext.Task.WaitAsync(timeout);
         var preparedJoin = previous.JoinEntrySpot(ZLinkMessage.Empty);
 
         await using var target = await RelocationBehaviorHost.StartAsync(
@@ -122,7 +131,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                 completion =>
                     Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion)
             );
-            var current = Assert.IsAssignableFrom<IZLinkActorContext>(state.Context);
+            await WaitUntilAsync(() =>
+                actorContexts.Any(context => context.SpotId == returnSpotId)
+            );
+            var current = actorContexts.Last(context => context.SpotId == returnSpotId);
             Assert.NotSame(previous, current);
             Assert.Equal(actorId, previous.ActorId);
             Assert.Equal(created.Actor.ObjectGeneration, current.ObjectGeneration);

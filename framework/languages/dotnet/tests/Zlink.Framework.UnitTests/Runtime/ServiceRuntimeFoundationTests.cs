@@ -3490,7 +3490,11 @@ public sealed class ServiceRuntimeFoundationTests
         var spot = (ZLinkManagedSpot)target.GetOrCreateSpot($"other-{suffix}", out _);
         spot.SetSubscription("events", "created");
         var state = pump.RegisterSpot(spot.SpotId);
+        var subscriptionObserved = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receivedSubscriptions = 0;
         pump.SetDispatchHandler(
             spot.SpotId,
             _ =>
@@ -3499,7 +3503,10 @@ public sealed class ServiceRuntimeFoundationTests
                 {
                     message.ApplicationJobAdmission?.Dispose();
                     message.Dispose();
-                    other.TrySetResult();
+                    if (Interlocked.Increment(ref receivedSubscriptions) == 1)
+                        subscriptionObserved.TrySetResult();
+                    else
+                        other.TrySetResult();
                 }
                 return (ValueTask.CompletedTask, null);
             }
@@ -3512,6 +3519,12 @@ public sealed class ServiceRuntimeFoundationTests
             await WaitUntilAsync(() =>
                 source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
             );
+
+            // Peer admission does not prove that the channel subscription has
+            // reached the publisher. Observe one event at this owner first.
+            using (var payload = Message.From(new byte[] { 8 }))
+                source.EntrySpot().Publish("events", "created", [payload]);
+            await subscriptionObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             // Everything arrives before the target reads the first record.
             receivePoller.PauseNextReceive();

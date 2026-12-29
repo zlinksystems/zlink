@@ -1076,39 +1076,24 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return new ZLinkDrainRemainderCounts(actors, spots, requests, sessions);
     }
 
-    internal ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>> SnapshotUnfinishedOperationsAsync()
+    internal async ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>> SnapshotUnfinishedOperationsAsync()
     {
         var unfinished = new List<ZLinkUnfinishedOperation>();
-        AddAvailableSnapshot(
-            unfinished,
-            _actorSessionManager.SnapshotStatesAsync(),
-            "actor-session-registry",
-            static (actors, result) =>
-            {
-                foreach (var actor in actors)
-                {
-                    var pending = actor.PendingLifecycleCount;
-                    if (pending != 0)
-                        result.Add(
-                            new(
-                                $"actor-lifecycle-barrier count={pending}",
-                                $"actor:{actor.ActorId}"
-                            )
-                        );
-                }
-            }
-        );
+        var actors = await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false);
+        foreach (var actor in actors)
+        {
+            var pending = actor.PendingLifecycleCount;
+            if (pending != 0)
+                unfinished.Add(
+                    new($"actor-lifecycle-barrier count={pending}", $"actor:{actor.ActorId}")
+                );
+        }
 
-        AddAvailableSnapshot(
-            unfinished,
-            _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests)),
-            "framework-runtime",
-            static (count, result) =>
-            {
-                if (count != 0)
-                    result.Add(new($"pending-request count={count}", "framework-runtime"));
-            }
-        );
+        var activeRequests = await _stateLane
+            .RunAsync(() => Volatile.Read(ref _activeRequests))
+            .ConfigureAwait(false);
+        if (activeRequests != 0)
+            unfinished.Add(new($"pending-request count={activeRequests}", "framework-runtime"));
 
         var relocationUnits = _shutdownTracking.PendingCount;
         if (relocationUnits != 0)
@@ -1118,69 +1103,39 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         var state = _state;
         if (state is not null)
-            AddAvailableSnapshot(
-                unfinished,
-                state.RunStateAsync(() =>
-                    (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
-                ),
-                "runtime-state",
-                static (nodes, result) =>
-                {
-                    foreach (var node in nodes.Item1)
-                        AddAvailableSnapshot(
-                            result,
-                            node.Catalog.SnapshotPendingCloseNamesAsync(),
-                            "spot-node-catalog",
-                            static (spots, list) =>
-                            {
-                                foreach (var spot in spots)
-                                    list.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
-                            }
-                        );
-                    foreach (var streamNode in nodes.Item2)
-                    {
-                        var owner = $"stream-node:{streamNode.NodeName}";
-                        AddAvailableSnapshot(
-                            result,
-                            streamNode.SnapshotPendingSessionsAsync(),
-                            owner,
-                            (pending, list) =>
-                            {
-                                foreach (var sessionId in pending.SampleIds)
-                                    list.Add(new($"stream-session:{sessionId}", owner));
-                                if (pending.TotalCount > pending.SampleIds.Length)
-                                    list.Add(
-                                        new(
-                                            $"stream-session-overflow count={pending.TotalCount - pending.SampleIds.Length}",
-                                            owner
-                                        )
-                                    );
-                            }
-                        );
-                    }
-                }
-            );
-
-        return ValueTask.FromResult<IReadOnlyList<ZLinkUnfinishedOperation>>(unfinished);
-    }
-
-    private static void AddAvailableSnapshot<T>(
-        List<ZLinkUnfinishedOperation> unfinished,
-        ValueTask<T> snapshot,
-        string owner,
-        Action<T, List<ZLinkUnfinishedOperation>> add
-    )
-    {
-        if (snapshot.IsCompletedSuccessfully)
         {
-            add(snapshot.Result, unfinished);
-            return;
+            var nodes = await state
+                .RunStateAsync(() =>
+                    (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
+                )
+                .ConfigureAwait(false);
+            foreach (var node in nodes.Item1)
+                foreach (
+                    var spot in await node.Catalog
+                        .SnapshotPendingCloseNamesAsync()
+                        .ConfigureAwait(false)
+                )
+                    unfinished.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
+
+            foreach (var streamNode in nodes.Item2)
+            {
+                var owner = $"stream-node:{streamNode.NodeName}";
+                var pending = await streamNode
+                    .SnapshotPendingSessionsAsync()
+                    .ConfigureAwait(false);
+                foreach (var sessionId in pending.SampleIds)
+                    unfinished.Add(new($"stream-session:{sessionId}", owner));
+                if (pending.TotalCount > pending.SampleIds.Length)
+                    unfinished.Add(
+                        new(
+                            $"stream-session-overflow count={pending.TotalCount - pending.SampleIds.Length}",
+                            owner
+                        )
+                    );
+            }
         }
 
-        _ = snapshot
-            .AsTask()
-            .ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
-        unfinished.Add(new("owner snapshot pending", owner));
+        return unfinished;
     }
 
     internal void TraceUnfinishedDrain(string message)
