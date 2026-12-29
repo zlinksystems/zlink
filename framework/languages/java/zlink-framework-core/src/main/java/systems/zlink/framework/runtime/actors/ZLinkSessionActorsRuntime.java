@@ -594,11 +594,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                     sealTerminals.clear();
                     routeTerminals.clear();
                     List<ZLinkSessionActor> disconnected = List.copyOf(bound);
-                    // On ordinary disconnect, removeBinding retires each route after its tombstone.
-                    if (relocationFailed) {
-                        bound.clear();
-                        bindingRoutes.clear();
-                    }
                     return new StopRelocationState(held, seals, routes, disconnected, retired);
                 });
     }
@@ -1600,10 +1595,33 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         actorId,
                         disconnectFailure);
         }
-        stopped.disconnected()
-                .forEach(
-                        actor -> notifyDisconnectedSafely(actor, RELAY_SUBMIT_TIMEOUT, null, null));
-        completeRelocationStop(stopped, failure);
+        CompletableFuture<?>[] notifications =
+                stopped.disconnected().stream()
+                        .map(
+                                actor ->
+                                        notifyDisconnectedSafely(
+                                                actor, RELAY_SUBMIT_TIMEOUT, null, null))
+                        .toArray(CompletableFuture[]::new);
+        CompletableFuture.allOf(notifications)
+                .handle(
+                        (ignored, notificationFailure) -> {
+                            if (notificationFailure != null) {
+                                failure.addSuppressed(notificationFailure);
+                            }
+                            return null;
+                        })
+                .thenCompose(
+                        ignored ->
+                                CompletableFuture.allOf(
+                                        stopped.disconnected().stream()
+                                                .map(this::removeBinding)
+                                                .map(CompletionStage::toCompletableFuture)
+                                                .toArray(CompletableFuture[]::new)))
+                .whenComplete(
+                        (ignored, cleanupFailure) -> {
+                            if (cleanupFailure != null) failure.addSuppressed(cleanupFailure);
+                            completeRelocationStop(stopped, failure);
+                        });
     }
 
     private void logRelocationSealClose(

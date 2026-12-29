@@ -1115,6 +1115,14 @@ final class ZLinkSessionActorBindingContractTest {
         }
     }
 
+    private static void awaitNoBindings(ZLinkSessionActorsRuntime runtime) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!runtime.bound().isEmpty()) {
+            if (System.nanoTime() > deadline) fail("Session binding cleanup did not finish");
+            Thread.onSpinWait();
+        }
+    }
+
     private static void awaitDependent(CompletableFuture<?> future) {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (future.getNumberOfDependents() == 0) {
@@ -1750,6 +1758,10 @@ final class ZLinkSessionActorBindingContractTest {
             assertEquals(
                     failure, assertThrows(CompletionException.class, applied::join).getCause());
             assertEquals(1, stream.disconnectedPeers, "accepted commit failure closes its Session");
+            assertEquals(
+                    1,
+                    stream.disconnectNotifications,
+                    "accepted commit failure notifies the current binding before cleanup");
             assertTrue(runtime.bound().isEmpty());
             assertThrows(CompletionException.class, held::join);
             expireRelocationSeal(runtime, sealTerminal);
@@ -2077,6 +2089,9 @@ final class ZLinkSessionActorBindingContractTest {
         expireRelocationSeal(runtime);
 
         assertEquals(1, stream.disconnectedPeers);
+        assertEquals(1, stream.disconnectNotifications);
+        stream.unbound.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
         assertTrue(runtime.bound().isEmpty());
         assertThrows(CompletionException.class, () -> held.toCompletableFuture().join());
         runtime.applyRelocationRouteCommand(route(relocation)).toCompletableFuture().join();
@@ -2097,6 +2112,8 @@ final class ZLinkSessionActorBindingContractTest {
                 .join();
 
         stream.peerDisconnected.get(2, TimeUnit.SECONDS);
+        stream.unbound.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
         assertTrue(
                 runtime.bound().isEmpty(), "the configured Session seal deadline did not expire");
         assertEquals(1, stream.disconnectedPeers);
