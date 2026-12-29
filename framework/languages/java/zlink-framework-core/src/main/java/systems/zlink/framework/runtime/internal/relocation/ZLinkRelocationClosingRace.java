@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.internal.relocation;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
@@ -114,6 +116,56 @@ public final class ZLinkRelocationClosingRace {
     }
 
     /**
+     * Checks the relocation close race. A Closing record for another incarnation is an unavailable
+     * relocation fence; ordinary authority mismatch remains the operation's original failure.
+     */
+    public static boolean isClosingOrMissingForRelocation(
+            ZLinkPlacementObjectKind kind,
+            String id,
+            long objectGeneration,
+            String meshName,
+            RoutingId localNodeRid,
+            long localNodeGeneration,
+            boolean allowMissing,
+            Predicate<ZLinkAuthoritySnapshot> extraMatch,
+            ZLinkAuthorityReadResult current) {
+        if (current instanceof ZLinkAuthoritySnapshot snapshot
+                && isClosingState(kind, snapshot)
+                && !matchesIncarnation(
+                        kind,
+                        objectGeneration,
+                        meshName,
+                        localNodeRid,
+                        localNodeGeneration,
+                        ignored -> true,
+                        snapshot)) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Closing authority does not match the local incarnation.");
+        }
+        return isClosingOrMissing(
+                kind,
+                id,
+                objectGeneration,
+                meshName,
+                localNodeRid,
+                localNodeGeneration,
+                allowMissing,
+                extraMatch,
+                current);
+    }
+
+    private static boolean isClosingState(
+            ZLinkPlacementObjectKind kind, ZLinkAuthoritySnapshot snapshot) {
+        if (kind == ZLinkPlacementObjectKind.ACTOR) return snapshot.actorClosing();
+        return SPOT_AUTHORITIES
+                        .decode(snapshot.payload())
+                        .map(authority -> authority.state())
+                        .orElse(null)
+                == ZLinkServiceAuthorityPayloadCodec.State.CLOSING;
+    }
+
+    /**
      * True when {@code current} shows that this exact incarnation is still {@code Ready} (not
      * {@code Closing} or relocating) on the local owner.
      */
@@ -187,12 +239,43 @@ public final class ZLinkRelocationClosingRace {
             long localNodeGeneration,
             Predicate<ZLinkAuthoritySnapshot> extraMatch,
             ZLinkAuthoritySnapshot snapshot) {
-        return snapshot.allocation().objectKind() == kind
-                && snapshot.objectGeneration() == objectGeneration
-                && snapshot.allocation().descriptor().meshName().equals(meshName)
-                && snapshot.allocation().descriptor().rid().equals(localNodeRid)
-                && snapshot.allocation().descriptorLifecycleGeneration() == localNodeGeneration
-                && extraMatch.test(snapshot);
+        boolean matches =
+                snapshot.allocation().objectKind() == kind
+                        && snapshot.objectGeneration() == objectGeneration
+                        && snapshot.allocation().descriptor().meshName().equals(meshName)
+                        && snapshot.allocation().descriptor().rid().equals(localNodeRid)
+                        && snapshot.allocation().descriptorLifecycleGeneration()
+                                == localNodeGeneration
+                        && extraMatch.test(snapshot);
+        if (!matches) return false;
+        if (kind != ZLinkPlacementObjectKind.ACTOR && localNodeGeneration != 0) {
+            var authority =
+                    new ZLinkServiceAuthorityPayloadCodec().decode(snapshot.payload()).orElse(null);
+            var ownerNodeRid =
+                    authority instanceof ZLinkServiceAuthorityPayloadCodec.UserSpotAuthority user
+                            ? user.nodeRid()
+                            : authority
+                                            instanceof
+                                            ZLinkServiceAuthorityPayloadCodec.InstanceSpotAuthority
+                                                    instance
+                                    ? instance.nodeRid()
+                                    : null;
+            long ownerNodeGeneration =
+                    authority instanceof ZLinkServiceAuthorityPayloadCodec.UserSpotAuthority user
+                            ? user.nodeGeneration()
+                            : authority
+                                            instanceof
+                                            ZLinkServiceAuthorityPayloadCodec.InstanceSpotAuthority
+                                                    instance
+                                    ? instance.nodeGeneration()
+                                    : 0;
+            if (ownerNodeRid == null
+                    || !ownerNodeRid.equals(localNodeRid)
+                    || ownerNodeGeneration != localNodeGeneration) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
