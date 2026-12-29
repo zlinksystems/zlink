@@ -2132,6 +2132,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         CancellationToken cancellationToken = default
     )
     {
+        var drainCancelled = false;
         try
         {
             bool closed;
@@ -2156,6 +2157,20 @@ internal sealed class ZLinkSpotNodeCatalog(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+                when (reason == ZLinkSpotCloseReason.HostShutdown
+                    && cancellationToken.IsCancellationRequested
+                    && exception is OperationCanceledException
+                )
+            {
+                // The drain deadline cancelled this close. Leave the activation
+                // tracked and its location claimed so forced-stop cleanup can
+                // still find and close this Spot; only the close transaction
+                // ends, with the cancellation.
+                drainCancelled = true;
+                CompleteClose(activation, transaction, exception: exception);
+                throw;
             }
             catch (Exception exception) when (reason == ZLinkSpotCloseReason.HostShutdown)
             {
@@ -2190,7 +2205,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         }
         catch (Exception exception)
         {
-            await RemoveActivationAsync(activation).ConfigureAwait(false);
+            if (!drainCancelled)
+                await RemoveActivationAsync(activation).ConfigureAwait(false);
             CompleteClose(activation, transaction, exception: exception);
             throw;
         }
