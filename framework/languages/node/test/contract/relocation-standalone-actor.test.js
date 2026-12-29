@@ -523,33 +523,37 @@ async function standaloneActorFixture({
       resolved.entries,
       resolved.digest
     );
+    async function drain(deadline, verified = false, events = []) {
+      const host = new ZLinkHostServiceRelocationRuntime({
+        ...receiver.options,
+        shutdownRequested: () => AbortSignal.abort()
+      });
+      host.targetStages.set('target', {
+        lane: Promise.resolve(),
+        phase: 'ready',
+        cutoverReceived: verified,
+        offer: { reservation },
+        staging: { primaryAuthorityKey: key },
+        outcome: { settle: (value) => events.push(value) },
+        releaseActivation: () => events.push('activation'),
+        owner: { abort: async () => events.push('abort') },
+        releaseJoinAdmission: () => events.push('admission')
+      });
+      // Supply the publication decision and capture any adopted authority.
+      host.commitTargetReservation = async () => undefined;
+      let adopted;
+      const finalize = host.finalizeTargetStage.bind(host);
+      host.finalizeTargetStage = async (mesh, id, stage, signal, confirmed) => {
+        if (confirmed === undefined) return finalize(mesh, id, stage, signal);
+        adopted = confirmed;
+      };
+      await host.drainTargetAttempts(deadline);
+      return adopted;
+    }
     return {
       envelope: resolved.envelope,
-      discard: (signal) => receiver.abortTargetReservation(reservation, signal),
-      release: () => receiver.releaseUnpublishedReservation(reservation),
-      discardVerified: (events) =>
-        receiver.discardTargetStage('verified', {
-          cutoverReceived: true,
-          offer: { reservation },
-          outcome: { settle: (value) => events.push(value) },
-          releaseActivation: () => events.push('activation'),
-          owner: { abort: async () => events.push('abort') },
-          releaseJoinAdmission: () => events.push('admission')
-        }),
-      expire: () => receiver.targetPublicationStop.abort(),
-      drain: (deadline) => {
-        receiver.options.shutdownRequested = () => AbortSignal.abort();
-        receiver.targetStages.set('target', {
-          lane: Promise.resolve(),
-          phase: 'ready',
-          cutoverReceived: false,
-          offer: { reservation },
-          owner: { abort: async () => {} },
-          releaseActivation() {},
-          releaseJoinAdmission() {}
-        });
-        return receiver.drainTargetAttempts(deadline);
-      },
+      drain,
+      discard: (deadline) => drain(deadline, true),
       commit: () =>
         receiver.commitTargetReservation(
           {
@@ -697,7 +701,7 @@ test('standalone Actor host follows Location runtime §10', async () => {
   await drained;
   respond();
   await new Promise((resolve) => setImmediate(resolve));
-  attempt.release();
+  await attempt.drain(deadline.signal);
   assert.equal(submitted, 1);
   assert.equal(reads, 0);
 });
@@ -714,10 +718,12 @@ test('standalone Actor publication follows Host relocation §14', { timeout: 500
       respond = resolve;
     });
   };
-  const terminal = attempt.discardVerified(events);
+  const deadline = new AbortController();
+  const terminal = attempt.drain(deadline.signal, true, events);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(submitted, 1);
   assert.deepEqual(events, []);
-  attempt.expire();
+  deadline.abort();
   await terminal;
   assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
   respond({ kind: 'conflict' });
@@ -733,6 +739,6 @@ test('standalone Actor settlement follows Location runtime §10', async () => {
   repository.compareExchangeAuthority = async () => {
     throw failure;
   };
-  await assert.rejects(attempt.discardVerified(events), failure);
+  await assert.rejects(attempt.drain(undefined, true, events), failure);
   assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
 });
