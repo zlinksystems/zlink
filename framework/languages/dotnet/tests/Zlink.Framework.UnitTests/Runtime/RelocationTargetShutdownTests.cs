@@ -532,12 +532,16 @@ public sealed partial class RelocationBehaviorConformanceTests
                     Assert.True(stage.RelocatedInitialization!.IsCompletedSuccessfully);
                     Assert.Equal(1, stage.Published);
                     Assert.Equal<string>(
-                        ["initialize", "initialized", "saved", "closing"],
+                        ["initialize", "initialized", "saved", "independent", "closing"],
                         trace.Events.Where(e =>
-                            e is "initialize" or "initialized" or "saved" or "closing"
+                            e
+                                is "initialize"
+                                    or "initialized"
+                                    or "saved"
+                                    or "independent"
+                                    or "closing"
                         )
                     );
-                    Assert.Single(trace.Events, e => e == "independent");
                     if (failure is not null)
                         Assert.Single(diagnostics, error => ReferenceEquals(error, failure));
                 }
