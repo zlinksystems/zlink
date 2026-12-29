@@ -166,7 +166,7 @@ void zlink::object_t::process_command (const command_t &cmd_)
             break;
 
         case command_t::pipe_drain:
-            process_pipe_drain ();
+            process_pipe_drain (cmd_.args.pipe_drain.wait_for_eof);
             break;
 
         case command_t::pipe_term:
@@ -470,10 +470,11 @@ void zlink::object_t::send_hiccup (pipe_t *destination_, void *pipe_,
     send_pipe_command (destination_, cmd, false);
 }
 
-void zlink::object_t::send_pipe_drain (pipe_t *destination_)
+void zlink::object_t::send_pipe_drain (pipe_t *destination_, bool wait_for_eof_)
 {
     command_t cmd;
     cmd.type = command_t::pipe_drain;
+    cmd.args.pipe_drain.wait_for_eof = wait_for_eof_;
     send_pipe_command (destination_, cmd, false);
 }
 
@@ -655,7 +656,7 @@ void zlink::object_t::process_hiccup (void *, uint64_t)
     zlink_assert (false);
 }
 
-void zlink::object_t::process_pipe_drain ()
+void zlink::object_t::process_pipe_drain (bool)
 {
     zlink_assert (false);
 }

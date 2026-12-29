@@ -468,6 +468,87 @@ void wait_route_loss (void *socket_)
     TEST_FAIL_MESSAGE ("route loss was not published");
 }
 
+enum class after_end
+{
+    receive,
+    replace,
+    disconnect,
+    close
+};
+
+void receive_after_end (int interval_, after_end action_, bool staged_ = false)
+{
+    void *receiver = router ("R");
+    void *sender = router ("S");
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (sender, endpoint, sizeof endpoint);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (receiver, ZLINK_OPT_RECONNECT_IVL,
+                                                              &interval_, sizeof interval_));
+    connect_as (receiver, "S", endpoint);
+    wait_route (receiver, "S");
+    wait_route (sender, "R");
+    send_data (sender, "R", "hello");
+    recv_data (receiver, "S", "hello");
+    const uint64_t selected = zlink_router_recv_route_generation (receiver);
+    send_data (sender, "R", "pending");
+    zlink_pollitem_t item = {receiver, 0, ZLINK_POLLIN, 0};
+    zlink_config_result_t error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, 5000, &error));
+    if (staged_) {
+        const zlink_routing_id_t *source = NULL;
+        zlink_reply_token_t token = 0;
+        size_t count = 0;
+        zlink_msg_t slot;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_BUFFER_TOO_SMALL,
+                               zlink_router_recv (receiver, &source, &token, &slot, 0, &count,
+                                                  ZLINK_RECV_FLAGS_DONTWAIT));
+    }
+    test_context_socket_close (sender);
+    wait_route_loss (receiver);
+    if (action_ == after_end::disconnect) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (receiver, endpoint));
+        no_data (receiver);
+    } else if (action_ == after_end::replace) {
+        void *next = router ("S");
+        char address[MAX_SOCKET_STRING];
+        bind_loopback_ipv4 (next, address, sizeof address);
+        connect_as (receiver, "S", address);
+        wait_route (receiver, "S");
+        wait_route (next, "R");
+        send_data (next, "R", "fresh");
+        recv_data (receiver, "S", "fresh");
+        test_context_socket_close_zero_linger (next);
+    } else if (action_ == after_end::receive) {
+        recv_data (receiver, "S", "pending");
+        TEST_ASSERT_EQUAL_UINT64 (selected, zlink_router_recv_route_generation (receiver));
+        no_data (receiver);
+    }
+    test_context_socket_close_zero_linger (receiver);
+}
+
+void test_router_receive_after_end ()
+{
+    receive_after_end (-1, after_end::receive);
+    receive_after_end (0, after_end::receive);
+}
+
+void test_router_receive_after_end_selection ()
+{
+    receive_after_end (0, after_end::replace);
+    receive_after_end (-1, after_end::replace, true);
+}
+
+void test_router_receive_after_end_retry ()
+{
+    receive_after_end (0, after_end::receive, true);
+}
+
+void test_router_receive_after_end_local_close ()
+{
+    receive_after_end (0, after_end::disconnect);
+    receive_after_end (-1, after_end::close);
+}
+
 // A selected pipe that ends without a successor is not a selection change:
 // the records its peer submitted before close stay receivable.
 void test_ended_route_without_successor_keeps_pending_records ()
@@ -870,6 +951,10 @@ int main ()
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+    RUN_TEST (test_router_receive_after_end);
+    RUN_TEST (test_router_receive_after_end_selection);
+    RUN_TEST (test_router_receive_after_end_retry);
+    RUN_TEST (test_router_receive_after_end_local_close);
     RUN_TEST (test_snapshot_polling_and_recv_generation);
     RUN_TEST (test_single_data_zero_capacity_retries_same_record);
     RUN_TEST (test_handover_discards_old_records_and_changes_generation);

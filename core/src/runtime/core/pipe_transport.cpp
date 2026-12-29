@@ -235,9 +235,11 @@ void zlink::pipe_t::acknowledge_peer_termination_unlocked (
     (void) send_pipe_term_ack (get_peer ());
 }
 
-void zlink::pipe_t::begin_peer_close_drain ()
+void zlink::pipe_t::begin_peer_close_drain (bool wait_for_eof_)
 {
     _peer_close_draining.store (true, std::memory_order_release);
+    if (get_transport_lane_count () != 2u)
+        return;
     pipe_t *peer = NULL;
     {
         scoped_lock_t lock (_out_sync);
@@ -246,7 +248,7 @@ void zlink::pipe_t::begin_peer_close_drain ()
         peer = retain_peer_snapshot_unlocked ();
     }
     if (peer) {
-        send_pipe_drain (peer);
+        send_pipe_drain (peer, wait_for_eof_);
         peer->release_lifetime_ref ();
     }
 }
@@ -256,14 +258,14 @@ bool zlink::pipe_t::is_peer_close_draining () const
     return _peer_close_draining.load (std::memory_order_acquire);
 }
 
-void zlink::pipe_t::mark_peer_eof_terminated ()
+void zlink::pipe_t::set_peer_end (peer_end_t reason_)
 {
-    _peer_eof_terminated.store (true, std::memory_order_release);
+    _peer_end.store (reason_, std::memory_order_release);
 }
 
-bool zlink::pipe_t::peer_eof_terminated () const
+zlink::pipe_t::peer_end_t zlink::pipe_t::peer_end () const
 {
-    return _peer_eof_terminated.load (std::memory_order_acquire);
+    return _peer_end.load (std::memory_order_acquire);
 }
 
 bool zlink::pipe_t::try_mark_route_retired ()
@@ -271,10 +273,10 @@ bool zlink::pipe_t::try_mark_route_retired ()
     return !_route_retired.exchange (true, std::memory_order_acq_rel);
 }
 
-void zlink::pipe_t::process_pipe_drain ()
+void zlink::pipe_t::process_pipe_drain (bool wait_for_eof_)
 {
     if (_state.load (std::memory_order_acquire) == active && _sink)
-        _sink->pipe_peer_draining (this);
+        _sink->pipe_peer_draining (this, wait_for_eof_);
 }
 
 void zlink::pipe_t::process_pipe_term ()
@@ -285,6 +287,7 @@ void zlink::pipe_t::process_pipe_term ()
     if (_sink && (_state == active || _state == delimiter_received
                   || _state == term_req_sent1))
         _sink->pipe_peer_terminating (this);
+    const bool prefetched = _sink && _sink->has_prefetched_record (this);
     bool drain_complete = false;
     {
         scoped_lock_t lock (_out_sync);
@@ -311,8 +314,8 @@ void zlink::pipe_t::process_pipe_term ()
         //  Otherwise we'll hang up in waiting_for_delimiter state till all
         //  pending messages are read.
         if (_state == active) {
-            bool pending_to_read = false;
-            if (_in_pipe) {
+            bool pending_to_read = prefetched;
+            if (!pending_to_read && _in_pipe) {
                 msg_t delimiter;
                 const ypipe_read_result_t delimiter_result =
                   _in_pipe->read_if (&delimiter, &consume_if_delimiter, NULL);

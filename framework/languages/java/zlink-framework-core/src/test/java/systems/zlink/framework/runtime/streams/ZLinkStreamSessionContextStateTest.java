@@ -228,7 +228,8 @@ final class ZLinkStreamSessionContextStateTest {
                         replyHeader,
                         replyPayload);
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, tracedFlow());
         AtomicInteger dispatches = new AtomicInteger();
@@ -274,7 +275,8 @@ final class ZLinkStreamSessionContextStateTest {
                         CompletableFuture.completedFuture(null),
                         new AtomicReference<>());
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, tracedFlow());
         ZLinkStreamHeader send =
@@ -312,7 +314,8 @@ final class ZLinkStreamSessionContextStateTest {
                         CompletableFuture.completedFuture(null),
                         new AtomicReference<>());
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, flow());
         AtomicInteger dispatches = new AtomicInteger();
@@ -365,7 +368,8 @@ final class ZLinkStreamSessionContextStateTest {
                         new AtomicInteger()::incrementAndGet,
                         new ZLinkStreamBindingIndex(new ZLinkStateLane(Runnable::run)),
                         () -> true,
-                        Map.of("mesh", spotNode));
+                        Map.of("mesh", spotNode),
+                        ignored -> {});
         ZLinkSessionActor bound =
                 actors.bind(new ActorRef("actor-1", 1, "mesh", RoutingId.from("node-a")))
                         .toCompletableFuture()
