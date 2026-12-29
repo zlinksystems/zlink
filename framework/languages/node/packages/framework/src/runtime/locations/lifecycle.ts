@@ -99,6 +99,11 @@ export class ZLinkLocationLifecycle {
     return this.runtime.checkExecutionTerm?.(createdIn) ?? 'allowed';
   }
 
+  waitForExecutionTerm(createdIn: number | undefined, signal?: AbortSignal): Promise<void> {
+    if (createdIn === undefined) return Promise.resolve();
+    return this.runtime.waitForExecutionTerm?.(createdIn, signal) ?? Promise.resolve();
+  }
+
   trackExecution(
     owner: object,
     steadyReady: () => boolean,

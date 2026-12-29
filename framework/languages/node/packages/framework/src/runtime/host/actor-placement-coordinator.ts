@@ -1,4 +1,5 @@
 import { awaitWithAbort } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import {
   DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
   createObjectOperationDeadline,
@@ -15,6 +16,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
+import { isZLinkBackendResultError } from '../backend/runtime-values';
 import type {
   ActorRef,
   RoutingId,
@@ -34,6 +36,7 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { settleCreationCommit } from '../locations/creation-commit-settlement';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
@@ -66,6 +69,8 @@ export interface ZLinkActorPlacementTarget {
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
+  readonly shutdownSignal?: () => AbortSignal | undefined;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly target: (
@@ -197,8 +202,17 @@ export class ZLinkActorPlacementCoordinator {
     const deadlineMs = performance.now() + remainingMs;
     const excluded = new ZLinkPlacementExclusions();
     const operationId = randomOperationId();
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    let reselect = false;
     try {
       for (;;) {
+        if (reselect) {
+          const decision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (decision === 'paused' || decision === 'lost')
+            await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+          deadline.signal.throwIfAborted();
+          reselect = false;
+        }
         const key = encodeAuthorityKey('actor', actorId);
         const current = await this.options.store.readAuthority(key, deadline.signal);
         if (current.kind === 'snapshot' && current.allocation.stableType !== stableType)
@@ -232,6 +246,7 @@ export class ZLinkActorPlacementCoordinator {
               );
             }
             await waitForAuthorityChange(deadline.signal);
+            reselect = true;
             continue;
           }
         }
@@ -244,7 +259,10 @@ export class ZLinkActorPlacementCoordinator {
             { key: { kind: 'actor', globalId: actorId }, intent: { stableType } }
           );
           if (released === false) await waitForAuthorityChange(deadline.signal);
-          if (released !== undefined) continue;
+          if (released !== undefined) {
+            reselect = true;
+            continue;
+          }
         }
         const target = await this.options.target(meshName, stableType, deadline.signal, excluded);
         if (target === undefined) {
@@ -270,7 +288,16 @@ export class ZLinkActorPlacementCoordinator {
           spotGeneration: target.nodeGeneration,
           spotKind: ZLinkSpotKind.Entry
         });
-        const reserved = await this.options.store.reserve(
+        const executionDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (executionDecision === 'paused' || executionDecision === 'lost')
+          await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+        deadline.signal.throwIfAborted();
+        const reservationDeadline = createObjectOperationDeadline(
+          Math.max(0, deadlineMs - performance.now()),
+          'Actor creation'
+        );
+        let reserved;
+        const reservation = this.options.store.reserve(
           {
             key: { kind: 'actor', globalId: actorId },
             intent: { stableType, requestBytes: requestPayload },
@@ -278,16 +305,50 @@ export class ZLinkActorPlacementCoordinator {
             creatingPayload,
             capacity: { actors: 1, spots: 0 }
           },
-          deadline.signal,
+          reservationDeadline.signal,
           BigInt(deadlineUnixMs)
         );
+        try {
+          reserved = await awaitWithAbort(reservation, deadline.signal);
+        } catch (error) {
+          if (deadline.signal.aborted) {
+            void reservation
+              .then(async (late) => {
+                if (late.kind !== 'reserved') return;
+                const cleanup = createObjectOperationDeadline(
+                  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+                  'Actor creation'
+                );
+                try {
+                  await this.options.store.abort(
+                    {
+                      key: { kind: 'actor', globalId: actorId },
+                      reservationId: late.creating.pendingCreation!.reservationId,
+                      expectedStoreVersion: late.creating.storeVersion.value,
+                      target: reservationTarget(target)
+                    },
+                    cleanup.signal
+                  );
+                } finally {
+                  cleanup.close();
+                }
+              })
+              .catch(() => undefined);
+            deadline.signal.throwIfAborted();
+          }
+          throw error;
+        } finally {
+          reservationDeadline.close();
+        }
         if (reserved.kind === 'typeMismatch') throw actorTypeMismatch(actorId);
         if (reserved.kind === 'placementCapacityExhausted') {
           excluded.excludeNode(target);
+          reselect = true;
           continue;
         }
         if (reserved.kind === 'alreadyExists' || reserved.kind === 'conflict') {
           await waitForAuthorityChange(deadline.signal);
+          reselect = true;
           continue;
         }
         if (reserved.kind !== 'reserved') {
@@ -303,7 +364,10 @@ export class ZLinkActorPlacementCoordinator {
           operationId
         };
         let remote: ServiceUserSpotOperationResult;
+        let targetDispatched = false;
         try {
+          deadline.signal.throwIfAborted();
+          targetDispatched = true;
           remote = await awaitWithAbort(
             (async () => {
               let result: ServiceUserSpotOperationResult | undefined;
@@ -340,6 +404,25 @@ export class ZLinkActorPlacementCoordinator {
             deadline.signal
           );
         } catch (error) {
+          if (!targetDispatched || (isZLinkBackendResultError(error) && error.phase === 'submit')) {
+            const cleanup = createObjectOperationDeadline(
+              DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+              'Actor creation'
+            );
+            try {
+              await this.options.store.abort(
+                {
+                  key: { kind: 'actor', globalId: actorId },
+                  reservationId: reserved.creating.pendingCreation!.reservationId,
+                  expectedStoreVersion: reserved.creating.storeVersion.value,
+                  target: reservationTarget(target)
+                },
+                cleanup.signal
+              );
+            } finally {
+              cleanup.close();
+            }
+          }
           if (deadline.signal.aborted) throw deadline.signal.reason ?? error;
           throw error;
         }
@@ -350,6 +433,7 @@ export class ZLinkActorPlacementCoordinator {
           //  The target refused before the callback and cancelled its reservation
           //  (Actor model §6.3); exclude this host run like a Reserve failure.
           excluded.excludeNode(target);
+          reselect = true;
           continue;
         }
         if (
@@ -484,6 +568,7 @@ export class ZLinkActorPlacementCoordinator {
           readonly actor: ActorRef;
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly onDiscarded?: () => void | Promise<void>;
           readonly entrySpotId: string;
           readonly entrySpotGeneration: bigint;
         }
@@ -491,6 +576,7 @@ export class ZLinkActorPlacementCoordinator {
           readonly result: 'rejected';
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly onDiscarded?: () => void | Promise<void>;
         }
       | { readonly result: 'failed'; readonly error: unknown }
     >,
@@ -528,21 +614,41 @@ export class ZLinkActorPlacementCoordinator {
       return actorResult('existing', identity.actor);
     }
     const pending = current.pendingCreation!;
-    let local: Awaited<ReturnType<typeof materialize>>;
+    let local!: Awaited<ReturnType<typeof materialize>>;
+    let hasLocal = false;
+    let localDiscarded = false;
+    const discardLocal = async (
+      candidate?: Awaited<ReturnType<typeof materialize>>
+    ): Promise<void> => {
+      const target = candidate ?? (hasLocal ? local : undefined);
+      if (target === undefined || target.result === 'failed' || localDiscarded) return;
+      localDiscarded = true;
+      await target.onDiscarded?.();
+    };
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
+    const shutdownSignal = this.options.shutdownSignal?.();
+    let readyCommitSubmitted = false;
     try {
       signal.throwIfAborted();
       const requestPayload = await readCreationRequest(this.options.store, pending, signal);
-      local =
-        requestPayload === undefined
-          ? {
-              result: 'failed',
-              error: createInternalFrameworkException(
-                ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-                'Actor creation request failed integrity validation.'
-              )
-            }
-          : await awaitWithAbort(materialize(requestPayload, current, signal), signal);
+      if (requestPayload === undefined) {
+        local = {
+          result: 'failed',
+          error: createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            'Actor creation request failed integrity validation.'
+          )
+        };
+        hasLocal = true;
+      } else {
+        const materializing = materialize(requestPayload, current, signal);
+        const observed = materializing.then(async (materialized) => {
+          if (signal.aborted && !readyCommitSubmitted) await discardLocal(materialized);
+          return materialized;
+        });
+        local = await awaitWithAbort(observed, signal);
+        hasLocal = true;
+      }
       signal.throwIfAborted();
       if (local.result === 'failed') {
         completion = await this.options.store.completeCreation(
@@ -564,6 +670,15 @@ export class ZLinkActorPlacementCoordinator {
             ? { result: 'created', actor: local.actor, reply: local.reply }
             : { result: 'rejected', reply: local.reply }
         );
+        signal.throwIfAborted();
+        if (Date.now() >= Number(record.deadlineUnixMs)) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+            `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
+            true
+          );
+        }
+        readyCommitSubmitted = true;
         completion = await this.options.store.completeCreation(
           {
             key,
@@ -594,10 +709,110 @@ export class ZLinkActorPlacementCoordinator {
                     terminal: terminalPublication(record, terminal)
                   }
           },
-          signal
+          undefined
         );
+        if (
+          local.result === 'created'
+            ? completion.kind !== 'created' && completion.kind !== 'alreadyCompleted'
+            : completion.kind !== 'rejected' && completion.kind !== 'alreadyCompleted'
+        ) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            `Actor '${record.actorId}' creation completion lost its reservation.`
+          );
+        }
       }
     } catch (error) {
+      if (!readyCommitSubmitted) await Promise.allSettled([discardLocal()]);
+      if (readyCommitSubmitted) {
+        const settled = await settleCreationCommit<
+          | {
+              readonly kind: 'terminal';
+              readonly terminal: Uint8Array;
+              readonly authority: ZLinkAuthorityReadResult;
+            }
+          | { readonly kind: 'committed'; readonly authority: ZLinkAuthoritySnapshot }
+        >(
+          async () => {
+            const retained = await this.options.store.readCreationTerminal(
+              terminalPublicationIdentity(record),
+              shutdownSignal
+            );
+            const authority = await this.options.store.readAuthority(
+              encodeAuthorityKey(key.kind, key.globalId),
+              shutdownSignal
+            );
+            if (retained.kind === 'found')
+              return {
+                kind: 'settled' as const,
+                value: { kind: 'terminal' as const, terminal: retained.terminalEnvelope, authority }
+              };
+            if (
+              authority.kind === 'snapshot' &&
+              authority.allocation.state === 'active' &&
+              sameAuthorityIncarnation(authority, current)
+            )
+              return {
+                kind: 'settled' as const,
+                value: { kind: 'committed' as const, authority }
+              };
+            if (
+              authority.kind === 'snapshot' &&
+              authority.allocation.state === 'reserved' &&
+              authority.pendingCreation?.reservationId === pending.reservationId
+            )
+              return { kind: 'reservation' as const };
+            const confirmed = await this.options.store.readCreationTerminal(
+              terminalPublicationIdentity(record),
+              shutdownSignal
+            );
+            return confirmed.kind === 'found'
+              ? {
+                  kind: 'settled' as const,
+                  value: {
+                    kind: 'terminal' as const,
+                    terminal: confirmed.terminalEnvelope,
+                    authority
+                  }
+                }
+              : { kind: 'lost' as const };
+          },
+          async () => {
+            const aborted = await this.options.store.abort(
+              {
+                key,
+                reservationId: record.reservation.reservationId,
+                expectedStoreVersion: current.storeVersion.value,
+                target: creationTarget(current)
+              },
+              shutdownSignal
+            );
+            return aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted';
+          },
+          shutdownSignal
+        );
+        if (settled.kind === 'settled' && settled.value.kind === 'terminal') {
+          if (
+            local.result === 'created' &&
+            settled.value.authority.kind === 'snapshot' &&
+            settled.value.authority.allocation.state === 'active' &&
+            sameAuthorityIncarnation(settled.value.authority, current)
+          )
+            local.onPublished?.(settled.value.authority);
+          else if (local.result !== 'failed') await discardLocal();
+          return remoteActorCreateResult(settled.value.terminal, record.reservation.targetNodeRid);
+        }
+        if (settled.kind === 'settled' && settled.value.kind === 'committed') {
+          if (local.result === 'created') {
+            local.onPublished?.(settled.value.authority);
+            return actorResult('created', local.actor, local.reply);
+          }
+          if (local.result !== 'failed') await discardLocal();
+        }
+        if (settled.kind === 'settled') throw error;
+        if (local.result !== 'failed') await discardLocal();
+        readyCommitSubmitted = false;
+      }
       const cleanup = createObjectOperationDeadline(
         DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
         'Actor creation'
@@ -637,16 +852,6 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
       throw local.error;
-    }
-    if (
-      local.result === 'created'
-        ? completion.kind !== 'created' && completion.kind !== 'alreadyCompleted'
-        : completion.kind !== 'rejected' && completion.kind !== 'alreadyCompleted'
-    ) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-        `Actor '${record.actorId}' creation completion lost its reservation.`
-      );
     }
     if (local.result === 'created') {
       if (local.onPublished !== undefined) {

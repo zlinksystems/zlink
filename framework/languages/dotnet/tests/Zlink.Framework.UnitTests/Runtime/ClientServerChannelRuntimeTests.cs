@@ -2779,6 +2779,629 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task AutomaticClient_RetainsZeroWeightConnectionUntilFinalReplyThenRemovesIntent()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        var probe = new BlockingRequestProbe();
+        await using var server = CreateAutomaticBlockingServer(store, probe, "draining");
+        await using var client = CreateAutomaticClient(store, TimeSpan.FromMilliseconds(10));
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
+        var clientLocations = client.GetRequiredService<ZLinkLocationRuntime>();
+        var serverDiscovery = server.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        var clientDiscovery = client.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        await serverLocations.StartAsync(RoutingId.From("draining-owner"));
+        await clientLocations.StartAsync(RoutingId.From("draining-client"));
+        await serverRuntime.StartAsync(CancellationToken.None);
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            await serverDiscovery.StartAsync(
+                await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            await clientDiscovery.StartAsync(
+                await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            var descriptor = Assert.Single(
+                (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
+            );
+            server
+                .GetRequiredService<ZLinkFrameworkRegistration>()
+                .Channels["work"]
+                .Server!.ListenPort = new Uri(descriptor.Endpoint).Port;
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+
+            var request = client
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new BlockingRequest("last-reply"))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async<EchoReply>()
+                .AsTask();
+            await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 0;
+            await WaitUntilAsync(
+                transport,
+                () => HasAppliedPeerWeights(transport, 0),
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await repository.RemoveClientServerAsync(
+                    new ZLinkClientServerServerDescriptorKey("work", descriptor.ServerRid),
+                    serverLocations.OwnerToken
+                )
+            );
+
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport.SnapshotConnections().SingleOrDefault()
+                        is null
+                            or { DescriptorRevision: 0 },
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.True(transport.SnapshotConnections().Single().Ready);
+            Assert.Equal(1, transport.ReadyCount);
+            Assert.False(request.IsCompleted);
+            probe.Release.TrySetResult();
+            Assert.Equal("last-reply", (await request.WaitAsync(TimeSpan.FromSeconds(5))).Value);
+
+            server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 100;
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 0,
+                TimeSpan.FromSeconds(5)
+            );
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            await clientDiscovery.StopAsync();
+            await serverDiscovery.StopAsync();
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+            await clientLocations.StopAsync();
+            await serverLocations.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticClient_RemovingManualEndpointDoesNotDisconnectDrainingAutomaticEndpoint()
+    {
+        var automaticStore = new ZLinkInMemoryProviderLocationStore();
+        var manualStore = new ZLinkInMemoryProviderLocationStore();
+        var automaticRepository = new ZLinkProviderLocationRepository(automaticStore);
+        var manualRepository = new ZLinkProviderLocationRepository(manualStore);
+        var probe = new BlockingRequestProbe();
+        await using var automaticServer = CreateAutomaticBlockingServer(
+            automaticStore,
+            probe,
+            "manual-drain"
+        );
+        await using var manualServer = CreateAutomaticServer(
+            manualStore,
+            "manual-target",
+            weight: 0
+        );
+        await using var client = CreateAutomaticClient(
+            automaticStore,
+            TimeSpan.FromMilliseconds(10)
+        );
+        var providers = new[] { automaticServer, manualServer, client };
+        var discoveries = providers
+            .Select(provider => provider.GetRequiredService<ZLinkLocationAutoConnectHost>())
+            .ToArray();
+        var runtimes = providers
+            .Select(provider => provider.GetRequiredService<ZLinkFrameworkRuntime>())
+            .ToArray();
+        var locations = providers
+            .Select(provider => provider.GetRequiredService<ZLinkLocationRuntime>())
+            .ToArray();
+        foreach (var location in locations)
+            await location.StartAsync(RoutingId.From(Guid.NewGuid().ToString("N")));
+        foreach (var runtime in runtimes)
+            await runtime.StartAsync(CancellationToken.None);
+        try
+        {
+            for (var index = 0; index < providers.Length; index++)
+                await discoveries[index]
+                    .StartAsync(
+                        await runtimes[index].EnsureStartedStateAsync(CancellationToken.None)
+                    );
+            var automaticDescriptor = Assert.Single(
+                (
+                    await automaticRepository.ListClientServersAsync(
+                        "work",
+                        new ZLinkPageRequest(16)
+                    )
+                ).Items
+            );
+            var manualDescriptor = Assert.Single(
+                (
+                    await manualRepository.ListClientServersAsync("work", new ZLinkPageRequest(16))
+                ).Items
+            );
+            automaticServer
+                .GetRequiredService<ZLinkFrameworkRegistration>()
+                .Channels["work"]
+                .Server!.ListenPort = new Uri(automaticDescriptor.Endpoint).Port;
+            manualServer
+                .GetRequiredService<ZLinkFrameworkRegistration>()
+                .Channels["work"]
+                .Server!.ListenPort = new Uri(manualDescriptor.Endpoint).Port;
+            var transport = runtimes[2].GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+            transport.AddManual(manualDescriptor.Endpoint);
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 2,
+                TimeSpan.FromSeconds(5)
+            );
+
+            var request = client
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new BlockingRequest("manual-remove-drain"))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async<EchoReply>()
+                .AsTask();
+            await probe.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            automaticServer
+                .GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+                .Channel("work")
+                .Weight = 0;
+            await WaitUntilAsync(
+                transport,
+                () => HasAppliedPeerWeights(transport, 0, 0),
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await automaticRepository.RemoveClientServerAsync(
+                    new ZLinkClientServerServerDescriptorKey("work", automaticDescriptor.ServerRid),
+                    locations[0].OwnerToken
+                )
+            );
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport
+                        .SnapshotConnections()
+                        .Any(row =>
+                            row.Endpoint == automaticDescriptor.Endpoint
+                            && row.DescriptorRevision == 0
+                        ),
+                TimeSpan.FromSeconds(5)
+            );
+
+            transport.RemoveManual(manualDescriptor.Endpoint);
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport
+                        .SnapshotConnections()
+                        .Any(row =>
+                            row.Endpoint == automaticDescriptor.Endpoint
+                            && row.DescriptorRevision == 0
+                        )
+                    && transport
+                        .SnapshotConnections()
+                        .All(row => row.Endpoint != manualDescriptor.Endpoint),
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Contains(
+                transport.SnapshotConnections(),
+                row => row.Endpoint == automaticDescriptor.Endpoint && row.DescriptorRevision == 0
+            );
+            Assert.DoesNotContain(
+                transport.SnapshotConnections(),
+                row => row.Endpoint == manualDescriptor.Endpoint
+            );
+            probe.Release.TrySetResult();
+            Assert.Equal(
+                "manual-remove-drain",
+                (await request.WaitAsync(TimeSpan.FromSeconds(5))).Value
+            );
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            foreach (var discovery in discoveries.Reverse())
+                await discovery.StopAsync();
+            foreach (var runtime in runtimes.Reverse())
+                await runtime.StopAsync(CancellationToken.None);
+            foreach (var location in locations.Reverse())
+                await location.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticClient_AppliesOwnerLeaseTtlAfterStoreRecoveryBeforeRemovingMissingEndpoint()
+    {
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(inner);
+        var store = new SwitchableScanFailureLocationStore(inner);
+        var time = new ControllableTimeProvider();
+        var pollInterval = TimeSpan.FromMilliseconds(13);
+        await using var server = CreateAutomaticServer(inner, "recovering");
+        await using var client = CreateAutomaticClient(store, pollInterval, time);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
+        var clientLocations = client.GetRequiredService<ZLinkLocationRuntime>();
+        var serverDiscovery = server.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        var clientDiscovery = client.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        ServiceProvider? addedServer = null;
+        await serverLocations.StartAsync(RoutingId.From("recovery-owner"));
+        await clientLocations.StartAsync(RoutingId.From("recovery-client"));
+        await serverRuntime.StartAsync(CancellationToken.None);
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            await serverDiscovery.StartAsync(
+                await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            var firstPollArmed = time.WaitForNextTimerAsync(pollInterval);
+            await clientDiscovery.StartAsync(
+                await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            await firstPollArmed.WaitAsync(TimeSpan.FromSeconds(5));
+            var descriptor = Assert.Single(
+                (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
+            );
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+
+            store.FailScans = true;
+            time.Advance(pollInterval);
+            await store.FailureObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await repository.RemoveClientServerAsync(
+                    new ZLinkClientServerServerDescriptorKey("work", descriptor.ServerRid),
+                    serverLocations.OwnerToken
+                )
+            );
+            addedServer = CreateAutomaticServer(inner, "recovery-new");
+            var addedLocations = addedServer.GetRequiredService<ZLinkLocationRuntime>();
+            var addedRuntime = addedServer.GetRequiredService<ZLinkFrameworkRuntime>();
+            var addedDiscovery = addedServer.GetRequiredService<ZLinkLocationAutoConnectHost>();
+            await addedLocations.StartAsync(RoutingId.From("recovery-new-owner"));
+            await addedRuntime.StartAsync(CancellationToken.None);
+            await addedDiscovery.StartAsync(
+                await addedRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            var addedDescriptor = Assert.Single(
+                (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items,
+                row => row.OwnerId == addedLocations.OwnerId
+            );
+            async Task<ZLinkClientServerServerDescriptor> UpdateAddedWeightAsync(
+                int weight,
+                ulong priorRevision
+            )
+            {
+                addedServer
+                    .GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+                    .Channel("work")
+                    .Weight = weight;
+                var started = Stopwatch.GetTimestamp();
+                while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5))
+                {
+                    var row = (
+                        await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))
+                    ).Items.Single(candidate => candidate.OwnerId == addedLocations.OwnerId);
+                    if (row.Weight == weight && row.DescriptorRevision > priorRevision)
+                        return row;
+                    await Task.Delay(10);
+                }
+                throw new TimeoutException("Updated recovery descriptor was not published.");
+            }
+            async Task WaitForSnapshotRevisionAsync(ZLinkClientServerServerDescriptor expected) =>
+                await WaitUntilAsync(
+                    transport,
+                    () =>
+                        transport
+                            .SnapshotConnections()
+                            .Any(row =>
+                                row.Endpoint == expected.Endpoint
+                                && row.DescriptorRevision == expected.DescriptorRevision
+                            ),
+                    TimeSpan.FromSeconds(5)
+                );
+            addedServer
+                .GetRequiredService<ZLinkFrameworkRegistration>()
+                .Channels["work"]
+                .Server!.ListenPort = new Uri(addedDescriptor.Endpoint).Port;
+            store.FailScans = false;
+            time.Advance(pollInterval);
+            await store.SuccessObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitForSnapshotRevisionAsync(addedDescriptor);
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 2,
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(2, transport.ReadyCount);
+
+            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(20));
+            store.FailScans = true;
+            time.Advance(pollInterval);
+            await WaitUntilAsync(transport, () => store.FailureCount >= 2, TimeSpan.FromSeconds(5));
+            var secondRecoveryDescriptor = await UpdateAddedWeightAsync(
+                90,
+                addedDescriptor.DescriptorRevision
+            );
+            store.FailScans = false;
+            time.Advance(pollInterval);
+            await WaitUntilAsync(transport, () => store.SuccessCount >= 2, TimeSpan.FromSeconds(5));
+            await WaitForSnapshotRevisionAsync(secondRecoveryDescriptor);
+
+            // Recovery 1's TTL ends around fake t=30s. Recovery 2 started around
+            // t=20s, so this scan starts and completes after the first deadline but
+            // before recovery 2's t=50s deadline; the old endpoint must remain.
+            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(10));
+            store.BlockNextSuccessfulScan();
+            time.Advance(pollInterval);
+            await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var betweenRecoveryDeadlines = await UpdateAddedWeightAsync(
+                80,
+                secondRecoveryDescriptor.DescriptorRevision
+            );
+            store.ReleaseScan();
+            await WaitForSnapshotRevisionAsync(betweenRecoveryDeadlines);
+            Assert.Equal(2, transport.ReadyCount);
+
+            store.BlockNextSuccessfulScan();
+            time.Advance(pollInterval);
+            await store.ScanStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            var boundaryRevision = await UpdateAddedWeightAsync(
+                70,
+                betweenRecoveryDeadlines.DescriptorRevision
+            );
+            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(30));
+            store.ReleaseScan();
+            await WaitForSnapshotRevisionAsync(boundaryRevision);
+            Assert.Equal(2, transport.ReadyCount);
+
+            var expiredGraceRevision = await UpdateAddedWeightAsync(
+                60,
+                boundaryRevision.DescriptorRevision
+            );
+            time.Advance(pollInterval);
+            await WaitForSnapshotRevisionAsync(expiredGraceRevision);
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+        }
+        finally
+        {
+            if (addedServer is not null)
+            {
+                await addedServer.GetRequiredService<ZLinkLocationAutoConnectHost>().StopAsync();
+                await addedServer
+                    .GetRequiredService<ZLinkFrameworkRuntime>()
+                    .StopAsync(CancellationToken.None);
+                await addedServer.GetRequiredService<ZLinkLocationRuntime>().StopAsync();
+                await addedServer.DisposeAsync();
+            }
+            await clientDiscovery.StopAsync();
+            await serverDiscovery.StopAsync();
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+            await clientLocations.StopAsync();
+            await serverLocations.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticClient_DisconnectsRemovedPositiveWeightEndpointAndRoutesToRemainingServer()
+    {
+        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(locationStore);
+        await using var removed = CreateAutomaticServer(locationStore, "removed");
+        await using var remaining = CreateAutomaticServer(locationStore, "remaining");
+        await using var client = CreateAutomaticClient(
+            locationStore,
+            TimeSpan.FromMilliseconds(10)
+        );
+        var providers = new[] { removed, remaining, client };
+        foreach (var provider in providers)
+            await provider
+                .GetRequiredService<ZLinkLocationRuntime>()
+                .StartAsync(RoutingId.From(Guid.NewGuid().ToString("N")));
+        foreach (var provider in providers)
+            await provider
+                .GetRequiredService<ZLinkFrameworkRuntime>()
+                .StartAsync(CancellationToken.None);
+        try
+        {
+            foreach (var provider in providers)
+                await provider
+                    .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                    .StartAsync(
+                        await provider
+                            .GetRequiredService<ZLinkFrameworkRuntime>()
+                            .EnsureStartedStateAsync(CancellationToken.None)
+                    );
+            var descriptors = (
+                await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))
+            ).Items;
+            var removedDescriptor = Assert.Single(
+                descriptors,
+                row => row.OwnerId == removed.GetRequiredService<ZLinkLocationRuntime>().OwnerId
+            );
+            var remainingDescriptor = Assert.Single(
+                descriptors,
+                row => row.OwnerId == remaining.GetRequiredService<ZLinkLocationRuntime>().OwnerId
+            );
+            foreach (
+                var (provider, descriptor) in new[]
+                {
+                    (removed, removedDescriptor),
+                    (remaining, remainingDescriptor),
+                }
+            )
+                provider
+                    .GetRequiredService<ZLinkFrameworkRegistration>()
+                    .Channels["work"]
+                    .Server!.ListenPort = new Uri(descriptor.Endpoint).Port;
+
+            var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+            var transport = runtime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 2,
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkOwnerLeaseReleaseResult.Released,
+                await repository.ReleaseOwnerLeaseAsync(
+                    removed.GetRequiredService<ZLinkLocationRuntime>().OwnerToken
+                )
+            );
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Contains(
+                (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items,
+                row => row.ServerRid == removedDescriptor.ServerRid
+            );
+            Assert.Equal(
+                remainingDescriptor.ServerRid,
+                Assert.Single(transport.SnapshotConnections()).ServerRid
+            );
+            var reply = await client
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new EchoRequest("after-remove"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoReply>();
+            Assert.Equal("remaining:after-remove", reply.Value);
+        }
+        finally
+        {
+            foreach (var provider in providers.Reverse())
+                await provider.GetRequiredService<ZLinkLocationAutoConnectHost>().StopAsync();
+            foreach (var provider in providers.Reverse())
+                await provider
+                    .GetRequiredService<ZLinkFrameworkRuntime>()
+                    .StopAsync(CancellationToken.None);
+            foreach (var provider in providers.Reverse())
+                await provider.GetRequiredService<ZLinkLocationRuntime>().StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticClient_DoesNotReconnectAfterRemovedZeroWeightConnectionEnds()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        await using var server = CreateAutomaticServer(store, "ended");
+        await using var client = CreateAutomaticClient(store, TimeSpan.FromMilliseconds(10));
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
+        var clientLocations = client.GetRequiredService<ZLinkLocationRuntime>();
+        var serverDiscovery = server.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        var clientDiscovery = client.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        await serverLocations.StartAsync(RoutingId.From("ended-owner"));
+        await clientLocations.StartAsync(RoutingId.From("ended-client"));
+        await serverRuntime.StartAsync(CancellationToken.None);
+        await clientRuntime.StartAsync(CancellationToken.None);
+        var serverDiscoveryStopped = false;
+        var serverRuntimeStopped = false;
+        try
+        {
+            await serverDiscovery.StartAsync(
+                await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            await clientDiscovery.StartAsync(
+                await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
+            );
+            var descriptor = Assert.Single(
+                (await repository.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
+            );
+            var port = new Uri(descriptor.Endpoint).Port;
+            server
+                .GetRequiredService<ZLinkFrameworkRegistration>()
+                .Channels["work"]
+                .Server!.ListenPort = port;
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 1,
+                TimeSpan.FromSeconds(5)
+            );
+            server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 0;
+            await WaitUntilAsync(
+                transport,
+                () => HasAppliedPeerWeights(transport, 0),
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await repository.RemoveClientServerAsync(
+                    new ZLinkClientServerServerDescriptorKey("work", descriptor.ServerRid),
+                    serverLocations.OwnerToken
+                )
+            );
+            await WaitUntilAsync(
+                transport,
+                () =>
+                    transport.SnapshotConnections().SingleOrDefault() is { DescriptorRevision: 0 },
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(1, transport.ReadyCount);
+
+            await serverDiscovery.StopAsync();
+            serverDiscoveryStopped = true;
+            await serverRuntime.StopAsync(CancellationToken.None);
+            serverRuntimeStopped = true;
+            await WaitUntilAsync(
+                transport,
+                () => transport.ReadyCount == 0 && transport.SnapshotConnections().Count == 0,
+                TimeSpan.FromSeconds(5)
+            );
+
+            await using var replacement = CreateBlockingServer(port);
+            await replacement
+                .GetRequiredService<ZLinkFrameworkRuntime>()
+                .StartAsync(CancellationToken.None);
+            await Task.Delay(TimeSpan.FromMilliseconds(400));
+            Assert.Equal(0, transport.ReadyCount);
+            Assert.Empty(transport.SnapshotConnections());
+        }
+        finally
+        {
+            if (!serverDiscoveryStopped)
+                await serverDiscovery.StopAsync();
+            if (!serverRuntimeStopped)
+                await serverRuntime.StopAsync(CancellationToken.None);
+            await clientDiscovery.StopAsync();
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await clientLocations.StopAsync();
+            await serverLocations.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task ManualAndAutomaticIntents_ShareAdmittedServerIdentity()
     {
         var locationProvider = new ZLinkInMemoryProviderLocationStore();
@@ -3597,16 +4220,40 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
     private static ServiceProvider CreateAutomaticClient(
         IZLinkLocationStore store,
-        TimeSpan? pollingInterval = null
+        TimeSpan? pollingInterval = null,
+        TimeProvider? timeProvider = null
     )
     {
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
+            if (timeProvider is not null)
+                options.UseTestTimeProvider(timeProvider);
             options.AddLocationStore(store);
             if (pollingInterval is { } interval)
                 options.ConfigureLocations().PollingInterval = interval;
             options.AddClientServerChannel("work").Client();
+        });
+        return services.BuildServiceProvider();
+    }
+
+    private static ServiceProvider CreateAutomaticBlockingServer(
+        IZLinkLocationStore store,
+        BlockingRequestProbe probe,
+        string name
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(probe);
+        services.AddSingleton(new ServerIdentity(name));
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(store);
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .AddRequestHandler<BlockingRequestHandler, BlockingRequest, EchoReply>();
         });
         return services.BuildServiceProvider();
     }
@@ -3679,6 +4326,74 @@ public sealed partial class ClientServerChannelRuntimeTests(
             ZLinkStoreScanRequest request,
             CancellationToken cancellationToken = default
         ) => inner.ScanAsync(request, cancellationToken);
+    }
+
+    private sealed class SwitchableScanFailureLocationStore(IZLinkLocationStore inner)
+        : IZLinkLocationStore
+    {
+        private int _observedFailure;
+        private int _failureCount;
+        private int _successCount;
+        private TaskCompletionSource? _scanRelease;
+        private TaskCompletionSource _scanStarted = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        internal bool FailScans { get; set; }
+        internal TaskCompletionSource FailureObserved { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource SuccessObserved { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task ScanStarted => Volatile.Read(ref _scanStarted).Task;
+        internal int FailureCount => Volatile.Read(ref _failureCount);
+        internal int SuccessCount => Volatile.Read(ref _successCount);
+
+        internal void BlockNextSuccessfulScan()
+        {
+            Interlocked.Exchange(
+                ref _scanStarted,
+                new(TaskCreationOptions.RunContinuationsAsynchronously)
+            );
+            _scanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal void ReleaseScan() => Interlocked.Exchange(ref _scanRelease, null)?.TrySetResult();
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.WriteAsync(request, cancellationToken);
+
+        public async ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (FailScans)
+            {
+                Volatile.Write(ref _observedFailure, 1);
+                Interlocked.Increment(ref _failureCount);
+                FailureObserved.TrySetResult();
+                throw new InvalidOperationException("store unavailable");
+            }
+
+            if (Volatile.Read(ref _observedFailure) != 0)
+            {
+                Interlocked.Increment(ref _successCount);
+                SuccessObserved.TrySetResult();
+            }
+            var release = Volatile.Read(ref _scanRelease);
+            if (release is not null)
+            {
+                Volatile.Read(ref _scanStarted).TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return await inner.ScanAsync(request, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private sealed class SingleAccessMessageParts : IReadOnlyList<Message>

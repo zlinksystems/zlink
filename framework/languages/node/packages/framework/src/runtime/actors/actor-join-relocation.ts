@@ -16,6 +16,7 @@ export interface ZLinkActorJoinRelocation {
       readonly relocationId: string;
       readonly operationId: ZLinkActorJoinOperationId;
       readonly completionRequested: boolean;
+      readonly releaseClaim?: () => void;
       readonly canonicalRecovery?: {
         readonly handoffId: string;
         readonly requestContentType: string;

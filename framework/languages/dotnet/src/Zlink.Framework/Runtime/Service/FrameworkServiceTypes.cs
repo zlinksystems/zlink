@@ -346,6 +346,12 @@ internal interface IActorCreateOperationTarget
         ActorCreateOperation operation,
         CancellationToken cancellationToken
     );
+
+    ValueTask<ActorCreateOperationTerminal> CreateAcceptedAsync(
+        ActorCreateOperation operation,
+        long creationTerm,
+        CancellationToken cancellationToken
+    ) => CreateAsync(operation, cancellationToken);
 }
 
 internal readonly record struct ActorDestroyOperation(
