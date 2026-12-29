@@ -40,6 +40,13 @@ internal sealed partial class ZLinkManagedMeshNode
         Action? ReleaseReplyReservation
     )
     {
+        private enum ReplyReservationState
+        {
+            Active,
+            Completed,
+            Closed,
+        }
+
         internal sealed class ReplyReservation(
             Action release,
             Action releaseCore,
@@ -57,7 +64,7 @@ internal sealed partial class ZLinkManagedMeshNode
 
         private readonly object _replyReservationLock = new();
         private readonly HashSet<ReplyReservation> _replyReservations = [];
-        private bool _ended;
+        private ReplyReservationState _replyReservationState;
         internal CancellationTokenRegistration Registration { get; set; }
 
         internal async Task<ReplyReservation?> ReserveReplyAsync(
@@ -69,7 +76,10 @@ internal sealed partial class ZLinkManagedMeshNode
             ReplyReservation? replyReservation = null;
             lock (_replyReservationLock)
             {
-                if (_ended)
+                if (
+                    _replyReservationState == ReplyReservationState.Closed
+                    || (_replyReservationState == ReplyReservationState.Completed && relocationRow)
+                )
                     return null;
                 if (ReserveReply is null)
                     return null;
@@ -116,6 +126,7 @@ internal sealed partial class ZLinkManagedMeshNode
             ReplyReservation[] reservations;
             lock (_replyReservationLock)
             {
+                _replyReservationState = ReplyReservationState.Completed;
                 reservations = _replyReservations
                     .Where(static item => item.RelocationRow)
                     .ToArray();
@@ -133,7 +144,7 @@ internal sealed partial class ZLinkManagedMeshNode
             ReplyReservation[] reservations;
             lock (_replyReservationLock)
             {
-                _ended = true;
+                _replyReservationState = ReplyReservationState.Closed;
                 reservations = [.. _replyReservations];
                 _replyReservations.Clear();
             }

@@ -379,6 +379,35 @@ public sealed class RemoteBoundSessionOrderTests
     }
 
     [Fact]
+    public async Task Completed_request_rejects_relocation_reservation_from_stale_pending_reference()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "completed-reply-reservation");
+        var reserveCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 90, Low = 91 },
+            BoundSessionTail = new() { SourceBindingGeneration = 14, SourceSessionSequence = 10 },
+        };
+        var pending = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None,
+            reserveReply: () =>
+            {
+                Interlocked.Increment(ref reserveCount);
+                return Task.CompletedTask;
+            },
+            releaseReplyReservation: static () => { }
+        );
+
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        pending.ReleaseRelocationReplyReservations();
+        Assert.Null(await pending.ReserveReplyAsync(relocationRow: true));
+        Assert.Equal(0, Volatile.Read(ref reserveCount));
+    }
+
+    [Fact]
     public async Task Duplicate_reply_relay_releases_only_its_own_reservation()
     {
         var slotCount = 0;
