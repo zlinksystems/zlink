@@ -2196,7 +2196,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 assertEquals("500", reply.header().metadata().get("$zlink.admission.retryAfterMs"));
                 assertEquals(
                         AUTHENTICATION_FIXTURE_JSON.readTree(
-                                "{\"code\":\"unavailable\",\"message\":\"Authentication admission is full.\"}"),
+                                "{\"code\":\"unavailable\",\"message\":\"Authentication admission"
+                                        + " is full.\"}"),
                         AUTHENTICATION_FIXTURE_JSON.readTree(reply.body()));
                 assertEquals(List.of(first), TestSession.created);
                 assertEquals(1, first.dispatchCount.get());
@@ -3726,7 +3727,8 @@ final class ZLinkStreamRuntimeIngressTest {
         var level = severe ? Level.SEVERE : Level.WARNING;
         String message =
                 severe
-                        ? "STREAM runtime resources did not quiesce; native stream and context remain open"
+                        ? "STREAM runtime resources did not quiesce; native stream and context"
+                                + " remain open"
                         : "STREAM liveness executor did not terminate within the close deadline";
         CompletableFuture<Void> closed;
         try (var log = new BlockingStreamLog(level, message)) {
