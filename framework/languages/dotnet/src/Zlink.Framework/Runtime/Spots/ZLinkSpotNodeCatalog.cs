@@ -2113,6 +2113,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ConfigureAwait(false);
     }
 
+    private ValueTask ForgetSpotLocationAsync(ZLinkSpotId spotId, ulong objectGeneration) =>
+        lifecycle?.SpotLocations.ForgetTrackedAsync(spotId, objectGeneration)
+        ?? ValueTask.CompletedTask;
+
     private ValueTask<IReadOnlyCollection<ZLinkSpotActivation>> SnapshotActivationsAsync() =>
         _lane.RunAsync<IReadOnlyCollection<ZLinkSpotActivation>>(() => _spots.Values.ToArray());
 
@@ -3013,7 +3017,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         await RemoveActivationAsync(activation).ConfigureAwait(false);
         await failures
             .CaptureAsync(() =>
-                ReleaseSpotLocationAsync(activation.RuntimeSpotId, hostShutdown: true)
+                ForgetSpotLocationAsync(activation.RuntimeSpotId, activation.ObjectGeneration)
             )
             .ConfigureAwait(false);
         ZLinkRuntimeMetrics.RecordSpotClosed(registration.SpotNodeName, activation.KindName);

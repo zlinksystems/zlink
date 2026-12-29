@@ -66,6 +66,9 @@ namespace Zlink.Framework.UnitTests.Runtime
                 var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
                 var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
                 store.Arm();
+                using var countWritesAfterDeadline = host.Runtime.ForceStopToken.Register(
+                    store.Arm
+                );
 
                 shutdown = host
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
@@ -121,8 +124,8 @@ namespace Zlink.Framework.UnitTests.Runtime
                         );
                         await Task.Delay(10);
                     }
-                    // No late Store work settles after the forced termination.
-                    store.Arm();
+                    // Keep the Store counter armed from before shutdown so work
+                    // started during forced cleanup cannot be hidden.
                     await Task.Delay(200);
                     Assert.Equal(0, store.CallsAfterArmed);
                 }
@@ -146,6 +149,29 @@ namespace Zlink.Framework.UnitTests.Runtime
                         throw;
                     }
                     Assert.False(handler.Exited.Task.IsCompleted);
+                    Assert.Equal(0, store.CallsAfterArmed);
+
+                    handler.Release.TrySetResult();
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+                    var cleanupWait = Stopwatch.StartNew();
+                    while (
+                        node.Spots.Contains(activation)
+                        || await host
+                            .Services.GetRequiredService<ZLinkLocationLifecycle>()
+                            .SpotLocations.GetTrackedGenerationAsync(
+                                ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
+                            )
+                            is not null
+                    )
+                    {
+                        Assert.True(
+                            cleanupWait.Elapsed < ObservationLimit,
+                            "spot cleanup did not settle after release"
+                        );
+                        await Task.Delay(10);
+                    }
+                    await Task.Delay(200);
+                    Assert.Equal(0, store.CallsAfterArmed);
                 }
             }
             finally
