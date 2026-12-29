@@ -1951,13 +1951,7 @@ internal sealed class ZLinkActorRuntimeState(
             && ZLinkActorAuthorityPayloadCodec.IsClosing(closingAuthority.Snapshot)
         )
         {
-            if (
-                !IsLocalClosingAuthority(
-                    closingAuthority.Snapshot,
-                    Context,
-                    NativeActorRef
-                )
-            )
+            if (!IsLocalClosingAuthority(closingAuthority.Snapshot, Context, NativeActorRef))
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.InvalidOperation,
                     $"Closing authority for Actor '{ActorId}' does not match local generation or owner."
@@ -2014,10 +2008,7 @@ internal sealed class ZLinkActorRuntimeState(
     internal ValueTask<ZLinkRelocationDecision> GetRelocationDecisionAsync(
         CancellationToken cancellationToken = default,
         ZLinkAuthorityReadResult? authority = null
-    ) => ExecuteLockedAsync(
-        () => GetRelocationDecisionOnLane(authority),
-        cancellationToken
-    );
+    ) => ExecuteLockedAsync(() => GetRelocationDecisionOnLane(authority), cancellationToken);
 
     internal async ValueTask<ZLinkRelocationEligibility> WaitForRelocationDecisionAsync(
         CancellationToken cancellationToken,

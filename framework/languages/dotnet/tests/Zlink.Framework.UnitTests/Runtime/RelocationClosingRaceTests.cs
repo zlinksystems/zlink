@@ -11,8 +11,8 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
-using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -55,7 +55,10 @@ public sealed class RelocationClosingRaceTests
         var closing = found.Snapshot with
         {
             Payload = ZLinkActorAuthorityPayloadCodec.Encode(
-                payload with { State = ZLinkActorAuthorityState.Closing }
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
             ),
         };
         closing = mismatch switch
@@ -106,7 +109,10 @@ public sealed class RelocationClosingRaceTests
         var closing = found.Snapshot with
         {
             Payload = ZLinkActorAuthorityPayloadCodec.Encode(
-                payload with { State = ZLinkActorAuthorityState.Closing }
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
             ),
         };
         _ = actorState.ClearAfterDestroy();
@@ -146,7 +152,10 @@ public sealed class RelocationClosingRaceTests
         {
             ObjectGeneration = found.Snapshot.ObjectGeneration + 1,
             Payload = ZLinkActorAuthorityPayloadCodec.Encode(
-                payload with { State = ZLinkActorAuthorityState.Closing }
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
             ),
         };
 
@@ -174,8 +183,8 @@ public sealed class RelocationClosingRaceTests
         var roots = new SynchronizedRelocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore, roots);
         var spotId = $"mismatch-instance-{Guid.NewGuid():N}";
-        _ = await source.SpotClient
-            .RequestToSpot(spotId, new RacePing("init"))
+        _ = await source
+            .SpotClient.RequestToSpot(spotId, new RacePing("init"))
             .InstanceSpot(InstanceSpotType)
             .InMesh(MeshName)
             .Timeout(Wait)
@@ -198,7 +207,10 @@ public sealed class RelocationClosingRaceTests
         var closing = found.Snapshot with
         {
             Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
-                payload with { State = ZLinkInstanceSpotAuthorityState.Closing }
+                payload with
+                {
+                    State = ZLinkInstanceSpotAuthorityState.Closing,
+                }
             ),
         };
         closing = mismatch switch
