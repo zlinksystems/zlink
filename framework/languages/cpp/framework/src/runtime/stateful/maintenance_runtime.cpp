@@ -1053,7 +1053,16 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
         auto resumed = stateful_error_t::none;
         if (preparing_attempted)
             resumed = co_await abort_relocation_before_cutover (state, true, participants);
-        else
+        // Host relocation §12: when the Closing CAS settled first, the unit
+        // is excluded instead of failing the relocation.
+        const auto settlement = co_await settle_relocation (state, participants, true);
+        if (settlement.outcome == relocation_authority_t::closed_before_relocation) {
+            state->metric->complete (settlement.outcome);
+            state->result.emplace (finish ({relocation_terminal_t::closed_before_relocation,
+                                            relocation_reason_t::none, std::nullopt}));
+            co_return false;
+        }
+        if (!preparing_attempted)
             state->metric->complete (std::nullopt);
         const bool store_failed = preparing_attempted && !preparing_version;
         const auto terminal =

@@ -1100,6 +1100,25 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 && closing->authority_owner_generation == source.authority_owner_generation)
                 return {relocation_authority_t::closed_before_relocation, {}};
         }
+        // Host relocation §12: a Closing payload on this incarnation fences
+        // the unit out before the source fence is established.
+        if (source.kind == object_kind_t::actor
+            && current->allocation.object_kind == placement_object_kind_t::actor) {
+            const auto closing = runtime::decode_direct_actor_authority_payload (current->payload);
+            if (closing && closing->state == runtime::actor_authority_state_t::closing
+                && closing->actor_id == source.key
+                && closing->stable_type == current->allocation.stable_type)
+                return {relocation_authority_t::closed_before_relocation, {}};
+        }
+        if (source.kind == object_kind_t::user_spot
+            && current->allocation.object_kind == placement_object_kind_t::user_spot) {
+            const auto closing =
+              runtime::decode_direct_user_spot_authority_payload (current->payload);
+            if (closing && closing->state == runtime::user_spot_authority_state_t::closing
+                && closing->spot_id == source.key
+                && closing->stable_type == current->allocation.stable_type)
+                return {relocation_authority_t::closed_before_relocation, {}};
+        }
         return {holds_source_fence (*current, fence.key, fence.relocation, fence.source_owner,
                                     fence.expected_store_version, fence.source_node_routing_id,
                                     fence.source_node_generation)
