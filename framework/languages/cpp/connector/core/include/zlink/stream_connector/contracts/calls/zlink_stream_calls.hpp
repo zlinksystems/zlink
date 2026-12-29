@@ -63,7 +63,7 @@ encode_typed_packet (const std::shared_ptr<void> &state, packet_t packet, const 
 #if ZLINK_HAS_EXCEPTIONS
     try {
 #endif
-        auto encoded = to_packet_payload (message, 0);
+        auto encoded = encode_packet_payload (packet.codec, message);
         if (!encoded) {
             return result_t<packet_t>::failure (encoded.error ()->code, encoded.error ()->message);
         }
