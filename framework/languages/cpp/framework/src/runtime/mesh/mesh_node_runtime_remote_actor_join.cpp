@@ -13,6 +13,7 @@
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/join_settlement_test_probe.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <algorithm>
@@ -1024,6 +1025,10 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   }
                   // Host relocation §14: complete the waiting Join and leave authority sealed.
                   spot_node_runtime_t spot (self->_state->spot_state);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                  if (before_unsettled_join_delivery)
+                      co_await before_unsettled_join_delivery ();
+#endif
                   co_await spot.discard_source_actor_leaves (source->actor);
                   if (source->completion_requested) {
                       const actor_join_failed_t completion{source->completion_operation_id_high,

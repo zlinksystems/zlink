@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_destroy_end.hpp"
+#include "../support/scope_exit.hpp"
+#include "runtime/spots/join_settlement_test_probe.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
@@ -532,6 +534,18 @@ void settlement_after_target_destroy (bool drain)
     auto store = std::make_shared<observed_location_store_t> ();
     auto source_store = std::make_shared<join_settlement_store_t> (store, drain);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    // Make the deadline decision first. The completion can only run once
+    // shutdown has reached the wait for this Actor's outstanding Join.
+    auto release_delivery = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto delivery_started = std::make_shared<std::atomic_bool> ();
+    if (drain)
+        fw::detail::before_unsettled_join_delivery = [release_delivery, delivery_started] {
+            delivery_started->store (true);
+            return release_delivery->task ();
+        };
+    fw::test::scope_exit_t reset_probe ([] { fw::detail::before_unsettled_join_delivery = {}; });
+#endif
     host_t source, target;
     struct release_store_t
     {
@@ -571,6 +585,14 @@ void settlement_after_target_destroy (bool drain)
       fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
         .front ()
         ->spot_state;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (drain)
+        spot_state->join_delivery_drain_wait_probe = [release_delivery] {
+            release_delivery->complete (fw::result_t<void>::success ());
+        };
+    fw::test::scope_exit_t unblock (
+      [release_delivery] { release_delivery->complete (fw::result_t<void>::success ()); });
+#endif
     spot_state->runtime_failures ()->bind_runtime_reporter (
       [infrastructure_failure] (std::exception_ptr failure) {
           infrastructure_failure->complete (fw::result_t<std::exception_ptr>::success (failure));
@@ -736,6 +758,10 @@ void settlement_after_target_destroy (bool drain)
     std::lock_guard lock (evidence.mutex);
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        EXPECT_TRUE (delivery_started->load ());
+        EXPECT_TRUE (release_delivery->task ().await_ready ());
+#endif
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
         // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
         // leaves one diagnostic record carrying the unit and the reason.

@@ -255,9 +255,37 @@ task_t<bool> spot_node_runtime_t::close_spot (spot_id_t spot_id,
     }
     auto completion = std::make_shared<task_completion_source_t<bool>> ();
     auto closed = completion->task ();
-    plan.context->_state->request_close (
-      {}, [completion] (result_t<bool> result) { completion->complete (std::move (result)); },
-      reason, deadline, cleanup_cancellation);
+    auto context = plan.context->_state;
+    auto submit = [context, completion, reason, deadline, cleanup_cancellation] {
+        context->request_close (
+          {}, [completion] (result_t<bool> result) { completion->complete (std::move (result)); },
+          reason, deadline, cleanup_cancellation);
+    };
+    // A deadline can end the host's move wait before the Actor receives
+    // its completion. Keep this Spot open without blocking other Spots.
+    if (reason == spot_close_reason_t::host_shutdown && context->has_active_callback ()) {
+        auto returned = context->admitted_callbacks_terminal ();
+        detail::observe_task_terminal (
+          returned, [submit = std::move (submit), completion] (const result_t<void> &result) {
+              if (!result) {
+                  completion->complete (
+                    detail::propagate_failure<bool> (result, "Spot callback failed"));
+                  return;
+              }
+              try {
+                  submit ();
+              }
+              catch (...) {
+                  completion->complete (detail::current_exception_result<bool> ());
+              }
+          });
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_state->join_delivery_drain_wait_probe)
+            _state->join_delivery_drain_wait_probe ();
+#endif
+    } else {
+        submit ();
+    }
     return closed;
 }
 
