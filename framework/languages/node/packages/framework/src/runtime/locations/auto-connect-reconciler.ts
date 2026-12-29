@@ -61,6 +61,7 @@ export class ZLinkAutoConnectReconciler {
   private storeFailedValue = false;
   private storeFailureStartedAtMs: number | undefined;
   private recoveryDeferUntilMs = 0;
+  private deferMissingTargets = false;
   private lastPeers: readonly ZLinkPeerLocation[] = [];
   private meshMemberRidHexes?: ReadonlySet<string>;
 
@@ -96,16 +97,8 @@ export class ZLinkAutoConnectReconciler {
     return [...this.active.values()];
   }
 
-  shouldDeferMissingTarget(nodeRoutingId: string, generation: bigint): boolean {
-    return (
-      this.monotonicNowMs() < this.recoveryDeferUntilMs &&
-      this.lastPeers.some(
-        (peer) =>
-          peer.generation === generation &&
-          peer.nodeRid !== undefined &&
-          String(peer.nodeRid) === nodeRoutingId
-      )
-    );
+  shouldDeferMissingTarget(): boolean {
+    return this.deferMissingTargets;
   }
 
   knowsPeer(nodeRid: RoutingId): boolean | undefined {
@@ -127,6 +120,10 @@ export class ZLinkAutoConnectReconciler {
     }
 
     if (canStartDiscovery?.() === false) return;
+    // The descriptor scan can publish before its exact owner reads finish. Use the
+    // same decision for selection and intent removal until the next full scan (§10).
+    this.deferMissingTargets =
+      this.storeFailedValue || this.monotonicNowMs() < this.recoveryDeferUntilMs;
     let rows: readonly ZLinkPeerLocation[];
     try {
       rows = await this.peerResolver.listLivePeers(
@@ -177,7 +174,7 @@ export class ZLinkAutoConnectReconciler {
       this.meshMemberRidHexes = meshMemberRidHexes;
     });
     const previous = ZLinkAutoConnectPlanner.computeCandidates(this.local, this.lastPeers);
-    if (this.monotonicNowMs() < (await this.lane.run(() => this.recoveryDeferUntilMs))) {
+    if (this.deferMissingTargets) {
       const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);
       rows = [
         ...this.lastPeers.filter((row) => {

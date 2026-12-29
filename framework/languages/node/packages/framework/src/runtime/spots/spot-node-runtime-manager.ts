@@ -327,7 +327,8 @@ export class ZLinkSpotNodeRuntimeManager {
           location.requestSources.forgetTargetCandidate(
             spotNodeName,
             target.nodeRid,
-            target.lifecycleGeneration
+            target.lifecycleGeneration,
+            target.endpoint
           )
         );
         if (capability === undefined) continue;
@@ -356,14 +357,15 @@ export class ZLinkSpotNodeRuntimeManager {
             capability.local.meshName,
             nodeRoutingId,
             nodeGeneration,
-            reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
+            reconciler.shouldDeferMissingTarget()
           )
         );
-        node.onPeerDisconnected?.((nodeRoutingId, _endpoint, nodeGeneration) => {
+        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) => {
           location.requestSources.forgetTargetCandidate(
             capability.local.meshName,
             nodeRoutingId,
-            nodeGeneration
+            nodeGeneration,
+            endpoint
           );
         });
         this.unsubscribeTargetCandidateChanges.push(

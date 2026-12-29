@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { ZLinkFrameworkRuntimeState } from '../../contracts';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import type { RoutingId } from '../../contracts/Common';
@@ -203,7 +204,6 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       entry.appliedLeaseSeq >= entry.tokenChangedSeq &&
       !this.hasUsableVerified(entry);
     if (confirmedLeaseInvalid) return false;
-    if (this.hasUsableVerified(entry)) return true;
     if (entry.appliedDescriptorSeq < read) return deferMissingDescriptor;
     // New peers and Store failures remain candidates until an exact read confirms
     // Missing, a token mismatch, or expiry.
@@ -214,9 +214,10 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   forgetTargetCandidate(
     meshName: string,
     nodeRid: RoutingId | undefined,
-    nodeGeneration: bigint
+    nodeGeneration: bigint,
+    endpoint: string | undefined
   ): void {
-    if (nodeRid === undefined) return;
+    if (nodeRid === undefined || endpoint === undefined) return;
     const current = this.state;
     const observation = current.meshes.get(meshName);
     if (observation === undefined) return;
@@ -226,7 +227,13 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     const entries = Array.isArray(slot) ? slot : [slot];
     let removed = false;
     for (const entry of entries) {
-      if (entry.nodeGeneration !== nodeGeneration) continue;
+      // A late close for the old address must not unindex a replacement with the same RID.
+      if (
+        entry.nodeGeneration !== nodeGeneration ||
+        entry.descriptor === undefined ||
+        normalizeEndpoint(entry.descriptor.endpoint) !== normalizeEndpoint(endpoint)
+      )
+        continue;
       this.removeEntry(current, entry);
       removed = true;
     }
