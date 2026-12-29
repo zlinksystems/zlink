@@ -51,7 +51,8 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return false;
     }
 
-    default CompletionStage<Void> drainMonitor(RoutingId rid) {
+    default CompletionStage<Void> drainMonitor(
+            RoutingId rid, java.util.function.BooleanSupplier waiting) {
         return CompletableFuture.completedFuture(null);
     }
 

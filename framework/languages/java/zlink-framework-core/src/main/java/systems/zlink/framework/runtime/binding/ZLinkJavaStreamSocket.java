@@ -442,8 +442,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                             STREAM_LISTENER_MONITOR_HWM_BYTES,
                                             MonitorEventType.CONNECTION_READY,
                                             MonitorEventType.DISCONNECTED));
-                    var reader = new MonitorReader(monitor, handler);
-                    monitorReader = reader;
+                    var reader = prepareMonitor(monitor, handler);
                     ZLinkSocketMonitorDrainLoop.start("zlink-stream-monitor", reader::run);
                     return null;
                 });
@@ -559,13 +558,25 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      */
     CompletionStage<Void> receiveMonitorEvents(
             ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        return new MonitorReader(eventMonitor, handler).run();
+        return prepareMonitor(eventMonitor, handler).run();
+    }
+
+    private MonitorReader prepareMonitor(
+            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+        var reader = new MonitorReader(eventMonitor, handler);
+        monitorReader = reader;
+        return reader;
     }
 
     @Override
-    public CompletionStage<Void> drainMonitor(RoutingId rid) {
+    public CompletionStage<Void> drainMonitor(
+            RoutingId rid, java.util.function.BooleanSupplier waiting) {
         var reader = monitorReader;
-        return reader == null ? CompletableFuture.completedFuture(null) : reader.drain(rid);
+        if (reader == null) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.supplyAsync(
+                        () -> reader.drain(rid, waiting),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
+                .thenCompose(tail -> tail);
     }
 
     @Override
@@ -612,12 +623,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
         }
 
-        // The empty read and the per-connection tail belong to one observation. Never wait
-        // for a factory here, or for deliveries on other connections.
-        synchronized CompletionStage<Void> drain(RoutingId rid) {
-            while (!closed.get() && !eventMonitor.isClosed() && readOne()) {}
-            var tail = deliveries.get(rid);
-            return tail == null ? CompletableFuture.completedFuture(null) : tail;
+        // A deadline must neither occupy the heartbeat scheduler nor wait for other peers.
+        // Share one read at a time with the normal reader and stop at this peer's delivery.
+        CompletionStage<Void> drain(RoutingId rid, java.util.function.BooleanSupplier waiting) {
+            while (!closed.get()) {
+                synchronized (this) {
+                    var tail = deliveries.get(rid);
+                    if (tail != null) return tail;
+                    if (!waiting.getAsBoolean() || eventMonitor.isClosed() || !readOne()) break;
+                }
+            }
+            return CompletableFuture.completedFuture(null);
         }
 
         private boolean readOne() {

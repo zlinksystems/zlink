@@ -64,6 +64,7 @@ import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -2729,35 +2730,55 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkBackendStreamSocket stream,
             RoutingId rid,
             SessionAdmission admission) {
-        stream.drainMonitor(rid)
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (draining || forcedStop.isDone()) return;
-                            var packets =
-                                    inStateLane(
-                                            () -> {
-                                                var ledger = ledger(node);
-                                                if (draining
-                                                        || ledger.peers.get(rid) != admission
-                                                        || admission.state
-                                                                != AdmissionState.WAITING)
-                                                    return null;
-                                                ledger.retain(rid, admission);
-                                                return admission.takePackets();
-                                            });
-                            if (packets == null) return;
-                            packets.forEach(WaitingPacket::discard);
-                            ZLinkRuntimeMetrics.increment(
-                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_CLOSED
-                                            .metricName(),
-                                    Map.of(
-                                            ZLinkRuntimeMetrics.Tag.TRANSPORT.wire(),
-                                            node.metricTags()
-                                                    .get(ZLinkRuntimeMetrics.Tag.TRANSPORT.wire()),
-                                            ZLinkRuntimeMetrics.Tag.CLOSE_REASON.wire(),
-                                            "heartbeat_timeout"));
-                            stream.disconnectPeer(rid);
-                        });
+        CompletionStage<Void> confirmation;
+        try {
+            confirmation =
+                    stream.drainMonitor(
+                            rid, () -> !draining && admission.state == AdmissionState.WAITING);
+        } catch (RuntimeException failure) {
+            confirmation = CompletableFuture.failedFuture(failure);
+        }
+        confirmation.whenComplete(
+                (ignored, failure) -> {
+                    if (draining || forcedStop.isDone()) return;
+                    var packets =
+                            inStateLane(
+                                    () -> {
+                                        var ledger = ledger(node);
+                                        if (draining
+                                                || ledger.peers.get(rid) != admission
+                                                || admission.state != AdmissionState.WAITING)
+                                            return null;
+                                        ledger.retain(rid, admission);
+                                        return admission.takePackets();
+                                    });
+                    if (packets == null) return;
+                    packets.forEach(WaitingPacket::discard);
+                    if (failure != null)
+                        ZLinkTelemetryOwner.log(
+                                flow.telemetryHost(),
+                                LOGGER,
+                                Level.WARNING,
+                                () -> "STREAM monitor receive failed",
+                                failure);
+                    ZLinkRuntimeMetrics.increment(
+                            ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_CLOSED.metricName(),
+                            Map.of(
+                                    ZLinkRuntimeMetrics.Tag.TRANSPORT.wire(),
+                                    node.metricTags().get(ZLinkRuntimeMetrics.Tag.TRANSPORT.wire()),
+                                    ZLinkRuntimeMetrics.Tag.CLOSE_REASON.wire(),
+                                    "heartbeat_timeout"));
+                    try {
+                        stream.disconnectPeer(rid);
+                    } catch (RuntimeException error) {
+                        ZLinkTelemetryOwner.log(
+                                flow.telemetryHost(),
+                                LOGGER,
+                                Level.FINE,
+                                () -> "STREAM disconnect failed: " + rid,
+                                error);
+                    }
+                });
     }
 
     private void connectionReady(
@@ -2873,8 +2894,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     private static final class SessionAdmissionLedger {
-        private final LinkedHashMap<RoutingId, SessionAdmission> peers = new LinkedHashMap<>();
-        private int retired;
+        private final Map<RoutingId, SessionAdmission> peers = new HashMap<>();
+        private final ArrayDeque<RoutingId> retired = new ArrayDeque<>();
 
         SessionAdmission begin(RoutingId routingId) {
             var admission = peers.computeIfAbsent(routingId, ignored -> new SessionAdmission());
@@ -2911,16 +2932,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private void retain(RoutingId routingId, SessionAdmission admission) {
             // Complete packets already accepted by Core can arrive after the disconnect event.
             admission.state = AdmissionState.RETIRED;
-            peers.putLast(routingId, admission);
-            if (++retired <= RETIRED_SESSION_ADMISSION_LIMIT) return;
-            var entries = peers.values().iterator();
-            while (entries.hasNext()) {
-                if (entries.next().state == AdmissionState.RETIRED) {
-                    entries.remove();
-                    retired--;
-                    return;
-                }
-            }
+            retired.addLast(routingId);
+            if (retired.size() > RETIRED_SESSION_ADMISSION_LIMIT)
+                peers.remove(retired.removeFirst());
         }
     }
 
@@ -3529,7 +3543,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                     packets.addAll(admission.takePackets());
                                 }
                                 ledger.peers.clear();
-                                ledger.retired = 0;
+                                ledger.retired.clear();
                             }
                             return packets;
                         })

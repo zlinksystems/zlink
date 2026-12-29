@@ -1589,8 +1589,9 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void streamAdmissionDeadline(boolean ready) throws Exception {
+    @ValueSource(strings = {"ready", "empty", "failure"})
+    void streamAdmissionDeadline(String result) throws Exception {
+        boolean ready = result.equals("ready");
         var stream = new FakeStream();
         stream.manualReady = true;
         var clock = new AtomicLong();
@@ -1616,6 +1617,11 @@ final class ZLinkStreamRuntimeIngressTest {
                     () ->
                             stream.errorHandler.handle(
                                     PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        if (result.equals("failure"))
+            stream.monitorDrain =
+                    () -> {
+                        throw new IllegalStateException("monitor");
+                    };
         clock.set(Duration.ofSeconds(4).toNanos());
         runLivenessTimers(runtime);
         awaitCondition(() -> closes.get() == 2);
@@ -6801,7 +6807,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         @Override
-        public CompletionStage<Void> drainMonitor(RoutingId rid) {
+        public CompletionStage<Void> drainMonitor(
+                RoutingId rid, java.util.function.BooleanSupplier waiting) {
             monitorDrain.run();
             return CompletableFuture.completedFuture(null);
         }
