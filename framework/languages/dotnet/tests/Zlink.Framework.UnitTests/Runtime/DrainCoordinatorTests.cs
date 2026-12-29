@@ -3214,50 +3214,69 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
         var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
-        using var request = (
-            await runtime.AdmitOperationAsync(countAsRequest: pendingRequest)
-        ).Enter();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var owner = Task.Run(async () =>
-            await state.RunStateAsync(() =>
-            {
-                entered.TrySetResult();
-                release.Task.GetAwaiter().GetResult();
-                return 0;
-            })
-        );
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
-
-        var executor = new FakeDrainExecutor();
-        var records = new List<string>();
-        using var coordinator = new ZLinkDrainCoordinator(
-            new ZLinkDrainAdmissionGate(),
-            executor,
-            flowCaptureEnabled: static () => true,
-            snapshotUnfinished: runtime.SnapshotUnfinishedOperationsAsync,
-            traceUnfinished: records.Add
-        );
         try
         {
-            var result = await coordinator
-                .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, TimeSpan.FromSeconds(1))
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(1));
+            using var request = (
+                await runtime.AdmitOperationAsync(countAsRequest: pendingRequest)
+            ).Enter();
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var release = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            // Keep the blocked owner off the pool that runs the deadline continuation.
+            var owner = Task
+                .Factory.StartNew(
+                    () =>
+                        state
+                            .RunStateAsync(() =>
+                            {
+                                entered.TrySetResult();
+                                release.Task.GetAwaiter().GetResult();
+                            })
+                            .AsTask(),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default
+                )
+                .Unwrap();
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
 
-            Assert.IsType<ForceStopped>(result);
-            Assert.Equal(1, executor.ForceCount);
-            var record = Assert.Single(records);
-            Assert.Contains("owner snapshot pending owner=runtime-state-lane", record);
-            if (pendingRequest)
-                Assert.Contains("pending-request count=1 owner=framework-runtime", record);
-            else
-                Assert.DoesNotContain("pending-request", record);
+                var executor = new FakeDrainExecutor();
+                var records = new List<string>();
+                using var coordinator = new ZLinkDrainCoordinator(
+                    new ZLinkDrainAdmissionGate(),
+                    executor,
+                    flowCaptureEnabled: static () => true,
+                    snapshotUnfinished: runtime.SnapshotUnfinishedOperationsAsync,
+                    traceUnfinished: records.Add
+                );
+                var result = await coordinator
+                    .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, TimeSpan.FromSeconds(1))
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(1));
+
+                Assert.IsType<ForceStopped>(result);
+                Assert.Equal(1, executor.ForceCount);
+                var record = Assert.Single(records);
+                Assert.Contains("owner snapshot pending owner=runtime-state-lane", record);
+                if (pendingRequest)
+                    Assert.Contains("pending-request count=1 owner=framework-runtime", record);
+                else
+                    Assert.DoesNotContain("pending-request", record);
+            }
+            finally
+            {
+                release.TrySetResult();
+                await owner.WaitAsync(TimeSpan.FromSeconds(1));
+            }
         }
         finally
         {
-            release.TrySetResult();
-            await owner.WaitAsync(TimeSpan.FromSeconds(1));
+            await host.StopAsync();
         }
     }
 

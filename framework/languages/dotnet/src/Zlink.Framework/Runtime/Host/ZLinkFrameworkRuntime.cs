@@ -1088,14 +1088,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var deadline = Task.Delay(OwnerSnapshotTimeout, timer.Token);
         try
         {
-            var actorTask = _actorSessionManager.SnapshotStatesAsync();
-            var requestTask = _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests));
+            var actorTask = StartSnapshot(_actorSessionManager.SnapshotStatesAsync());
+            var requestTask = StartSnapshot(
+                _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests))
+            );
             var state = _state;
             if (state is not null)
             {
                 var nodes = await SnapshotOwnerAsync(
-                        state.RunStateAsync(() =>
-                            (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
+                        StartSnapshot(
+                            state.RunStateAsync(() =>
+                                (
+                                    state.SpotNodes.Values.ToArray(),
+                                    state.StreamNodes.Values.ToArray()
+                                )
+                            )
                         ),
                         (
                             Array.Empty<ZLinkSpotNodeRuntime>(),
@@ -1106,12 +1113,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     .ConfigureAwait(false);
                 var catalogs = nodes
                     .Item1.Select(node =>
-                        (node.Name, Snapshot: node.Catalog.SnapshotPendingCloseNamesAsync())
+                        (
+                            node.Name,
+                            Snapshot: StartSnapshot(node.Catalog.SnapshotPendingCloseNamesAsync())
+                        )
                     )
                     .ToArray();
                 var streams = nodes
                     .Item2.Select(node =>
-                        (node.NodeName, Snapshot: node.SnapshotPendingSessionsAsync())
+                        (
+                            node.NodeName,
+                            Snapshot: StartSnapshot(node.SnapshotPendingSessionsAsync())
+                        )
                     )
                     .ToArray();
                 foreach (var (name, snapshot) in catalogs)
@@ -1186,18 +1199,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             timer.Cancel();
         }
 
-        async ValueTask<T> SnapshotOwnerAsync<T>(
-            ValueTask<T> snapshot,
-            T timeoutValue,
-            string owner
-        )
+        static Task<T> StartSnapshot<T>(ValueTask<T> snapshot)
         {
             var task = snapshot.AsTask();
-            if (!task.IsCompleted)
-                await Task.WhenAny(task, deadline).ConfigureAwait(false);
-            if (task.IsCompleted)
-                return await task.ConfigureAwait(false);
-
             _ = task.ContinueWith(
                 static failed =>
                 {
@@ -1208,6 +1212,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default
             );
+            return task;
+        }
+
+        async ValueTask<T> SnapshotOwnerAsync<T>(Task<T> task, T timeoutValue, string owner)
+        {
+            if (!task.IsCompleted)
+                await Task.WhenAny(task, deadline).ConfigureAwait(false);
+            if (task.IsCompleted)
+                return await task.ConfigureAwait(false);
+
             unfinished.Add(new("owner snapshot pending", owner));
             return timeoutValue;
         }
