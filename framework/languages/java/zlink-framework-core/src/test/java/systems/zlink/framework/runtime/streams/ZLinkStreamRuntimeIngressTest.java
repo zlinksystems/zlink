@@ -5312,9 +5312,25 @@ final class ZLinkStreamRuntimeIngressTest {
                         disconnectPeerStarted.countDown();
                     }
                 };
-        var fixture = startReplacement(stream, Duration.ofMillis(25));
+        var peerSessions =
+                new java.util.concurrent.ConcurrentHashMap<
+                        RoutingId, ZLinkStreamRuntime.SessionState>();
+        var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
+        sessions.put("stream", peerSessions);
+        var fixture =
+                startReplacement(
+                        stream,
+                        new ZLinkStateLane(),
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        System::nanoTime,
+                        sessions,
+                        Duration.ofMillis(25));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
+        ZLinkStreamRuntime.SessionState sessionState = peerSessions.get(PEER_A);
+        assertTrue(sessionState != null, "the Session was not registered");
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
         fixture.actors()
                 .setDisconnectedNotifier(
@@ -5356,6 +5372,15 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(
                 disconnectPeerStarted.await(5, TimeUnit.SECONDS),
                 "the seal timeout must begin normal Session closure before the Send completes");
+        awaitCondition(
+                () ->
+                        sessionState
+                                        .serials()
+                                        .acceptedPackets()
+                                        .toCompletableFuture()
+                                        .getNumberOfDependents()
+                                > 0,
+                "disconnect did not wait for the accepted packet callback");
         assertEquals(
                 1L,
                 otherActorDisconnected.getCount(),
