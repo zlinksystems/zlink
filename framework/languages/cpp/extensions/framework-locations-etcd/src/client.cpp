@@ -209,8 +209,13 @@ void client_t::endpoint_t::schedule (grpc::CompletionQueue &queue)
         delay = 3s;
     }
     timer = new event_t (*this, queue);
-    timer->alarm.Set (&queue, std::chrono::system_clock::now () + delay,
-                      static_cast<tag_t *> (timer));
+    timer->alarm.Set (
+      &queue,
+      gpr_time_add (
+        gpr_now (GPR_CLOCK_MONOTONIC),
+        gpr_time_from_nanos (std::chrono::duration_cast<std::chrono::nanoseconds> (delay).count (),
+                             GPR_TIMESPAN)),
+      static_cast<tag_t *> (timer));
 }
 
 void client_t::endpoint_t::completed (grpc::ClientContext &context, bool replied)

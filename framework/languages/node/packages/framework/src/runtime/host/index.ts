@@ -321,6 +321,7 @@ export class ZLinkFrameworkRuntimeHost
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
   private relocationOperation?: ActiveRelocationOperation;
   private shutdownRequested = new AbortController();
+  private outboundDraining = new AbortController();
   private relocationOperationKey?: string;
   private relocationOperationStartedAt?: number;
   private shutdownOperation?: Promise<ZLinkFrameworkTerminationResult>;
@@ -1752,10 +1753,24 @@ export class ZLinkFrameworkRuntimeHost
     return result;
   }
 
+  /** Aborts when this start of the host leaves Serving. Ends calls that have not been submitted. */
+  get outboundDrainingSignal(): AbortSignal {
+    return this.outboundDraining.signal;
+  }
+
   private setRuntimeState(state: ZLinkFrameworkRuntimeState): void {
     if (this.runtimeState === state) return;
-    if (state === ZLinkFrameworkRuntimeState.Draining)
+    if (state === ZLinkFrameworkRuntimeState.Draining) {
+      if (!this.outboundDraining.signal.aborted) {
+        this.outboundDraining.abort(
+          createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+            'Host is draining outbound calls.'
+          )
+        );
+      }
       this.serviceRelocation.stopCommittedCleanup();
+    }
     this.runtimeState = state;
     this.notifyTopologyHostStateChanged();
     this.publishCurrentRuntimeStatus();
@@ -1906,6 +1921,7 @@ export class ZLinkFrameworkRuntimeHost
     this.shutdownForced = false;
     this.shutdownOperationStartedAt = undefined;
     this.shutdownRequested = new AbortController();
+    this.outboundDraining = new AbortController();
     messageFlowDelivery();
     const previousLease = this.telemetryLease;
     this.telemetryLease = renewTelemetryLease(previousLease);
@@ -3760,6 +3776,7 @@ export class ZLinkFrameworkRuntimeHost
       telemetryLease: this.telemetryLease,
       boundSessionRelay: this.boundSessionRelay,
       applicationJobQueue: this.applicationJobQueue,
+      outboundDrainingSignal: () => this.outboundDrainingSignal,
       spotManager: () => this.spotManager,
       oneWayFailureSink: (error) =>
         this.runtimeOrPreStartErrorSink.reportRuntimeTaskException('channel one-way submit', error)
@@ -3800,6 +3817,7 @@ export class ZLinkFrameworkRuntimeHost
       errorSink: this.runtimeOrPreStartErrorSink,
       peerAdmissionSealed: (meshName: string) => this.admission.isSealed(meshName),
       preSubmitAbortSignal: () => this.shutdownRequested.signal,
+      applicationPreSubmitAbortSignal: () => this.outboundDrainingSignal,
       routeActorJoinIngress: (
         meshName: string,
         ...args: Parameters<

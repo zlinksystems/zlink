@@ -100,27 +100,10 @@ public sealed partial class StatefulServiceRuntimeTests
             source.PeerConnectionIntentRemoved += _ =>
                 () => completionReady.Task.WaitAsync(timeout).GetAwaiter().GetResult();
         }
-        var terminalBeforeRouteLoss = removeExpectationFirst && !ownerDisconnects;
         if (removeExpectationFirst)
         {
             source.RemovePeerExpectation(target.RoutingId, targetEndpoint);
-            if (terminalBeforeRouteLoss)
-            {
-                await completionReady.Task.WaitAsync(timeout);
-                var completion = Assert.Single(
-                    DrainRecords(source),
-                    record =>
-                        record.OperationId == operation && record.Kind == MeshRecordKind.Completion
-                );
-                Assert.Equal((int)RequestResult.NotConnected, completion.TerminalResult);
-            }
-            else
-            {
-                Assert.DoesNotContain(
-                    DrainRecords(source),
-                    record => record.OperationId == operation
-                );
-            }
+            Assert.DoesNotContain(DrainRecords(source), record => record.OperationId == operation);
         }
         if (ownerDisconnects)
             source.DisconnectPeer(target.RoutingId);
@@ -137,34 +120,13 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             if (!ownerDisconnects && !removeExpectationFirst)
                 source.RemovePeerExpectation(target.RoutingId, targetEndpoint);
-            if (terminalBeforeRouteLoss)
-            {
-                Assert.DoesNotContain(
-                    DrainRecords(source),
-                    record => record.OperationId == operation
-                );
-            }
-            else
-            {
-                await completionReady.Task.WaitAsync(timeout);
-                var completion = Assert.Single(
-                    DrainRecords(source),
-                    record =>
-                        record.OperationId == operation && record.Kind == MeshRecordKind.Completion
-                );
-                Assert.Equal((int)RequestResult.NotConnected, completion.TerminalResult);
-            }
         }
-        else
-        {
-            await completionReady.Task.WaitAsync(timeout);
-            var completion = Assert.Single(
-                DrainRecords(source),
-                record =>
-                    record.OperationId == operation && record.Kind == MeshRecordKind.Completion
-            );
-            Assert.Equal((int)RequestResult.NotConnected, completion.TerminalResult);
-        }
+        await completionReady.Task.WaitAsync(timeout);
+        var completion = Assert.Single(
+            DrainRecords(source),
+            record => record.OperationId == operation && record.Kind == MeshRecordKind.Completion
+        );
+        Assert.Equal((int)RequestResult.NotConnected, completion.TerminalResult);
         Assert.Equal(1, Volatile.Read(ref replySubmissions));
         Assert.Equal(1, createTarget.CreateCount);
         if (ownerDisconnects)

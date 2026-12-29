@@ -796,6 +796,8 @@ CAS succeeds for every unit does the host transition to `Relocated` and return
 Without waiting for a separate target reply, the source confirms the authoritative owner
 result under [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received).
 Descriptor, owner lease, listener, and transport resources remain.
+The source Spot's `OnClosing(RelocationOut)` isn't part of this condition. The result doesn't
+change when that callback finishes late, fails, or runs past its deadline.
 
 | Completion point | Observer | Meaning |
 |---|---|---|
@@ -1004,6 +1006,26 @@ The path from the source runtime to the current owner is called an
 | STREAM | Excluded from new binding; existing sessions are handled via unit barrier. | Excluded from new binding; infrastructure connection is kept. | Doesn't accept new sessions; only pending reply and binding barrier are processed. |
 | ClientServer server | Excluded from new selection; accepted handlers and reply routes are kept. | Service connection is kept but excluded from new selection. | Closes handler admission; only accepted requests' reply routes are kept. |
 | Classic fanout publisher | Doesn't create new automatic subscriber connections; processes accepted events. | Infrastructure is kept but new publish admission isn't accepted. | Closes publish admission; only accepted events are processed. |
+
+<a id="outgoing-calls-while-draining"></a>
+**The table above covers the work a host receives. An application call that leaves a `Draining` host is submitted under
+the usual rules, but it doesn't wait for a peer to become ready.** Where the usual rules would have it wait for a peer it can be
+sent to, or for a connection to that peer, it ends with `ShuttingDown`. A call that is already waiting that way when
+`Draining` starts ends the same way. Shutdown waits for accepted handlers to finish, so a handler waiting for a peer that
+never comes would hold it until the stop deadline. A publish follows the table above.
+
+- When the peer is ready and only room to send is missing, the call waits as
+  [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification) and
+  [§7](../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout) define. Results that
+  don't wait under the usual rules, such as `NotFound` and `Unavailable`, don't change.
+- A ClientServer call is submitted first. When Core returns a wait token, the connections and weights the Framework has
+  observed tell the two cases apart: if no connected Server has a weight above 0, the peer isn't ready. If that
+  observation changes while the call waits, the cases are told apart again.
+- A call that waits after it was submitted is ended by withdrawing its transmission with the
+  [binding's cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation). If a resubmission
+  already in progress when the withdrawal starts is accepted, a send completes normally because it has been sent, and a
+  request ends with `ShuttingDown` without waiting for the reply. If that resubmission fails with an error, the call ends
+  with that error.
 
 An already-accepted request only ends once, via reply, error, timeout, or shutdown. Even
 while an application callback waits, infrastructure execution keeps proceeding with

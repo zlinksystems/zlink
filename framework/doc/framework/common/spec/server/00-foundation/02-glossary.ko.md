@@ -1002,9 +1002,9 @@ Logical target은 확인했지만 현재 사용할 수 있는 송신 경로가 �
 <a id="shutdown"></a>
 ### Shutdown
 
-Runtime이 종료를 진행하고 있어 새로운 operation admission을 받을 수 없는 상태다. 새 one-way call은
-`ShuttingDown` exception으로 완료한다. Runtime termination reason과 outcome은 별도 lifecycle 결과가
-소유한다.
+Runtime이 종료를 진행하고 있어 새 작업을 받지 않는 상태다. 그동안 이 host에서 나가는 호출은
+[Host relocation §15](../05-location-relocation/05-host-relocation-flow.ko.md#outgoing-calls-while-draining)가 정한다. Runtime termination reason과
+outcome은 별도 lifecycle 결과가 소유한다.
 
 ## 4. Channel과 Logical Multicast
 

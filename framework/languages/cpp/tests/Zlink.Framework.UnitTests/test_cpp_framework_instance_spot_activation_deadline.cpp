@@ -175,17 +175,22 @@ struct cold_route_deadline_harness_t
                const auto item = command->metadata && command->metadata->contains ("item")
                                    ? std::stoi (command->metadata->at ("item"))
                                    : 0;
+               const auto record_received = [this, item] {
+                   if (item != 0) {
+                       std::lock_guard lock (mutex);
+                       received.push_back (item);
+                   }
+               };
                const bool pause_dispatch = item == 1 && pause_first_dispatch;
-               if (pause_dispatch && accept)
-                   accept ();
                if (pause_dispatch) {
+                   if (accept)
+                       accept ();
+                   record_received ();
                    first_dispatch_started.complete (fw::result_t<void>::success ());
                    co_await first_dispatch_release.task ();
                    pause_first_dispatch = false;
-               }
-               if (item != 0) {
-                   std::lock_guard lock (mutex);
-                   received.push_back (item);
+               } else {
+                   record_received ();
                }
                ++dispatches;
                dispatched.complete (fw::result_t<void>::success ());

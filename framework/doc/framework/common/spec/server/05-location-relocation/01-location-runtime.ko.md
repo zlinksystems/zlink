@@ -2283,7 +2283,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 정상 record의 과거 generation과 병렬 발급 응답 역전은 후퇴가 아니다. 이전 counter 현재값
   관측 뒤에 수행한 더 작은 현재값 관측만 후퇴로 판정한다.
 - Session owner 자신의 lease가 바뀌면 binding identity·sequence를 유지한 채 Session fence만 갱신하고 relay·seal·replacement·close를
-  허용한다. 바로 이전 generation을 실은 command 42·51·54는 Session binding §5의 같은 binding 조건에서 Store read 없이 수락하고 사본을
+  허용한다. 바로 이전 generation을 실은 command 42·51·54·57은 Session binding §5의 같은 binding 조건에서 Store read 없이 수락하고 사본을
   갱신한다. 다른 lifecycle·binding·그 밖의 generation은 거부한다. Command 42의 Actor owner 값은 Session binding §8.3을, command 51의
   source fence는 같은 문서 §6의 기존 판정을 따른다.
 - 최초 owner lease claim이 renew timeout까지 lease를 확인하지 못하면 startup은 성공하고 host는

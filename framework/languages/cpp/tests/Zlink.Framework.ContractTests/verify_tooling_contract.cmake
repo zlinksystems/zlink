@@ -22,6 +22,8 @@ foreach(required
     "\"Visual Studio 17 2022\""
     "\"CMAKE_CXX_STANDARD\": \"20\""
     "\"CMAKE_EXPORT_COMPILE_COMMANDS\": \"ON\""
+    "\"VCPKG_MANIFEST_FEATURES\": \"etcd\""
+    "\"ZLINK_FRAMEWORK_CPP_WITH_ETCD\": \"ON\""
     "\"ZLINK_FRAMEWORK_CPP_BUILD_TESTS\": \"ON\""
     "\"ZLINK_FRAMEWORK_CPP_TEST_PROBES\": \"ON\""
     "\"ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK\": \"OFF\""
@@ -36,6 +38,7 @@ foreach(required
     "\"gtest\""
     "\"lz4\""
     "\"nlohmann-json\""
+    "\"etcd\""
     "\"openssl\"")
   if(NOT vcpkg_text MATCHES "${required}")
     message(FATAL_ERROR "vcpkg.json is missing ${required}")
@@ -93,6 +96,15 @@ set(smoke_run_dir
 set(smoke_build_dir
   "${smoke_run_dir}/${smoke_build_name}")
 set(tooling_configure_args)
+if(DEFINED ZLINK_FRAMEWORK_CPP_TOOLING_WITH_ETCD)
+  list(APPEND tooling_configure_args
+    -D ZLINK_FRAMEWORK_CPP_WITH_ETCD=${ZLINK_FRAMEWORK_CPP_TOOLING_WITH_ETCD})
+endif()
+if(DEFINED ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_MANIFEST_FEATURES
+    AND NOT "${ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_MANIFEST_FEATURES}" STREQUAL "")
+  list(APPEND tooling_configure_args
+    -D "VCPKG_MANIFEST_FEATURES=${ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_MANIFEST_FEATURES}")
+endif()
 if(DEFINED ZLINK_FRAMEWORK_CPP_TOOLING_CMAKE_TOOLCHAIN_FILE)
   list(APPEND tooling_configure_args
     -D CMAKE_TOOLCHAIN_FILE=${ZLINK_FRAMEWORK_CPP_TOOLING_CMAKE_TOOLCHAIN_FILE})
@@ -127,6 +139,37 @@ if(DEFINED ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_TARGET_TRIPLET)
   list(APPEND tooling_configure_args
     -D VCPKG_TARGET_TRIPLET=${ZLINK_FRAMEWORK_CPP_TOOLING_VCPKG_TARGET_TRIPLET})
 endif()
+set(smoke_build_samples ON)
+if(NOT ZLINK_FRAMEWORK_CPP_TOOLING_WITH_ETCD)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      -S "${ZLINK_FRAMEWORK_CPP_SOURCE_DIR}"
+      -B "${smoke_run_dir}/etcd-disabled-samples"
+      ${smoke_generator_args}
+      -D ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON
+      -D ZLINK_FRAMEWORK_CPP_WITH_ETCD=OFF
+      ${tooling_configure_args}
+    RESULT_VARIABLE no_etcd_result
+    OUTPUT_VARIABLE no_etcd_output
+    ERROR_VARIABLE no_etcd_error)
+  if(no_etcd_result EQUAL 0)
+    message(FATAL_ERROR "Samples configured without the etcd provider")
+  endif()
+  set(no_etcd_diagnostic "${no_etcd_output}\n${no_etcd_error}")
+  foreach(required IN ITEMS
+      "C++ framework samples require the etcd Location Store provider"
+      "ZLINK_FRAMEWORK_CPP_WITH_ETCD=ON"
+      "VCPKG_MANIFEST_FEATURES=etcd")
+    string(FIND "${no_etcd_diagnostic}" "${required}" position)
+    if(position EQUAL -1)
+      message(FATAL_ERROR
+        "Samples configured without etcd but did not explain how to enable it: ${no_etcd_diagnostic}")
+    endif()
+  endforeach()
+  set(smoke_build_samples OFF)
+  message(STATUS
+    "etcd-disabled sample configure: actionable guidance present; sample targets skipped, other tooling checks continue")
+endif()
 file(MAKE_DIRECTORY "${smoke_run_dir}")
 execute_process(
   COMMAND "${CMAKE_COMMAND}"
@@ -140,7 +183,7 @@ execute_process(
     -D ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON
     -D ZLINK_FRAMEWORK_CPP_TEST_PROBES=ON
     -D ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF
-    -D ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON
+    -D ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=${smoke_build_samples}
     ${tooling_configure_args}
   RESULT_VARIABLE configure_result
   OUTPUT_VARIABLE configure_output
@@ -164,7 +207,7 @@ foreach(required
     "ZLINK_FRAMEWORK_CPP_BUILD_TESTS:BOOL=ON"
     "ZLINK_FRAMEWORK_CPP_TEST_PROBES:BOOL=ON"
     "ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK:BOOL=OFF"
-    "ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES:BOOL=ON")
+    "ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES:BOOL=${smoke_build_samples}")
   if(NOT smoke_cache MATCHES "${required}")
     message(FATAL_ERROR "tooling configure cache is missing ${required}")
   endif()

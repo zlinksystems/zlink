@@ -38,7 +38,10 @@ import type { ZLinkMalformedChannelHeaderInfo } from './channel-envelope-inspect
 import { whenReplySent, ZLinkWaitingReply } from './client-server-reply-queue';
 import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
-import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
+import {
+  releaseApplicationJobPermitBeforeHandler,
+  writeApplicationJobErrorReply
+} from '../application-jobs/application-job-queue-scope';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 
 export interface ZLinkChannelDispatchPipelineOptions {
@@ -200,7 +203,7 @@ export class ZLinkChannelDispatchPipeline {
     );
     const { fields } = dispatch;
     if (this.unhandled.request === ZLinkUnhandledDispatchAction.ReplyError) {
-      whenReplySent(await dispatch.writeError(missing), () =>
+      whenReplySent(await writeApplicationJobErrorReply(() => dispatch.writeError(missing)), () =>
         this.report(
           fields,
           ZLinkDispatchErrorReason.HandlerMissing,
@@ -298,7 +301,7 @@ export class ZLinkChannelDispatchPipeline {
     const { fields } = dispatch;
     let written: ZLinkWaitingReply | void | undefined;
     try {
-      written = await dispatch.writeError(error);
+      written = await writeApplicationJobErrorReply(() => dispatch.writeError(error));
     } catch (replyError) {
       this.replyPathMissing(fields, replyError);
       return;
@@ -334,12 +337,13 @@ export class ZLinkChannelDispatchPipeline {
     let written: ZLinkWaitingReply | void | undefined;
     let action = ZLinkDispatchErrorAction.Drop;
     if (isRequest && input.writeProtocolError !== undefined && info.correlationId !== undefined) {
+      const writeProtocolError = input.writeProtocolError;
       const protocolError = new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ProtocolError,
         `Channel '${this.options.channelName}' received a malformed envelope.`
       );
       try {
-        written = await input.writeProtocolError(protocolError);
+        written = await writeApplicationJobErrorReply(() => writeProtocolError(protocolError));
         action = ZLinkDispatchErrorAction.ReplyError;
       } catch {
         // The reply path failed; the record below downgrades to a drop.

@@ -6921,12 +6921,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     [InlineData(1, 0, true, 1)]
     [InlineData(2, 2, false, 0)]
     [InlineData(0, 1, true, 0, true)]
+    [InlineData(2, 2, false, 0, false, true)]
     public async Task Spot_retire_scheduler_reconciles_uncertain_stage_boundary(
         int publishModeValue,
         int expectedKnowledgeValue,
         bool expectedSourceTerminalized,
         int expectedAbortCalls,
-        bool stageReturnsWithoutCutover = false
+        bool stageReturnsWithoutCutover = false,
+        bool holdAcceptedWorkBeforeFreeze = false
     )
     {
         var publishMode = (SchedulerProbePublishMode)publishModeValue;
@@ -6977,6 +6979,20 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 AdapterInvoker: null
             );
             Assert.Single(runtime.GetSpotNodeRuntime("entry").Spots);
+            var activation = runtime.GetSpotNodeRuntime("entry").Spots.Single();
+            if (holdAcceptedWorkBeforeFreeze)
+            {
+                target.BeforeFreezeBoundary = () =>
+                    Assert.Equal(
+                        ZLinkAcceptedWorkAdmission.Accepted,
+                        activation._serial.QueueAccepted(
+                            ReadOnlyMemory<byte>.Empty,
+                            static (_, _) => ValueTask.CompletedTask,
+                            static () => { },
+                            out _
+                        )
+                    );
+            }
             Assert.Equal(
                 ZLinkUserSpotExecutionMode.SpotWide,
                 runtime.GetSpotNodeRuntime("entry").Spots.Single().ExecutionMode
@@ -7018,6 +7034,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal(1, target.PublishCalls);
             Assert.Equal(expectedAbortCalls, target.AbortCalls);
             Assert.Empty(interruptionSamples);
+            if (holdAcceptedWorkBeforeFreeze)
+                Assert.Null(activation._serial.ApplicationDrainedForHostShutdown);
         }
         finally
         {
@@ -13646,6 +13664,128 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LocationRuntime_Section9_3_Replay()
+    {
+        var node = new CapturingSpotNode();
+        node.NodeSendAsyncFailures.Enqueue(
+            new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+        );
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var handlerCalls = 0;
+            var acknowledgements = 0;
+            actor.OnRequest = () => Interlocked.Increment(ref handlerCalls);
+            var remoteReplyNode = RoutingId.From("replay-source");
+            const ulong requestId = 708;
+            var preserved = runtime.ActorMessageFollower.PreserveDirectReply(
+                remoteReplyNode,
+                actor.ActorId,
+                requestId,
+                checked((ulong)DateTimeOffset.UtcNow.AddSeconds(2).ToUnixTimeMilliseconds()),
+                static _ => SubmitResult.Ok
+            );
+            using var frame = CreateRelocationRequestFrame(
+                actorRef,
+                remoteReplyNode,
+                requestId,
+                directReply: null,
+                replyCapability: preserved.Capability,
+                handoffArrivalIndex: 0,
+                packetName: "request"
+            );
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+
+            await pipeline.DispatchReplayAsync(
+                new ZLinkSpotActorFrameBatch([frame]),
+                _ => Interlocked.Increment(ref acknowledgements),
+                CancellationToken.None
+            );
+
+            Assert.Equal(1, Volatile.Read(ref handlerCalls));
+            Assert.Equal(1, Volatile.Read(ref acknowledgements));
+            Assert.Equal(2, node.NodeSendAsyncCalls);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task LocationRuntime_Section9_3_Completion()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var handlerCalls = 0;
+            var acknowledgements = 0;
+            var directReplies = 0;
+            actor.OnRequest = () => Interlocked.Increment(ref handlerCalls);
+            var remoteReplyNode = RoutingId.From("replay-source");
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+            using var first = CreateRelocationRequestFrame(
+                actorRef,
+                remoteReplyNode,
+                requestId: 709,
+                directReply: null,
+                handoffArrivalIndex: 0,
+                packetName: "request"
+            );
+
+            var failure = await Record.ExceptionAsync(() =>
+                pipeline
+                    .DispatchReplayAsync(
+                        new ZLinkSpotActorFrameBatch([first]),
+                        _ => Interlocked.Increment(ref acknowledgements),
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
+            var protocolFailure = Assert.IsType<ZLinkFrameworkException>(failure);
+            Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, protocolFailure.Kind);
+            Assert.Equal(1, Volatile.Read(ref acknowledgements));
+
+            using var next = CreateRelocationRequestFrame(
+                actorRef,
+                actorRef.NodeRid,
+                requestId: 710,
+                _ =>
+                {
+                    Interlocked.Increment(ref directReplies);
+                    return SubmitResult.Ok;
+                },
+                handoffArrivalIndex: 1,
+                packetName: "request"
+            );
+            await pipeline.DispatchReplayAsync(
+                new ZLinkSpotActorFrameBatch([next]),
+                _ => Interlocked.Increment(ref acknowledgements),
+                CancellationToken.None
+            );
+
+            Assert.Equal(2, Volatile.Read(ref handlerCalls));
+            Assert.Equal(2, Volatile.Read(ref acknowledgements));
+            Assert.Equal(1, Volatile.Read(ref directReplies));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task MessageFollowRemoteReplyRelay_UsesCanonicalNodeAsyncAdmission()
     {
         var node = new CapturingSpotNode();
@@ -13783,7 +13923,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         ZLinkBackendActorRef actor,
         RoutingId sourceNodeRid,
         ulong requestId,
-        Func<IReadOnlyList<Message>, SubmitResult> directReply
+        Func<IReadOnlyList<Message>, SubmitResult>? directReply,
+        string? replyCapability = null,
+        long? handoffArrivalIndex = null,
+        string? packetName = null
     )
     {
         return new ZLinkSpotActorFrame(
@@ -13802,6 +13945,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 OwnerLeaseGeneration: 19,
                 ReplyRequestId: requestId,
                 ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                ReplyCapability: replyCapability,
                 DeadlineUnixMs: checked(
                     (ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()
                 )
@@ -13811,7 +13955,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 ZlinkStreamCodec.Raw,
                 ZlinkStreamHeaderFlags.HasRequestSeq,
                 new ZlinkStreamRequestSeq(requestId),
-                $"relocation-reply-{requestId}",
+                packetName ?? $"relocation-reply-{requestId}",
                 ZlinkStreamMetadata.Empty
             ),
             Message.From("request"),
@@ -13822,7 +13966,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 sourceNodeRid,
                 NodeGeneration: 23
             ),
-            directReply
+            directReply,
+            handoffArrivalIndex: handoffArrivalIndex
         );
     }
 
@@ -15245,6 +15390,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         private ZLinkPreparedSpotRetireStaging? _staging;
 
+        internal Action? BeforeFreezeBoundary { get; set; }
         internal int StageCalls { get; private set; }
         internal int PublishCalls { get; private set; }
         internal int AbortCalls { get; private set; }
@@ -15286,9 +15432,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         )
         {
             _ = reservation;
+            StageCalls++;
+            BeforeFreezeBoundary?.Invoke();
             await freezeBoundary();
             _staging = relocation;
-            StageCalls++;
             if (stageReturnsWithoutCutover)
                 return;
             // An indeterminate Stage result requires authority reconciliation.

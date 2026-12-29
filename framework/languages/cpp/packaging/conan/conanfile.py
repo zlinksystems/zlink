@@ -37,6 +37,7 @@ ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS = (
     "redis-plus-plus/1.3.15",
     "hiredis/1.3.0",
     "libuv/[>=1 <2]",
+    "grpc/1.84.0",
 )
 
 
@@ -72,11 +73,18 @@ class ZlinkFrameworkConan(ConanFile):
     }
     default_options = {
         "fPIC": True,
-        "with_etcd": False,
+        "with_etcd": True,
         "with_postgresql": False,
         "boost/*:header_only": True,
         # Mirrors vcpkg.json's redis-plus-plus async-std feature.
         "redis-plus-plus/*:build_async": True,
+        "grpc/*:secure": True,
+        "grpc/*:csharp_plugin": False,
+        "grpc/*:node_plugin": False,
+        "grpc/*:objective_c_plugin": False,
+        "grpc/*:php_plugin": False,
+        "grpc/*:python_plugin": False,
+        "grpc/*:ruby_plugin": False,
     }
 
     def config_options(self):
@@ -89,18 +97,12 @@ class ZlinkFrameworkConan(ConanFile):
     def configure(self):
         if self.options.with_postgresql:
             self.options["libpq/*"].with_openssl = True
-        if self.options.with_etcd:
-            self.options["grpc/*"].secure = True
-            for plugin in ("csharp", "node", "objective_c", "php", "python", "ruby"):
-                setattr(self.options["grpc/*"], plugin + "_plugin", False)
 
     def requirements(self):
         self.requires("zlink-cpp/1.34.5", transitive_headers=True,
                       transitive_libs=True)
         for dependency in ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS:
             self.requires(dependency, transitive_headers=True, transitive_libs=True)
-        if self.options.with_etcd:
-            self.requires("grpc/1.84.0", transitive_headers=False, transitive_libs=True)
         if self.options.with_postgresql:
             self.requires("libpq/17.11", transitive_headers=False, transitive_libs=True)
 

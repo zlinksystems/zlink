@@ -351,6 +351,11 @@ RID가 더 작은 쪽만 connect를 시작하는 규칙도 그대로다. 이 요
   그 peer는 outbound 등록의 소유자가 아니므로 disconnect를 생략할 근거가 아니다 — 옛 등록이
   남으면 새 RID로 다시 connect한 Hello가 옛 등록에 묶여 상대에 도달하지 않는다. Endpoint 교체
   여부는 한 곳에서만 판정한다.
+- **Intent를 제거해도 상대가 만든 connection은 끊지 않는다.** 그 connection은 상대의 intent가 소유한다. 상대의
+  connection이 남아 있으면 이 node의 상태는 처음부터 그 intent 없이 상대의 연결만 받은 것과 같다. 선택 route가
+  바뀌지 않았으면 그 peer의 admission 진행 상태를 그대로 유지하고, 그 route로 받는 record를 위 규칙대로 계속
+  처리한다. Intent를 제거해 선택 route가 바뀌었으면 양쪽은 위의 선택 route 규칙에 따라 남은 route에서 admission을
+  다시 끝낸다.
 - **제거된 intent는 terminal이다.** 같은 endpoint·RID의 늦은 READY는 이전 attempt의 잔여
   관찰이지 새 연결 의도가 아니므로, 제거된 intent를 다시 활성화하지 않고 새 intent만 활성화한다.
   이를 위한 별도 generation이나 상태는 두지 않는다.
@@ -519,6 +524,10 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   physical event만 Completion lane 값을 사용한다.
 - 같은 endpoint에 inbound peer가 admitted된 상태에서 outbound intent를 제거한 뒤 새 RID로 같은
   endpoint에 다시 connect하면, 상대 node가 새 RID의 Hello를 받아 admission을 완료한다.
+- 서로 연결한 두 node에서 한쪽이 자기 intent를 제거해도 상대가 만든 connection은 끊기지 않는다. 어느 쪽이 제거하는지를
+  바꾼 두 실행으로, 선택 route가 그대로인 경우와 바뀌는 경우를 모두 확인한다. 그대로인 경우에는 제거하는 동안 상대가
+  이어서 보낸 request가 모두 handler에 한 번씩 전달되고 답을 받는다. 바뀌는 경우에는 남은 route에서 admission이
+  다시 끝난 뒤 양쪽의 request가 성공한다.
 - Intent를 제거한 peer의 endpoint·RID로 늦은 READY가 도착해도 그 peer가 다시 admitted 상태로
   보고되지 않는다.
 - 수신 node가 상대의 HELLO를 admit했지만 자기 HELLO에 대한 상대의 ADMIT를 아직 받지 못한 동안, 상대가

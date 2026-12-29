@@ -7,7 +7,7 @@ namespace Zlink.Framework.Runtime.Locations;
 /// Owns the location lifecycle subdomains for this runtime and routes
 /// ownership-loss events to the subdomain that tracks the affected row kind.
 /// </summary>
-internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
+internal sealed class ZLinkLocationLifecycle : IAsyncDisposable, IDisposable
 {
     private readonly ZLinkLocationRuntime _runtime;
     private readonly ZLinkStateLane _lane = new();
@@ -196,6 +196,8 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
             )
         );
     }
+
+    public void Dispose() => Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
 
     private async Task DisposeCoreAsync()
     {

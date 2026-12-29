@@ -314,6 +314,7 @@ owner node에 늦게 도착한 message를 새 owner에게 대신 전달하는 �
 | `zlink.relocation.target_resume` | histogram | `s` | `unit_kind` | Target이 한 unit의 Location Store CAS를 확인한 시점부터 그 unit의 application dispatch를 연 시점까지 걸린 target-local 시간을 기록한다. |
 | `zlink.relocation.route_convergence` | histogram | `s` | `unit_kind` | 한 unit의 cutover submit terminal부터 그 unit의 Message Follow route를 제거할 수 있는 시점(follow 기간 만료 기준)까지 걸린 source-local 시간을 기록한다. Source가 Message Follow route를 유지해야 하는 기간의 근거다. |
 | `zlink.relocation.cutover_timeout` | counter | `{warning}` | `unit_kind` | `RelocationCutoverWaitTimeout` 임계값을 넘어 `cutover_timeout` Warning을 기록한 횟수를 누적한다. |
+| `zlink.relocation.publication_clear_failed` | counter | `{failure}` | `mesh_name` | Commit된 relocation의 marker와 기록 정리([Location runtime §8.3](../05-location-relocation/01-location-runtime.ko.md#83-aggregate-기록과-이동-대상-목록의-저장-형식))를 정해진 시간 안에 끝내지 못해 Warning을 기록한 횟수를 누적한다. |
 | `zlink.host.shutdown.duration` | histogram | `s` | `outcome` | Host `Shutdown` 시작부터 terminal result까지 걸린 시간을 기록한다. |
 | `zlink.host.shutdown.forced` | counter | `{operation}` | `reason` | 제한 시간 안에 정리를 끝내려고 남은 작업을 강제로 종료한 host `Shutdown` 수를 누적한다. |
 

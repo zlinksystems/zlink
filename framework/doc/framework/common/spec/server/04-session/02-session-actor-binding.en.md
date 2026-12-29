@@ -158,11 +158,11 @@ bind and stores them in the current binding. When the Session owner is another n
 lifecycle generation match that peer's [peer admission](../00-foundation/02-glossary.en.md#peer-admission) and that passed
 the owner-lease check of [Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease);
 when it is the same node, it uses its own descriptor. Without such a descriptor, the
-operation is rejected with `Unavailable`. Commands 42, 51 and 54, which carry this identity, send the stored
+operation is rejected with `Unavailable`. Commands 42, 51, 54 and 57, which carry this identity, send the stored
 values unchanged, and the receiving Session owner compares them exactly with its own current values
 (acceptance of the immediately previous generation within the same lifecycle follows [§5](#5-bind-and-relay)). The binding identity
 below uses only the Node RID and lifecycle generation of these; the owner ID and owner lease generation are fence values
-for commands 42, 51 and 54.
+for commands 42, 51, 54 and 57.
 
 Binding identity uses the session owner Node RID, that node's lifecycle
 generation, and an owner-local binding generation together. Comparing
@@ -190,7 +190,7 @@ at the execution gate. Manual topology uses the same polling path; do not read t
 add a timer or wire.
 
 After observing a changed token and before Store validation, submit no new controls with the
-old fence. Submit and accept relay and commands 42/51/54 after refresh. The Session fence in
+old fence. Submit and accept relay and commands 42/51/54/57 after refresh. The Session fence in
 these commands carries the Session owner's own owner ID and lease generation. If its current
 lease is valid and RID, node lifecycle, owner ID, SessionRid, binding generation, and ActorRef
 are unchanged, the Session owner accepts and processes the command as the same binding even
@@ -378,11 +378,11 @@ uses a copy outside those linearization points.**
    of [flow tracing](../06-observability/03-message-flow-tracing.en.md).
 
 **A binding's replies, pushes and closes travel on the same connection.** Between two nodes, command 20 travels on Core's
-Completion connection and commands 24, 25, 33, 36, 54 and 56 travel on the Application connection. Order holds within one
+Completion connection and commands 24, 25, 33, 36, 54, 56 and 57 travel on the Application connection. Order holds within one
 connection, but the arrival order across the two is not determined. The result of a relayed Request sent as command 20 could
 therefore change places with a push or close submitted before or after it.
 
-- **One line at the Actor owner.** Commands 33, 36, 42, 54 and 56 are submitted in one line per binding. The order of entering
+- **One line at the Actor owner.** Commands 33, 36, 42, 54, 56 and 57 are submitted in one line per binding. The order of entering
   this line is the binding's submission order, whichever turn, timer or other Actor sent the record, and a later record is not
   submitted before an earlier one.
 - **Result of a Request.** Once an `actorRequest(25)` with a bound session tail has entered an Actor turn, its result, success or
@@ -409,10 +409,10 @@ therefore change places with a push or close submitted before or after it.
   relocation is cancelled. If the source cannot confirm the change of owner, it does not send this command 20 and does not end the
   Core request with a failure instead. After receiving this command 20, the Session owner does not end the Request when the
   connection to the source ends, and keeps waiting for command 33.
-- **When the connection comes back.** When the connection to the Session owner ends, commands 36, 54 and 56 in the line end as failed
+- **When the connection comes back.** When the connection to the Session owner ends, commands 36, 54, 56 and 57 in the line end as failed
   submissions. When a new connection is made, the binding's commands 33 that have not received command 46 are sent again first, and
   new records are sent after them. A source that runs again after a failed relocation continues to use the same line.
-- **Order at the Session owner.** It puts commands 33, 36, 54 and 56 received from one node into the binding's STREAM submission
+- **Order at the Session owner.** It puts commands 33, 36, 54, 56 and 57 received from one node into the binding's STREAM submission
   order in the order received, and does not change that order when it hands a record to another execution context. It handles
   command 42 after every record of that binding received earlier on the same connection has entered the STREAM submission order or
   has been judged as dropped. Command 43 therefore also means that every earlier record has been handled.
@@ -427,13 +427,13 @@ therefore change places with a push or close submitted before or after it.
 An unreliable push (a command 36 with `channel`) is not part of this order, because it has no guaranteed order against
 reliable traffic and only the latest one per channel remains.
 
-**Pushes, closes and seals that arrive before the bind finishes.** When the binding generation of a command 36 or 54 belongs to a
+**Pushes, closes and seals that arrive before the bind finishes.** When the binding generation of a command 36, 54 or 57 belongs to a
 bind request whose terminal reply has not been handled yet, and the ActorId and `ObjectGeneration` match, the Session owner
 holds the record until that bind finishes. Records of the previous binding do not wait. If the bind succeeds, the held records
 pass §8.1's validation and are submitted in arrival order after the publication in item 2 above, and records of the same binding
 that arrive meanwhile are submitted after them. If the bind fails, or loses to another bind and is never published, each held
 push is recorded in message-flow with `outcome=dropped`, `reason=stale_target`, and a held close that has
-not ended yet ends once with `Unavailable`. Neither is submitted on another binding, and the bind caller's result does not change. The hold has no count or byte limit
+not ended yet ends once with `Unavailable`. A held command 57 is dropped. None of them is submitted on another binding, and the bind caller's result does not change. The hold has no count or byte limit
 ([error model §5](../00-foundation/07-framework-error-model.en.md#bounded-queue-failure)), and receiving on both connections does
 not stop during a hold. An unreliable push also follows this rule. Command 54's existing deadline and cancellation also apply
 during a hold. A command 42 for the same bind request also waits in its place in the arrival order and is judged under §8.3 after the
@@ -551,6 +551,22 @@ path does not release the binding separately. Command 54's request/reply follows
 cancellation and error terminal contract. A close reply carries no application payload; a close reply with a payload is a
 protocol error ([Wire protocol](../02-channel-transport/06-wire-protocol.en.md)).
 
+<a id="actor-destroy-unbound"></a>
+**Actor destroy ends only that Actor's bindings.** When destroy removes a binding, the Actor owner puts
+`boundSessionUnbound(57)` in that binding's line as the last record and sends nothing more on this binding. The next step of the
+destroy doesn't wait for this submission. After the Actor's registry entry is removed, the Actor owner still submits that line
+under the rules above until it is empty, and a new incarnation of the same ActorId uses the line of its own binding. When the
+whole identity matches the current binding, with §4's acceptance of the immediately previous lease generation, the Session owner ends the binding
+in the reverse order of the Session owner's completion in item 2 above and submits `$zlink.actor.unbound`. The STREAM connection
+and the same Session's other Actor bindings stay as they are, and the §7 disconnect notification isn't sent. While
+the binding is sealed, the record is handled after command 44. A record whose identity doesn't match is dropped. When the Session owner is in the same process, the same order and check apply without a
+command.
+
+A failed submission isn't sent again. The Actor owner keeps rejecting records that arrive for the Actor on that binding, and the
+remaining binding ends with a rebind or with the end of the Session. When the same Session successfully binds a new
+`ObjectGeneration` of the same ActorId, it first ends the remaining previous binding and submits its `$zlink.actor.unbound`, and
+then submits `$zlink.actor.bound` with a new slot.
+
 The control commands this section and §8.2 use are as follows.
 
 | Command | Name | Direction and use | How it completes |
@@ -562,6 +578,7 @@ The control commands this section and §8.2 use are as follows.
 | 56 | `boundSessionReply` | Actor owner → Session owner: the result of a relayed Request an Actor turn finished | send, once per Request |
 | 51 | `boundSessionReplaced` | Actor owner → previous Session owner: binding-replacement notification | one-way, at most once |
 | 54 | `boundSessionClose` | Actor owner → Session owner: physical connection close request for the current binding | request/reply, one terminal |
+| 57 | `boundSessionUnbound` | Actor owner → Session owner: a binding ended because the Actor was destroyed | one-way, at most once per binding |
 | 42 | `sessionRelocationSeal` | Relocation coordinator → Session owner: request to install a seal on the relocation-target binding | request |
 | 43 | `sessionRelocationSealed` | Session owner → Relocation coordinator: seal-installation result or exact-binding absence (`sealResult`, §8.3) | reply |
 | 44 | `sessionRelocationRoute` | Target runtime or relocation coordinator → Session owner: route apply or abort | one-way (send), no response |
@@ -1284,6 +1301,13 @@ here.
 - For both a local bind and a bind on another MeshNode, `$zlink.actor.bound`
   arrives before the first STREAM packet carrying that slot, and
   `$zlink.actor.unbound` after the last one.
+- When two Actors are bound to one Session and one of them is destroyed after sending a reliable push and a reply within its deadline, the client receives
+  that push and reply and then that Actor's `$zlink.actor.unbound` once. The connection stays open and the client keeps
+  exchanging messages with the other Actor. This is the same whether the Session owner and the Actor owner are in one process or
+  on different nodes.
+- When the same `ActorId` is destroyed, created again and bound, a late command 57 of the previous binding doesn't end the new
+  binding. Even when command 57 is lost, the client receives the previous slot's `$zlink.actor.unbound` before the new slot's
+  `$zlink.actor.bound`.
 - A push and the reply of a request relayed to the Actor carry the binding's
   Actor slot.
 - If a binding ends after reply creation and before terminal submission, the

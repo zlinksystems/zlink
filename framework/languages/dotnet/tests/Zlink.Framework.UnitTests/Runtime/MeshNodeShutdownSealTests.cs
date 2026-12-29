@@ -1360,7 +1360,6 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     public async Task Canonical_prepare_ignores_one_way_relocation_terminals(bool failed)
     {
         await using var fixture = new CanonicalPhysicalRequest(useNativeContext: true);
-        await fixture.MakeReadyAsync();
         await fixture.AdmitTransportPeerAsync().WaitAsync(TimeSpan.FromSeconds(5));
         using var monitor = fixture.Node.OpenMonitor();
         using var cancellation = new CancellationTokenSource();
@@ -1586,6 +1585,9 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             Node.SetRoutingId(RoutingId.From("late-physical-source"));
             var endpoint = $"inproc://late-physical-{Guid.NewGuid():N}";
             Node.SetBind(endpoint);
+            // Include the channel in the first HELLO before the transport can select a route.
+            if (useNativeContext)
+                Node.AddChannel("physical-ready");
             Node.Start();
             _server = _native.CreateRouterSocket();
             _server.SetRoutingId(target);
@@ -1746,21 +1748,49 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         internal async Task AdmitTransportPeerAsync()
         {
-            using var head = ZLinkRecordCodec.Encode(
-                ZLinkRecordKind.Service,
-                ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    WireCommand.Admit,
-                    MeshName,
-                    "inproc://late-physical-target",
-                    lifecycleGeneration: 1,
-                    descriptorRevision: 1,
-                    new Dictionary<string, uint>(),
-                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-                )
-            );
-            SendOneWay(head);
-            while (_peer.Admission is null)
+            void SendDescriptor(WireCommand command)
+            {
+                using var head = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
+                    ZLinkServiceWireCodec.EncodeRouteAdmission(
+                        command,
+                        MeshName,
+                        "inproc://late-physical-target",
+                        lifecycleGeneration: 1,
+                        descriptorRevision: 1,
+                        new Dictionary<string, uint>(),
+                        objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+                    )
+                );
+                SendOneWay(head);
+            }
+
+            await WaitForSelectedRouteAsync(Node, _peer.RoutingId);
+            SendDescriptor(WireCommand.Hello);
+            using var record = Received.Create();
+            while (true)
+            {
+                if (!_server.Recv(record, RecvFlags.DontWait))
+                {
+                    await Task.Yield();
+                    continue;
+                }
+                Assert.True(
+                    ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                        RawMeshPeerAdmission.ServiceHead(record.Parts),
+                        out var command,
+                        out _,
+                        out _
+                    )
+                );
+                if (command == WireCommand.Hello)
+                    break;
+                Assert.Equal(WireCommand.Admit, command);
+            }
+            SendDescriptor(WireCommand.Admit);
+            while (Node.ObservePeerRoute(_peer.RoutingId).ReadyGeneration == 0)
                 await Task.Yield();
+            Assert.NotNull(_peer.Admission);
         }
 
         public async ValueTask DisposeAsync()
@@ -2220,6 +2250,240 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(0U, left.Status().AdmittedPeerCount);
         Assert.DoesNotContain(right.Peers(), candidate => candidate.RoutingId == leftRid);
         Assert.DoesNotContain(left.Peers(), candidate => candidate.RoutingId == rightRid);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RemovingOneEndpointIntent_PreservesTheOtherRoute(
+        bool removeSelectedRoute,
+        bool byLifetime
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var left = new ZLinkManagedMeshNode(context, MeshName);
+        await using var right = new ZLinkManagedMeshNode(context, MeshName);
+        var suffix = Guid.NewGuid().ToString("N");
+        var leftRid = RoutingId.From($"intent-left-{suffix}");
+        var rightRid = RoutingId.From($"intent-right-{suffix}");
+        left.SetRoutingId(leftRid);
+        left.SetBind(EphemeralTcpEndpoint);
+        left.AddChannel(MeshName);
+        right.SetRoutingId(rightRid);
+        right.SetBind(EphemeralTcpEndpoint);
+        right.AddChannel(MeshName);
+        left.Start();
+        right.Start();
+
+        // Establish the first route completely before creating the second. Core
+        // keeps that selected route until it is disconnected, so removing the
+        // second intent is the unchanged-route case and removing the first is
+        // the route-promotion case.
+        var firstIntent = right.ConnectPeer(left.Status().LocalEndpoint, leftRid);
+        await WaitUntilAsync(() =>
+            left.Status().AdmittedPeerCount == 1
+            && right.Status().AdmittedPeerCount == 1
+            && left.ObservePeerRoute(rightRid).ReadyGeneration != 0
+            && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+        );
+        var leftFirstGeneration = left.ObservePeerRoute(rightRid).SelectedGeneration;
+        var secondIntent = left.ConnectPeer(right.Status().LocalEndpoint, rightRid);
+        await WaitUntilAsync(() =>
+            left.Status().AdmittedPeerCount == 1
+            && right.Status().AdmittedPeerCount == 1
+            && left.ObservePeerRoute(rightRid).SelectedGeneration != leftFirstGeneration
+            && left.ObservePeerRoute(rightRid).ReadyGeneration
+                == left.ObservePeerRoute(rightRid).SelectedGeneration
+            && right.ObservePeerRoute(leftRid).ReadyGeneration
+                == right.ObservePeerRoute(leftRid).SelectedGeneration
+            && left.Peers().Any(peer => peer.RoutingId == rightRid)
+            && right.Peers().Any(peer => peer.RoutingId == leftRid)
+        );
+        var leftCurrentGeneration = left.ObservePeerRoute(rightRid).SelectedGeneration;
+        Assert.NotEqual(0UL, leftCurrentGeneration);
+        Assert.NotEqual(leftFirstGeneration, leftCurrentGeneration);
+        Assert.NotEqual(0UL, right.ObservePeerRoute(leftRid).SelectedGeneration);
+
+        var removeFrom = removeSelectedRoute ? left : right;
+        var removeIntent = removeSelectedRoute ? secondIntent : firstIntent;
+        if (byLifetime)
+        {
+            var peer = removeSelectedRoute ? right : left;
+            removeFrom.DisconnectPeer(
+                peer.RoutingId,
+                peer.Status().LifecycleGeneration,
+                peer.Status().LocalEndpoint
+            );
+        }
+        else
+            removeFrom.RemovePeerConnection(removeIntent);
+
+        if (removeSelectedRoute)
+        {
+            await WaitUntilAsync(() =>
+                left.ObservePeerRoute(rightRid).SelectedGeneration != 0
+                && left.ObservePeerRoute(rightRid).SelectedGeneration != leftCurrentGeneration
+                && left.ObservePeerRoute(rightRid).ReadyGeneration
+                    == left.ObservePeerRoute(rightRid).SelectedGeneration
+                && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
+                && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+                && right.ObservePeerRoute(leftRid).ReadyGeneration
+                    == right.ObservePeerRoute(leftRid).SelectedGeneration
+            );
+            Assert.NotEqual(
+                leftCurrentGeneration,
+                left.ObservePeerRoute(rightRid).SelectedGeneration
+            );
+        }
+        else
+        {
+            try
+            {
+                await WaitUntilAsync(() =>
+                    left.ObservePeerRoute(rightRid).SelectedGeneration == leftCurrentGeneration
+                    && left.ObservePeerRoute(rightRid).ReadyGeneration == leftCurrentGeneration
+                    && right.ObservePeerRoute(leftRid).SelectedGeneration != 0
+                    && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+                    && right.ObservePeerRoute(leftRid).ReadyGeneration
+                        == right.ObservePeerRoute(leftRid).SelectedGeneration
+                );
+            }
+            catch (TimeoutException error)
+            {
+                var leftRoute = left.ObservePeerRoute(rightRid);
+                var rightRoute = right.ObservePeerRoute(leftRid);
+                throw new TimeoutException(
+                    $"Unchanged-route removal did not settle. left_selected={leftRoute.SelectedGeneration} "
+                        + $"left_ready={leftRoute.ReadyGeneration} "
+                        + $"right_selected={rightRoute.SelectedGeneration} "
+                        + $"right_ready={rightRoute.ReadyGeneration}.",
+                    error
+                );
+            }
+        }
+
+        Assert.Equal(1U, left.Status().AdmittedPeerCount);
+        Assert.Equal(1U, right.Status().AdmittedPeerCount);
+        await RequestAndReplyAsync(right, left, leftRid, 1);
+        await RequestAndReplyAsync(left, right, rightRid, 2);
+    }
+
+    [Fact]
+    public async Task RemovePeerConnectionIfNotAdmitted_PreservesAnAdmittedInboundRoute()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var left = new ZLinkManagedMeshNode(context, MeshName);
+        await using var right = new ZLinkManagedMeshNode(context, MeshName);
+        var suffix = Guid.NewGuid().ToString("N");
+        var leftRid = RoutingId.From($"conditional-left-{suffix}");
+        var rightRid = RoutingId.From($"conditional-right-{suffix}");
+        left.SetRoutingId(leftRid);
+        left.SetBind(EphemeralTcpEndpoint);
+        left.AddChannel(MeshName);
+        right.SetRoutingId(rightRid);
+        right.SetBind(EphemeralTcpEndpoint);
+        right.AddChannel(MeshName);
+        left.Start();
+        right.Start();
+        right.ConnectPeer(left.Status().LocalEndpoint, leftRid);
+        await WaitUntilAsync(() =>
+            left.ObservePeerRoute(rightRid).ReadyGeneration != 0
+            && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+        );
+
+        // The local connection intent is pending against a different endpoint;
+        // removing it must not retire the independently admitted inbound route.
+        var pendingIntent = left.ConnectPeer("tcp://127.0.0.1:1", rightRid);
+        Assert.True(left.RemovePeerConnectionIfNotAdmitted(pendingIntent));
+
+        await WaitUntilAsync(() =>
+            left.ObservePeerRoute(rightRid).ReadyGeneration != 0
+            && right.ObservePeerRoute(leftRid).ReadyGeneration != 0
+            && left.Status().AdmittedPeerCount == 1
+            && right.Status().AdmittedPeerCount == 1
+        );
+        await RequestAndReplyAsync(right, left, leftRid, 3);
+    }
+
+    private static async Task RequestAndReplyAsync(
+        ZLinkManagedMeshNode source,
+        ZLinkManagedMeshNode target,
+        RoutingId targetRid,
+        byte payload
+    )
+    {
+        using var requestPart = Message.From(new[] { payload });
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.RequestToNode(
+                targetRid,
+                [requestPart],
+                out var operationId,
+                TimeSpan.FromSeconds(5)
+            )
+        );
+
+        using var ready = new MeshReadyBatch();
+        using var received = new MeshReceiveBatch();
+        MeshReceiveRecord? request = null;
+        var applicationReadyObserved = false;
+        MeshRecordKind? receivedKind = null;
+        try
+        {
+            await WaitUntilAsync(() =>
+            {
+                ready.Reset();
+                received.Reset();
+                target.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+                applicationReadyObserved = ready.Count != 0;
+                if (!applicationReadyObserved)
+                    return false;
+                using var claim = ready.TakeClaim(0);
+                if (!claim.Receive(received, RecvFlags.DontWait))
+                    return false;
+                request = received[0];
+                if (request.HasValue)
+                    receivedKind = request.Value.Kind;
+                return request.HasValue && request.Value.Kind == MeshRecordKind.NodeRequest;
+            });
+        }
+        catch (TimeoutException error)
+        {
+            var targetRoute = target.ObservePeerRoute(source.Status().RoutingId);
+            throw new TimeoutException(
+                $"NodeRequest did not reach target Application. application_ready_observed={applicationReadyObserved} "
+                    + $"received_kind={receivedKind?.ToString() ?? "none"} "
+                    + $"selected_route_generation={targetRoute.SelectedGeneration} "
+                    + $"ready_route_generation={targetRoute.ReadyGeneration}.",
+                error
+            );
+        }
+
+        Assert.True(request.HasValue);
+        var requestRecord = request.Value;
+        using var replyPart = Message.From(new[] { payload });
+        Assert.Equal(SubmitResult.Ok, requestRecord.Reply([replyPart]));
+
+        MeshReceiveRecord? completion = null;
+        await WaitUntilAsync(() =>
+        {
+            ready.Reset();
+            received.Reset();
+            source.DrainReady(MeshReadyDomains.Infrastructure, ready, RecvFlags.DontWait);
+            if (ready.Count == 0)
+                return false;
+            using var claim = ready.TakeClaim(0);
+            if (!claim.Receive(received, RecvFlags.DontWait))
+                return false;
+            completion = received[0];
+            return completion.HasValue && completion.Value.Kind == MeshRecordKind.Completion;
+        });
+        Assert.True(completion.HasValue);
+        var completionRecord = completion.Value;
+        Assert.Equal(operationId, completionRecord.OperationId);
+        Assert.Equal((int)RequestResult.Ok, completionRecord.TerminalResult);
     }
 
     [Fact]

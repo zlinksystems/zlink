@@ -4,14 +4,16 @@ set -euo pipefail
 
 platform=""
 update_lock=0
+test_etcd=0
 output_arg=""
 usage() {
-  echo "usage: $0 [--platform PLATFORM] <output-dir> | --update-lock [--platform PLATFORM]" >&2
+  echo "usage: $0 [--test-etcd] [--platform PLATFORM] <output-dir> | --update-lock [--platform PLATFORM]" >&2
 }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --platform) platform="${2:-}"; shift 2 ;;
     --update-lock) update_lock=1; shift ;;
+    --test-etcd) test_etcd=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       [[ -z "$output_arg" ]] || { usage; exit 2; }
@@ -450,7 +452,7 @@ cp -aL "$cpp_input/." "$staged_cpp_prefix/"
 configure_args=(
   -G Ninja
   -DCMAKE_BUILD_TYPE=Release
-  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=OFF
+  -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON
   "${compiler_args[@]}"
   -DCMAKE_CXX_STANDARD=20
   -DCMAKE_CXX_STANDARD_REQUIRED=ON
@@ -467,29 +469,49 @@ configure_args=(
   -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF
   -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF
 )
+if ((test_etcd)); then
+  configure_args+=(-DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON)
+  if [[ "$platform" == macos-arm64 ]]; then
+    configure_args+=("-DGTest_DIR=$(brew --prefix googletest)/lib/cmake/GTest")
+  fi
+fi
+shared_mode=ON
+if ((test_etcd)); then
+  shared_mode=OFF
+fi
 cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$prefix" \
-  -DZLINK_FRAMEWORK_CPP_SHARED=ON \
+  -DZLINK_FRAMEWORK_CPP_SHARED="$shared_mode" \
   ${issuer_args[@]+"${issuer_args[@]}"}
 "$python_command" "$script_dir/verify-conan-protoc.py" \
   "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
-cmake --build "$build_dir" --parallel "$build_jobs"
+if ((test_etcd)); then
+  cmake --build "$build_dir" --parallel "$build_jobs" --target test_cpp_framework_locations_etcd
+  ctest --test-dir "$build_dir" --output-on-failure -R '^test_cpp_framework_locations_etcd$'
+  exit 0
+else
+  cmake --build "$build_dir" --parallel "$build_jobs"
+fi
 cmake --install "$build_dir"
 "$python_command" "$script_dir/collect-licenses.py" "$conan_dir/graph.json" "$prefix"
 "$python_command" "$script_dir/write-package-requirements.py" "$platform" "$prefix"
 
-libraries=(zlink_framework zlink_framework_locations_redis zlink_http_client zlink_stream_connector)
+libraries=(
+  zlink_framework zlink_framework_locations_redis zlink_framework_locations_etcd
+  zlink_http_client zlink_stream_connector
+)
 # Check defined exports, not imports from other shipped libraries. A zlink type
 # can also appear in a C++ template instantiation outside the zlink namespace.
 verify_framework_exports() {
   local library="$1"
   local exports="$2"
   local zlink_symbol_pattern="$3"
+  local allowed_pattern="${4:-$zlink_symbol_pattern}"
   local unexpected
   grep -Eq "$zlink_symbol_pattern" <<<"$exports" || {
     echo "no zlink C++ exports found in $library" >&2; exit 1;
   }
-  unexpected="$(grep -Evm1 "$zlink_symbol_pattern" <<<"$exports" || true)"
+  unexpected="$(grep -Evm1 "$allowed_pattern" <<<"$exports" || true)"
   [[ -z "$unexpected" ]] || {
     echo "non-zlink dynamic export found in $library: $unexpected" >&2; exit 1;
   }
@@ -606,7 +628,19 @@ case "$platform" in
       [[ -f "$binary" ]] || { echo "missing shared library: $binary" >&2; exit 1; }
       exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$binary")" |
         awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9A-Fa-f]+$/ && $3 ~ /^[0-9A-Fa-f]+$/ {print $4}')"
-      verify_framework_exports "$library" "$exports" '^\?[^ ]*@zlink@@'
+      if [[ "$library" == zlink_framework_locations_etcd ]]; then
+        # gRPC's upb generator exposes one internal linkage sentinel from the DLL.
+        verify_framework_exports "$library" "$exports" '^\?([^@$ ]|@[^@$ ])*@zlink@@' \
+          '^(\?([^@$ ]|@[^@$ ])*@zlink@@.*|upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only)$'
+        import_library="$prefix/lib/${library}.lib"
+        import_exports="$(MSYS2_ARG_CONV_EXCL=/EXPORTS dumpbin /EXPORTS "$(cygpath -w "$import_library")")"
+        if grep -Fq 'upb_GeneratedRegistry_Constructor_force_linkage_dont_copy_me__upb_internal_use_only' <<<"$import_exports"; then
+          echo "upb internal linkage sentinel found in import library: $import_library" >&2
+          exit 1
+        fi
+      else
+        verify_framework_exports "$library" "$exports" '^\?([^@$ ]|@[^@$ ])*@zlink@@'
+      fi
     done
     while IFS= read -r binary; do
       while IFS= read -r dependency; do

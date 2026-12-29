@@ -2555,6 +2555,7 @@ public sealed class ServiceRuntimeFoundationTests
 
         backend.DisconnectPeerLifetime(peerRid, oldEndpoint, lifecycle);
 
+        await WaitUntilAsync(() => local.Peers().All(peer => peer.Endpoint != oldEndpoint));
         Assert.DoesNotContain(local.Peers(), peer => peer.Endpoint == oldEndpoint);
         Assert.Contains(
             local.Peers(),

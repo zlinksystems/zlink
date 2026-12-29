@@ -435,6 +435,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
 #endif
             Assert.False(push.IsCompleted);
             mesh.RemovePeerConnection(intent);
+            await WaitUntilAsync(() => mesh.Status().AdmittedPeerCount == 0);
             Assert.Equal(0U, mesh.Status().AdmittedPeerCount);
         }
         finally

@@ -361,7 +361,16 @@ In this sequence, normal frame processing reads and updates only local state cre
 
 A multipart message accumulates the charge of each frame. After reading a frame's payload size from the wire header, the decoder records the frame's charge in a reservation token before buffer allocation. The final frame makes the entire multipart available to read without incrementing the values reserved for earlier frames again.
 
-When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next `MORE` frame. However, once every earlier message has left the queue and only that multipart remains, both the sending and the receiving side admit the final frame to complete one record even when that frame exceeds HWM. Eligibility is decided when the final frame is admitted, not fixed at the first frame, so at most one record per connection direction can exceed HWM. The receiving side does not apply the exception to an intermediate `MORE` frame. When the frames before the final one already exceed the receiver's HWM in total, the receiver therefore never receives the record even though the sender reported success. Send it as one part or raise the receiver's HWM. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
+When a multipart message whose final size is not yet known reaches HWM, Core stops before allocating the buffer for the next frame. Once every earlier message has left the queue and only that multipart remains, Core admits frames beyond HWM to complete one record. The same rule applies to intermediate `MORE` frames and the final frame, on both the sending and the receiving side. Eligibility is decided each time a frame is checked, not fixed at the first frame, so at most one record per connection direction can exceed HWM. If allocation failure or a protocol error discards the multipart, Core returns every charge that the multipart reserved or recorded in the queue.
+
+<a id="record-limit"></a>
+**Limit for one record.** The charge of any Application record cannot exceed the following limit. It applies whatever the HWM is, with or without one, and also on the Completion lane, which has no HWM. The charge includes the fixed cost of each frame, so a record made only of empty frames also ends at this limit.
+
+> limit = the receiver's payload limit + 1 MiB (1,048,576 bytes)
+
+- The receiver's payload limit is its positive `ZLINK_OPT_MAXMSGSIZE`. When that option is unlimited, it is 4,294,967,295 bytes, the largest payload one frame can carry. The rule that a positive value limits the sum of the payloads is unchanged.
+- The sending side checks this limit where it checks a record against its peer's payload limit. The value it uses, the separate decision for each peer, and the result when the limit is exceeded are all those of that check. A peer that did not advertise a limit counts as unlimited. Inproc uses the peer socket's option, and this is its only check.
+- The receiving side of a ZMP connection checks again when it has read the frame header, before it allocates the buffer. When it reads a header that exceeds the limit, it terminates the connection with [`BODY_TOO_LARGE`](../protocol/01-zmp.en.md#7-decode-validation) without waiting for room under HWM, and the monitor's [`DISCONNECTED`](../06-monitoring.en.md) event reports the reason.
 
 An empty queue may admit one complete message whose total charge is known at admission even when it exceeds HWM. This exception does not apply to two messages simultaneously and does not bypass the `ZLINK_OPT_MAXMSGSIZE` check.
 
@@ -374,6 +383,8 @@ Detaching or reconnecting a queue creates a new generation. HWM replanning and a
 ### HWM Changes
 
 Increasing the HWM applies the new value to the current queue generation. Decreasing the HWM makes the writer's admission limit the new target immediately — a frame whose candidate charge added to the unreturned charge exceeds the new target is not admitted. Frames already admitted are not removed, and the applied value reported by snapshots changes to the new target the moment the retained amount falls to or below it (deferred shrink). The retained amount counts only charge that has already been added. If the HWM is decreased while a record admitted at once is being placed in the queue, the applied value can therefore change to the new target before that record's charge is added, and the retained amount can exceed the applied value afterwards. The admitted record is still delivered, and every later admission check uses the new target.
+
+A lower target does not stop [a record that has already begun](#multipart-and-large-messages), on either the sending or the receiving side. Once every earlier message has left and only that record remains, its remaining frames are admitted even beyond the new target, so an unfinished record larger than the new target never stalls the queue.
 
 Completion-lane and DEALER-ROUTER reply HWM and accounting follow [§2 lane accounting](#2-auto-hwm-budget-calculation). Monitor queues are
 also excluded from the queue list used to distribute the application budget.
@@ -525,14 +536,18 @@ This section collects the items that workers must verify. These behaviors are ob
 
 **Admission (byte accounting)**
 - Frame, multipart, and oversize admission verification refer to [Message Processing Sequence](#message-processing-sequence); pending work and count verification refer to [Pending-request admission](#pending-request-admission).
-- When a multipart whose final frame exceeds HWM arrives at an inbound queue that still holds an earlier message, the record is not admitted while an earlier message remains. After every earlier message is received, that record and the messages behind it are received in order.
+- When a multipart that exceeds HWM arrives at an inbound queue that still holds an earlier message, the record is not admitted while an earlier message remains. After every earlier message is received, that record and the messages behind it are received in order. The same holds when the frames before the final one already exceed HWM in total.
+- A record sent to one peer that is within the payload limit and whose charge equals [the limit](#record-limit) is received. Submitting a record above the limit ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. The same holds when HWM is `0`.
+- When empty frames alone are sent on the wire without the sender's check until they exceed the limit, the receiving side terminates the connection and does not receive the record. The `value` of `DISCONNECTED` on the receiver's monitor is `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`. The same holds when HWM is `0`, and on the Completion lane.
+- Even while earlier messages fill the HWM, a first frame whose header exceeds the receiver's payload limit terminates the connection with the same result, without waiting for a receive.
 
 **Credit, dequeue, and generation**
 - After receiving a complete message, Core queue charge ends and the sender can send again. The snapshot's `application_accounted_bytes` remains zero even if the application keeps the payload.
 - After socket detach or reconnect, accounting from the previous generation does not reduce the new generation's charge or increase its writer credit (snapshot).
 
 **HWM changes**
-- Lowering the HWM preserves frames already admitted, admission of new frames is refused against the new target immediately, and the snapshot's applied value reports the new target only after the retained amount has fallen to or below it.
+- When HWM is lowered below the size already received of a multipart in progress, that record is still received after every earlier message is received.
+- Lowering the HWM preserves frames already admitted, the first frame of a new record is refused against the new target immediately, and the snapshot's applied value reports the new target only after the retained amount has fallen to or below it.
 
 **Reply accounting by topology**
 - When a controlled DEALER-ROUTER reply remains queued, its byte delta appears in

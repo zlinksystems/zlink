@@ -274,7 +274,7 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 
 ## 3. Command space
 
-Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`와 `57..255`는 reserved이며
+Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`와 `58..255`는 reserved이며
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
@@ -327,6 +327,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | `request` | current binding의 physical connection close를 Session owner에 요청한다 |
 | 55 | `instanceSpotFollow` | application | 필수 | 허용 | `send` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 | 56 | `boundSessionReply` | infrastructure | 선택 | — | `send` | bound session tail이 있는 `actorRequest`를 Actor turn이 끝낸 결과. 같은 binding의 36·54와 한 connection에서 순서를 지킨다([Session–Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)) |
+| 57 | `boundSessionUnbound` | infrastructure | 없음 | — | `send` | Actor destroy로 끝난 binding을 Session owner에 알린다. Binding identity 필드는 54와 같다([Session–Actor binding §5](../04-session/02-session-actor-binding.ko.md#actor-destroy-unbound)) |
 
 표의 "계층"·"application payload"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `boundSessionReply`를 보낸 `actorRequest`도 Core request이므로 `boundSessionReplied` tail만 담은 command 20으로 한 번 끝낸다. 이 tail이 있는 command 20은 `terminalResult`가 성공이고 failure code와 payload가 없으며, bound session tail이 있는 `actorRequest`에만 쓴다. 다른 조합은 protocol error다. `boundSessionReply`는 원래 request의 `OperationId`, binding generation, Session sequence와 `terminalResult`, failure code, payload descriptor를 싣는다. 결과와 payload의 규칙은 command 20과 같고, `ReplyRouteId`는 싣지 않는다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이

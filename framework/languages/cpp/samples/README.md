@@ -185,6 +185,7 @@ and verifying stay with the runner in the [Run](#run) section.
 | Symptom | Cause and fix |
 |---|---|
 | `bootstrap: framework prebuilt is unavailable for this host platform: https://github.com/...` | GitHub Releases is unreachable, or the release has no archive for this platform. Check proxy, firewall, release version, and platform support, then rerun |
+| `C++ framework samples require the etcd Location Store provider` | A source build enabled `ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES` without etcd. Reconfigure with `-DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON -DVCPKG_MANIFEST_FEATURES=etcd`; pass `-WithEtcd` to `build-windows.ps1` |
 | `CMake Error ... No CMAKE_CXX_COMPILER could be found` / `Visual Studio 17 2022 could not find any instance` | No compiler. Install the **Desktop development with C++** workload on Windows, `g++` on Linux |
 | `No configured build tree at .../build.` (Linux) / `Missing executable: ... Build C++ samples first or set ZLINK_CPP_BUILD_DIR.` (Windows) | Install or build was skipped. Run `cmake -P bootstrap.cmake`, and on Windows `cmake --build build --config Release` |
 | On Windows a role process exits at once with an empty log and the runner ends with `Timed out waiting for <role>` (exit code `-1073741515`, `STATUS_DLL_NOT_FOUND`) | `zlink.dll` is not beside the executables. Rerun `cmake --build build --config Release`; the post-build step copies it into `build\Release\` |
