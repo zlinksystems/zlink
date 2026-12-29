@@ -319,7 +319,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (index < 0)
                 return false;
             _manualEndpoints.RemoveAt(index);
-            return ReconcileEndpointsOnLane(manualEndpointToPropagate: null);
+            return ReconcileEndpointsOnLane(
+                manualEndpointToPropagate: null,
+                removedManualEndpoint: normalized
+            );
         });
         if (changed)
             NotifyStateChanged();
@@ -351,7 +354,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     }
 
     internal async ValueTask ReplaceAutomaticAsync(
-        IReadOnlyList<ZLinkClientServerServerDescriptor> descriptors
+        IReadOnlyList<ZLinkClientServerServerDescriptor> descriptors,
+        bool retainMissingEndpoints = false
     )
     {
         var changed = await _lane
@@ -373,6 +377,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     )
                         next[normalized] = descriptor with { Endpoint = normalized };
                 }
+                if (retainMissingEndpoints)
+                    foreach (var (endpoint, descriptor) in _automaticByEndpoint)
+                        next.TryAdd(endpoint, descriptor);
 
                 var descriptorsChanged = next.Count != _automaticByEndpoint.Count;
                 if (!descriptorsChanged)
@@ -1345,7 +1352,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
     }
 
-    private bool ReconcileEndpointsOnLane(string? manualEndpointToPropagate)
+    private bool ReconcileEndpointsOnLane(
+        string? manualEndpointToPropagate,
+        string? removedManualEndpoint = null
+    )
     {
         var desired = new HashSet<string>(StringComparer.Ordinal);
         string? mergedManual = null;
@@ -1390,6 +1400,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var toDisconnect = _connectedEndpoints.Where(ep => !desired.Contains(ep)).ToArray();
         foreach (var ep in toDisconnect)
         {
+            if (
+                !StringComparer.Ordinal.Equals(ep, removedManualEndpoint)
+                && _monitorByEndpoint.TryGetValue(ep, out var peer)
+                && peer.Weight == 0
+            )
+                continue;
             try
             {
                 _dealer.Disconnect(ep);

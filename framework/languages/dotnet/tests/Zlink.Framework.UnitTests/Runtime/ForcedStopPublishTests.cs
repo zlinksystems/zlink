@@ -1,11 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Host;
 
@@ -20,7 +19,7 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
     [Fact]
     public async Task Publisher_host_force_stop_finishes_with_held_work()
     {
-        using var host = Build(FreePort());
+        using var host = Build(0);
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -113,13 +112,13 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
     [Fact]
     public async Task Forced_stop_releases_the_publisher()
     {
-        var port = FreePort();
         using var context = Systems.Zlink.Zlink.CreateContext();
         context.Options.AutoHwmEnabled = false;
         using var slow = context.CreateSubSocket();
         slow.Options.ReceiveHighWaterMark = 1;
-        using var host = Build(port);
+        using var host = Build(0);
         await host.StartAsync();
+        var port = GetListenerPort(host, ZLinkListenerKind.Fanout, "events");
         var fanout = host.Services.GetRequiredService<IZLinkFanoutClient>();
         var payload = new Load(new string('x', 1_000_000));
         var setup = Stopwatch.StartNew();
@@ -215,10 +214,10 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
     [Fact]
     public async Task Forced_stop_closes_the_listener_of_a_late_receive_loop()
     {
-        var port = FreePort();
-        using var host = BuildServer(port);
+        using var host = BuildServer(0);
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        var port = GetListenerPort(host, ZLinkListenerKind.ClientServer, "work");
         var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
         var bundle = Assert.Single(state.ClientServerServerBundles).Value;
         var router = (IRouterSocket)bundle.Socket;
@@ -293,12 +292,12 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
         }
     }
 
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
+    private static int GetListenerPort(IHost host, ZLinkListenerKind kind, string name) =>
+        new Uri(
+            host.Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetListenerStatus(kind, name)
+                .Endpoint
+        ).Port;
 
     private static IHost Build(int port)
     {
