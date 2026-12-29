@@ -6,6 +6,7 @@
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/blocking_task.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/execution/serial_application_record.hpp"
@@ -170,6 +171,10 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     };
     // The infrastructure mailbox must keep admitting to the temporary queue
     // while the Location Store resolves the owner CAS.
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (runtime::before_target_authority_commit)
+        co_await runtime::before_target_authority_commit ();
+#endif
     const auto settlement =
       co_await run_blocking_step<relocation_target_settlement_t> ([this, &attempt] {
           return task_t<relocation_target_settlement_t> (

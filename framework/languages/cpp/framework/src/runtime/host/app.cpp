@@ -60,8 +60,7 @@ app_state_t::~app_state_t ()
     wait_relocation_cleanup ();
     if (application_job_queue)
         application_job_queue->stop ();
-    if (relocation_operation.worker.joinable ())
-        relocation_operation.worker.join ();
+    relocation_operation.join_workers ();
     if (termination_operation.worker.joinable ())
         termination_operation.worker.join ();
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
