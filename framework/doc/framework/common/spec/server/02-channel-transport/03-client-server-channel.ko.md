@@ -599,9 +599,21 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
 
 Client는 descriptor의 endpoint를 기준으로 연결을 맞춘다.
 
-- **새 endpoint로 시작했으면** 새 endpoint에 연결하고, 이전 descriptor가 사라지면 이전 endpoint의 연결을 끊는다.
+- **새 endpoint로 시작했으면** 새 endpoint에 연결하고, 이전 endpoint의 연결은 아래의 descriptor가 사라졌을 때의 규칙을 따른다.
 - **같은 endpoint로 시작했으면** 아무것도 하지 않는다. 이전 process가 끝나면 Core가 끊김을 알고 같은
   endpoint에 다시 연결한다.
+
+<a id="descriptor-removed"></a>
+**Descriptor가 사라졌을 때 그 endpoint의 연결을 끊을지는 Core가 알려 준 그 Server의 weight로 정한다.** Client는 연결 목록을
+맞출 때마다 이를 판정한다.
+
+- **Weight가 `0`이면 끊지 않는다.** 새 호출은 이미 그 Server로 가지 않고, 종료하는 Server가 [§6](#6-drain)의 순서로 내보내는
+  마지막 reply가 이 연결로 온다. 그 연결이 끝나면 다음에 목록을 맞출 때 endpoint의 등록을 지우며 다시 연결하지 않는다.
+- **Weight가 `0`이 아니거나 Core가 아직 알려 주지 않았으면 바로 끊는다.** Core가 그 Server를 계속 고를 수 있기 때문이다.
+  Process가 멈춰 owner lease만 만료된 Server가 그렇다.
+- 이 판정에 descriptor에 적혀 있던 weight를 쓰지 않는다. 남은 request를 세지 않고, 이를 위한 timer나 상태를 두지 않는다.
+
+Application이 연결을 제거하거나 Client의 host가 종료할 때는 weight를 보지 않는다.
 
 Server가 끊기거나 Client가 그 endpoint의 연결을 끊으면, 그 연결로 나가 reply를 기다리던 request만
 `Unavailable`로 끝난다. 다른 Server로 나간 request는 영향을 받지 않는다. 끝난 request의 늦은 reply는
@@ -662,6 +674,9 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 **재시작과 장애**
 
 - Drain을 시작한 Server에는 새 호출이 가지 않고, 이미 보낸 request의 reply는 온다. Manual과 automatic이 같다.
+- Automatic Client가 종료 중인 Server의 descriptor가 사라진 것을 reply보다 먼저 알아도 그 reply를 받는다. 그 Server의 연결이 끝난
+  뒤에는 그 endpoint로 다시 연결을 시도하지 않는다([§7](#descriptor-removed)).
+- Weight가 `0`이 아닌 Server의 owner lease가 만료되어 descriptor가 사라지면 그 연결을 바로 끊고, 새 호출은 다른 Server로 간다.
 - Server 하나가 끊기면 그 Server로 나간 request만 `Unavailable`로 끝난다.
 - Server가 옛 연결을 정리하기 전에 같은 RID의 Client가 다시 연결해도, 새 연결로 보낸 request가 reply를 받는다.
   Manual과 automatic이 같다.

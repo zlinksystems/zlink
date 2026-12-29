@@ -696,10 +696,26 @@ different from the previous value.
 
 The Client aligns its connections by the endpoints in the descriptors.
 
-- **If the Server restarted on a new endpoint,** the Client connects to the new endpoint, and closes
-  the connection to the previous one when the previous descriptor disappears.
+- **If the Server restarted on a new endpoint,** the Client connects to the new endpoint. The
+  connection to the previous one follows the rule below for a descriptor that has disappeared.
 - **If it restarted on the same endpoint,** the Client does nothing. When the previous process ends,
   Core sees the disconnect and reconnects to the same endpoint.
+
+<a id="descriptor-removed"></a>
+**When a descriptor disappears, the Server's weight as reported by Core decides whether the
+connection to that endpoint is closed.** The Client decides this each time it aligns its connections.
+
+- **If the weight is `0`, the connection isn't closed.** New calls already don't go to that Server,
+  and the last replies that a stopping Server sends in the order of [§6](#6-drain) arrive over this
+  connection. Once the connection ends, the Client removes the endpoint's registration the next time
+  it aligns its connections, and doesn't reconnect.
+- **If the weight isn't `0`, or Core hasn't reported it yet, the connection is closed right away.**
+  Core could otherwise keep choosing that Server. A Server whose process is hung and whose owner
+  lease alone has expired is such a case.
+- The weight that was recorded in the descriptor isn't used for this decision. The Client doesn't
+  count the remaining requests, and keeps no timer or state for this.
+
+The weight isn't considered when the application removes the connection or the Client's host stops.
 
 When a Server disconnects, or the Client closes the connection to its endpoint, only the requests
 waiting for a reply over that connection end, as `Unavailable`. Requests sent to other Servers
@@ -777,6 +793,11 @@ provided by monitoring.
 
 - No new call goes to a Server that has started draining, and replies to requests already sent arrive.
   Manual and automatic behave the same.
+- An automatic Client receives a reply even if it learns that a stopping Server's descriptor has
+  disappeared before the reply arrives. After that Server's connection ends, it doesn't try to
+  connect to that endpoint again ([§7](#descriptor-removed)).
+- When the owner lease of a Server whose weight isn't `0` expires and its descriptor disappears, the
+  connection is closed right away and new calls go to other Servers.
 - When one Server disconnects, only the requests sent to it end as `Unavailable`.
 - When a Client with the same RID reconnects before the Server has cleaned up the old connection, a request
   sent over the new connection gets its reply. Manual and automatic behave the same.
