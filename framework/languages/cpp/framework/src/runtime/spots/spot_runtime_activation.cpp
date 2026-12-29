@@ -609,7 +609,7 @@ void post_local_object_settlement (const std::shared_ptr<spot_node_builder_state
 }
 } // namespace
 
-task_t<result_t<spot_node_runtime_t::local_object_creation_admission_t>>
+task_t<result_t<local_object_creation_admission_t>>
 spot_node_runtime_t::admit_local_object_creation (std::string object_key,
                                                   std::uint64_t object_generation,
                                                   std::chrono::steady_clock::time_point deadline)

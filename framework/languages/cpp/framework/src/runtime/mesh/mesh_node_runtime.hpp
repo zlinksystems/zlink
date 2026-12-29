@@ -10,6 +10,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/operations/exactly_once_table.hpp"
+#include "runtime/spots/local_object_creation_admission.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 
 #include <zlink/Contracts/Sockets/stream_socket.hpp>
@@ -367,7 +368,7 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
-    task_t<result_t<spot_node_runtime_t::local_object_creation_admission_t>>
+    task_t<result_t<local_object_creation_admission_t>>
     admit_local_object_creation (std::string actor_id,
                                  std::uint64_t object_generation,
                                  std::chrono::steady_clock::time_point deadline);

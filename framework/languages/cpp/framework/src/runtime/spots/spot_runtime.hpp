@@ -16,6 +16,7 @@
 #include "runtime/locations/location_lifecycle.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/operations/exactly_once_table.hpp"
+#include "runtime/spots/local_object_creation_admission.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/timers/core_timer_drain_loop.hpp"
@@ -1467,11 +1468,6 @@ class spot_node_runtime_t
     std::optional<actor_ref_t> current_actor_ref (const actor_ref_t &actor_ref) const;
     void attach_native_node (std::shared_ptr<service::mesh_node_t> node);
     void detach_native_node ();
-    struct local_object_creation_admission_t
-    {
-        bool owns;
-        bool waited;
-    };
     task_t<result_t<local_object_creation_admission_t>>
     admit_local_object_creation (std::string object_key,
                                  std::uint64_t object_generation,

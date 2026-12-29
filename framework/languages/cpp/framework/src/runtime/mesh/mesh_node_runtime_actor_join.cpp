@@ -164,7 +164,7 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
     });
 }
 
-task_t<result_t<spot_node_runtime_t::local_object_creation_admission_t>>
+task_t<result_t<local_object_creation_admission_t>>
 mesh_node_runtime_t::admit_local_object_creation (std::string actor_id,
                                                   std::uint64_t object_generation,
                                                   std::chrono::steady_clock::time_point deadline)
