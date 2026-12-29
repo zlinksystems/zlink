@@ -218,7 +218,7 @@ test('only a scan started after the recovery TTL ends deferral of an omitted pee
     executor: {
       connect: async () => true,
       disconnect: () => assert.fail(),
-      isAdmitted: () => true
+      admissionSnapshot: () => () => true
     },
     errorSink: {}
   });
@@ -296,7 +296,7 @@ test('descriptor disappearance keeps an admitted outbound peer until admission e
     executor: {
       connect: async () => true,
       disconnect: (target) => disconnected.push(target),
-      isAdmitted: () => admitted,
+      admissionSnapshot: () => () => admitted,
       isDisconnected: () => false,
       expectPeers: (targets) => {
         expected = targets;
@@ -346,7 +346,7 @@ test('a transient peer disconnect preserves its desired target intent until desc
         disconnects++;
         hasIntent = false;
       },
-      isAdmitted: () => admitted,
+      admissionSnapshot: () => () => admitted,
       isDisconnected: () => !hasIntent,
       onDisconnected: (handler) => {
         onDisconnected = handler;
@@ -444,9 +444,9 @@ test('Draining RouteMesh peers remain admitted while Retiring projects as Servin
     role: ZLinkLocationRole.Router,
     endpoint: 'tcp://peer:9000'
   };
-  assert.equal(capability.executor.isAdmitted(target), true);
+  assert.equal(capability.executor.admissionSnapshot()(target), true);
   state = MeshPeerRuntimeState.Draining;
-  assert.equal(capability.executor.isAdmitted(target), true);
+  assert.equal(capability.executor.admissionSnapshot()(target), true);
 });
 
 test('peer disconnect endpoint prevents a retry during Store failure', async () => {
@@ -535,7 +535,7 @@ test('a new RID at the reused endpoint replaces the admitted old lifecycle immed
         return true;
       },
       disconnect: (target) => disconnected.push(target),
-      isAdmitted: (target) => target.nodeRid === 'z-old',
+      admissionSnapshot: () => (target) => target.nodeRid === 'z-old',
       isDisconnected: () => false
     },
     errorSink: {}

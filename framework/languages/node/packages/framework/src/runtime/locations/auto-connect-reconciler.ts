@@ -198,7 +198,7 @@ export class ZLinkAutoConnectReconciler {
     let snapshot: ((target: ZLinkAutoConnectTarget) => boolean) | undefined;
     const isAdmitted = (target: ZLinkAutoConnectTarget): boolean => {
       snapshot ??= this.executor.admissionSnapshot?.();
-      return snapshot?.(target) ?? this.executor.isAdmitted?.(target) === true;
+      return snapshot?.(target) === true;
     };
     const expected = new Map(candidates);
     for (const [key, target] of previous) {

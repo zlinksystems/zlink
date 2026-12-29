@@ -279,10 +279,6 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     };
   }
 
-  isAdmitted(target: ZLinkAutoConnectTarget): boolean {
-    return this.admissionSnapshot()(target);
-  }
-
   isDisconnected(target: ZLinkAutoConnectTarget): boolean {
     // A connect intent still owns transport state even when its peer has not
     // reached the admitted table yet. Shutdown must remove that intent before
