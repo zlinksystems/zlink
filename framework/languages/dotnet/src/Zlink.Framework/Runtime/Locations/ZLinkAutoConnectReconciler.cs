@@ -25,7 +25,7 @@ internal interface IZLinkAutoConnectExecutor
 
     void ForgetTarget(ZLinkAutoConnectTarget target) { }
 
-    void RefreshChannelTargets() { }
+    void PruneMissingOwners() { }
 }
 
 /// <summary>
@@ -610,7 +610,7 @@ internal sealed class ZLinkAutoConnectReconciler
             }
         }
         await ReconcileConnectionsAsync(desiredUpdate.Selected, peer).ConfigureAwait(false);
-        _executor.RefreshChannelTargets();
+        _executor.PruneMissingOwners();
     }
 
     private async ValueTask ReconcileConnectionsAsync(

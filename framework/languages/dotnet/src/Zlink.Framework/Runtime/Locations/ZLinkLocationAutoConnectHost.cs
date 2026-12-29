@@ -820,7 +820,7 @@ internal sealed class ZLinkLocationAutoConnectHost
             node.ObservePeerExpectation(target);
         }
 
-        public void RefreshChannelTargets() => node.RefreshChannelSelectionPlans();
+        public void PruneMissingOwners() => node.PruneMissingOwners();
 
         public void ForgetTarget(ZLinkAutoConnectTarget target) =>
             node.ForgetPeerExpectation(target);

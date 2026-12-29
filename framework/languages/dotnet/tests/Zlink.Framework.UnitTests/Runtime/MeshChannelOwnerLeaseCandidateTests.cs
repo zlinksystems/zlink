@@ -397,7 +397,7 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
                 State = MeshPeerState.Connecting,
                 Admitted = false,
             };
-            node.RefreshChannelSelectionPlans();
+            node.PruneMissingOwners();
             Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, generation));
         }
     }
@@ -455,6 +455,7 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
             }
         );
         node.SetPeerExpectation(peerRid, descriptor.Endpoint, descriptor.SecurityIdentity, 1);
+        node.RefreshChannelSelectionPlans();
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
         owners.ObserveOwnerLease(
             descriptor.OwnerId,
@@ -475,6 +476,14 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
 
         Assert.False(node._channelSelection.TrySelect("events", out _));
         Assert.Empty(node._channelSelection.Candidates("events"));
+
+        owners.ForgetStore();
+        Assert.Single(node._channelSelection.Candidates("events"));
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        Assert.Empty(node._channelSelection.Candidates("events"));
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        Assert.Single(node._channelSelection.Candidates("events"));
     }
 
     [Fact]
@@ -551,6 +560,10 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
         Assert.InRange(clockReads, 0, 1);
         var changes = 0;
         owners.TargetEligibilityChanged += () => changes++;
+        owners.TargetEligibilityChanged += node.RefreshChannelSelectionPlans;
+        var plan = node._channelSelection.Candidates("events");
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), rows);
+        Assert.Same(plan, node._channelSelection.Candidates("events"));
         owners.ObserveOwnerLease(rows[0].OwnerId, owners.BeginRead(), lease);
         Assert.Equal(0, changes);
 

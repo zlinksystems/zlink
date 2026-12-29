@@ -303,7 +303,7 @@ class service_topology_registry_t
     metric_provider_t _metric_provider;
     peer_changed_t _peer_changed;
     std::shared_ptr<peer_owner_tracker_t> _channel_owners;
-    bool eligible (const topology_state_t &snapshot, const admitted_peer_t &peer) const;
+    void refresh_channel_owners (const topology_state_t &topology);
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
     service_liveness_registry_t *const _liveness_owner;
     struct selection_state_t
@@ -314,6 +314,12 @@ class service_topology_registry_t
         std::map<std::vector<std::uint8_t>, std::int64_t, raw_mesh_byte_vector_less_t> cumulative;
         std::vector<std::pair<std::vector<std::uint8_t>, service_liveness_registry_t::connection_t>>
           ordered_node_ids;
+        std::vector<std::function<bool ()>> exclusions;
+        bool eligible (std::size_t index) const
+        {
+            const auto &excluded = exclusions[index];
+            return !excluded || !excluded ();
+        }
         std::vector<std::uint64_t> ordered_weights;
         std::vector<std::int64_t> precomputed_initial_cumulative;
         std::vector<std::size_t> precomputed_schedule;
