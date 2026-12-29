@@ -514,10 +514,28 @@ public sealed partial class StreamSessionForcedCleanupTests
         var peer = RoutingId.From("monitor");
         await fixture.AdmitAsync(peer, "one");
         await fixture.WaitForMonitorAsync();
-        fixture.OnRead(() => throw new InvalidOperationException("monitor read"));
-        fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+        var reads = 0;
+        void Fail()
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+                fixture.OnRead(Fail);
+            throw new InvalidOperationException("monitor read");
+        }
+        fixture.OnRead(Fail);
+        fixture.EmitDisconnected(RoutingId.From("first"), wake: false);
+        fixture.EmitDisconnected(RoutingId.From("second"), wake: false);
         fixture.EmitReady(peer, wake: false);
         time.Advance(TimeSpan.FromSeconds(5));
+        for (var attempt = 1; attempt <= 2; ++attempt)
+        {
+            await WaitUntilAsync(() =>
+                time.HasTimerDueIn(TimeSpan.FromMilliseconds(100))
+                || Volatile.Read(ref reads) > attempt
+            );
+            time.Advance(TimeSpan.FromMilliseconds(99));
+            Assert.Equal(attempt, Volatile.Read(ref reads));
+            time.Advance(TimeSpan.FromMilliseconds(1));
+        }
         Assert.Equal(new[] { "one" }, await fixture.ReceiveAsync(1));
         Assert.Equal(0, fixture.Socket.DisconnectCount);
     }

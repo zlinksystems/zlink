@@ -1028,12 +1028,39 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     ExpireConnection(id);
         }
 
+        async ValueTask WaitForRetry()
+        {
+            var start = _timeProvider.GetTimestamp();
+            var interval = TimeSpan.FromMilliseconds(100);
+            while (true)
+            {
+                var retry = interval - _timeProvider.GetElapsedTime(start);
+                if (retry <= TimeSpan.Zero)
+                    return;
+                // A failed read cannot defer an earlier decision. Settle it
+                // without touching the socket until the retry interval passes.
+                var due = await _sessions.TimeUntilConfirmationAsync().ConfigureAwait(false);
+                var delay = due < retry ? due : retry;
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(
+                            TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)),
+                            _timeProvider,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                if (due >= retry)
+                    return;
+                await CheckAdmissions(empty: false).ConfigureAwait(false);
+            }
+        }
+
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 if (
-                    !_sessions.ExpiryDue
+                    !readFailed
+                    && !_sessions.ExpiryDue
                     && await poller
                         .WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken)
                         .ConfigureAwait(false) == ZLinkBackendSocketReadiness.None
@@ -1058,10 +1085,16 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         empty = !monitor.TryRecv(out monitorEvent);
                         readFailed = false;
                     }
-                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    catch (Exception ex)
+                        when (!cancellationToken.IsCancellationRequested
+                            && ex is not ObjectDisposedException
+                            && ex
+                                is not ZlinkRecvException
+                                {
+                                    Result: ZlinkRecvException.ErrorCode.InvalidHandle
+                                }
+                        )
                     {
-                        // Yield as for a full batch. Only a successful empty read
-                        // can end admission before the second deadline.
                         if (!readFailed)
                             _runtime.Flow.LogDiagnostic(
                                 LogLevel.Debug,
@@ -1070,6 +1103,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                                 NodeName
                             );
                         readFailed = true;
+                        await WaitForRetry().ConfigureAwait(false);
                         break;
                     }
                     if (empty)

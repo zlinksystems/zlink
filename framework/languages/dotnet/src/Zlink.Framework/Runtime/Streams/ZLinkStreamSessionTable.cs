@@ -380,6 +380,14 @@ internal sealed class ZLinkStreamSessionTable(
         _timer.Change(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
+    internal ValueTask<TimeSpan> TimeUntilConfirmationAsync() =>
+        _lane.RunAsync(() =>
+            _confirming.First is { } first
+                ? livenessOptions!.HeartbeatTimeout
+                    - timeProvider.GetElapsedTime(_admissions[first.Value].DecisionStarted)
+                : TimeSpan.MaxValue
+        );
+
     // Only the monitor starts decisions, immediately before reading. An empty
     // read covers those decisions even if more deadlines have since elapsed.
     internal ValueTask<List<RoutingId>?> ExpireAsync(bool empty) =>
