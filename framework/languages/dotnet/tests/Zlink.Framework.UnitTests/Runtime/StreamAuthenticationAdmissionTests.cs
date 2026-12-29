@@ -172,6 +172,25 @@ public sealed partial class StreamSessionForcedCleanupTests
                             requestSeq is null ? null : $"admission-{id}"
                         );
                         requests.Add(id, (routingId, header));
+                        if (
+                            kind != ZlinkStreamMessageKind.Control
+                            && !lifetime.Peer(routingId).Session.Task.IsCompleted
+                        )
+                        {
+                            monitor.Emit(
+                                new ZLinkBackendSocketMonitorEvent(
+                                    ZLinkSocketNativeEventType.ConnectionReady,
+                                    routingId,
+                                    "tcp://local",
+                                    "remote",
+                                    0,
+                                    MonitorEventFlags.ConnectionReadyEdge
+                                )
+                            );
+                            await lifetime
+                                .Peer(routingId)
+                                .Session.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                        }
                         var dequeued = socket.DequeuedPacketCount;
                         SendPacket(socket, routingId, header);
                         switch (expected.GetProperty("decision").GetString())
@@ -188,9 +207,9 @@ public sealed partial class StreamSessionForcedCleanupTests
                                     expected.GetProperty("handlerCallsForRequest").GetInt32(),
                                     lifetime.Peer(routingId).Started.Task.IsCompleted ? 1 : 0
                                 );
-                                // A rejected frame never creates a session for the peer, which
-                                // places it before Actor dispatch and access to the Location Store.
-                                Assert.Equal(handlerCalls, node.SessionCount);
+                                Assert.True(
+                                    lifetime.Peer(routingId).Session.Task.IsCompletedSuccessfully
+                                );
                                 Assert.Equal(
                                     expected.GetProperty("applicationQueuedJobs").GetUInt64(),
                                     jobs.GetStatus().QueuedApplicationJobs
@@ -208,16 +227,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                         break;
                     case "handlerStart":
                         var peer = requests[id].RoutingId;
-                        monitor.Emit(
-                            new ZLinkBackendSocketMonitorEvent(
-                                ZLinkSocketNativeEventType.ConnectionReady,
-                                peer,
-                                "tcp://local",
-                                "remote",
-                                0,
-                                MonitorEventFlags.ConnectionReadyEdge
-                            )
-                        );
+                        lifetime.Peer(peer).AllowDispatch.TrySetResult();
                         await lifetime.Peer(peer).Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
                         break;
                     case "clientTimeout":
@@ -331,6 +341,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             foreach (var peer in lifetime.Peers)
             {
+                peer.AllowDispatch.TrySetResult();
                 peer.Complete.TrySetResult("callbackWithoutReply");
                 peer.ReleaseAfterReply.TrySetResult();
             }
@@ -509,6 +520,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     {
         public TaskCompletionSource<ZLinkStreamSessionRuntime> Session { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowDispatch { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> Complete { get; } =
@@ -534,7 +547,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                 .Session.TrySetResult(((ZLinkSessionContext)Context).SessionRuntime!);
 
         public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+            new(
+                lifetime
+                    .Peer(Context.RoutingId!.Value)
+                    .AllowDispatch.Task.WaitAsync(cancellationToken)
+            );
 
         public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;

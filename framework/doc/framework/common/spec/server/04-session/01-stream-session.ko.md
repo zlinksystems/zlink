@@ -260,7 +260,7 @@ connector는 connector instance별 typed codec option
 **Session은 연결 수립을 확인한 뒤에만 만든다.** Framework는 그 연결이 준비됐음을 알리는 Core `CONNECTION_READY` event([`CONNECTION_READY_EDGE`](../../../../../../../core/doc/spec/core/06-monitoring.ko.md#32-value와-flags) flag가 있는 것)를 처리할 때 session을 만든다. Packet은 session을 만들게 하지 않는다. 끝난 연결의 늦은 packet이 session을 다시 만들지 않게 하기 위해서다.
 
 - Packet을 event보다 먼저 읽을 수 있다. 그 packet은 handler에 전달하지 않고 permit을 쥔 채 연결마다 하나인 줄에 읽은 순서로 둔다. Session을 만들면 줄의 packet을 그 순서로 먼저 전달하고, 그 뒤에 읽은 packet은 앞지르지 않는다. 줄에 둔 packet의 [인증 입장 판정](03-authentication-admission.ko.md#12-판정)은 header를 해석한 직후가 아니라 이렇게 전달할 때 한다. 이 줄에 따로 상한을 두지 않는다. 기다리는 packet은 다른 대기 job과 같이 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)의 상한에 든다.
-- 줄에 첫 packet을 둔 때부터 Stream node의 heartbeat timeout이 지나도록 `CONNECTION_READY`가 없으면 session을 만들지 않고 끝낸다. Permit을 기다리는 동안에도 이 시간을 멈추지 않는다. 기한이 지난 것을 판정할 때는 그 판정 시점까지 도착한 monitor event를 먼저 순서대로 처리하고, 그래도 없을 때만 끝낸다. 끝낸 뒤에 온 `CONNECTION_READY`는 연결을 이미 닫는 중이므로 아래의 기억으로 무시한다. Host가 멈춰 있던 시간 때문에 살아 있는 연결을 끊지 않기 위해서다.
+- 줄에 첫 packet을 둔 때부터 Stream node의 heartbeat timeout이 지나도록 `CONNECTION_READY`가 없으면 session을 만들지 않고 끝낸다. Permit을 기다리는 동안에도 이 시간을 멈추지 않는다. 기한이 지난 것을 판정할 때는 그 판정 시점까지 도착한 monitor event를 먼저 순서대로 처리하고, 그래도 없을 때만 끝낸다. Event가 계속 도착해 이 처리가 끝나지 않으면, 판정을 시작한 때부터 heartbeat timeout이 한 번 더 지났을 때까지 처리한 event로 정한다. 끝낸 뒤에 온 `CONNECTION_READY`는 연결을 이미 닫는 중이므로 아래의 기억으로 무시한다. Host가 멈춰 있던 시간 때문에 살아 있는 연결을 끊지 않기 위해서다.
 - 이 기한, 연결의 끝(`DISCONNECTED`)이나 host 종료로 session 없이 끝나면 줄의 packet을 버리고 permit을 반환한다. 기한으로 끝났으면 transport 연결도 닫는다. Session이 없으므로 session callback을 실행하지 않고, 기한으로 끝난 것은 위 표의 handshake 실패와 같이 Runtime monitoring에만 기록한다.
 - 끝난 연결의 routing ID를 기억하는 것은 늦은 packet의 permit을 빨리 반환하고 위의 늦은 event를 무시하기 위한 것이다. 기억하는 수에는 상한이 있어도 된다. 한 연결의 `CONNECTION_READY`는 한 번뿐이므로, 기억에 남아 있지 않아도 session을 두 번 만들지 않는다. 기한으로 끝낸 연결이 기억에서 밀려난 뒤에 `CONNECTION_READY`가 오면 session을 한 번 만들고, 이미 시작한 연결 닫기의 `DISCONNECTED`로 보통의 session처럼 끝난다.
 
@@ -334,7 +334,7 @@ sequenceDiagram
     S-->>C: push 전달
     Note over A: 다른 session의 중복 bind가 §6에서 받아들여지면<br/>이전 session owner node에 command 51 boundSessionReplaced를 보낸다
     C-xS: connection 종료
-    S->>A: disconnect 통지 · current binding generation의 tombstone (command 38 transition)
+    S->>A: disconnect 통지 · Actor turn이 callback 뒤 그 binding을 정리
 ```
 
 Actor가 다른 node로 이동하는 동안에는 relocation coordinator와 target runtime이 Session
@@ -345,7 +345,7 @@ owner node에 command 42·43·44를 보낸다. 그 순서와 Session owner의 �
 Framework는 이 record들만 MeshNode 사이로 전달하고 target Node RID,
 [binding generation](../00-foundation/02-glossary.ko.md#binding-generation)(같은 session owner process
 lifecycle 안에서 binding이 교체된 순서), authority fence와 이 command들의 codec을 application에
-노출하지 않는다. Session을 닫을 때는 current binding generation의 tombstone을 제출하므로 이전
+노출하지 않는다. Session을 닫을 때의 disconnect 통지는 current binding의 identity를 담으므로 이전
 bind에서 늦게 도착한 close가 새 binding을 해제하지 못한다.
 
 Session이 받은 packet을 Actor로 넘기는 계약, rebind와 이전 연결 교체, Actor relocation 중
@@ -431,6 +431,7 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
   permit을 반환한다.
 - `CONNECTION_READY` 없이 heartbeat timeout이 지나거나 host가 종료되면 session factory와 session callback이 실행되지 않고
   permit이 모두 반환된다. 기한을 판정할 때 이미 도착해 있던 `CONNECTION_READY`는 session을 한 번 만든다.
+- 다른 연결의 monitor event가 끊임없이 도착해도, CONNECTION_READY가 없는 연결의 기다림은 위 시간 안에 끝나고 permit이 반환된다.
 - Core `DISCONNECTED` event로 끝난 session의 오류 callback에서 그 event의 `zlink_disconnect_reason_t`
   값을 읽을 수 있고, 값은 Core가 알린 값과 같다.
 

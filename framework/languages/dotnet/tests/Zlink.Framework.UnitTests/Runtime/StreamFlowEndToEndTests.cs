@@ -249,11 +249,17 @@ public sealed class StreamFlowEndToEndTests
             await first.Connect.Async();
             if (packetFirst)
             {
+                var request = first
+                    .Request(new FlowRequest("rejected"))
+                    .Timeout(TimeSpan.FromSeconds(10))
+                    .Async<FlowReply>();
+                var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (runtime.Status.Capacity.ApplicationJobQueue.QueuedApplicationJobs == 0)
+                    await Task.Delay(1, deadline.Token);
+                failures.Release.TrySetResult();
                 var rejected = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
-                    await first
-                        .Request(new FlowRequest("rejected"))
-                        .Timeout(TimeSpan.FromSeconds(5))
-                        .Async<FlowReply>()
+                    await request
                 );
                 Assert.Equal(ZlinkStreamErrorCode.RemoteError, rejected.Error.Code);
                 Assert.StartsWith("internal_failure:", rejected.Error.Message);
@@ -662,7 +668,7 @@ public sealed class StreamFlowEndToEndTests
             if (packetFirst && attempt == 1)
             {
                 Blocked.TrySetResult();
-                Release.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                Release.Task.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
             }
             else if (attempt == (packetFirst ? 2 : 1))
             {
