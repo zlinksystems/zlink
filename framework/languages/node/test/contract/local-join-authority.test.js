@@ -675,7 +675,7 @@ for (const variant of [
   );
 }
 
-test('same-Spot Join without a target flow skips the authority read', async () => {
+test('same-Spot Join without a target flow reads current authority once', async () => {
   const { ZLinkLocalNativeActorJoin } = require('../../packages/framework/dist/runtime/actors/actor-local-native-join');
   const f = authorityFixture();
   let reads = 0;
@@ -698,7 +698,7 @@ test('same-Spot Join without a target flow skips the authority read', async () =
     {}
   );
   assert.equal((await result).accepted, true);
-  assert.equal(reads, 0);
+  assert.equal(reads, 1);
 });
 
 for (const orphaned of [false, true]) {
@@ -745,6 +745,125 @@ for (const orphaned of [false, true]) {
     assert.equal(writes, 1);
   });
 }
+
+test('same-node Join waits before accepting the current Spot publication', async () => {
+  const { ZLinkLocalNativeActorJoin } = require('../../packages/framework/dist/runtime/actors/actor-local-native-join');
+  const actorId = 'player';
+  const relocationId = '11111111111111111111111111111111';
+  let current = {
+    ...authorityFixture().snapshot,
+    relocation: { relocationId, phase: 'committed' }
+  };
+  let finish;
+  const terminal = new Promise((resolve, reject) => {
+    finish = { resolve, reject };
+  });
+  let spotId = 'table';
+  let membershipEpoch = 4n;
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => ({
+      async readAuthority() {
+        return current;
+      }
+    })
+  });
+  const targetStageKey = `${BigInt(`0x${relocationId.slice(0, 16)}`)}:${BigInt(`0x${relocationId.slice(16)}`)}:1`;
+  runtime.targetStages.set(targetStageKey, {
+    committedRows: [],
+    terminal,
+    staging: { hidden: new Map([[encodeAuthorityKey('actor', actorId).value, {}]]) }
+  });
+  const actorState = {
+    actorType: 'Player',
+    meshName: 'play',
+    spotId: 'entry',
+    locationGeneration: 5n,
+    nativeActorRef: undefined,
+    setNativeActorRef(value) { this.nativeActorRef = value; },
+    setJoinedSpot(value, _spot, epoch) { this.spotId = value; this.membershipEpoch = epoch; },
+    setRemoteActorPacketTarget() {}
+  };
+  const actor = { context: { actorId, meshName: 'play' } };
+  const node = {
+    status: () => ({ routingId: 'node', lifecycleGeneration: 7n }),
+    actorLookup: () => ({ spotId, membershipEpoch }),
+    entrySpot: () => ({ status: () => ({ lifecycleGeneration: 7n }) }),
+    restoreActorAuthority(_id, _type, generation, _ownerGeneration, _spot, _spotGeneration, epoch) {
+      actorState.membershipEpoch = epoch;
+      return { actorId, generation, nodeRid: 'node' };
+    }
+  };
+  let commitMembership = 0;
+  const join = new ZLinkLocalNativeActorJoin({
+    actorJoinRelocation: runtime,
+    locationLifecycle: {
+      async commitActorMembership() { commitMembership++; }
+    },
+    async localSpotJoin(_spot, _actor, _request, commit) {
+      await commit();
+      return { accepted: true };
+    }
+  });
+  let settled = false;
+  const joining = join.joinSpot(
+    node,
+    actor,
+    actorState,
+    { actorId, generation: 3n, nodeRid: 'node' },
+    'table',
+    {
+      targetNodeRid: 'node',
+      spotId: 'table',
+      spotKind: framework.ZLinkSpotKind.User,
+      targetSpotGeneration: 8n
+    },
+    {}
+  ).finally(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'same-Spot Join must wait for prior publication');
+  finish.reject(new Error('prior target publication failed'));
+  await assert.rejects(joining, /prior target publication failed/);
+  assert.equal(commitMembership, 0);
+
+  // A fresh actual Join reads the membership epoch only after the next prior
+  // target publication has completed.
+  const nextRelocationId = '22222222222222222222222222222222';
+  current = { ...current, relocation: { relocationId: nextRelocationId, phase: 'committed' } };
+  let finishNext;
+  const nextTerminal = new Promise((resolve) => { finishNext = resolve; });
+  const nextStageKey = `${BigInt(`0x${nextRelocationId.slice(0, 16)}`)}:${BigInt(`0x${nextRelocationId.slice(16)}`)}:1`;
+  runtime.targetStages.set(nextStageKey, {
+    committedRows: [],
+    terminal: nextTerminal,
+    staging: { hidden: new Map([[encodeAuthorityKey('actor', actorId).value, {}]]) }
+  });
+  spotId = 'entry';
+  membershipEpoch = 4n;
+  let nextSettled = false;
+  const acceptedPromise = join.joinSpot(
+    node,
+    actor,
+    actorState,
+    { actorId, generation: 3n, nodeRid: 'node' },
+    'table',
+    {
+      targetNodeRid: 'node',
+      spotId: 'table',
+      spotKind: framework.ZLinkSpotKind.User,
+      targetSpotGeneration: 8n
+    },
+    {}
+  ).finally(() => { nextSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nextSettled, false);
+  current = { ...current, relocation: undefined, storeVersion: { value: 'v3' } };
+  membershipEpoch = 9n;
+  finishNext();
+  const accepted = await acceptedPromise;
+  assert.equal(accepted.accepted, true);
+  assert.equal(actorState.membershipEpoch, 10n);
+  assert.equal(commitMembership, 1);
+});
 
 for (const mismatch of [
   'missing',

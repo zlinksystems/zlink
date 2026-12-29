@@ -124,8 +124,6 @@ interface ZLinkActorSessionRelocationState {
   applyFingerprint?: string;
   applyPromise?: Promise<void>;
   readonly ready: Promise<void>;
-  readonly terminal: Promise<void>;
-  readonly resolveTerminal: () => void;
 }
 
 interface ZLinkActorSessionRelocationQueue {
@@ -1051,18 +1049,12 @@ export class ZLinkActorSessionBindingRegistry<
       return { kind: 'existing', wait: existing.ready };
     }
     this.sealCore(claim.actorId, claim.sealId, expected);
-    let resolveTerminal!: () => void;
-    const terminal = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
     const ready = this.waitForActiveFramesCore(claim.actorId, signal);
     const actorQueue = this.relocations.get(claim.actorId)!;
     const state: ZLinkActorSessionRelocationState = {
       ...claim,
       phase: 'sealed',
-      ready,
-      terminal,
-      resolveTerminal
+      ready
     };
     actorQueue.seals.set(claim.sealId, state);
     actorQueue.activeSealId = claim.sealId;
@@ -1218,7 +1210,6 @@ export class ZLinkActorSessionBindingRegistry<
     }
     state.phase = 'terminal';
     if (queue.activeSealId === sealId) queue.activeSealId = undefined;
-    state.resolveTerminal();
     this.rememberTerminalRelocation(state);
   }
 
@@ -1255,7 +1246,6 @@ export class ZLinkActorSessionBindingRegistry<
     for (const state of queue.seals.values()) {
       this.terminalRelocations.delete(state);
       state.phase = 'terminal';
-      state.resolveTerminal();
     }
   }
 
@@ -1292,7 +1282,6 @@ export class ZLinkActorSessionBindingRegistry<
     queue.seals.delete(activeSealId!);
     this.terminalRelocations.delete(activeState);
     activeState.phase = 'terminal';
-    activeState.resolveTerminal();
     this.deleteEmptyRelocationQueue(queue);
   }
 

@@ -3097,62 +3097,45 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         : this.findTargetStage(previous.relocationId);
     const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
-    let deadlineTimer: ReturnType<typeof scheduleDeadline> | undefined;
-    try {
-      if (terminal !== undefined) {
-        let wait = terminal;
-        if (deadlineAtMs !== undefined) {
-          const remainingMs = deadlineAtMs - performance.now();
-          if (remainingMs <= 0) {
-            throw new ZLinkFrameworkException(
-              ZLinkFrameworkErrorKind.DeadlineExceeded,
-              'Actor Join exceeded its deadline waiting for the previous relocation.'
-            );
-          }
-          const deadline = new Promise<never>((_resolve, reject) => {
-            deadlineTimer = scheduleDeadline(
-              () =>
-                reject(
-                  new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
-                    'Actor Join exceeded its deadline waiting for the previous relocation.'
-                  )
-                ),
-              remainingMs
-            );
-          });
-          wait = Promise.race([wait, deadline]);
-        }
-        await (signal === undefined ? wait : raceAbort(wait, signal));
-      }
-
-      if (this.relocationStopping() || this.cleanupStop.signal.aborted) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.ShuttingDown,
-          'The relocation target is shutting down.'
-        );
-      }
-      if (targetStage !== undefined && this.cleanupStopped(targetStage)) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.Unavailable,
-          'The relocation target owner lease ended.'
-        );
-      }
-      // The target may have finished between the first Store read and the local lookup.
-      signal?.throwIfAborted();
-      const current = await requireAuthority(this.requireLocationStore(), key, signal);
-      signal?.throwIfAborted();
-      requireUnchangedSourceAuthority(current, authority, authority);
-      if (previous !== undefined && current.relocation?.relocationId === previous.relocationId) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.Unavailable,
-          'The previous relocation still owns capture progress and has no active local target flow.'
-        );
-      }
-      return current;
-    } finally {
-      deadlineTimer?.cancel();
+    if (deadlineAtMs !== undefined && deadlineAtMs <= performance.now()) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.DeadlineExceeded,
+        'Actor Join exceeded its deadline waiting for the previous relocation.'
+      );
     }
+    if (terminal !== undefined)
+      await (signal === undefined ? terminal : raceAbort(terminal, signal));
+    if (deadlineAtMs !== undefined && deadlineAtMs <= performance.now()) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.DeadlineExceeded,
+        'Actor Join exceeded its deadline waiting for the previous relocation.'
+      );
+    }
+
+    if (this.relocationStopping() || this.cleanupStop.signal.aborted) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.ShuttingDown,
+        'The relocation target is shutting down.'
+      );
+    }
+    if (targetStage !== undefined && this.cleanupStopped(targetStage)) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        'The previous relocation target owner lease ended.'
+      );
+    }
+    // The target may have finished between the first Store read and the local lookup.
+    signal?.throwIfAborted();
+    const current = await requireAuthority(this.requireLocationStore(), key, signal);
+    signal?.throwIfAborted();
+    requireUnchangedSourceAuthority(current, authority, authority);
+    if (previous !== undefined && current.relocation?.relocationId === previous.relocationId) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        'The previous relocation still owns capture progress and has no active local target flow.'
+      );
+    }
+    return current;
   }
 
   private sourceCaptureOwner(

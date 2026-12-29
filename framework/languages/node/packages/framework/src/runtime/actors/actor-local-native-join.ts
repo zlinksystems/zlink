@@ -194,10 +194,6 @@ export class ZLinkLocalNativeActorJoin {
     deadlineAtMs?: number
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
-    const location = node.actorLookup(actor.context.actorId);
-    if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
-      return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
-    }
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
@@ -223,7 +219,7 @@ export class ZLinkLocalNativeActorJoin {
         'Local Actor Join requires a valid target generation and stateful membership runtime.'
       );
     }
-    const membershipEpoch = location.membershipEpoch + 1n;
+    const membershipEpoch = locationAfterPrevious.membershipEpoch + 1n;
     const currentActor = toFrameworkActorRef(actorRef, meshName);
     const authorityOwnerGeneration = state.locationGeneration ?? actorRef.generation;
     const commit = async (spot?: ZLinkSpot): Promise<void> => {

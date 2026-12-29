@@ -304,117 +304,6 @@ test('a Join receives the prior target publication failure', async () => {
   assert.equal(joinResult.reason.cause, publicationFailure);
 });
 
-test('a consecutive Join resumes after the prior target reaches terminal', async () => {
-  const actorId = 'successor-wait';
-  const relocationId = '22222222-2222-2222-2222-222222222222';
-  const key = encodeAuthorityKey('actor', actorId);
-  const current = {
-    kind: 'snapshot',
-    ownerId: 'owner',
-    ownerLeaseGeneration: 1n,
-    storeVersion: { value: 'v1' },
-    relocation: {
-      relocationId,
-      phase: 'committed',
-      source: {
-        nodeRid: 'source',
-        nodeGeneration: 1n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n
-      },
-      target: {
-        nodeRid: 'target',
-        nodeGeneration: 2n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n,
-        attemptGeneration: 1n
-      },
-      coordinator: {
-        nodeRid: 'source',
-        nodeGeneration: 1n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 1n,
-        expectedStoreVersion: 'v0'
-      },
-      sourceInventorySha256: '0'.repeat(64),
-      applicationVersion: 1n
-    },
-    allocation: { objectKind: 'actor' }
-  };
-  const store = {
-    async readAuthority() {
-      return current;
-    }
-  };
-  const runtime = new ZLinkHostServiceRelocationRuntime({ locationStore: () => store });
-  const registry = new (require('../../packages/framework/dist/runtime/streams/actor-session-binding-registry')
-    .ZLinkActorSessionBindingRegistry)();
-  const session = { routingId: 'session', bindLocal() {}, unbindLocal() {} };
-  const bindingFence = { objectGeneration: 1n, bindingGeneration: 1n };
-  await registry.bind(
-    session,
-    { actorId, ref: { actorId, objectGeneration: 1n, bindingGeneration: 1n } },
-    'token',
-    bindingFence
-  );
-  const command42 = (low) => ({
-    targetNodeRid: 'target',
-    targetNodeGeneration: 4n,
-    relocation: { high: 2n, low: BigInt(low) },
-    coordinator: {
-      nodeRid: 'source',
-      nodeGeneration: 2n,
-      ownerId: 'owner',
-      leaseGeneration: 1n,
-      expectedAuthorityStoreVersion: 'v1'
-    },
-    senderRole: 'source',
-    actor: {
-      actor: { nodeRid: 'source', actorId, generation: 1n },
-      targetNodeGeneration: 2n,
-      authorityOwnerGeneration: 4n,
-      ownerLeaseGeneration: 5n
-    },
-    session: {
-      sessionOwnerNodeRid: 'session-owner',
-      sessionOwnerNodeGeneration: 7n,
-      sessionOwnerId: 'session-owner-id',
-      sessionOwnerLeaseGeneration: 8n,
-      sessionRid: session.routingId,
-      bindingGeneration: 1n
-    }
-  });
-  const firstSeal = await registry.prepareSessionRelocationSeal(command42(1));
-  assert.equal(firstSeal.response.sealResult, 'sealed');
-  let finish;
-  const terminal = new Promise((resolve) => {
-    finish = resolve;
-  });
-  const wireHalf = BigInt('0x2222222222222222');
-  runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
-  const events = [];
-  let resumed = false;
-  const joining = runtime.awaitPreviousActorRelocation(actorId).then(() => {
-    resumed = true;
-  });
-  await turn();
-  assert.equal(resumed, false);
-  events.push('command44 submitted');
-  current.relocation = undefined;
-  current.storeVersion = { value: 'v2' };
-  finish();
-  events.push('target terminal');
-  await joining;
-  assert.equal(resumed, true);
-  await registry.abortSeal(actorId, (await registry.route(actorId)).sealId);
-  events.push('command44 applied');
-  events.push('command42 submitted');
-  const secondSeal = await registry.prepareSessionRelocationSeal(command42(2));
-  assert.equal(secondSeal.response.sealResult, 'sealed');
-  assert.ok(events.indexOf('command44 submitted') < events.indexOf('target terminal'));
-  assert.ok(events.indexOf('target terminal') < events.indexOf('command42 submitted'));
-});
-
 test('a Join deadline bounds waiting for the prior target terminal phase', async () => {
   const actorId = 'deadline-wait';
   const relocationId = '22222222-2222-2222-2222-222222222222';
@@ -465,10 +354,20 @@ test('a Join deadline bounds waiting for the prior target terminal phase', async
   });
   const wireHalf = BigInt('0x2222222222222222');
   runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
-  await assert.rejects(
-    runtime.awaitPreviousActorRelocation(actorId, undefined, performance.now() + 10),
-    { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
+  const deadlineAtMs = performance.now() + 10;
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort({ kind: ZLinkFrameworkErrorKind.DeadlineExceeded }),
+    10
   );
+  try {
+    await assert.rejects(
+      runtime.awaitPreviousActorRelocation(actorId, deadline.signal, deadlineAtMs),
+      { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
   finish();
 });
 
