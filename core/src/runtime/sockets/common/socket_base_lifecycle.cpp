@@ -1552,8 +1552,12 @@ void zlink::socket_base_t::process_term_endpoint (std::string *endpoint_, uint64
             continue;
         if (entry.transport_pair_state)
             entry.transport_pair_state->retire_intent ();
-        if (entry.pipe)
-            entry.pipe->terminate (false);
+        if (entry.pipe) {
+            pipe_t *completion = entry.pipe->retain_transport_pair_completion_pipe ();
+            end_transport_pipe (entry.pipe, completion);
+            if (completion)
+                completion->release_lifetime_ref ();
+        }
         if (entry.endpoint)
             term_child (entry.endpoint);
         entry.pipe = NULL;

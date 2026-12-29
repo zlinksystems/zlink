@@ -1656,6 +1656,7 @@ class socket_base_t : public own_t,
     static void async_mailbox_handler (void *arg_);
     static void async_mailbox_pre_post (void *arg_);
     static socket_base_t *current_async_mailbox_dispatch_socket ();
+    void end_transport_pipe (pipe_t *pipe_, pipe_t *completion_);
     void defer_socket_msg_pipe_termination (pipe_t *pipe_);
     void process_deferred_socket_msg_pipe_terminations ();
 
