@@ -5266,8 +5266,16 @@ final class ZLinkStreamRuntimeIngressTest {
         var acceptedSendStarted = new CountDownLatch(1);
         var acceptedSend = new CompletableFuture<Void>();
         var otherActorDisconnected = new CountDownLatch(1);
+        var disconnectPeerStarted = new CountDownLatch(1);
         var disconnectedActorCallbacks = new CopyOnWriteArrayList<String>();
-        FakeStream stream = new FakeStream();
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public void disconnectPeer(RoutingId routingId) {
+                        super.disconnectPeer(routingId);
+                        disconnectPeerStarted.countDown();
+                    }
+                };
         var fixture = startReplacement(stream, Duration.ofMillis(25));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
@@ -5314,6 +5322,9 @@ final class ZLinkStreamRuntimeIngressTest {
                 .handleSessionRelocationSeal(movingRef.nodeRid(), seal)
                 .toCompletableFuture()
                 .join();
+        assertTrue(
+                disconnectPeerStarted.await(5, TimeUnit.SECONDS),
+                "the seal timeout must begin normal Session closure before the Send completes");
         assertEquals(
                 1L,
                 otherActorDisconnected.getCount(),
@@ -5373,6 +5384,11 @@ final class ZLinkStreamRuntimeIngressTest {
                 session.transportClosed.get(5, TimeUnit.SECONDS));
         assertEquals(1, session.transportErrors.size());
         assertEquals(1, session.transportCallbacks.stream().filter("disconnected"::equals).count());
+        Thread.sleep(60);
+        assertEquals(
+                0,
+                stream.disconnectCalls.get(),
+                "the expired seal deadline must not disconnect the already closed Session");
     }
 
     private static ZLinkServiceM6BWireCodec.SessionRelocationRoute sessionAbort(

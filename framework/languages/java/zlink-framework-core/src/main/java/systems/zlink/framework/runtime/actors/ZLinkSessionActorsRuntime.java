@@ -556,7 +556,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             CompletableFuture<Void> forcedStop) {
         Objects.requireNonNull(timeout, "timeout");
         // The existing state owner fixes the binding identities and ends its admission together.
-        StopRelocationState stopped = stopRelocationOwnerCore(null, null);
+        StopRelocationState stopped = stopRelocationOwnerCore();
         List<ZLinkSessionActor> current =
                 stopped == null ? List.copyOf(bound) : stopped.disconnected();
         completeRelocationStop(
@@ -594,26 +594,14 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 .thenCompose(Function.identity());
     }
 
-    private StopRelocationState stopRelocationOwnerCore(
-            SealTerminal timeoutTerminal, RouteFlight failedRoute) {
+    private StopRelocationState stopRelocationOwnerCore() {
         return inStateLane(
                 () -> {
-                    if (((timeoutTerminal != null || failedRoute != null) && relocationStopped)
-                            || (timeoutTerminal != null
-                                    && (timeoutTerminal.deadline == null
-                                            || sealTerminals.get(sealKey(timeoutTerminal.seal()))
-                                                    != timeoutTerminal))
-                            || (failedRoute != null
-                                    && routeFlights.get(relocationKey(failedRoute.command()))
-                                            != failedRoute)) {
-                        return null;
-                    }
+                    if (relocationStopped) return null;
                     relocationStopped = true;
                     // Pushes stop when the STREAM lane retires this Session's index entries;
                     // until then a push for the current binding is still submitted (§8.1).
                     CompletionStage<Void> retired = retireBoundSessionPushes();
-                    relocationFailed =
-                            relocationFailed || timeoutTerminal != null || failedRoute != null;
                     List<HeldIngress> held = new ArrayList<>();
                     ingressGates.values().forEach(gate -> held.addAll(gate.detachHeld()));
                     ingressGates.clear();
@@ -1003,6 +991,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 () -> {
                     var route = bindingRoutes.get(actor.actorId());
                     if (relocationStopped
+                            || relocationFailed
                             || route == null
                             || route.objectGeneration() != actor.generation()
                             || !route.nodeRid().equals(actor.nodeRid())
@@ -1271,7 +1260,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         long bindingGeneration = actor.bindingGeneration();
         List<HeldIngress> abandoned = List.of();
         SealTerminal abandonedSeal = null;
-        if (relocationStopped) {
+        if (relocationStopped || relocationFailed) {
             throw new ZLinkConfigurationException(
                     "Session is closed while installing an Actor binding");
         }
@@ -1588,7 +1577,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
         StoredBindingRoute observed = bindingRoutes.get(actorId);
         IngressGate gate = ingressGates.get(actorId);
-        if (relocationStopped || observed == null || gate == null) {
+        if (relocationStopped || relocationFailed || observed == null || gate == null) {
             return CompletableFuture.completedFuture(
                     ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                             command,
