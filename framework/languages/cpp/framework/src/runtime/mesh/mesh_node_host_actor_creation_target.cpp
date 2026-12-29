@@ -111,11 +111,12 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto finish = [&] (host::actor_create_operation_result_t result, bool ready = false) {
         ready = ready && !attempt.discarded ();
         admission.reset ();
-        if (actor && !ready)
+        if (actor && !ready) {
             node->settle_application_actor_creation (*actor, false);
-        else if (!actor && owns_creation)
-            node->complete_local_object_cleanup ("actor:" + request.actor_id,
-                                                 fence.object_generation);
+            if (owns_creation)
+                node->complete_local_actor_creation (request.actor_id, fence.object_generation);
+        } else if (!actor && owns_creation)
+            node->complete_local_actor_creation (request.actor_id, fence.object_generation);
         completion (std::move (result));
         if (actor && ready) {
             node->settle_application_actor_creation (*actor, true);

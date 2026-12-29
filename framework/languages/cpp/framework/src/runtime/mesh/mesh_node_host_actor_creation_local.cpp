@@ -122,7 +122,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
             || !snapshot->pending_creation
             || snapshot->pending_creation->reservation_id != fence.reservation_id) {
             if (owns_creation)
-                node->complete_local_object_cleanup ("actor:" + std::string (actor_id.value ()),
+                node->complete_local_actor_creation (std::string (actor_id.value ()),
                                                      fence.object_generation);
             (void) co_await await_result (abort ());
             co_return result_t<actor_create_result_t>::failure (
@@ -138,14 +138,15 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
         (void) co_await await_result (abort ());
         if (created)
             node->settle_application_actor_creation (created.value (), false);
-        else if (owns_creation)
-            node->complete_local_object_cleanup ("actor:" + std::string (actor_id.value ()),
-                                                 fence.object_generation);
+        if (owns_creation)
+            node->complete_local_actor_creation (std::string (actor_id.value ()),
+                                                 created ? created.value ().object_generation ()
+                                                         : fence.object_generation);
         co_return cancel (*interrupted);
     }
     if (!created) {
         if (owns_creation)
-            node->complete_local_object_cleanup ("actor:" + std::string (actor_id.value ()),
+            node->complete_local_actor_creation (std::string (actor_id.value ()),
                                                  fence.object_generation);
         (void) co_await await_result (abort ());
         co_return detail::propagate_failure<actor_create_result_t> (
@@ -169,6 +170,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
           attempt, operation_deadline, failure);
         (void) co_await await_result (abort ());
         node->settle_application_actor_creation (created.value (), false);
+        if (owns_creation)
+            node->complete_local_actor_creation (std::string (actor_id.value ()),
+                                                 created.value ().object_generation ());
         if (interrupted)
             co_return cancel (*interrupted);
         if (!submitted)
@@ -192,8 +196,12 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
           const bool ready = result
                              && !std::holds_alternative<actor_create_rejected_t> (result.value ())
                              && !attempt.discarded ();
-          if (!ready)
+          if (!ready) {
               node->settle_application_actor_creation (actor, false);
+              if (owns_creation)
+                  node->complete_local_actor_creation (std::string (actor.actor_id ().value ()),
+                                                       actor.object_generation ());
+          }
           published->complete (result);
           if (ready) {
               node->settle_application_actor_creation (actor, true);

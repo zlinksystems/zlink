@@ -387,7 +387,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
             ~actor_cleanup_guard_t ()
             {
                 if (owns)
-                    runtime.complete_local_object_cleanup ("actor:" + actor_id, generation);
+                    runtime.complete_local_object_creation ("actor:" + actor_id, generation);
             }
         };
         std::optional<actor_cleanup_guard_t> actor_cleanup;

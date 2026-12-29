@@ -220,7 +220,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                         ~cleanup_guard_t ()
                         {
                             if (active)
-                                runtime.complete_local_object_cleanup (key, generation);
+                                runtime.complete_local_object_creation (key, generation);
                         }
                     } cleanup_guard{spots, "spot:" + object.key, object.object_generation,
                                     owns_creation};
@@ -306,8 +306,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                 auto runtime = detail::spot_node_runtime_t (state);
                                 if (accepted && !failure)
                                     runtime.complete_local_object_creation (key, generation);
-                                else
+                                else {
+                                    runtime.complete_local_object_creation (key, generation);
                                     runtime.complete_local_object_cleanup (key, generation);
+                                }
                                 if (failure)
                                     std::rethrow_exception (failure);
                             }

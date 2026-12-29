@@ -709,6 +709,9 @@ void spot_node_runtime_t::complete_local_object_cleanup (std::string object_key,
           if (found == state->local_object_settlements.end ()
               || found->second->object_generation != object_generation)
               return;
+          found->second->cleanup_in_progress = false;
+          if (found->second->creation_in_progress)
+              return;
           auto completion = std::move (found->second->terminal);
           state->local_object_settlements.erase (found);
           completion->complete (result_t<void>::success ());
