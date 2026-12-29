@@ -5529,7 +5529,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_no_exceptions.cpp)
   target_compile_features(test_cpp_stream_connector_no_exceptions PRIVATE cxx_std_20)
   target_link_libraries(test_cpp_stream_connector_no_exceptions PRIVATE
-    zlink::stream_connector_codecs)
+    zlink::stream_connector_codecs protobuf::libprotobuf)
   if(MSVC)
     target_compile_options(test_cpp_stream_connector_no_exceptions PRIVATE /EHs-c- /D_HAS_EXCEPTIONS=0)
   else()

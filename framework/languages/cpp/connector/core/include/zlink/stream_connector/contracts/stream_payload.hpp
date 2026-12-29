@@ -14,8 +14,16 @@
 #include <utility>
 #include <vector>
 
+namespace google::protobuf
+{
+class MessageLite;
+}
+
 namespace zlink::stream_connector::detail
 {
+template <typename T>
+inline constexpr bool protobuf_message = std::is_base_of_v<google::protobuf::MessageLite, T>;
+
 
 /* A payload type names its packet with a static member (cpp
  * stream-connector §3). std::string_view is the widest form the member can
@@ -239,7 +247,8 @@ result_t<TMessage> decode_typed_message (codec_t codec, const std::vector<std::u
     try {
 #endif
         TMessage message{};
-        if (!apply_packet_payload (message, codec, payload, 0)) {
+        if ((codec == codec_t::protobuf && !protobuf_message<TMessage>)
+            || !apply_packet_payload (message, codec, payload, 0)) {
             return result_t<TMessage>::failure (error_code_t::frame_decode_failed,
                                                 "stream connector payload decode failed");
         }

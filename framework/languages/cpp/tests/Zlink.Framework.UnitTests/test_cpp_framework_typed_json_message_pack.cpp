@@ -30,6 +30,14 @@ template <> struct zlink::json::dto_traits<dto>
 };
 int main ()
 {
+    dto plain;
+    const std::vector<std::uint8_t> json{'{','}'};
+    assert (!zlink::stream_connector::from_stream_payload (zlink::stream_connector::codec_t::protobuf, json, plain));
+    try {
+        zlink::stream_connector::codecs::decode_payload (zlink::stream_connector::codec_t::protobuf, json, plain);
+        assert (false);
+    } catch (const std::invalid_argument &) {
+    }
     namespace p = zlink::detail::json_profile;
     const auto wire = nlohmann::json{{"signed64", "-9223372036854775808"},
                                      {"unsigned64", "18446744073709551615"},

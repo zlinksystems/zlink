@@ -67,7 +67,15 @@ void decode_payload (codec_t codec, const std::vector<std::uint8_t> &payload, T 
             value = codec_traits<T>::decode (payload);
             return;
         case codec_t::protobuf:
-            value = codec_traits<T>::decode (payload);
+            if constexpr (!detail::protobuf_message<T>) {
+#if ZLINK_HAS_EXCEPTIONS
+                throw std::invalid_argument ("Protobuf requires a message payload");
+#else
+                return;
+#endif
+            } else {
+                value = codec_traits<T>::decode (payload);
+            }
             return;
         case codec_t::raw:
             return;
@@ -123,6 +131,8 @@ template <typename T>
     requires requires { codecs::codec_traits<T>::default_json_profile; }
 bool from_stream_payload (codec_t codec, const std::vector<std::uint8_t> &payload, T &value)
 {
+    if (codec == codec_t::protobuf)
+        return false;
     if (codec == codec_t::raw)
         return true;
     if (codec == codec_t::message_pack)
