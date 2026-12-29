@@ -350,6 +350,12 @@ public interface ZLinkLocationRepository {
                         "aggregate progress is not supported by this repository"));
     }
 
+    /** Removes the committed record left after the inventory root has been deleted. */
+    default CompletionStage<Boolean> removeCommittedRemainder(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(true);
+    }
+
     /** Releases a marker after participant rows are steady and verified. */
     default CompletionStage<Boolean> removeAggregateProgress(
             ZLinkAggregateFence fence,

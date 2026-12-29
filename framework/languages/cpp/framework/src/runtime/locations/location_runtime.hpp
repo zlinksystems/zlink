@@ -428,6 +428,10 @@ class location_runtime_t
         });
     }
 
+    task_t<void> cleanup_committed_inventory (aggregate_fence_t fence,
+                                              location_owner_token_t target,
+                                              std::string mesh) const;
+
     auto discarded_authority_cleanup () const
     {
         return [submit = discarded_cleanup_submission (), store = _store] (

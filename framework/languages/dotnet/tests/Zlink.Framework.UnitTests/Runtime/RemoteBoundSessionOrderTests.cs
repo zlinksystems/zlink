@@ -1213,11 +1213,10 @@ public sealed class RemoteBoundSessionOrderTests
         );
         session.Start();
         owner.Start();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var token = deadline.Token;
+        using var setupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (session.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
         {
-            token.ThrowIfCancellationRequested();
+            setupDeadline.Token.ThrowIfCancellationRequested();
             await Task.Yield();
         }
 
@@ -1239,19 +1238,23 @@ public sealed class RemoteBoundSessionOrderTests
             default
         );
         using var payload = Message.From("reply payload");
+        using var cancellation = new CancellationTokenSource();
         var send = owner
             .RelayRelocationReplyAsync(
                 session.RoutingId,
                 relay,
                 source,
                 [payload],
-                TimeSpan.FromSeconds(5),
-                token
+                TimeSpan.FromMinutes(1),
+                cancellation.Token
             )
             .AsTask();
 
-        await reservationEntered.Task.WaitAsync(token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(token));
+        await reservationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            send.WaitAsync(TimeSpan.FromSeconds(5))
+        );
         Assert.Equal(0, Volatile.Read(ref relayCount));
         Assert.False(MessageTestAssertions.IsDisposed(payload));
     }

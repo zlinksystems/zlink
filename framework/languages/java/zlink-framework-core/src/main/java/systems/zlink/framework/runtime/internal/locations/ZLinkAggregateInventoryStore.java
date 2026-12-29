@@ -416,6 +416,19 @@ final class ZLinkAggregateInventoryStore {
                 .thenCompose(entries -> readParticipants(fence, entries, cancellation));
     }
 
+    CompletionStage<Boolean> rootMissing(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return provider.read(rootKey(fence), cancellation)
+                .thenApply(read -> !(read instanceof ZLinkStoreReadFound));
+    }
+
+    static boolean isMissingInventoryValue(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof MissingInventoryValue) return true;
+        }
+        return false;
+    }
+
     CompletionStage<Integer> representativeIndex(
             ZLinkAggregateFence fence,
             int expectedCount,

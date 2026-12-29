@@ -12,13 +12,26 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 public final class ZLinkLocationRuntimeTestAccess {
     private ZLinkLocationRuntimeTestAccess() {}
+
+    public static void awaitCleanupRetry(ZLinkLocationRuntime runtime, Duration timeout)
+            throws InterruptedException {
+        long start = System.nanoTime();
+        while (!runtime.hasCleanupRetry()) {
+            if (System.nanoTime() - start >= timeout.toNanos()) {
+                throw new AssertionError("No committed cleanup registered for renewal");
+            }
+            TimeUnit.MILLISECONDS.sleep(1);
+        }
+    }
 
     public static void replaceStore(ZLinkLocationRuntime runtime) {
         runOnStateLane(runtime, runtime.executionRight()::storeReplaced);

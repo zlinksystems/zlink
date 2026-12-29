@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -547,6 +548,68 @@ void location_runtime_t::heartbeat_owner_t::notify (bool reconcile)
     }
     // A continuation may register the next observation immediately.
     changed.complete (result_t<void>::success ());
+}
+
+task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t fence,
+                                                              location_owner_token_t target,
+                                                              std::string mesh) const
+{
+    // The repository drain keeps the runtime alive until the current Store operation settles.
+    std::stop_source stop;
+    auto refresh = std::make_shared<const std::function<void ()>> ([this, target, stop] {
+        const auto owner = current_owner_token_unchecked ();
+        if (std::atomic_load (&_heartbeat_state)->stop.load (std::memory_order_acquire) || !owner
+            || owner->owner_id != target.owner_id
+            || owner->lease_generation != target.lease_generation)
+            stop.request_stop ();
+    });
+    location_store_cancellation_t cancellation{stop.get_token (), std::move (refresh)};
+    struct committed_inventory_t
+    {
+        const location_runtime_t *runtime;
+        aggregate_fence_t fence;
+        location_store_cancellation_t cancellation;
+        std::function<void ()> first_failure;
+
+        task_t<bool> operator() (location_owner_token_t)
+        {
+            if (runtime->draining () || cancellation.stop_requested ())
+                co_return true;
+
+            // Only the first attempt has a reporting deadline. The Store still owns its
+            // outstanding request, so the renewal lane never submits a second one in parallel.
+            auto report = std::exchange (first_failure, {});
+            std::shared_ptr<detail::deadline_state_t> deadline;
+            if (report) {
+                deadline = std::make_shared<detail::deadline_state_t> ();
+                detail::deadline_scheduler_t::instance ().schedule (
+                  std::chrono::steady_clock::now () + runtime->_options.owner_lease_renew_timeout,
+                  deadline, report);
+            }
+            const auto removed = co_await await_result (
+              runtime->_store->delete_relocation_inventory (fence, cancellation));
+            const bool completed = (removed && removed.value ()) || cancellation.stop_requested ();
+            if (deadline && !deadline->cancelled.exchange (true, std::memory_order_acq_rel)
+                && !completed)
+                report ();
+            co_return completed;
+        }
+    };
+
+    auto report = [monitoring = _monitoring, mesh = std::move (mesh), token = stop.get_token (),
+                   inventory = aggregate_inventory::key_suffix (fence)] {
+        if (token.stop_requested () || !monitoring)
+            return;
+        runtime_metrics_t metrics (monitoring);
+        metrics.counter ("zlink.relocation.publication_clear_failed", "{failure}", 1,
+                         {{"mesh_name", mesh}});
+        detail::diagnostic_event_sink_t::log_if_configured (
+          monitoring->diagnostics_logger, log_level_t::warn, "relocation_publication_clear_failed",
+          {{"mesh_name", mesh}, {"inventory", inventory}});
+    };
+    return discarded_cleanup_submission () (
+      committed_inventory_t{this, std::move (fence), std::move (cancellation), std::move (report)},
+      task_t<void> (result_t<void>::success ()), {}, [stop] { stop.request_stop (); });
 }
 
 std::optional<std::string> location_runtime_t::discarded_authority_t::failure () const

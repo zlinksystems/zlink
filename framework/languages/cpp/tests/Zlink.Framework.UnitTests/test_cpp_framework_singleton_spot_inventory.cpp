@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "metric_test_reader.hpp"
+#include "../support/location_runtime_test_access.hpp"
+#include <future>
 #include "../support/m6c_public_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/locations/location_runtime.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
 
 #include <gtest/gtest.h>
 #include <limits>
@@ -37,7 +42,13 @@ class singleton_inventory_store_t final : public m6c_test::public_memory_authori
       aggregate_fence_t fence,
       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
+        ++delete_attempts;
+        if (reject_deletes > 0) {
+            --reject_deletes;
+            co_return false;
+        }
         if (hold_progress_removal) {
+            inventory_signal = cancellation;
             inventory_delete_started.complete (result_t<void>::success ());
             co_return co_await inventory_deleted.task ();
         }
@@ -45,9 +56,12 @@ class singleton_inventory_store_t final : public m6c_test::public_memory_authori
           fence, cancellation);
     }
 
+    int delete_attempts = 0;
+    int reject_deletes = 0;
     bool hold_progress_removal = false;
     task_completion_source_t<void> progress_removal_started;
     task_completion_source_t<void> release_progress_removal;
+    location_store_cancellation_t inventory_signal;
     task_completion_source_t<void> inventory_delete_started;
     task_completion_source_t<bool> inventory_deleted;
 };
@@ -122,6 +136,19 @@ class SingletonSpotInventory : public ::testing::Test
         return version && authority.capture_source (source, *version).result ().value ();
     }
 
+    void publish_and_finish (public_authority_store_adapter_t &target_adapter)
+    {
+        ASSERT_TRUE (target_adapter.record_target_prepared (source, prepare).result ().value ());
+        const object_creation_target_t placement{"play", node_rid_t::from_string ("target"), 3,
+                                                 target_owner};
+        const auto published =
+          target_adapter.publish (source, target, target_owner, placement, "ref", 0, {}, "1",
+                                  relocation, source_owner, &prepare);
+        ASSERT_EQ (published.status, authority_publish_status_t::published);
+        ASSERT_TRUE (published.current);
+        ASSERT_TRUE (target_adapter.finish_relocation (published.current->target, prepare));
+    }
+
   private:
     static aggregate_fence_t sealed_fence (const protocol::relocation_id_t &relocation)
     {
@@ -145,15 +172,148 @@ TEST_F (SingletonSpotInventory, SourceCaptureStoresTheInventoryRoot)
     const auto expected = aggregate_inventory::build_tree (*inventory);
     EXPECT_EQ (digest, expected.root.at (location_record_fields::digestSha256).get<std::string> ());
 
-    ASSERT_TRUE (authority.record_target_prepared (source, prepare).result ().value ());
-    const object_creation_target_t placement{"play", node_rid_t::from_string ("target"), 3,
-                                             target_owner};
-    const auto published = authority.publish (source, target, target_owner, placement, "ref", 0, {},
-                                              "1", relocation, source_owner, &prepare);
-    ASSERT_EQ (published.status, authority_publish_status_t::published);
-    ASSERT_TRUE (published.current);
-    ASSERT_TRUE (authority.finish_relocation (published.current->target, prepare));
+    ASSERT_NO_FATAL_FAILURE (publish_and_finish (authority));
     EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+}
+
+TEST_F (SingletonSpotInventory, CommittedCleanupRetriesOnRenewalAndStopsAfterSuccess)
+{
+    location_runtime_t runtime (store);
+    runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (runtime.current_owner_token ());
+    target_owner = *runtime.current_owner_token ();
+    prepare.target.target_owner_id = target_owner.owner_id;
+    prepare.target.target_owner_lease_generation = target_owner.lease_generation;
+    fence = relocation_authority_fence_t::from_prepare (source, prepare);
+    ASSERT_TRUE (capture ());
+    const auto digest = inventory_digest ();
+    public_authority_store_adapter_t target_adapter (
+      store, {},
+      [&runtime] (aggregate_fence_t sealed, location_owner_token_t owner, std::string mesh) {
+          EXPECT_EQ (mesh, "play");
+          return runtime.cleanup_committed_inventory (std::move (sealed), std::move (owner),
+                                                      std::move (mesh));
+      });
+    metric_test::provider_t metrics (false);
+    std::atomic_int warnings = 0;
+    logging_builder_t logging;
+    logging.use_callback_sink ([&] (const log_record_t &record) {
+        if (record.level == log_level_t::warn
+            && record.message == "relocation_publication_clear_failed")
+            ++warnings;
+    });
+    auto monitoring = std::make_shared<zlink::framework::detail::monitoring_runtime_state_t> ();
+    monitoring->use_metric_provider (metrics.api ());
+    monitoring->diagnostics_logger = logging.create_logger ("zlink.framework.runtime");
+    runtime.bind_monitoring (monitoring);
+    store.reject_deletes = 2;
+    ASSERT_NO_FATAL_FAILURE (publish_and_finish (target_adapter));
+    ASSERT_EQ (store.delete_attempts, 1);
+    runtime.renew_owner_lease_once ();
+    EXPECT_EQ (store.delete_attempts, 2);
+    ASSERT_TRUE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+    runtime.renew_owner_lease_once ();
+    EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+    runtime.renew_owner_lease_once ();
+    EXPECT_EQ (store.delete_attempts, 3);
+    runtime.stop ();
+    EXPECT_EQ (warnings.load (), 1);
+    const auto counters = metrics.collect_fields ("zlink.relocation.publication_clear_failed");
+    ASSERT_EQ (counters.size (), 1u);
+    EXPECT_EQ (counters.front ().at ("mesh_name"), "play");
+    EXPECT_DOUBLE_EQ (std::stod (counters.front ().at ("value")), 1.0);
+}
+
+TEST_F (SingletonSpotInventory, CommittedCleanupSurvivesClosedExecutionRight)
+{
+    location_runtime_t runtime (store);
+    runtime.renew_owner_lease_once ();
+    const auto owner = runtime.current_owner_token ();
+    ASSERT_TRUE (owner);
+    ASSERT_TRUE (capture ());
+    const auto digest = inventory_digest ();
+    store.hold_progress_removal = true;
+    runtime.cleanup_committed_inventory (inventory_fence, *owner, "play").result ().value ();
+    ASSERT_EQ (store.delete_attempts, 1);
+    auto right = runtime.execution_right ();
+    execution_right_test_access_t::withdraw_publication (*right);
+    ASSERT_FALSE (runtime.current_owner_token ());
+    EXPECT_FALSE (store.inventory_signal.stop_requested ());
+    store.hold_progress_removal = false;
+    store.inventory_deleted.complete (result_t<bool>::success (false));
+    ASSERT_TRUE (
+      location_runtime_test_access_t::cleanup_submitted (runtime, std::chrono::seconds (2)));
+    right->descriptor_published (*owner);
+    ASSERT_TRUE (runtime.current_owner_token ());
+    EXPECT_EQ (runtime.current_owner_token ()->lease_generation, owner->lease_generation);
+    runtime.renew_owner_lease_once ();
+    EXPECT_EQ (store.delete_attempts, 2);
+    EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
+    runtime.stop ();
+}
+
+TEST_F (SingletonSpotInventory, CommittedCleanupStopsWhenDrainingStarts)
+{
+    location_runtime_t runtime (store);
+    runtime.renew_owner_lease_once ();
+    const auto owner = runtime.current_owner_token ();
+    ASSERT_TRUE (owner);
+    store.reject_deletes = 1;
+    runtime.cleanup_committed_inventory (inventory_fence, *owner, "play").result ().value ();
+    runtime.set_draining (true);
+    runtime.renew_owner_lease_once ();
+    EXPECT_EQ (store.delete_attempts, 1);
+    runtime.stop ();
+}
+
+TEST_F (SingletonSpotInventory, CommittedCleanupReportsOutstandingDeleteAtRenewTimeout)
+{
+    location_options_t options;
+    options.owner_lease_renew_timeout = std::chrono::milliseconds (100);
+    location_runtime_t runtime (store, options);
+    runtime.renew_owner_lease_once ();
+    const auto owner = runtime.current_owner_token ();
+    ASSERT_TRUE (owner);
+    metric_test::provider_t metrics (false);
+    std::promise<void> reported;
+    std::atomic_int warnings = 0;
+    logging_builder_t logging;
+    logging.use_callback_sink ([&] (const log_record_t &record) {
+        if (record.level == log_level_t::warn
+            && record.message == "relocation_publication_clear_failed" && ++warnings == 1)
+            reported.set_value ();
+    });
+    auto monitoring = std::make_shared<zlink::framework::detail::monitoring_runtime_state_t> ();
+    monitoring->use_metric_provider (metrics.api ());
+    monitoring->diagnostics_logger = logging.create_logger ("zlink.framework.runtime");
+    runtime.bind_monitoring (monitoring);
+    store.hold_progress_removal = true;
+    runtime.cleanup_committed_inventory (inventory_fence, *owner, "play").result ().value ();
+    const auto status = reported.get_future ().wait_for (std::chrono::seconds (2));
+    EXPECT_EQ (status, std::future_status::ready);
+    EXPECT_EQ (store.delete_attempts, 1);
+    store.hold_progress_removal = false;
+    store.inventory_deleted.complete (result_t<bool>::success (false));
+    runtime.renew_owner_lease_once ();
+    runtime.stop ();
+    EXPECT_EQ (warnings.load (), 1);
+    const auto counters = metrics.collect_fields ("zlink.relocation.publication_clear_failed");
+    ASSERT_EQ (counters.size (), 1u);
+    EXPECT_EQ (counters.front ().at ("mesh_name"), "play");
+    EXPECT_DOUBLE_EQ (std::stod (counters.front ().at ("value")), 1.0);
+}
+
+TEST_F (SingletonSpotInventory, CommittedCleanupStopsAtLeaseLoss)
+{
+    location_runtime_t runtime (store);
+    runtime.renew_owner_lease_once ();
+    auto previous = runtime.current_owner_token ();
+    ASSERT_TRUE (previous);
+    ++previous->lease_generation;
+    runtime.cleanup_committed_inventory (inventory_fence, *previous, "play").result ().value ();
+    runtime.renew_owner_lease_once ();
+    EXPECT_EQ (store.delete_attempts, 0);
+    runtime.stop ();
 }
 
 TEST_F (SingletonSpotInventory, AbortedSourceCaptureRemovesInventory)

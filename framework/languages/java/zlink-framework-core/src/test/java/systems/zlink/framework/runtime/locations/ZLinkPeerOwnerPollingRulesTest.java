@@ -403,8 +403,8 @@ final class ZLinkPeerOwnerPollingRulesTest {
         Thread callerThread = Thread.currentThread();
         fixture.peerResolver.storeReplaced();
 
-        assertEquals(Optional.empty(), waiter.get(5, TimeUnit.SECONDS));
         assertNotSame(callerThread, continuationThread.get(5, TimeUnit.SECONDS));
+        assertEquals(Optional.empty(), waiter.get(5, TimeUnit.SECONDS));
     }
 
     @Test
