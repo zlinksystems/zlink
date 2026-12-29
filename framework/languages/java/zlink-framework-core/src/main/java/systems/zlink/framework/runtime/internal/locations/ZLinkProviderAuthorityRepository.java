@@ -1225,13 +1225,16 @@ final class ZLinkProviderAuthorityRepository {
                                                                     reserve(
                                                                             request,
                                                                             cancellation,
-                                                                            reservationVersion);
+                                                                            reservationVersion,
+                                                                            null,
+                                                                            stopRetry);
                                                             case CONFLICT ->
                                                                     reserve(
                                                                             request,
                                                                             cancellation,
                                                                             reservationVersion,
-                                                                            current.storeVersion());
+                                                                            current.storeVersion(),
+                                                                            stopRetry);
                                                             case RECOVERY_REQUIRED ->
                                                                     completed(
                                                                             new ZLinkObjectConflict(
