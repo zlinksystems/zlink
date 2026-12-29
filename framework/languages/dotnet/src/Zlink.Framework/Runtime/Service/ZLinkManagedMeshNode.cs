@@ -15451,8 +15451,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             try
             {
-                lock (_socketGate)
-                    _socket.Disconnect(intent.Endpoint);
+                // A request already queued for registration owns the first submission turn.
+                RunOperation(() =>
+                {
+                    lock (_socketGate)
+                        _socket.Disconnect(intent.Endpoint);
+                });
             }
             catch (ZlinkConnectException error)
                 when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
