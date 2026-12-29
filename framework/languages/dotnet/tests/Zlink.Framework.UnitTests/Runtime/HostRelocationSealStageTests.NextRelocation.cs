@@ -24,6 +24,84 @@ public sealed partial class HostRelocationSealStageTests
             CaptureNodes = ["source", "target"],
             RestoreNodes = ["target", "next"],
             ConfigureTarget = spot =>
+                spot.Handlers.AddActorPacket<SealTimeoutChangeHandler, BehaviorActor>(
+                    nameof(SealTimeoutChange)
+                ),
+        };
+        trace.ReleaseSealStageWork.TrySetResult();
+        await RunBoundMemberRelocationAsync(
+            trace,
+            async context =>
+            {
+                var first = await ChangeStateAsync(context, context.Connector, context.Source, 5);
+                Assert.Equal(
+                    ZLinkFrameworkRelocationOutcome.Relocated,
+                    (await context.StartRelocation().WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                );
+                // A seal that arrives before the route update of the previous relocation is
+                // refused (#880), so the next one starts once the update was applied.
+                await WaitUntilAsync(() =>
+                    context
+                        .SessionServices.GetRequiredService<ZLinkFrameworkRuntime>()
+                        .TryGetSessionActorBinding(
+                            context.ActorId,
+                            first.Route.BindingToken!,
+                            out var binding
+                        )
+                    && binding.Route.Ref.NodeRid == context.Target.LocalNodeRid
+                );
+
+                var stores = context.Source.Runtime.Registration.Locations;
+                // The relocated source leaves before the next target starts, as in maintenance.
+                await context.Source.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                await using var next = await RelocationBehaviorHost.StartAsync(
+                    "next",
+                    trace,
+                    stores.StoreInstance!,
+                    stores.RelocationStoreInstance!,
+                    true,
+                    relocateSpots: true
+                );
+                await WaitUntilAsync(() =>
+                    IsRouteReady(context.Target.Runtime, next)
+                    && IsRouteReady(
+                        context.SessionServices.GetRequiredService<ZLinkFrameworkRuntime>(),
+                        next
+                    )
+                );
+                var relocated = await context
+                    .Target.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .RelocateAsync(
+                        new ZLinkFrameworkRelocationOptions
+                        {
+                            Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                            Deadline = TimeSpan.FromSeconds(10),
+                        }
+                    )
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+
+                var pushed = WaitForPushAsync(context.Connector, "after-next");
+                await context.Connector.Send(new SealStageWork("after-next")).Async();
+                await pushed;
+                var last = await ChangeStateAsync(context, context.Connector, next, 0);
+                Assert.Equal(first.State with { Node = "next" }, last.State);
+                Assert.Equal(first.Session, last.Session);
+                Assert.Equal(first.Route.BindingToken, last.Route.BindingToken);
+            }
+        );
+    }
+
+    [Fact]
+    public async Task Bound_session_follows_the_actor_through_relocation_and_join()
+    {
+        var targetBacklog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
+        var trace = new RelocationBehaviorTrace
+        {
+            CaptureNodes = ["source", "target"],
+            RestoreNodes = ["target", "next"],
+            ConfigureTarget = spot =>
             {
                 spot.Handlers.AddActorPacket<SealTimeoutChangeHandler, BehaviorActor>(
                     nameof(SealTimeoutChange)
@@ -148,7 +226,10 @@ public sealed partial class HostRelocationSealStageTests
                     var requestAccepted = events.IndexOf("successorRequestAccepted");
                     var routeApplied = events.IndexOf("routeApplied");
                     var successorHandlerStarted = events.IndexOf("successorJoinHandlerStarted");
-                    var orderTrace = string.Join(" -> ", events);
+                    var orderTrace =
+                        string.Join(" -> ", events)
+                        + Environment.NewLine
+                        + string.Join(Environment.NewLine, targetBacklog.Lines);
                     Assert.True(requestAccepted >= 0 && requestAccepted < routeApplied, orderTrace);
                     Assert.True(routeApplied < successorHandlerStarted, orderTrace);
                     Assert.True(
@@ -176,7 +257,8 @@ public sealed partial class HostRelocationSealStageTests
                     Assert.Equal(first.Route.BindingToken, successorBinding.BindingToken);
                     Assert.Null(successorBinding.CanonicalRelocationSeal);
                 },
-                canonicalTransportProbe: transport
+                canonicalTransportProbe: transport,
+                targetBacklog: targetBacklog
             );
         }
         finally
