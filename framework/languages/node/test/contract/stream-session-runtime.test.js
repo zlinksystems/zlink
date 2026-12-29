@@ -735,6 +735,41 @@ for (const outcome of ['connected', 'timeout', 'shutdown', 'disconnected']) {
   });
 }
 
+test('STREAM admission observes the monitor clock', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  const monitor = nodeMonitorBackend.wrapMonitorSocket({
+    close() {},
+    recv() {
+      if (!events.length) return null;
+      clock.current += 2500;
+      return events.shift();
+    }
+  });
+  const created = [];
+  const runtime = createStreamRuntime({
+    socket, monitor, livenessClock: clock, applicationJobQueue: queue,
+    sessionFactory(context) { created.push(context.sessionId); return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('peer', fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+  await waitForReceive(socket);
+  assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+  for (const routingId of ['one', 'two', 'peer']) events.push({
+    event: zlink.MonitorEventType.ConnectionReady, routingId,
+    flags: zlink.MonitorEventFlag.ConnectionReadyEdge, value: 1n,
+    localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
+  await clock.advance(5000);
+  monitor.drain();
+  assert.deepEqual(created, ['one','two']);
+  assert.deepEqual(socket.disconnects, ['peer']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
 test('STREAM admission checks each monitor turn', async (t) => {
   const socket = new FakeStreamSocket();
   const clock = new FakeLivenessClock();

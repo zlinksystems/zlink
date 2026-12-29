@@ -1766,7 +1766,9 @@ export class ZLinkStreamSessionNodeRuntime {
         // Deadlines crossed during this drain need their own monitor observation.
         const now = this.clock.now();
         try {
-          this.options.monitor?.drain();
+          this.options.monitor?.drain(
+            () => this.waiting.size > 0 && this.clock.now() - now < this.readyTimeout
+          );
         } catch (error) {
           this.options.onError?.(error);
         }
@@ -1880,7 +1882,7 @@ export class ZLinkStreamSessionNodeRuntime {
   ): Promise<void> {
     let misses = 0;
     while (!this.isReceiveStopped(signal)) {
-      if (monitor.drain() > 0) {
+      if (monitor.drain(withinMonitorBatch) > 0) {
         misses = 0;
         // Yield so a burst of monitor events cannot starve the event loop.
         await this.monitorIdleDelay(0, signal);
@@ -2555,6 +2557,10 @@ export class ZLinkStreamSessionNodeRuntime {
       }
     }
   }
+}
+
+function withinMonitorBatch(count: number): boolean {
+  return count < RECEIVE_BATCH_MESSAGE_LIMIT;
 }
 
 function monitorIdleDelayMs(misses: number): number {
