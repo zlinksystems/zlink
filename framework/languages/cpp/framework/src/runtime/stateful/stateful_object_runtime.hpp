@@ -543,7 +543,9 @@ class stateful_object_runtime_t
     stateful_error_t yield_claim (const object_ref_t &owner, turn_record_t continuation);
     std::size_t pending (const object_ref_t &owner, turn_domain_t domain) const;
     std::size_t pending_bytes (const object_ref_t &owner, turn_domain_t domain) const;
-    stateful_error_t discard_application (const object_ref_t &owner, std::uint64_t sequence);
+    stateful_error_t discard_application (const object_ref_t &owner,
+                                          std::uint64_t sequence,
+                                          turn_record_t *discarded = nullptr);
     stateful_error_t register_timer (const object_ref_t &owner, logical_timer_t timer);
     stateful_error_t cancel_timer (const object_ref_t &owner, std::uint64_t timer_id);
     stateful_error_t enqueue_timer_tick (const object_ref_t &owner,
@@ -615,7 +617,8 @@ class stateful_object_runtime_t
                                const std::function<void ()> &actor_join_dispatch_open = {});
     stateful_error_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,
-                                         const relocation_restore_identity_t &identity);
+                                         const relocation_restore_identity_t &identity,
+                                         const std::function<void (bool)> &before_lifecycle = {});
     task_t<stateful_error_t>
     abort_relocation_restore_async (object_ref_t target, relocation_restore_identity_t identity);
     task_t<stateful_error_t>
@@ -710,6 +713,7 @@ class stateful_object_runtime_t
                                                      const committed_target_ingress_t *committed,
                                                      const relocation_restore_identity_t *temporary,
                                                      stateful_error_t &error);
+    bool sealed_remote_actor (const object_record_t &object) const;
     template <class Admit>
     enqueue_outcome_t admit_on_lane (const object_ref_t &owner,
                                      Admit &admit,
@@ -721,6 +725,10 @@ class stateful_object_runtime_t
         auto *object = find_application_owner_on_lane (owner, committed, temporary, outcome.error);
         if (object == nullptr)
             return outcome;
+        if (owner.kind == object_kind_t::actor && sealed_remote_actor (*object)) {
+            outcome.error = stateful_error_t::unavailable;
+            return outcome;
+        }
         const auto accepted_owner = committed
                                         && committed->target.authority_owner_generation
                                              > object->reference.authority_owner_generation
@@ -778,6 +786,11 @@ class stateful_object_runtime_t
     stateful_error_t
     enqueue_locked (object_record_t &object, turn_domain_t domain, turn_record_t record);
     static std::size_t retained_bytes (const turn_record_t &record) noexcept;
+    stateful_error_t
+    commit_restored_objects (const std::vector<object_ref_t> &targets,
+                             const relocation_restore_identity_t &identity,
+                             const std::function<void (bool)> &before_lifecycle,
+                             const std::function<void ()> &actor_join_dispatch_open);
     void move_held_application_locked (object_record_t &object);
     void release_pending_capacity_locked (const object_record_t &record);
     void notify_quiescence ();

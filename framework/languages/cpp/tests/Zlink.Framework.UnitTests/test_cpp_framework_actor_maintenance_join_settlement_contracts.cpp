@@ -87,6 +87,14 @@ class preflight_store_t final : public fw::location_store_t
 
     fw::task_t<void> mesh_scan_completed () { return _mesh_scan_completed.task (); }
     fw::task_t<void> post_seal_scan_entered () { return _post_seal_scan_entered.task (); }
+    int post_seal_scan_waiters () const
+    {
+        return _post_seal_scan_waiters.load (std::memory_order_acquire);
+    }
+    int post_seal_scan_notifications () const
+    {
+        return _post_seal_scan_notifications.load (std::memory_order_acquire);
+    }
     int relocating_descriptor_writes () const
     {
         return _relocating_descriptor_writes.load (std::memory_order_acquire);
@@ -102,10 +110,14 @@ class preflight_store_t final : public fw::location_store_t
         const bool mesh_scan = is_mesh_node_key (request.prefix);
         if (mesh_scan && _hold_post_seal_scan.load (std::memory_order_acquire)) {
             const auto *sealed = _sealed_flag.load (std::memory_order_acquire);
-            if (sealed && sealed->load (std::memory_order_acquire)
-                && !_held_post_seal.exchange (true, std::memory_order_acq_rel)) {
-                _post_seal_scan_entered.complete (fw::result_t<void>::success ());
+            if (sealed && sealed->load (std::memory_order_acquire)) {
+                if (!_post_seal_scan_notified.exchange (true, std::memory_order_acq_rel)) {
+                    _post_seal_scan_notifications.fetch_add (1, std::memory_order_acq_rel);
+                    _post_seal_scan_entered.complete (fw::result_t<void>::success ());
+                }
+                _post_seal_scan_waiters.fetch_add (1, std::memory_order_acq_rel);
                 co_await _release_post_seal_scan.task ();
+                _post_seal_scan_waiters.fetch_sub (1, std::memory_order_acq_rel);
             }
         }
         auto result = co_await _inner->scan (std::move (request));
@@ -138,7 +150,9 @@ class preflight_store_t final : public fw::location_store_t
     std::atomic<std::atomic_bool *> _sealed_flag{nullptr};
     std::atomic<bool> _record_mesh_scans{false};
     std::atomic<bool> _hold_post_seal_scan{false};
-    std::atomic<bool> _held_post_seal{false};
+    std::atomic<bool> _post_seal_scan_notified{false};
+    std::atomic<int> _post_seal_scan_notifications{0};
+    std::atomic<int> _post_seal_scan_waiters{0};
     std::atomic<int> _relocating_descriptor_writes{0};
     fw::task_completion_source_t<void> _mesh_scan_completed;
     fw::task_completion_source_t<void> _post_seal_scan_entered;
@@ -2479,6 +2493,29 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     gate->release.complete (fw::result_t<void>::success ());
     auto created = create_task.result ();
     ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, PreflightStoreHoldsAllPostSealMeshScansUntilRelease)
+{
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<preflight_store_t> (shared);
+    std::atomic_bool sealed{true};
+    source_store->watch_relocation_scan (&sealed, true);
+    const std::string mesh_prefix{"mesh-node\0", sizeof ("mesh-node\0") - 1};
+
+    auto first_scan = source_store->scan ({mesh_prefix, std::nullopt, 10});
+    auto second_scan = source_store->scan ({mesh_prefix, std::nullopt, 10});
+
+    EXPECT_EQ (source_store->post_seal_scan_waiters (), 2);
+    EXPECT_EQ (source_store->post_seal_scan_notifications (), 1);
+    EXPECT_TRUE (source_store->post_seal_scan_entered ().await_ready ());
+    EXPECT_FALSE (first_scan.await_ready ());
+    EXPECT_FALSE (second_scan.await_ready ());
+
+    source_store->release_held_scan ();
+    ASSERT_TRUE (first_scan.result ());
+    ASSERT_TRUE (second_scan.result ());
+    EXPECT_EQ (source_store->post_seal_scan_waiters (), 0);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts,

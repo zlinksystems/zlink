@@ -22,6 +22,39 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static bool holds_publication (public_host_runtime_t &host)
+    {
+        return host.has_finishing_relocation_target ().result ().value ();
+    }
+
+    static task_t<bool>
+    finalize_session_routes (public_host_runtime_t &host,
+                             const std::vector<stateful::frozen_object_state_t> &frozen,
+                             const std::vector<stateful::object_ref_t> &targets,
+                             const stateful::relocation_restore_identity_t &identity,
+                             const std::vector<protocol::session_relocation_route_t> &routes)
+    {
+        const public_host_runtime_t::relocation_attempt_key_t key{31, 37, 1};
+        host._relocation_session_terminal_lane.run_sync ([&] {
+            auto &attempt = host._relocation_target_attempts[key];
+            attempt.prepare.relocation = {31, 37};
+            attempt.prepare.target_attempt_generation = 1;
+            attempt.prepare.coordinator = {"source-owner", 1, {'s'}, 1, "v1"};
+            attempt.prepare.target = {{'t'}, 1, "target-owner", 9};
+            for (const auto &object : frozen)
+                attempt.sources.push_back (object.owner);
+            attempt.targets = targets;
+            attempt.restore_identity = identity;
+            attempt.phase = public_host_runtime_t::relocation_target_phase_t::cutover_received;
+            attempt.next_finalize_at = std::chrono::steady_clock::now ();
+            attempt.terminal = std::make_shared<task_completion_source_t<void>> ();
+            attempt.replies = std::make_shared<std::vector<store_put_t>> ();
+            for (const auto &route : routes)
+                attempt.session_routes.push_back ({route});
+        });
+        return host.try_finalize_relocation_target (key);
+    }
+
     // Application claims and Stateful dispatch.
 
     static stateful::raw_stateful_dispatch_t &stateful_dispatch (public_host_runtime_t &host)
