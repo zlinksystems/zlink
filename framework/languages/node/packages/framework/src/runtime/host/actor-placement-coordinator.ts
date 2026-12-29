@@ -286,17 +286,30 @@ export class ZLinkActorPlacementCoordinator {
           spotGeneration: target.nodeGeneration,
           spotKind: ZLinkSpotKind.Entry
         });
-        const reserved = await this.options.store.reserve(
-          {
-            key: { kind: 'actor', globalId: actorId },
-            intent: { stableType, requestBytes: requestPayload },
-            target: reservationTarget(target),
-            creatingPayload,
-            capacity: { actors: 1, spots: 0 }
-          },
-          deadline.signal,
-          BigInt(deadlineUnixMs)
+        const executionDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (executionDecision === 'paused' || executionDecision === 'lost')
+          await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+        deadline.signal.throwIfAborted();
+        const reservationDeadline = createObjectOperationDeadline(
+          Math.max(0, deadlineMs - performance.now()),
+          'Actor creation'
         );
+        let reserved;
+        try {
+          reserved = await this.options.store.reserve(
+            {
+              key: { kind: 'actor', globalId: actorId },
+              intent: { stableType, requestBytes: requestPayload },
+              target: reservationTarget(target),
+              creatingPayload,
+              capacity: { actors: 1, spots: 0 }
+            },
+            reservationDeadline.signal,
+            BigInt(deadlineUnixMs)
+          );
+        } finally {
+          reservationDeadline.close();
+        }
         if (reserved.kind === 'typeMismatch') throw actorTypeMismatch(actorId);
         if (reserved.kind === 'placementCapacityExhausted') {
           excluded.excludeNode(target);
@@ -321,7 +334,10 @@ export class ZLinkActorPlacementCoordinator {
           operationId
         };
         let remote: ServiceUserSpotOperationResult;
+        let targetDispatched = false;
         try {
+          deadline.signal.throwIfAborted();
+          targetDispatched = true;
           remote = await awaitWithAbort(
             (async () => {
               let result: ServiceUserSpotOperationResult | undefined;
@@ -358,7 +374,7 @@ export class ZLinkActorPlacementCoordinator {
             deadline.signal
           );
         } catch (error) {
-          if (isZLinkBackendResultError(error) && error.phase === 'submit') {
+          if (!targetDispatched || (isZLinkBackendResultError(error) && error.phase === 'submit')) {
             const cleanup = createObjectOperationDeadline(
               DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
               'Actor creation'

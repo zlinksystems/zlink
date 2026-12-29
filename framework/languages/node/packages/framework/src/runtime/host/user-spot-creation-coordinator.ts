@@ -264,6 +264,14 @@ export class ZLinkUserSpotCreationCoordinator {
             nodeLifecycleGeneration: target.nodeGeneration,
             owner
           };
+          const executionDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (executionDecision === 'paused' || executionDecision === 'lost')
+            await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+          signal.throwIfAborted();
+          const reservationDeadline = createObjectOperationDeadline(
+            Math.max(0, deadlineMs - performance.now()),
+            'User Spot creation'
+          );
           try {
             reserved = await this.options.store.reserve(
               {
@@ -290,7 +298,7 @@ export class ZLinkUserSpotCreationCoordinator {
                   }
                 }
               },
-              signal,
+              reservationDeadline.signal,
               BigInt(deadlineUnixMs)
             );
           } catch (error) {
@@ -302,6 +310,8 @@ export class ZLinkUserSpotCreationCoordinator {
               false,
               error
             );
+          } finally {
+            reservationDeadline.close();
           }
           if (
             reserved.kind === 'alreadyExists' ||
@@ -341,8 +351,11 @@ export class ZLinkUserSpotCreationCoordinator {
           );
         }
 
+        let targetDispatched = false;
         try {
-          if (target.isLocal)
+          signal.throwIfAborted();
+          if (target.isLocal) {
+            targetDispatched = true;
             return await this.handleLocalCreate(
               localCreationRecord(
                 request,
@@ -355,6 +368,8 @@ export class ZLinkUserSpotCreationCoordinator {
               discard,
               signal
             );
+          }
+          targetDispatched = true;
           const remoteResult = await awaitWithAbort(
             this.remoteCreate(
               request,
@@ -373,7 +388,7 @@ export class ZLinkUserSpotCreationCoordinator {
           }
           return remoteResult;
         } catch (error) {
-          if (isZLinkBackendResultError(error) && error.phase === 'submit') {
+          if (!targetDispatched || (isZLinkBackendResultError(error) && error.phase === 'submit')) {
             const cleanup = createObjectOperationDeadline(
               this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
               'User Spot creation'

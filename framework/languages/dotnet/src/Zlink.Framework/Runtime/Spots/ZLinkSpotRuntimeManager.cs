@@ -294,6 +294,16 @@ internal sealed class ZLinkSpotRuntimeManager(
                         target.LifecycleGeneration
                     )
                 );
+                if (locationLifecycle is not null)
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                        .ConfigureAwait(false);
+                deadlineToken.Token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                var reservationRemaining = deadlineAt - Stopwatch.GetElapsedTime(0);
+                if (reservationRemaining <= TimeSpan.Zero)
+                    throw CreateUserSpotCreationDeadlineException(requestedSpotId);
+                using var reservationDeadline = new CancellationTokenSource(reservationRemaining);
                 var reserved = await locationStore
                     .ReserveAsync(
                         new ZLinkObjectReservationRequest(
@@ -315,7 +325,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                                 )
                             )
                         ),
-                        deadlineToken.Token
+                        reservationDeadline.Token
                     )
                     .ConfigureAwait(false);
                 if (reserved is ZLinkObjectReserveResult.Reserved reservation)
@@ -368,6 +378,7 @@ internal sealed class ZLinkSpotRuntimeManager(
             var targetDispatched = false;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (target.Rid == source.Node.RoutingId)
                 {
                     if (locationLifecycle is not null)

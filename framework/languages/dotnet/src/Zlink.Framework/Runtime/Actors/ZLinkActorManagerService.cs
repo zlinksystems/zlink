@@ -480,6 +480,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     target.LifecycleGeneration
                 )
             );
+            if (acceptedLocationLifecycle is not null)
+                await acceptedLocationLifecycle
+                    .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken)
+                    .ConfigureAwait(false);
+            deadlineToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            var reservationRemaining = timeout - Stopwatch.GetElapsedTime(started);
+            if (reservationRemaining <= TimeSpan.Zero)
+                throw CreateActorCreationDeadlineException(actorId);
+            using var reservationDeadline = new CancellationTokenSource(reservationRemaining);
             var reserve = await store
                 .ReserveAsync(
                     new ZLinkObjectReservationRequest(
@@ -493,7 +503,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         creating,
                         new ZLinkCapacityVector(1, 0, null)
                     ),
-                    deadlineToken
+                    reservationDeadline.Token
                 )
                 .ConfigureAwait(false);
             if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
@@ -576,6 +586,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             var targetDispatched = false;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var fence = new ObjectReservationFence(
                     reservation.ReservationVersion,
                     reservation.StoreVersion,
