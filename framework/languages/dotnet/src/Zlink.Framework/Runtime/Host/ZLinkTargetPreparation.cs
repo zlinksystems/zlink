@@ -1,5 +1,7 @@
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -81,4 +83,55 @@ internal sealed class ZLinkTargetPreparation(
             throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, message);
         }
     }
+}
+
+// Shared by the target owners on every mesh of a host.
+internal sealed class ZLinkTargetPreparationRegistry
+{
+    private readonly ZLinkStateLane _lane = new();
+    private readonly Dictionary<ZLinkAuthorityKey, ZLinkTargetPreparation> _preparations = [];
+
+    internal ZLinkTargetPreparation? ClaimPreparation(ZLinkTargetPreparation candidate) =>
+        RunState(() =>
+        {
+            foreach (var key in candidate.Keys)
+                if (_preparations.TryGetValue(key, out var previous))
+                {
+                    if (
+                        candidate.Prepare == previous.Prepare
+                        || !candidate.IsReplacementFor(previous)
+                        || !previous.HasStage
+                    )
+                        return previous;
+                    // Transfer the entire inventory before the old attempt can release it.
+                    candidate.Replaces = previous;
+                    foreach (var participant in candidate.Keys)
+                        _preparations[participant] = candidate;
+                    return null;
+                }
+            foreach (var key in candidate.Keys)
+                _preparations.Add(key, candidate);
+            return null;
+        });
+
+    internal void FinishPreparation(ZLinkTargetPreparation claim) =>
+        _ = claim.FinishAsync(() =>
+            RunState(() =>
+            {
+                claim.Released = true;
+                foreach (var key in claim.Keys)
+                {
+                    if (_preparations.GetValueOrDefault(key) != claim)
+                        continue;
+                    if (claim.Replaces is { Released: false } previous)
+                        _preparations[key] = previous;
+                    else
+                        _preparations.Remove(key);
+                }
+            })
+        );
+
+    private T RunState<T>(Func<T> operation) => AwaitStateLane(_lane.RunAsync(operation));
+
+    private void RunState(Action operation) => AwaitStateLane(_lane.RunAsync(operation));
 }

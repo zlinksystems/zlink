@@ -13,6 +13,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     RoutingId localNodeRid,
     ulong localNodeGeneration,
     ZLinkDrainAdmissionGate drainAdmission,
+    ZLinkTargetPreparationRegistry preparations,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
@@ -126,7 +127,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         finally
         {
             if (claim is not null)
-                drainAdmission.FinishPreparation(claim);
+                preparations.FinishPreparation(claim);
         }
 
         lease.MarkPrepared();
@@ -180,7 +181,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                         .Distinct()
                         .ToArray();
                 claim = new(prepare, keys);
-                var previous = drainAdmission.ClaimPreparation(claim);
+                var previous = preparations.ClaimPreparation(claim);
                 if (previous is null)
                     return (context, claim);
                 if (previous.Prepare == prepare && previous.HasStage)
