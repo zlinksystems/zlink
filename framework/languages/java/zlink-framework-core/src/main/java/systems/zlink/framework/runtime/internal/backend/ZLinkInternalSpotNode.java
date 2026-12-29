@@ -408,6 +408,21 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         }
     }
 
+    /** Submits a replayed bound Request result through its binding-owned command 56 place. */
+    default CompletionStage<Void> submitTransferredBoundSessionReply(
+            ZLinkBackendActorRef actor,
+            long operationHigh,
+            long operationLow,
+            ZLinkServiceM6BWireCodec.BoundSessionTail tail,
+            List<Message> parts) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException(
+                        "transferred bound-Session reply submission is unavailable"));
+    }
+
+    /** The target now owns this accepted request and its ordered reply. */
+    default void releaseTransferredBoundRequest(long requestId) {}
+
     void replyActorNoBind(
             ZLinkBackendActorRef actor,
             RoutingId sourceNodeRid,

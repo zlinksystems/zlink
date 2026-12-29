@@ -9,17 +9,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
 
 final class ZLinkServiceM6BBoundSessionWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
@@ -215,6 +223,82 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertThrows(
                 ZLinkServiceWireException.class,
                 () -> ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, trailing));
+    }
+
+    @Test
+    void orderedReplyAndReceiptMatchTheCanonicalWireHeads() throws Exception {
+        var tail = new ZLinkServiceM6BWireCodec.BoundSessionTail(RoutingId.from("session"), 5, 3);
+        var request = ZLinkRouteMeshApplicationWire.actor(actor(42L, 9, 7, 0, route(), tail));
+        var fixtures =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.golden("bound-session-reply-v2.json")))
+                        .path("canonical");
+        var receipt = ZLinkServiceM6AWireCodec.encodeBoundSessionReplied(42);
+        assertArrayEquals(golden(fixtures, "replyBoundSessionReplied"), headBytes(receipt));
+        var failed = ZLinkServiceM6AWireCodec.encodeBoundSessionReply(request, null, 102, 10);
+        assertArrayEquals(golden(fixtures, "boundSessionReplyFailure"), headBytes(failed));
+        try (var frame = Message.from(new byte[] {1, 2, 3})) {
+            var success =
+                    ZLinkServiceM6AWireCodec.encodeBoundSessionReply(request, List.of(frame), 0, 0);
+            var ranges = ZLinkServiceM6AWireCodec.serviceBytes(List.of(success));
+            var record = ServiceRecord.parseFrom(ranges.head());
+            assertArrayEquals(golden(fixtures, "boundSessionReplySuccess"), record.toByteArray());
+            var body = record.getBoundSessionReply();
+            assertThrows(
+                    ZLinkServiceWireException.class,
+                    () ->
+                            ZLinkServiceM6AWireCodec.validatePayload(
+                                    record.toBuilder()
+                                            .setBoundSessionReply(
+                                                    body.toBuilder().clearSourceBindingGeneration())
+                                            .build(),
+                                    ranges.payload().remaining(),
+                                    ServiceWireValidator.NO_CONTEXT));
+        }
+    }
+
+    private static byte[] golden(JsonNode entries, String name) {
+        for (var entry : entries) {
+            if (name.equals(entry.path("name").asText())) {
+                return HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            }
+        }
+        throw new AssertionError("missing shared golden " + name);
+    }
+
+    private static byte[] headBytes(byte[] encoded) {
+        var head = ZLinkServiceM6AWireCodec.serviceBytes(List.of(encoded)).head();
+        byte[] bytes = new byte[head.remaining()];
+        head.get(bytes);
+        return bytes;
+    }
+
+    @Test
+    void receiptIsLegalOnlyOnBoundActorRequests() {
+        var ranges =
+                ZLinkServiceM6AWireCodec.serviceBytes(
+                        List.of(ZLinkServiceM6AWireCodec.encodeBoundSessionReplied(42)));
+        var reply =
+                ZLinkServiceM6AWireCodec.readReply(
+                        ranges,
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE,
+                        42);
+        assertTrue(ZLinkServiceM6AWireCodec.boundSessionReplied(reply));
+        assertFalse(reply.hasPayloadDescriptor());
+        assertFalse(reply.hasFailureCode());
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ZLinkServiceM6AWireCodec.serviceBytes(
+                                        List.of(
+                                                ZLinkServiceM6AWireCodec.encodeBoundSessionReplied(
+                                                        42))),
+                                ServiceWireV1.MeshOperationKind
+                                        .MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                                42));
     }
 
     @Test

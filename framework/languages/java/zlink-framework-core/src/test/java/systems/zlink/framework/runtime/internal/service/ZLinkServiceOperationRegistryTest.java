@@ -11,10 +11,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,6 +36,183 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 final class ZLinkServiceOperationRegistryTest {
+    private static ZLinkServiceOperationRegistry.OrderedSessionRequest<String>
+            admittedStreamRequest(ZLinkServiceOperationRegistry registry) {
+        var pending =
+                new ZLinkServiceOperationRegistry.OrderedSessionRequest<String>(
+                        ZLinkServiceOperationIds.next(), 5, 3);
+        ZLinkCompletionBridge.await(
+                registry.<String>submitTerminal(
+                        pending.id(),
+                        Duration.ofSeconds(1),
+                        terminal -> null,
+                        ignored -> {},
+                        pending));
+        return pending;
+    }
+
+    @Test
+    void receiptAndCommand56CanArriveInEitherOrderWithoutChangingStreamOrder() {
+        for (boolean receiptFirst : List.of(true, false)) {
+            for (var frame : List.of("Response", "Error")) {
+                try (var owner = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
+                    var pending = admittedStreamRequest(owner);
+                    var events = new ArrayList<String>();
+                    pending.thenAccept(events::add);
+                    var id = pending.id();
+                    Runnable receipt =
+                            () ->
+                                    pending.acceptCore(
+                                            null,
+                                            null,
+                                            (result, failure) -> owner.complete(id, result));
+                    events.add("in-turn push");
+                    if (receiptFirst) receipt.run();
+                    assertTrue(owner.isPending(id));
+                    assertTrue(
+                            owner.completeMatching(id, frame, candidate -> candidate == pending));
+                    events.add("next turn push");
+                    events.add("close");
+                    if (!receiptFirst) receipt.run();
+                    assertFalse(owner.complete(id, "duplicate reply"));
+                    assertFalse(owner.completeExceptionally(id, new IllegalStateException()));
+                    assertEquals(List.of("in-turn push", frame, "next turn push", "close"), events);
+                    assertEquals(0, owner.pendingCount());
+                }
+            }
+        }
+    }
+
+    @Test
+    void coreRejectionWinsAgainstAResultAndShutdownConsumesWaitingReceipts() {
+        var owner = new ZLinkServiceOperationRegistry(new ManualMaintenance());
+        try {
+            var rejected = admittedStreamRequest(owner);
+            var transport = new IllegalStateException("route unavailable");
+            rejected.acceptCore(
+                    null,
+                    transport,
+                    (ignored, error) -> owner.completeExceptionally(rejected.id(), error));
+            assertTrue(rejected.isCompletedExceptionally());
+            assertFalse(owner.complete(rejected.id(), "late result"));
+
+            var pending = admittedStreamRequest(owner);
+            pending.acceptCore(null, null, (value, error) -> owner.complete(pending.id(), value));
+            assertTrue(owner.isPending(pending.id()));
+            owner.close();
+            assertEquals(0, owner.pendingCount());
+            assertFalse(owner.complete(pending.id(), "after close"));
+        } finally {
+            owner.close();
+        }
+    }
+
+    @Test
+    void targetCompletesTransferredRequestAfterSourceShutdownExactlyOnce() {
+        var stream = new ArrayList<String>();
+        try (var session = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
+            var pending = admittedStreamRequest(session);
+            var id = pending.id();
+            session.registerRelocationReply(session, pending, 42, stored -> "reply");
+            pending.thenAccept(stream::add);
+            var sessionOwner =
+                    new ZLinkServiceRelocationWireCodec.RequestSourceFence(
+                            "session", 4, RoutingId.from("session"), 8);
+            var coordinator =
+                    new ZLinkServiceRelocationWireCodec.CoordinatorFence(
+                            "target", 2, RoutingId.from("target"), 3, "v7");
+            var result =
+                    new ZLinkServiceRelocationWireCodec.StoredReply(
+                            new ZLinkServiceRelocationWireCodec.ReplyRelay(
+                                    new ZLinkServiceRelocationWireCodec.Operation(
+                                            id.getMostSignificantBits(),
+                                            id.getLeastSignificantBits()),
+                                    42,
+                                    new ZLinkServiceRelocationWireCodec.RelocationId(11, 12),
+                                    13,
+                                    coordinator,
+                                    1,
+                                    2,
+                                    0,
+                                    0),
+                            null,
+                            null);
+
+            try (var source = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
+                var transport =
+                        source.<String>submitTerminal(
+                                id, Duration.ofSeconds(1), callback -> null, ignored -> {});
+                var receipt =
+                        transport.thenAccept(
+                                ignored ->
+                                        pending.acceptCore(
+                                                null,
+                                                null,
+                                                (value, error) -> session.complete(id, value)));
+                assertTrue(source.complete(id, "boundSessionReplied"));
+                ZLinkCompletionBridge.await(receipt);
+            }
+            assertTrue(session.isPending(id));
+            var ack =
+                    ZLinkCompletionBridge.await(
+                            session.acceptRelocationReply(result, sessionOwner));
+            assertEquals(
+                    ZLinkServiceRelocationWireCodec.ReplyRelayAck.TERMINAL_RECEIVED, ack.status());
+            stream.add("push");
+            var duplicate =
+                    ZLinkCompletionBridge.await(
+                            session.acceptRelocationReply(result, sessionOwner));
+            assertEquals(
+                    ZLinkServiceRelocationWireCodec.ReplyRelayAck.ALREADY_TERMINAL,
+                    duplicate.status());
+            assertFalse(session.complete(id, "late 56"));
+            assertEquals(List.of("reply", "push"), stream);
+            assertEquals(0, session.pendingCount());
+        }
+    }
+
+    @Test
+    void absentOrderedResultKeepsTheOriginalDeadlineAndRejectsLateDelivery() {
+        var now = new AtomicLong();
+        try (var registry =
+                new ZLinkServiceOperationRegistry(
+                        new ManualMaintenance(), new IllegalStateException("closed"), now::get)) {
+            var pending = admittedStreamRequest(registry);
+            assertFalse(pending.isDone());
+            now.set(TimeUnit.SECONDS.toNanos(2));
+            assertEquals(1, ZLinkCompletionBridge.await(registry.expire(now.get())));
+            assertFalse(registry.complete(pending.id(), "late"));
+            assertEquals(0, registry.pendingCount());
+        }
+    }
+
+    @Test
+    void mismatchedResultCannotConsumeTheRequestAndCancellationClaimsItOnce() {
+        try (var registry = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
+            var pending = admittedStreamRequest(registry);
+            var matching =
+                    ServiceWireV1.BoundSessionReply.newBuilder()
+                            .setSourceBindingGeneration(5)
+                            .setSourceSessionSequence(3)
+                            .build();
+            var stale = matching.toBuilder().setSourceBindingGeneration(6).build();
+            var old = matching.toBuilder().setSourceSessionSequence(2).build();
+            assertTrue(pending.matches(matching));
+            assertFalse(pending.matches(old));
+            assertFalse(
+                    registry.completeMatching(
+                            pending.id(), "wrong", entry -> pending.matches(stale)));
+            assertTrue(registry.isPending(pending.id()));
+            assertTrue(pending.cancel(false));
+            assertFalse(registry.completeMatching(pending.id(), "late", entry -> entry == pending));
+            assertFalse(
+                    registry.failMatching(
+                            pending.id(),
+                            new IllegalStateException("closed"),
+                            entry -> entry == pending));
+        }
+    }
+
     @Test
     void replyTakenBeforeDispatchCannotBeOverwrittenByCallerCancellation() throws Exception {
         try (var registry = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {

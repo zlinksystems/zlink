@@ -5,6 +5,7 @@ import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
@@ -44,12 +45,41 @@ final class ZLinkSpotRetireControl {
             this.node = Objects.requireNonNull(node, "node");
         }
 
+        ZLinkBindingSubmissions.Relay reserveReply(SessionRouteFence route) {
+            return node.reserveSessionReply(
+                    route.sessionOwnerNodeRid(), route.sessionRid(), route.bindingGeneration());
+        }
+
         CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> relayCanonicalReply(
                 RoutingId landingNodeRid,
                 ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
                 ZLinkServiceRelocationWireCodec.StoredReply reply,
                 Duration timeout) {
             return node.requestRelocationReplyRelay(landingNodeRid, expectedSource, reply, timeout);
+        }
+
+        CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> relayCanonicalReply(
+                RoutingId landingNodeRid,
+                ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
+                ZLinkServiceRelocationWireCodec.StoredReply reply,
+                Duration timeout,
+                CompletableFuture<Void> submitted) {
+            return relayCanonicalReply(
+                    landingNodeRid, expectedSource, reply, timeout, submitted, () -> true);
+        }
+
+        CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> relayCanonicalReply(
+                RoutingId landingNodeRid,
+                ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
+                ZLinkServiceRelocationWireCodec.StoredReply reply,
+                Duration timeout,
+                CompletableFuture<Void> submitted,
+                BooleanSupplier currentAttempt) {
+            if (submitted == null) {
+                return relayCanonicalReply(landingNodeRid, expectedSource, reply, timeout);
+            }
+            return node.requestRelocationReplyRelay(
+                    landingNodeRid, expectedSource, reply, timeout, submitted, currentAttempt);
         }
     }
 

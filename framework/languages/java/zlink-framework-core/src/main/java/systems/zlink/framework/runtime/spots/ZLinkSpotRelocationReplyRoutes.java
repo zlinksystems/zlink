@@ -555,6 +555,7 @@ final class ZLinkSpotRelocationReplyRoutes {
         private final ZLinkSpotRelocationReplyRoutes owner;
         private final OperationId operation;
         private final Runnable relocationRelease;
+        private volatile boolean transferred;
         private final boolean request;
         private final AtomicBoolean released = new AtomicBoolean();
 
@@ -582,9 +583,9 @@ final class ZLinkSpotRelocationReplyRoutes {
 
         void releaseForRelocation() {
             if (!released.compareAndSet(false, true)) return;
-            // The transport receive can be released after its opaque reply
-            // callback has been captured. The callback remains in Route until
-            // terminal relay ACK or retention expiry.
+            // A rejected admission also releases the record. Its queue outcome must confirm
+            // the transfer before the original request can receive its receipt.
+            transferred = true;
             relocationRelease.run();
         }
     }
@@ -642,6 +643,13 @@ final class ZLinkSpotRelocationReplyRoutes {
                             current -> {
                                 if (current != null) current.completeLocal();
                             });
+        }
+
+        boolean releaseTransferredRoute() {
+            var current = inStateLane(() -> delegate);
+            if (current == null || !current.transferred) return false;
+            current.discardLocal();
+            return true;
         }
 
         void releaseForRelocation() {

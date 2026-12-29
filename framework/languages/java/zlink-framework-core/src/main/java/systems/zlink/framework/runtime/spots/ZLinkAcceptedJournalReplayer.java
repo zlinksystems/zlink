@@ -6,6 +6,7 @@ import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.TIME
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
@@ -15,6 +16,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -82,9 +84,7 @@ final class ZLinkAcceptedJournalReplayer
             ZLinkActorAcceptedJournal.Record record =
                     ZLinkActorAcceptedJournal.decode(queued.payload());
             return relayActorOutcome(
-                    record,
-                    queued.sequence(),
-                    ZLinkHandlerStages.fromStageSupplier(() -> actorDispatch.dispatch(record)));
+                    record, queued.sequence(), () -> actorDispatch.dispatch(record));
         }
         return CompletableFuture.failedFuture(
                 new IllegalArgumentException("unknown accepted journal lane: " + laneId));
@@ -131,10 +131,18 @@ final class ZLinkAcceptedJournalReplayer
         }
         if (laneId.startsWith(ACTOR_LANE_PREFIX)) {
             var record = ZLinkActorAcceptedJournal.decode(queued.payload());
+            var reservation = new AtomicReference<ZLinkBindingSubmissions.Relay>();
             return prepareDispatch(
-                    () -> actorDispatch.dispatch(record),
+                    () ->
+                            actorDispatch
+                                    .dispatch(record)
+                                    .whenComplete(
+                                            (reply, failure) ->
+                                                    reservation.set(
+                                                            replyRelay.reserveActorReply(record))),
                     (reply, failure) ->
-                            replyRelay.completeActor(record, queued.sequence(), reply, failure),
+                            replyRelay.completeActor(
+                                    record, queued.sequence(), reply, failure, reservation.get()),
                     terminal,
                     observe);
         }
@@ -154,16 +162,17 @@ final class ZLinkAcceptedJournalReplayer
                                     if (failure != null) {
                                         return complete(
                                                 () ->
-                                                        CompletableFuture.failedFuture(
+                                                        CompletableFuture.<T>failedFuture(
                                                                 unwrap(failure)),
                                                 relay);
                                     }
                                     // A transferred, unstarted entry completes without running its
                                     // supplier.
                                     // Its next FIFO owner owns the reply.
-                                    return dispatched.isDone()
-                                            ? complete(() -> dispatched, relay)
-                                            : CompletableFuture.<Void>completedFuture(null);
+                                    if (dispatched.isDone()) {
+                                        return complete(() -> dispatched, relay);
+                                    }
+                                    return CompletableFuture.<Void>completedFuture(null);
                                 })
                         .thenCompose(stage -> stage));
         return () ->
@@ -194,10 +203,18 @@ final class ZLinkAcceptedJournalReplayer
     private CompletionStage<Void> relayActorOutcome(
             ZLinkActorAcceptedJournal.Record record,
             long sequence,
-            CompletionStage<Optional<byte[]>> dispatched) {
+            Supplier<CompletionStage<Optional<byte[]>>> dispatch) {
+        var reservation = new AtomicReference<ZLinkBindingSubmissions.Relay>();
         return complete(
-                () -> dispatched,
-                (reply, failure) -> replyRelay.completeActor(record, sequence, reply, failure));
+                () ->
+                        ZLinkHandlerStages.fromStageSupplier(dispatch)
+                                .whenComplete(
+                                        (reply, failure) ->
+                                                reservation.set(
+                                                        replyRelay.reserveActorReply(record))),
+                (reply, failure) ->
+                        replyRelay.completeActor(
+                                record, sequence, reply, failure, reservation.get()));
     }
 
     private static Throwable unwrap(Throwable failure) {
@@ -217,6 +234,11 @@ final class ZLinkAcceptedJournalReplayer
     }
 
     interface ReplyRelay {
+        default ZLinkBindingSubmissions.Relay reserveActorReply(
+                ZLinkActorAcceptedJournal.Record request) {
+            return null;
+        }
+
         CompletionStage<Void> completeSpot(
                 ZLinkSpotAcceptedJournal.Record request,
                 long acceptedSequence,
@@ -228,5 +250,14 @@ final class ZLinkAcceptedJournalReplayer
                 long acceptedSequence,
                 Optional<byte[]> reply,
                 Throwable failure);
+
+        default CompletionStage<Void> completeActor(
+                ZLinkActorAcceptedJournal.Record request,
+                long acceptedSequence,
+                Optional<byte[]> reply,
+                Throwable failure,
+                ZLinkBindingSubmissions.Relay reservation) {
+            return completeActor(request, acceptedSequence, reply, failure);
+        }
     }
 }

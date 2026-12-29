@@ -459,6 +459,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                     new byte[0]));
                             return captured.thenApply(
                                             state -> {
+                                                long barrierStarted = System.nanoTime();
                                                 byte[] applicationState =
                                                         Objects.requireNonNull(
                                                                         state,
@@ -595,6 +596,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 capturedRoute,
                                                                 admission.target());
                                                 return sealedRoute
+                                                        .thenCompose(
+                                                                route ->
+                                                                        confirmSubmission(
+                                                                                route,
+                                                                                barrierStarted))
                                                         .thenApply(
                                                                 sessionRoute ->
                                                                         new PreparedSource(
@@ -1148,6 +1154,16 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                         .ZLinkFrameworkRelocationReason
                                                         .RELOCATION_FAILED,
                                                 "Bound-Session relocation seal did not complete")));
+    }
+
+    private CompletionStage<Optional<SealedSessionRoute>> confirmSubmission(
+            Optional<SealedSessionRoute> installed, long started) {
+        if (installed.isEmpty()) return CompletableFuture.completedFuture(installed);
+        return sessionSealer
+                .confirmSubmission(
+                        installed.orElseThrow().seal(), sessionRelocationSealTimeout, started)
+                .thenApplyAsync(
+                        ignored -> installed, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private static CompletionStage<Void> abortSessionRoute(

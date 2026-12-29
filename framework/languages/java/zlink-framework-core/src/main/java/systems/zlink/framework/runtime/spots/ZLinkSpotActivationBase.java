@@ -390,6 +390,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
 
     final CompletionStage<Void> refuseActorMessagesWhileClosing(
             List<ZLinkBackendActorReceived> actorMessages) {
+        List<CompletionStage<Void>> dispatches = new ArrayList<>();
         int index = 0;
         try {
             while (index < actorMessages.size() || pendingActorHeader != null) {
@@ -407,12 +408,13 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     if (packetHeader.requestSeq().isPresent()) {
                         ZLinkBackendActorReceived headerCopy =
                                 pendingHeader ? headerPart : host.copyActorReceived(headerPart);
-                        host.replyActorDispatchError(
-                                context,
-                                packetHeader,
-                                headerCopy,
-                                headerPart.actor().actorId(),
-                                host.spotHostAdmissionFailure(context.spotId()));
+                        dispatches.add(
+                                host.replyActorDispatchError(
+                                        context,
+                                        packetHeader,
+                                        headerCopy,
+                                        headerPart.actor().actorId(),
+                                        host.spotHostAdmissionFailure(context.spotId())));
                     } else {
                         host.closePendingActorHeader(headerPart, pendingHeader);
                     }
@@ -426,7 +428,11 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             return CompletableFuture.failedFuture(failure);
         }
         actorMessages.forEach(ZLinkBackendActorReceived::close);
-        return CompletableFuture.completedFuture(null);
+        var futures =
+                dispatches.stream()
+                        .map(CompletionStage::toCompletableFuture)
+                        .toArray(CompletableFuture[]::new);
+        return CompletableFuture.allOf(futures);
     }
 
     final CompletionStage<Void> dispatchActorMessages(
@@ -506,14 +512,15 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                         headerCopy,
                                         headerPart.actor().actorId());
                             } else {
-                                host.replyActorDispatchError(
-                                        context,
-                                        packetHeader,
-                                        headerCopy,
-                                        headerPart.actor().actorId(),
-                                        new ZLinkConfigurationException(
-                                                "SPOT actor is not registered locally: "
-                                                        + headerPart.actor().actorId()));
+                                dispatches.add(
+                                        host.replyActorDispatchError(
+                                                context,
+                                                packetHeader,
+                                                headerCopy,
+                                                headerPart.actor().actorId(),
+                                                new ZLinkConfigurationException(
+                                                        "SPOT actor is not registered locally: "
+                                                                + headerPart.actor().actorId())));
                             }
                         } else {
                             host.closePendingActorHeader(headerPart, pendingHeader);
@@ -891,6 +898,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                                 packet.actorRef(),
                                                 packet.header(),
                                                 packet.replyRoute(),
+                                                packet.acceptedJournalRecord(),
                                                 reply)
                                         .thenApply(
                                                 completed -> {

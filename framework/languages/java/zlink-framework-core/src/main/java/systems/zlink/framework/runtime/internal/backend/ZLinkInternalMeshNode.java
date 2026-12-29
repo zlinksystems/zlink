@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.service.ZLinkBindingSubmissions;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
@@ -621,6 +622,11 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Message Follow notification is unavailable"));
     }
 
+    default ZLinkBindingSubmissions.Relay reserveSessionReply(
+            RoutingId owner, RoutingId session, long generation) {
+        return null;
+    }
+
     /** Sends command 33 to the original requester and awaits its authenticated command 46. */
     default CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>
             requestRelocationReplyRelay(
@@ -628,8 +634,30 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                     ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
                     ZLinkServiceRelocationWireCodec.StoredReply reply,
                     Duration timeout) {
+        return requestRelocationReplyRelay(requesterNodeRid, expectedSource, reply, timeout, null);
+    }
+
+    default CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>
+            requestRelocationReplyRelay(
+                    RoutingId requesterNodeRid,
+                    ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
+                    ZLinkServiceRelocationWireCodec.StoredReply reply,
+                    Duration timeout,
+                    CompletableFuture<Void> submitted) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Relocation reply relay is unavailable"));
+    }
+
+    default CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck>
+            requestRelocationReplyRelay(
+                    RoutingId requesterNodeRid,
+                    ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
+                    ZLinkServiceRelocationWireCodec.StoredReply reply,
+                    Duration timeout,
+                    CompletableFuture<Void> submitted,
+                    BooleanSupplier currentAttempt) {
+        return requestRelocationReplyRelay(
+                requesterNodeRid, expectedSource, reply, timeout, submitted);
     }
 
     default void setSessionRelocationRouteHandler(SessionRelocationRouteHandler handler) {
