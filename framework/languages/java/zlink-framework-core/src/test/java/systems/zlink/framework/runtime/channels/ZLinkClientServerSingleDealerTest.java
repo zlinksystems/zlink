@@ -425,6 +425,11 @@ final class ZLinkClientServerSingleDealerTest {
                         },
                         Duration.ofSeconds(3),
                         "client must reconcile the removed descriptor while retaining its drained connection");
+                clientRuntime.replaceAutomaticDescriptors(List.of());
+                assertEquals(
+                        1,
+                        clientRuntime.connectedEndpointCount(),
+                        "empty automatic descriptor reconcile must keep the weight-0 draining connection");
                 replyGate.countDown();
 
                 assertEquals("DRAIN:final", request.get(5, TimeUnit.SECONDS).text());
