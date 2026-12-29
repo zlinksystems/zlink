@@ -490,12 +490,6 @@ final class ZLinkChannelHandlerInvoker {
             Object message,
             Runnable beforeHandler,
             Function<Object, T> mapper) {
-        Runnable release = ZLinkApplicationJobContext.captureRelease();
-        Runnable handlerStart =
-                () -> {
-                    release.run();
-                    if (beforeHandler != null) beforeHandler.run();
-                };
         if (filterTypes.isEmpty()) {
             var activation = ZLinkHandlerInstanceOwner.openActivation(handlerFactory, handlerType);
             Object handler = ZLinkHandlerInstanceOwner.createSingle(activation, handlerType);
@@ -503,16 +497,15 @@ final class ZLinkChannelHandlerInvoker {
             try {
                 stage =
                         invokeHandlerCore(
-                                handler, invocation, message, context, handlerStart, mapper);
+                                handler, invocation, message, context, beforeHandler, mapper);
                 if (!isSucceededExactFuture(stage)) {
                     return stage.whenComplete(
                             (ignored, failure) -> {
-                                release.run();
                                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                             });
                 }
             } catch (RuntimeException | Error failure) {
-                release.run();
+                ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 throw failure;
             }
@@ -523,6 +516,12 @@ final class ZLinkChannelHandlerInvoker {
                 return CompletableFuture.failedFuture(closeFailure);
             }
         }
+        Runnable release = ZLinkApplicationJobContext.captureRelease();
+        Runnable handlerStart =
+                () -> {
+                    release.run();
+                    if (beforeHandler != null) beforeHandler.run();
+                };
         return withDispatchHandlers(
                         handlers -> {
                             var filterContext =
@@ -601,6 +600,7 @@ final class ZLinkChannelHandlerInvoker {
             Runnable beforeHandler,
             Function<Object, T> mapper) {
         try {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             if (beforeHandler != null) beforeHandler.run();
             return invocation.invokeMapped(mapper, handler, message, context);
         } catch (RuntimeException failure) {

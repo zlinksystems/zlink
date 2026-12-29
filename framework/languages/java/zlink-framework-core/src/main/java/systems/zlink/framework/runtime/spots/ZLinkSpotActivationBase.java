@@ -69,7 +69,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             received.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return dispatched.handle(
+        return dispatched
+                .handle(
                         (ignored, error) -> {
                             if (error != null && !reply.isDone()) {
                                 throw new CompletionException(unwrapCompletion(error));
