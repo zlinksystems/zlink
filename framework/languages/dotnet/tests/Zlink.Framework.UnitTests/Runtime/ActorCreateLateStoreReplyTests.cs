@@ -231,8 +231,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
             var deadlineUnixMs = checked(
                 (ulong)
-                    DateTimeOffset.UtcNow
-                        .AddMilliseconds(expireAcceptedCreation ? 1_000 : 5_000)
+                    DateTimeOffset
+                        .UtcNow.AddMilliseconds(expireAcceptedCreation ? 1_000 : 5_000)
                         .ToUnixTimeMilliseconds()
             );
             var requestTimeout = expireAcceptedCreation
@@ -259,8 +259,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.False(runtime.IsOwnerAdmissionOpen);
                 if (expireAcceptedCreation)
                 {
-                    var deadline =
-                        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => createTask);
+                    var deadline = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                        createTask
+                    );
                     Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, deadline.Kind);
                     await actorDestroyed.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     Assert.NotNull(cleanupStore);
@@ -547,6 +548,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
             );
             Assert.Equal(ZLinkActorAuthorityState.Ready, readyAuthority.State);
+            Assert.IsType<ZLinkActorCreateResult.Existing>(
+                await manager.GetOrCreate(actorId, "probe").InMesh("entry").Async()
+            );
         }
         finally
         {

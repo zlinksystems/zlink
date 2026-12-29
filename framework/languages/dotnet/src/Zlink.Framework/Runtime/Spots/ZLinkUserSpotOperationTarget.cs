@@ -270,8 +270,20 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
         ZLinkObjectCommitResult.Committed? committed = null;
         ExceptionDispatchInfo? failure = null;
+        var commitSubmitted = false;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                >= checked((long)operation.DeadlineUnixMs)
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"User Spot '{operation.SpotId}' creation deadline elapsed before Ready commit.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            commitSubmitted = true;
             committed =
                 await authorityStore
                     .CommitAsync(
@@ -280,7 +292,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                         DateTimeOffset.FromUnixTimeMilliseconds(
                             checked((long)operation.DeadlineUnixMs)
                         ),
-                        cancellationToken
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed;
         }
@@ -290,6 +302,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         if (committed is not null)
             await ConcludeAsync(committed.Snapshot).ConfigureAwait(false);
+        else if (!commitSubmitted)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            await ConcludeAsync(null).ConfigureAwait(false);
+            failure?.Throw();
+            throw Moving(operation.SpotId);
+        }
         else
         {
             var settled = await catalog
@@ -299,7 +320,6 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     operationId,
                     outcome => ConcludeAsync(outcome?.Committed)
                 )
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
             if (settled.Terminal is { } retainedTerminal)
                 return ReadTerminal(operation, retainedTerminal);

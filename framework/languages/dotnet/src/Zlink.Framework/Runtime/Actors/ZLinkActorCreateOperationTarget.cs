@@ -317,6 +317,7 @@ internal sealed class ZLinkActorOperationTarget(
         ActorCreateOperationTerminal? terminal = null;
         ZLinkObjectCreationCompleteResult.Created? committed = null;
         ExceptionDispatchInfo? failure = null;
+        var commitSubmitted = false;
         try
         {
             await runtime
@@ -336,6 +337,17 @@ internal sealed class ZLinkActorOperationTarget(
                     ZLinkFrameworkErrorKind.ShuttingDown,
                     $"Actor '{operation.ActorId}' execution right changed before Ready write."
                 );
+            cancellationToken.ThrowIfCancellationRequested();
+            if (
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                >= checked((long)operation.DeadlineUnixMs)
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"Actor '{operation.ActorId}' creation deadline elapsed before Ready commit.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            commitSubmitted = true;
             committed =
                 await authorityStore
                     .CompleteCreationAsync(
@@ -344,7 +356,7 @@ internal sealed class ZLinkActorOperationTarget(
                             ready.Snapshot.Payload,
                             Publication(operation, operationId, terminal)
                         ),
-                        cancellationToken
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false) as ZLinkObjectCreationCompleteResult.Created;
         }
@@ -361,6 +373,19 @@ internal sealed class ZLinkActorOperationTarget(
             return terminal!;
         }
 
+        if (!commitSubmitted)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            await ConcludeAsync(null).ConfigureAwait(false);
+            failure?.Throw();
+            throw CreationStale(
+                operation.ActorId,
+                "Actor creation lost its reservation before Ready commit."
+            );
+        }
+
         var settled = await runtime
             .SettleCreationAsync(
                 authorityStore,
@@ -368,7 +393,6 @@ internal sealed class ZLinkActorOperationTarget(
                 operationId,
                 outcome => ConcludeAsync(outcome?.Committed)
             )
-            .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (settled.Terminal is { } retained)
             return DecodeTerminal(retained, operation.ActorId);

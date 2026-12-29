@@ -13772,7 +13772,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             if (correlationId == default)
-                CreateOperation(kind, out correlation, out pending, managedTimeout: effectiveTimeout);
+                CreateOperation(
+                    kind,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
             else
                 CreateOperation(
                     kind,
