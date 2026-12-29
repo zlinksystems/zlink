@@ -195,3 +195,63 @@ test('overlapping Prepare waits for Actor Restore and holds no participants whil
   await Promise.all([first, second, third]);
   assert.deepEqual(events, ['restore', 'discard']);
 });
+
+for (const outcome of ['ready', 'aggregate', 'verified', 'closing', 'sequence']) {
+  test('relocation flow section 4.4 target attempt ' + outcome, async (t) => {
+    const f = fixture();
+    f.connect();
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const assembly = f.runtime.targetAssemblies.get('attempt');
+    const expected = {
+      kind: 'snapshot', storeVersion: { value: 'v2' },
+      objectGeneration: 5n, authorityOwnerGeneration: 11n,
+      ownerId: f.prepare.coordinator.ownerId,
+      ownerLeaseGeneration: f.prepare.coordinator.leaseGeneration,
+      allocation: {
+        state: 'active', objectKind: 'actor', stableType: 'Player',
+        descriptor: { rid: 'source' }, descriptorLifecycleGeneration: f.prepare.coordinator.nodeGeneration
+      },
+      relocation: { phase: 'prepared', target: { attemptGeneration: 1n } }
+    };
+    f.runtime.reserveTargetForPrepare = async () => ({ prepared: { actor: { expected } } });
+    f.runtime.options.locationStore = () => ({ async readAuthority() { return expected; } });
+    assert.equal((await f.prepareTarget()).targetAttemptGeneration, 1n);
+    const prior = f.runtime.targetStages.get('attempt');
+    if (outcome === 'aggregate') prior.offer.reservation.prepared = { fence: {} };
+    const release = deferred();
+    const abort = prior.owner.abort.bind(prior.owner);
+    prior.owner.abort = async (...args) => {
+      await release.promise;
+      return abort(...args);
+    };
+    if (outcome === 'verified') prior.cutoverReceived = true;
+    if (outcome === 'closing') prior.phase = 'finalizing';
+    f.runtime.targetAssemblies.set('next', assembly);
+    const next = f.runtime.handlePrepareControl('mesh', 'next', {
+      ...f.prepare, targetAttemptGeneration: outcome === 'sequence' ? 3n : 2n
+    }, 'source');
+    const operation = { promise: next };
+    f.runtime.targetPrepareOperations.set('next', operation);
+    const result = next.catch(error => error);
+    await turn();
+    const replacing = outcome === 'ready' || outcome === 'aggregate';
+    if (replacing) {
+      assert.deepEqual(operation.participants.map(p => p.key), [...prior.staging.hidden.keys()]);
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    }
+    release.resolve();
+    await turn();
+    t.mock.timers.tick(Number(f.prepare.deadlineUnixMs) - Date.now());
+    if (replacing) {
+      assert.equal((await result).targetAttemptGeneration, 2n);
+      assert.equal(f.runtime.targetStages.has('attempt'), false);
+      assert.equal(f.runtime.targetStages.get('next').phase, 'ready');
+      assert.deepEqual(f.events, ['abort']);
+    } else {
+      assert.equal((await result).kind, outcome === 'sequence'
+        ? ZLinkFrameworkErrorKind.AlreadyExists : ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(f.runtime.targetStages.get('attempt'), prior);
+      assert.equal(f.runtime.targetStages.has('next'), false);
+    }
+  });
+}

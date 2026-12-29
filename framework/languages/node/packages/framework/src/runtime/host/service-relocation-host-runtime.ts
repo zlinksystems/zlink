@@ -4419,9 +4419,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private async awaitTargetCleanup(
     stagingId: string,
     previous: LocalStage | TargetPrepareOperation,
-    deadlineUnixMs: bigint,
-    signal: AbortSignal
+    request: ServiceMaintenanceRelocationPrepare,
+    signal: AbortSignal,
+    claim: () => void
   ): Promise<void> {
+    const { deadlineUnixMs } = request;
     throwIfOperationExpired(signal, deadlineUnixMs);
     const remaining = Number(deadlineUnixMs - BigInt(Date.now()));
     const timeout = new ZLinkFrameworkException(
@@ -4438,7 +4440,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       const cleanup: Promise<unknown> =
         'promise' in previous
           ? Promise.allSettled([previous.promise])
-          : this.settlePreviousTarget(stagingId, previous, waiting.signal);
+          : this.settlePreviousTarget(stagingId, previous, waiting.signal, request, claim);
       await raceAbort(cleanup, waiting.signal);
       throwIfOperationExpired(signal, deadlineUnixMs);
     } finally {
@@ -4450,8 +4452,51 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private async settlePreviousTarget(
     stagingId: string,
     stage: LocalStage,
-    signal: AbortSignal
+    signal: AbortSignal,
+    request: ServiceMaintenanceRelocationPrepare,
+    claim: () => void
   ): Promise<void> {
+    const before = stage.offer?.prepare;
+    if (
+      before !== undefined &&
+      before.relocation.high === request.relocation.high &&
+      before.relocation.low === request.relocation.low
+    ) {
+      if (
+        request.targetAttemptGeneration !== before.targetAttemptGeneration + 1n ||
+        !samePrepareIdentity(stage.offer.prepareFingerprint, request)
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.AlreadyExists,
+          'Relocation target attempt conflicts with its predecessor.'
+        );
+      }
+      // A cutover already submitted on this lane owns its verification turn.
+      let lane;
+      do {
+        lane = stage.lane;
+        await lane;
+        signal.throwIfAborted();
+      } while (lane !== stage.lane);
+      if (this.targetStages.get(stagingId) !== stage) return;
+      if (
+        stage.cutoverReceived ||
+        stage.phase !== 'ready' ||
+        stage.finalize !== undefined ||
+        this.targetStageSealed(stage)
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Relocation target attempt is closing.'
+        );
+      }
+      claim();
+      this.targetReadyResponses.delete(stagingId);
+      const cleanup = this.discardTargetStage(stagingId, stage, undefined, 'replace');
+      this.trackTargetFinalize(stage, cleanup);
+      await cleanup;
+      return;
+    }
     while (stage.terminal === undefined) {
       signal.throwIfAborted();
       if (this.targetStages.get(stagingId) !== stage) return;
@@ -4654,14 +4699,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 participants.some((participant) => participant.key === key)
               )
           );
-        if (previous === undefined) {
-          // Claim all participants in this turn, before admission or Restore can yield.
-          // A waiting Prepare holds no claim, so overlapping aggregates cannot form a cycle.
+        const claim = () => {
           const operation = this.targetPrepareOperations.get(stagingId);
           if (operation !== undefined) operation.participants = participants;
+        };
+        if (previous === undefined) {
+          claim();
           break;
         }
-        await this.awaitTargetCleanup(previous[0], previous[1], request.deadlineUnixMs, signal);
+        await this.awaitTargetCleanup(previous[0], previous[1], request, signal, claim);
       }
       const inventoryEnvelope = attachCanonicalBoundSessions(inventory.envelope, request, meshName);
       validatePrepareEnvelope(request, inventoryEnvelope);
@@ -6468,13 +6514,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
   }
 
-  private async abortTargetStage(stage: LocalStage, signal?: AbortSignal): Promise<void> {
+  private async abortTargetStage(
+    stage: LocalStage,
+    signal?: AbortSignal,
+    disposition: 'abort' | 'replace' = 'abort'
+  ): Promise<void> {
     if (stage.fallback !== undefined) stage.fallback.cancel();
     stage.outcome?.settle(false);
     stage.releaseActivation();
     const failures: unknown[] = [];
     try {
-      await this.abortTargetReservation(stage.offer.reservation, signal);
+      // The aggregate Store fence belongs to the relocation, across attempts.
+      if (disposition === 'abort')
+        await this.abortTargetReservation(stage.offer.reservation, signal);
     } catch (error) {
       failures.push(error);
     }
@@ -6494,14 +6546,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private async discardTargetStage(
     stagingId: string,
     stage: LocalStage,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    disposition: 'abort' | 'replace' = 'abort'
   ): Promise<void> {
     stage.phase = 'failed';
     this.diagnostic('warn', '[zlink.runtime.relocation.target_staging_discarded]', {
       detail: { stagingId }
     });
     try {
-      await this.abortTargetStage(stage, signal);
+      await this.abortTargetStage(stage, signal, disposition);
     } finally {
       this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
       this.targetStages.delete(stagingId);
