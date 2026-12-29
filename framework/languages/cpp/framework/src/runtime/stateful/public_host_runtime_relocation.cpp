@@ -905,6 +905,7 @@ public_host_runtime_t::observe_relocation_target (
 {
     if (!_relocation_authority)
         return relocation_target_settlement_t::retry;
+    auto outcome = relocation_target_settlement_t::retry;
     try {
         const auto observed = _relocation_authority->observe_relocation (fence);
         if (observed == stateful::relocation_authority_t::target_committed)
@@ -912,11 +913,20 @@ public_host_runtime_t::observe_relocation_target (
         if (observed == stateful::relocation_authority_t::source_preserved)
             return relocation_target_settlement_t::discard;
         if (observed == stateful::relocation_authority_t::source_lease_expired)
-            return relocation_target_settlement_t::authority_missing;
+            outcome = relocation_target_settlement_t::authority_missing;
     }
     catch (...) {
+        // An indeterminate read does not preclude independent lease loss.
     }
-    return relocation_target_settlement_t::retry;
+    try {
+        const auto live = _relocation_authority->owner_lease_live (fence.target_owner);
+        if (live && !*live)
+            return relocation_target_settlement_t::discard;
+    }
+    catch (...) {
+        // Keep the authority evidence when the lease is unknown.
+    }
+    return outcome;
 }
 
 task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
@@ -960,23 +970,10 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             _relocation_target_metrics.cutover_timeout ();
     }
     std::vector<relocation_attempt_key_t> observed;
-    for (const auto &[key, fence] : unverified) {
-        const auto outcome = observe_relocation_target (fence);
-        if (outcome == relocation_target_settlement_t::discard) {
+    // Missing alone cannot end staging before verification (§4.4).
+    for (const auto &[key, fence] : unverified)
+        if (observe_relocation_target (fence) == relocation_target_settlement_t::discard)
             observed.push_back (key);
-            continue;
-        }
-        // Before verification Missing alone cannot end staging (§4.4).
-        if (!_relocation_authority || outcome == relocation_target_settlement_t::committed)
-            continue;
-        try {
-            if (!_relocation_authority->owner_lease_live (fence.target_owner).value_or (true))
-                observed.push_back (key);
-        }
-        catch (...) {
-            // An unknown lease is not evidence of lease loss.
-        }
-    }
     co_await discard_unverified_relocation_targets (observed);
     for (const auto &key : pending)
         start_relocation_target_finalize (key);

@@ -4,6 +4,7 @@
 
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/raw_stateful_dispatch_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -108,12 +109,54 @@ class missing_authority_port_t final : public stateful::authority_relocation_por
         return std::nullopt;
     }
 
+    stateful::relocation_authority_t
+    observe_relocation (const stateful::relocation_authority_fence_t &) override
+    {
+        return observation;
+    }
+    std::optional<bool> owner_lease_live (const location_owner_token_t &,
+                                          location_store_cancellation_t) override
+    {
+        ++lease_calls;
+        if (fail_read)
+            throw std::runtime_error ("lease read failed");
+        return live;
+    }
+    stateful::relocation_authority_t observation = stateful::relocation_authority_t::unsettled;
+    bool live = true;
+    bool fail_read = false;
     std::mutex mutex;
     std::function<stateful::owner_lease_observation_t (int)> lease_fn;
     std::atomic<int> settle_calls{0};
     std::atomic<int> preserve_calls{0};
     std::atomic<int> lease_calls{0};
 };
+
+TEST (RelocationMissingAuthority, LocationRuntimeSectionTen)
+{
+    using access = runtime::host::public_host_runtime_test_access_t;
+    using outcome = access::target_outcome_t;
+    using observation = stateful::relocation_authority_t;
+    auto authority = std::make_shared<missing_authority_port_t> ();
+    auto host = std::make_shared<runtime::host::public_host_runtime_t> (
+      runtime::host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = framework_relocation_seal_fixture::test_descriptor ("target"),
+        .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()}});
+    stateful::relocation_authority_fence_t fence{};
+    fence.expected_store_version = "v1";
+    fence.target_owner = {"target", 1};
+    const auto observe = [&] { return access::observe_target (*host, authority, fence); };
+    EXPECT_EQ (observe (), outcome::retry);
+    authority->live = false;
+    EXPECT_EQ (observe (), outcome::discard);
+    authority->fail_read = true;
+    EXPECT_EQ (observe (), outcome::retry);
+    EXPECT_EQ (authority->lease_calls.load (), 3);
+    authority->fail_read = false;
+    authority->observation = observation::target_committed;
+    EXPECT_EQ (observe (), outcome::committed);
+    EXPECT_EQ (authority->lease_calls.load (), 3);
+}
 
 stateful::relocation_result_t run_missing_authority (
   const std::shared_ptr<missing_authority_port_t> &authority,
