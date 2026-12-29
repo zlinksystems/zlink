@@ -68,16 +68,23 @@ public sealed class ShutdownHeldHandlerTests
     {
         var store = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe { Late = late };
-        var port = FreePort();
-        using var server = Build(store, probe, work, port);
+        using var server = Build(store, probe, work, 0);
         await server.StartAsync();
+        var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var listener = work switch
+        {
+            Work.ClientServer => runtime.GetListenerStatus(ZLinkListenerKind.ClientServer, Channel),
+            Work.Fanout => runtime.GetListenerStatus(ZLinkListenerKind.Fanout, Channel),
+            _ => runtime.GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh),
+        };
+        var serverEndpoint = listener.Endpoint ?? throw new InvalidOperationException();
+        var port = new Uri(serverEndpoint).Port;
         var serverRid = work == Work.MeshNode ? NodeRid(server) : default;
         using var caller = work is Work.Fanout or Work.SpotLocal or Work.ActorLocal
             ? null
-            : BuildCaller(store, work, port);
+            : BuildCaller(store, work, serverEndpoint);
         if (caller is not null)
             await caller.StartAsync();
-        var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
         {
@@ -203,6 +210,42 @@ public sealed class ShutdownHeldHandlerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_after_route_mesh_listener_bind_failure_is_safe(bool asynchronous)
+    {
+        using var blocker = new TcpListener(IPAddress.Loopback, 0);
+        blocker.Server.ExclusiveAddressUse = true;
+        blocker.Start();
+        var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
+        var server = Build(
+            new ZLinkInMemoryProviderLocationStore(),
+            new Probe(),
+            Work.SpotLocal,
+            port
+        );
+
+        var startFailure = await Record.ExceptionAsync(() => server.StartAsync());
+        Assert.NotNull(startFailure);
+        IEnumerable<Exception> startFailures = startFailure is AggregateException aggregate
+            ? aggregate.Flatten().InnerExceptions
+            : [startFailure];
+        Assert.True(
+            startFailures.All(static failure => failure is not ObjectDisposedException),
+            startFailure.ToString()
+        );
+        Assert.Contains(
+            startFailures,
+            static failure => failure is Systems.Zlink.ZlinkBindException
+        );
+
+        if (asynchronous)
+            await ((IAsyncDisposable)server).DisposeAsync();
+        else
+            server.Dispose();
+    }
+
     /// <summary>
     /// The host that stops also ends the request its own handler waits on, so a handler that only
     /// waits for a peer does not need its cancellation.
@@ -213,8 +256,8 @@ public sealed class ShutdownHeldHandlerTests
         var store = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe();
         var peerProbe = new Probe();
-        using var server = Build(store, probe, Work.MeshNode, FreePort());
-        using var peer = Build(store, peerProbe, Work.MeshNode, FreePort());
+        using var server = Build(store, probe, Work.MeshNode, 0);
+        using var peer = Build(store, peerProbe, Work.MeshNode, 0);
         await server.StartAsync();
         await peer.StartAsync();
         try
@@ -298,13 +341,6 @@ public sealed class ShutdownHeldHandlerTests
             .GetMeshNodeRuntime(Mesh)
             .Node.RoutingId;
 
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
     private static IHost Build(
         ZLinkInMemoryProviderLocationStore store,
         Probe probe,
@@ -358,7 +394,11 @@ public sealed class ShutdownHeldHandlerTests
         return builder.Build();
     }
 
-    private static IHost BuildCaller(ZLinkInMemoryProviderLocationStore store, Work work, int port)
+    private static IHost BuildCaller(
+        ZLinkInMemoryProviderLocationStore store,
+        Work work,
+        string? serverEndpoint
+    )
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -367,7 +407,7 @@ public sealed class ShutdownHeldHandlerTests
             options.AddLocationStore(store);
             if (work == Work.ClientServer)
             {
-                options.AddClientServerChannel(Channel).Client().Connect($"tcp://127.0.0.1:{port}");
+                options.AddClientServerChannel(Channel).Client().Connect(serverEndpoint!);
                 return;
             }
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);

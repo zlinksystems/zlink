@@ -58,15 +58,22 @@ export class ZLinkSessionSerialExecutor {
     if (this.scheduler.admissionClosed) return false;
     const serialOptions = { ...options, lane };
     const turnWork = () => sessionSerialTurn.run(this, work);
-    const submitted = hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(turnWork, serialOptions, undefined, undefined, preparation)
-      : this.scheduler.submit(
-          bindApplicationJobPermit(turnWork),
-          serialOptions,
-          undefined,
-          undefined,
-          preparation
-        );
+    const submitted =
+      lane === 'application' && hasApplicationJobPermit()
+        ? this.scheduler.submitPreAdmitted(
+            turnWork,
+            serialOptions,
+            undefined,
+            undefined,
+            preparation
+          )
+        : this.scheduler.submit(
+            lane === 'application' ? bindApplicationJobPermit(turnWork) : turnWork,
+            serialOptions,
+            undefined,
+            undefined,
+            preparation
+          );
     void submitted.catch((error) => onRejected?.(error));
     return true;
   }

@@ -241,7 +241,8 @@ public sealed partial class StreamConnectorTests
 
     private static ZlinkStreamConnector CreateUnreliableConnector(
         UnreliableTestConnection connection,
-        IZlinkStreamCompressionCodec? compressionCodec = null
+        IZlinkStreamCompressionCodec? compressionCodec = null,
+        IZlinkStreamPayloadCodec? payloadCodec = null
     ) =>
         new(
             new ZlinkStreamConnectorOptions
@@ -251,6 +252,7 @@ public sealed partial class StreamConnectorTests
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
                 Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
                 CompressionCodec = compressionCodec,
+                PayloadCodec = payloadCodec,
             },
             _ => ValueTask.FromResult<IZlinkStreamConnection>(connection)
         );
