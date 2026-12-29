@@ -419,7 +419,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.AdmitAsync(peer, "two");
         await fixture.WaitForMonitorAsync();
         fixture.EmitReady(peer, wake: false);
-        time.Advance(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(12));
         Assert.Equal(new[] { "one", "two" }, await fixture.ReceiveAsync(2));
         Assert.Equal(1, fixture.CreatedCount(peer));
         Assert.Equal(0, fixture.Socket.DisconnectCount);
@@ -441,6 +441,69 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.WaitForEventsAsync(2);
         Assert.Equal(0, fixture.CreatedCount(peer));
         Assert.Equal(1, fixture.Socket.DisconnectCount);
+    }
+
+    [Fact]
+    public async Task Stream_admission_progresses_between_monitor_turns()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        await fixture.AdmitAsync(RoutingId.From("first"), "one");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await fixture.AdmitAsync(RoutingId.From("second"), "two");
+        time.Advance(TimeSpan.FromMilliseconds(4998));
+        var live = RoutingId.From("live");
+        await fixture.ConnectAsync(live);
+        await fixture.WaitForEmptyMonitorAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counts = new ConcurrentQueue<long>();
+        var turn = 0;
+        void Observe()
+        {
+            if (!release.Task.IsCompleted)
+            {
+                reading.TrySetResult();
+                fixture.OnRead(Observe);
+                fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+                return;
+            }
+            switch (++turn)
+            {
+                case 1:
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(1));
+                    break;
+                case 2:
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(4999));
+                    break;
+                case 3:
+                    counts.Enqueue(fixture.Socket.DisconnectCount);
+                    time.AdvanceMonotonicWithoutTimers(TimeSpan.FromMilliseconds(1));
+                    break;
+                default:
+                    counts.Enqueue(fixture.Socket.DisconnectCount);
+                    return;
+            }
+            fixture.OnRead(Observe);
+        }
+        fixture.OnRead(Observe);
+        for (var i = 0; i < 4; ++i)
+            fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+        try
+        {
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await reading.Task.WaitAsync(PacketOrderWait);
+            await fixture.AdmitAsync(live, "other");
+            Assert.Equal(new[] { "other" }, await fixture.ReceiveAsync(1));
+            await fixture.PingAsync(live);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await WaitUntilAsync(() => counts.Count == 2);
+        Assert.Equal(new long[] { 1, 2 }, counts);
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
     }
 
     private sealed class PacketOrderFixture : IAsyncDisposable
@@ -541,10 +604,42 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
         }
 
+        internal void OnRead(Action read) => _monitor.EventRead = read;
+
+        internal async Task PingAsync(RoutingId peer)
+        {
+            var pong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Socket.FrameSent = (rid, bytes) =>
+            {
+                if (
+                    rid == peer
+                    && ZLinkStreamFrameCodec.TryDecode(bytes, out var header, out _)
+                    && ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Name
+                        == "$zlink.heartbeat.pong"
+                )
+                    pong.TrySetResult();
+            };
+            var header = ZLinkStreamProtocolDefaults.EncodeHeader(
+                new(
+                    ZlinkStreamMessageKind.Control,
+                    ZlinkStreamCodec.Raw,
+                    ZlinkStreamHeaderFlags.None,
+                    null,
+                    "$zlink.heartbeat.ping",
+                    ZlinkStreamMetadata.Empty
+                )
+            );
+            Socket.EnqueuePacket(peer, header.Span, []);
+            await pong.Task.WaitAsync(PacketOrderWait);
+        }
+
         internal void AdvanceMonitor(ControllableTimeProvider time) =>
             _monitor.EventRead = () => time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
 
         internal Task WaitForEventsAsync(int count) => _monitor.WaitReceivedAsync(count);
+
+        internal Task WaitForEmptyMonitorAsync() =>
+            WaitUntilAsync(() => _monitor.EmptyPollCount > 0);
 
         internal Task WaitForMonitorAsync() => WaitUntilAsync(() => _monitor.WaitCount > 0);
 
@@ -561,7 +656,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 wake
             );
 
-        internal void EmitDisconnected(RoutingId peer) =>
+        internal void EmitDisconnected(RoutingId peer, bool wake = true) =>
             _monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.Disconnected,
@@ -570,7 +665,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                     "remote",
                     0,
                     MonitorEventFlags.None
-                )
+                ),
+                wake
             );
 
         internal int CreatedCount(RoutingId peer) => _sessions.CreatedCount(peer);

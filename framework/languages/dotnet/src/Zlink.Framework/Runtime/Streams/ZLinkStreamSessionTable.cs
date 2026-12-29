@@ -28,6 +28,7 @@ internal sealed class ZLinkStreamSessionTable(
     private HashSet<ZLinkStreamSessionRuntime.LivenessTimer> _dueLiveness = [];
     private readonly Dictionary<RoutingId, Admission> _admissions = [];
     private readonly LinkedList<RoutingId> _waiting = [];
+    private readonly LinkedList<RoutingId> _confirming = [];
     private ITimer? _timer;
     private IZLinkBackendSocketPoller? _monitorPoller;
     private int _expiryDue;
@@ -379,27 +380,38 @@ internal sealed class ZLinkStreamSessionTable(
         _timer.Change(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
-    internal ValueTask<List<RoutingId>> ExpireAsync(long cut) =>
-        _lane.RunAsync(() =>
+    // Only the monitor starts decisions, immediately before reading. An empty
+    // read covers those decisions even if more deadlines have since elapsed.
+    internal ValueTask<List<RoutingId>?> ExpireAsync(bool empty) =>
+        _lane.RunAsync<List<RoutingId>?>(() =>
         {
-            Volatile.Write(ref _expiryDue, 0);
-            var expired = new List<RoutingId>();
-            while (_waiting.First is { } first)
+            var cut = timeProvider.GetTimestamp();
+            var timeout = livenessOptions!.HeartbeatTimeout;
+            while (!empty && _waiting.First is { } next)
+            {
+                var admission = _admissions[next.Value];
+                if (timeProvider.GetElapsedTime(admission.ReceivedAt, cut) < timeout)
+                    break;
+                _waiting.RemoveFirst();
+                admission.DecisionStarted = cut;
+                _confirming.AddLast(next);
+            }
+            List<RoutingId>? expired = null;
+            while (_confirming.First is { } first)
             {
                 var id = first.Value;
                 var admission = _admissions[id];
-                if (
-                    timeProvider.GetElapsedTime(admission.ReceivedAt, cut)
-                    < livenessOptions!.HeartbeatTimeout
-                )
+                if (!empty && timeProvider.GetElapsedTime(admission.DecisionStarted, cut) < timeout)
                     break;
-                _waiting.RemoveFirst();
-                admission.Deadline = null;
                 EndAdmission(id);
                 RememberEnded(id);
-                expired.Add(id);
+                (expired ??= []).Add(id);
             }
-            ArmTimer();
+            if (_confirming.Count == 0)
+            {
+                Volatile.Write(ref _expiryDue, 0);
+                ArmTimer();
+            }
             return expired;
         });
 
@@ -408,7 +420,7 @@ internal sealed class ZLinkStreamSessionTable(
         if (admission.Deadline is not { } node)
             return;
         var first = node == _waiting.First;
-        _waiting.Remove(node);
+        node.List!.Remove(node);
         admission.Deadline = null;
         if (first)
             ArmTimer();
@@ -427,6 +439,7 @@ internal sealed class ZLinkStreamSessionTable(
         _timer?.Dispose();
         _timer = null;
         _waiting.Clear();
+        _confirming.Clear();
         foreach (var admission in _admissions.Values)
             admission.Discard();
         _admissions.Clear();
@@ -550,6 +563,7 @@ internal sealed class ZLinkStreamSessionTable(
     {
         internal bool Ready;
         internal long ReceivedAt;
+        internal long DecisionStarted;
         internal LinkedListNode<RoutingId>? Deadline;
         internal ZlinkStreamHeader? FirstHeader;
         private ZLinkStreamInboundFrame? _first;

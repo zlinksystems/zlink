@@ -1020,7 +1020,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         var monitor = Monitor!;
         await using var poller = monitor.CreateReceivePoller();
         _sessions.AttachMonitor(poller);
-        long? decisionStarted = null;
+        async ValueTask CheckAdmissions(bool empty)
+        {
+            if (await _sessions.ExpireAsync(empty).ConfigureAwait(false) is { } expired)
+                foreach (var id in expired)
+                    ExpireConnection(id);
+        }
+
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -1034,40 +1040,28 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 )
                     continue;
                 var startedAt = Stopwatch.GetTimestamp();
+                var empty = false;
                 for (
                     var count = 0;
                     !ZLinkReceiveBatchBudget.IsExhausted(count, 0, startedAt);
                     count++
                 )
                 {
-                    await poller.ResumeAsync().ConfigureAwait(false);
                     var expiring = _sessions.ExpiryDue;
-                    var cut = expiring ? _timeProvider.GetTimestamp() : 0;
-                    // A decision spans receive batches. A busy monitor can settle only
-                    // deadlines that were due at its start. An empty read covers the current cut.
-                    var exhausted =
-                        decisionStarted is { } start
-                        && _timeProvider.GetElapsedTime(start, cut)
-                            >= _livenessOptions.HeartbeatTimeout;
-                    if (exhausted || !monitor.TryRecv(out var monitorEvent))
+                    if (expiring)
+                        await CheckAdmissions(empty: false).ConfigureAwait(false);
+                    await poller.ResumeAsync().ConfigureAwait(false);
+                    if (!monitor.TryRecv(out var monitorEvent))
                     {
+                        empty = true;
                         if (expiring)
-                        {
-                            var confirmed = exhausted ? decisionStarted!.Value : cut;
-                            decisionStarted = null;
-                            foreach (
-                                var id in await _sessions
-                                    .ExpireAsync(confirmed)
-                                    .ConfigureAwait(false)
-                            )
-                                ExpireConnection(id);
-                        }
+                            await CheckAdmissions(empty: true).ConfigureAwait(false);
                         break;
                     }
-                    if (expiring)
-                        decisionStarted ??= cut;
                     await OnMonitorEventAsync(monitorEvent).ConfigureAwait(false);
                 }
+                if (!empty)
+                    await Task.Yield();
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
