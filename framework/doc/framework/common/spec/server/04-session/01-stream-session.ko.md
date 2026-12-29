@@ -255,17 +255,25 @@ connector는 connector instance별 typed codec option
 | Application handler 예외 | Transport 오류가 아니므로 session 오류 callback을 실행하지 않고 handler 예외 처리 경로를 사용한다. |
 | Session 객체 생성 실패(등록한 session type의 factory·DI가 예외로 끝남) | 아래 "Session 생성 실패" 규칙을 따른다. Session이 없으므로 session 오류 callback을 실행하지 않는다. |
 
-**Session 생성은 연결당 한 번이다.** [STREAM session](../00-foundation/02-glossary.ko.md#stream-session)은 연결 하나에 하나다. Framework는 그 연결의 session admission 경계 한 곳에서 session 객체 생성(등록한 session type의 factory·DI 호출)을 한 번만 결정한다. 연결 수립 처리와 첫 packet 처리가 동시에 생성을 요구해도 factory는 한 번 실행되고, 나중 쪽은 그 결과(만들어진 session 또는 아래 생성 실패)를 그대로 쓴다. 쓰이지 않을 session 객체를 만들었다 버리지 않는다 — application의 생성자 부작용이 두 번 일어나기 때문이다.
+**Session 생성은 연결당 한 번이다.** [STREAM session](../00-foundation/02-glossary.ko.md#stream-session)은 연결 하나에 하나다. Framework는 그 연결의 session admission 경계 한 곳에서 session 객체 생성(등록한 session type의 factory·DI 호출)을 한 번만 결정한다. 연결 수립 처리와 첫 packet 처리가 겹쳐도 factory는 한 번 실행되고, packet은 그 결과(만들어진 session 또는 아래 생성 실패)를 그대로 쓴다. 쓰이지 않을 session 객체를 만들었다 버리지 않는다 — application의 생성자 부작용이 두 번 일어나기 때문이다.
 
-**Session 생성 실패.** Framework가 연결 하나의 session 객체를 만들지 못하면(연결 수립 시점이든 첫 packet 시점이든) 그 연결의 session admission 경계 한 곳에서 다음을 정확히 한 번 한다. 같은 실패를 연결 수립과 첫 packet이 함께 보아도 한 번이다.
+**Session은 연결 수립을 확인한 뒤에만 만든다.** Framework는 그 연결이 준비됐음을 알리는 Core `CONNECTION_READY` event([`CONNECTION_READY_EDGE`](../../../../../../../core/doc/spec/core/06-monitoring.ko.md#32-value와-flags) flag가 있는 것)를 처리할 때 session을 만든다. Packet은 session을 만들게 하지 않는다. 끝난 연결의 늦은 packet이 session을 다시 만들지 않게 하기 위해서다.
+
+- Packet을 event보다 먼저 읽을 수 있다. 그 packet은 handler에 전달하지 않고 permit을 쥔 채 연결마다 하나인 줄에 읽은 순서로 둔다. Session을 만들면 줄의 packet을 그 순서로 먼저 전달하고, 그 뒤에 읽은 packet은 앞지르지 않는다. 줄에 둔 packet의 [인증 입장 판정](03-authentication-admission.ko.md#12-판정)은 header를 해석한 직후가 아니라 이렇게 전달할 때 한다. 이 줄에 따로 상한을 두지 않는다. 기다리는 packet은 다른 대기 job과 같이 [Application job queue §3](../01-execution/04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)의 상한에 든다.
+- 줄에 첫 packet을 둔 때부터 Stream node의 heartbeat timeout이 지나도록 `CONNECTION_READY`가 없으면 session을 만들지 않고 끝낸다. Permit을 기다리는 동안에도 이 시간을 멈추지 않는다. 기한이 지난 것을 판정할 때는 그 판정 시점까지 도착한 monitor event를 먼저 순서대로 처리하고, 그래도 없을 때만 끝낸다. 끝낸 뒤에 온 `CONNECTION_READY`는 연결을 이미 닫는 중이므로 아래의 기억으로 무시한다. Host가 멈춰 있던 시간 때문에 살아 있는 연결을 끊지 않기 위해서다.
+- 이 기한, 연결의 끝(`DISCONNECTED`)이나 host 종료로 session 없이 끝나면 줄의 packet을 버리고 permit을 반환한다. 기한으로 끝났으면 transport 연결도 닫는다. Session이 없으므로 session callback을 실행하지 않고, 기한으로 끝난 것은 위 표의 handshake 실패와 같이 Runtime monitoring에만 기록한다.
+- 끝난 연결의 routing ID를 기억하는 것은 늦은 packet의 permit을 빨리 반환하고 위의 늦은 event를 무시하기 위한 것이다. 기억하는 수에는 상한이 있어도 된다. 한 연결의 `CONNECTION_READY`는 한 번뿐이므로, 기억에 남아 있지 않아도 session을 두 번 만들지 않는다. 기한으로 끝낸 연결이 기억에서 밀려난 뒤에 `CONNECTION_READY`가 오면 session을 한 번 만들고, 이미 시작한 연결 닫기의 `DISCONNECTED`로 보통의 session처럼 끝난다.
+
+**Session 생성 실패.** Framework가 연결 하나의 session 객체를 만들지 못하면(기다리는 packet이 있든 없든) 그 연결의 session admission 경계 한 곳에서 다음을 정확히 한 번 한다.
 
 - 원래 예외를 기존 runtime logger에 `Error` 수준으로 기록한다. Debug 설정과 무관하게 기록한다.
-- 생성을 일으킨 packet이 있으면 그 packet을 handler에 전달하지 않고 그 packet의 message-flow를 `outcome=failed`, `reason=session_creation_failed`로 끝낸다([Message-flow tracing §3.1](../06-observability/03-message-flow-tracing.ko.md#31-모든-언어가-공유하는-닫힌-값)). `Request`는 같은 sequence의 `Error` reply(`InternalFailure`)로 끝내며, 이 reply를 먼저 제출한 뒤 아래 `session-closing`을 제출하고 [§4.1](#41-transport-종료-경계)의 transport 종료를 시작한다. 연결 수립만 있고 packet이 없으면 message가 없으므로 message-flow 기록을 만들지 않는다.
+- 줄에서 기다리는 packet이 있으면 첫 packet을 handler에 전달하지 않고 그 packet의 message-flow를 `outcome=failed`, `reason=session_creation_failed`로 끝낸다([Message-flow tracing §3.1](../06-observability/03-message-flow-tracing.ko.md#31-모든-언어가-공유하는-닫힌-값)). `Request`는 같은 sequence의 `Error` reply(`InternalFailure`)로 끝내며, 이 reply를 먼저 제출한 뒤 아래 `session-closing`을 제출하고 [§4.1](#41-transport-종료-경계)의 transport 종료를 시작한다. 줄의 나머지 packet은 전달하지 않는다. 첫 packet을 포함해 줄의 모든 packet의 permit을 한 번씩 반환한다. 생성 실패로 끝낸 인증 request는 처리 중 인증 수에 넣지 않는다. 기다리는 packet이 없으면 message가 없으므로 message-flow 기록을 만들지 않는다.
 - 그 연결을 `session-closing` control packet의 종료 사유 `TransportError`로 닫는다. 진단 문자열에는 session 생성 실패임을 적는다. 새 종료 사유를 만들지 않는다 — `TransportError`의 의미에 이 경우가 포함되고, 종료 사유는 [Stream Connector §6.2](../../stream-connector/32-stream-connector.ko.md#62-종료-사유)의 닫힌 집합이고, client 쪽에서 이 연결은 서버가 session을 열지 못한 transport 실패와 같게 다룬다. `ProtocolError`는 client의 위반을 뜻하므로 쓰지 않는다.
+- 연결이 이미 끝났으면 reply와 `session-closing`을 제출하지 않고 예외 기록과 정리만 한다.
 - 연결 하나의 생성 실패로 process나 다른 연결을 끝내지 않는다.
 
 Session 오류 callback은 monitor에서 관찰 가능한 transport 오류를 session 단위로 다시
-올려주는 축으로만 제한한다. Core monitor의 `DISCONNECTED` event로 연결이 끝나면 Framework는 네 언어 모두
+올려주는 축으로만 제한한다. Session이 있는 연결이 Core monitor의 `DISCONNECTED` event로 끝나면 Framework는 네 언어 모두
 session 오류 callback을 `TransportError` 종류로 한 번 실행한 뒤 기존 연결 종료 처리를 한다. 이 오류는 Core가
 그 event의 `value`로 알린 `zlink_disconnect_reason_t` 값을 선택 필드(언어별 이름은 각 exact interface의
 `disconnectReason`·`DisconnectReason`·`disconnect_reason()`)에 그대로 담는다. 이 필드는 `DISCONNECTED`로 생긴
@@ -415,8 +423,14 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
   매칭해 정상 완료한다.
 - Handshake 실패와 socket 단위 오류는 session 오류 callback을 실행하지 않고 runtime monitoring에만
   기록된다.
-- Session factory가 예외를 던지면, 연결 수립 시점과 첫 packet 시점 각각에서 원래 예외가 Error로 한 번 기록되고 client는 `TransportError` 종료 사유로 끊김을 관찰한다. 첫 packet이 `Request`면 `Error(InternalFailure)` reply를 받는다. 같은 host의 다른 연결은 계속 동작한다.
+- Session factory가 예외를 던지면, 기다리는 packet이 없을 때와 있을 때 각각 원래 예외가 Error로 한 번 기록된다. 연결이 살아 있으면 client는 `TransportError` 종료 사유로 끊김을 관찰하고, 첫 packet이 `Request`이면 그 전에 `Error(InternalFailure)` reply를 받는다. 같은 host의 다른 연결은 계속 동작한다.
 - 연결 수립 처리와 첫 packet 처리를 겹치게 한 연결(지연 주입으로 순서를 강제)에서 session factory가 정확히 한 번 실행되고, 첫 packet은 그 session의 handler로 간다.
+- `CONNECTION_READY`보다 먼저 읽은 packet은 session이 만들어진 뒤 읽은 순서로 전달되고, 그동안 permit을 쥔다. 다른 연결의
+  packet은 permit이 남아 있으면 계속 처리된다.
+- 끝난 연결의 늦은 packet은, 그 routing ID를 기억하고 있지 않아도 session factory와 session callback을 실행하지 않고
+  permit을 반환한다.
+- `CONNECTION_READY` 없이 heartbeat timeout이 지나거나 host가 종료되면 session factory와 session callback이 실행되지 않고
+  permit이 모두 반환된다. 기한을 판정할 때 이미 도착해 있던 `CONNECTION_READY`는 session을 한 번 만든다.
 - Core `DISCONNECTED` event로 끝난 session의 오류 callback에서 그 event의 `zlink_disconnect_reason_t`
   값을 읽을 수 있고, 값은 Core가 알린 값과 같다.
 
