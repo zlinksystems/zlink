@@ -153,6 +153,86 @@ final class ZLinkJavaStreamRelocationTest {
     }
 
     @Test
+    void relocatedBindingUsesTheTargetSpotNodeForRelayAndUnbind() throws Exception {
+        var context = Zlink.createContext();
+        var sourceNode = new ZLinkJavaRawMeshNode(context, "source-mesh");
+        var targetNode = new ZLinkJavaRawMeshNode(context, "target-mesh");
+        var session = RoutingId.from("cross-mesh-session");
+        var targetReceived = new CompletableFuture<Void>();
+        try {
+            sourceNode.setRoutingId(RoutingId.from("cross-mesh-source"));
+            sourceNode.setBind("inproc://cross-mesh-source-" + System.nanoTime());
+            sourceNode.start();
+            targetNode.setRoutingId(RoutingId.from("cross-mesh-target"));
+            targetNode.setBind("inproc://cross-mesh-target-" + System.nanoTime());
+            targetNode.start();
+            ZLinkTestSessionOwners.install(sourceNode);
+            ZLinkTestSessionOwners.install(targetNode);
+            ZLinkBackendActorRef source;
+            ZLinkBackendActorRef target;
+            try (var sourceMessage = Message.from("source");
+                    var targetMessage = Message.from("target")) {
+                source = sourceNode.spotNode().createActor("player", sourceMessage);
+                target = targetNode.spotNode().createActor("player", targetMessage);
+            }
+            targetNode
+                    .spotNode()
+                    .entrySpot()
+                    .onDispatchEvent(
+                            info -> {
+                                if (info.event() == ZLinkBackendSpotDispatchEvent.ACTOR_READABLE) {
+                                    info.actorMessages().forEach(received -> received.close());
+                                    targetReceived.complete(null);
+                                }
+                            });
+            var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), sourceNode);
+            try {
+                stream.startSessionService();
+                stream.bindActor(session, source, 1, 1)
+                        .submit(REQUEST_TIMEOUT)
+                        .toCompletableFuture()
+                        .join();
+                stream.publishBoundActor(session, "player");
+                stream.relocateBoundActor(
+                                session,
+                                "player",
+                                stream.boundActorBindingGeneration(session, "player"),
+                                target,
+                                targetNode.spotNode(),
+                                REQUEST_TIMEOUT)
+                        .toCompletableFuture()
+                        .join();
+                try (var payload = Message.from("after-relocation")) {
+                    assertTrue(
+                            stream.sendBoundActor(
+                                    session, "player", List.of(payload), SendFlags.DONT_WAIT));
+                }
+                targetReceived.get(REQUEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                stream.unbindActor(session, "player")
+                        .submit(REQUEST_TIMEOUT)
+                        .toCompletableFuture()
+                        .join();
+                try (var payload = Message.from("after-unbind")) {
+                    assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    stream.sendBoundActor(
+                                            session,
+                                            "player",
+                                            List.of(payload),
+                                            SendFlags.DONT_WAIT));
+                }
+            } finally {
+                stream.close();
+            }
+        } finally {
+            targetNode.close();
+            sourceNode.close();
+            context.close();
+        }
+    }
+
+    @Test
     void retiredSourceDoesNotPreventTheSameBindingFromMovingToTheTarget() {
         try (var fixture = new Fixture()) {
             long generation = fixture.generation();
@@ -300,7 +380,7 @@ final class ZLinkJavaStreamRelocationTest {
 
         CompletionStage<Void> relocate() {
             return stream.relocateBoundActor(
-                    session, "player", generation(), target, REQUEST_TIMEOUT);
+                    session, "player", generation(), target, node.spotNode(), REQUEST_TIMEOUT);
         }
 
         @Override

@@ -339,6 +339,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
             String actorId,
             long bindingGeneration,
             ZLinkBackendActorRef targetActor,
+            ZLinkInternalSpotNode targetSpotNode,
             Duration timeout) {
         return unbindActor(sessionRid, actorId)
                 .submit(timeout)

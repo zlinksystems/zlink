@@ -926,7 +926,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 });
     }
 
-    private ZLinkInternalSpotNode actorSpotNode(String meshName) {
+    ZLinkInternalSpotNode actorSpotNode(String meshName) {
         ZLinkInternalSpotNode actorNode = actorSpotNodes.get(meshName);
         if (actorNode == null) {
             throw new ZLinkConfigurationException(

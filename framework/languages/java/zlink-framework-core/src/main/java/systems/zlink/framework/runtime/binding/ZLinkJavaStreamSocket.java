@@ -1406,6 +1406,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             String actorId,
             long bindingGeneration,
             ZLinkBackendActorRef targetActor,
+            ZLinkInternalSpotNode targetSpotNode,
             Duration timeout) {
         if (targetActor == null
                 || !actorId.equals(targetActor.actorId())
@@ -1434,7 +1435,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                         bindingGeneration,
                         source.actorSlot(),
                         source.udpGeneration(),
-                        source.spotNode(),
+                        (ZLinkJavaRawSpotNode) targetSpotNode,
                         timeout)
                 .thenCompose(
                         accepted -> {

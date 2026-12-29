@@ -232,7 +232,12 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     targetNodeGeneration);
         }
         return stream.relocateBoundActor(
-                sessionRid, ref.actorId(), bindingGeneration(), targetActor, timeout);
+                sessionRid,
+                ref.actorId(),
+                bindingGeneration(),
+                targetActor,
+                actors == null ? null : actors.actorSpotNode(targetMeshName),
+                timeout);
     }
 
     void commitPreparedNativeActorRoute(ZLinkBackendActorRef targetActor) {

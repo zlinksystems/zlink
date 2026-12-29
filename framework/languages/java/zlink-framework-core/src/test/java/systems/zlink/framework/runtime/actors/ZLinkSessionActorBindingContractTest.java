@@ -2937,6 +2937,7 @@ final class ZLinkSessionActorBindingContractTest {
                 String actorId,
                 long bindingGeneration,
                 ZLinkBackendActorRef targetActor,
+                ZLinkInternalSpotNode targetSpotNode,
                 Duration timeout) {
             preparedNodes.add(targetActor.nodeRid());
             if (relocationEntered != null) {
@@ -2946,7 +2947,7 @@ final class ZLinkSessionActorBindingContractTest {
                 return relocationPreparation;
             }
             return ZLinkBackendStreamSocket.super.relocateBoundActor(
-                    sessionRid, actorId, bindingGeneration, targetActor, timeout);
+                    sessionRid, actorId, bindingGeneration, targetActor, targetSpotNode, timeout);
         }
 
         @Override

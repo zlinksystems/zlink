@@ -662,7 +662,7 @@ final class ZLinkBoundActorRouteContractTest {
                                 new Class<?>[] {ZLinkBackendStreamSocket.class},
                                 (proxy, method, arguments) -> {
                                     assertEquals("relocateBoundActor", method.getName());
-                                    assertEquals(Duration.ZERO, arguments[4]);
+                                    assertEquals(Duration.ZERO, arguments[5]);
                                     attempts.incrementAndGet();
                                     return CompletableFuture.failedFuture(bindingFailure);
                                 });
