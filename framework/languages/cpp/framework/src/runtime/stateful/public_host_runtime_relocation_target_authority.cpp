@@ -502,15 +502,21 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
                                          "Relocation target preparation lost its authority fence");
     }
     co_return co_await _relocation_session_terminal_lane.run_task ([&] {
+        // Keep the previous fence until the Store confirms its successor.
+        if (source && source->kind == stateful::object_kind_t::actor && !version.empty ()) {
+            auto &owner = _relocation_target_attempts.at (key);
+            owner.prepared_actor = std::make_shared<prepared_actor_t> (prepared_actor_t{
+              stateful::relocation_authority_fence_t::from_prepare (*source, prepare),
+              std::move (version)});
+        }
         auto &attempt = current_attempt ();
-        if (source)
-            attempt.prepared_version = std::move (version);
         const auto sent = submit && submit ();
-        if (sent && !relocation_target_wire_ready (attempt))
-            set_relocation_finalize_at_on_lane (
-              attempt,
-              std::chrono::steady_clock::now ()
-                + (attempt.contended ? std::chrono::milliseconds (0) : _relocation_cutover_wait));
+        if (sent && !relocation_target_wire_ready (attempt)) {
+            const auto now = std::chrono::steady_clock::now ();
+            attempt.warning_at = now + _relocation_cutover_wait;
+            set_relocation_finalize_at_on_lane (attempt,
+                                                attempt.waiters ? now : attempt.warning_at);
+        }
         return sent;
     });
 }

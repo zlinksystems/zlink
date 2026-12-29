@@ -67,6 +67,7 @@ task_t<bool> public_host_runtime_t::claim_relocation_participants (
     std::sort (participants.begin (), participants.end ());
     std::shared_ptr<task_completion_source_t<void>> wait;
     std::vector<relocation_target_attempt_t> discarded;
+    std::optional<relocation_attempt_key_t> waiting_on;
     bool verified = false;
     for (;;) {
         const bool verify = co_await _relocation_session_terminal_lane.run_task ([&] {
@@ -125,13 +126,13 @@ task_t<bool> public_host_runtime_t::claim_relocation_participants (
                         throw framework_exception_t (framework_error_kind_t::unavailable,
                                                      "Previous relocation has ended");
                     // Transfer the whole reservation in this turn. No Store abort on handover.
-                    removed->prepared_version.clear ();
+                    current.prepared_actor = std::move (removed->prepared_actor);
                     removed->authority_fence.reset ();
                     discarded.push_back (std::move (*removed));
                     break;
                 }
-                if (!prior.contended) {
-                    prior.contended = true;
+                waiting_on = held->second;
+                if (++prior.waiters == 1) {
                     if (prior.phase == relocation_target_phase_t::waiting_cutover
                         && relocation_target_wire_ready (prior))
                         set_relocation_finalize_at_on_lane (prior,
@@ -173,9 +174,16 @@ task_t<bool> public_host_runtime_t::claim_relocation_participants (
         co_return true;
     // A failed predecessor still relinquishes its keys after rollback. Only
     // the observer's deadline and stop token belong to the new request.
-    (co_await observe_until (await_result (wait->task ()), deadline,
-                             pending.cancellation->get_token ()))
-      .value ();
+    auto observed = co_await observe_until (await_result (wait->task ()), deadline,
+                                            pending.cancellation->get_token ());
+    if (waiting_on)
+        co_await _relocation_session_terminal_lane.run_task ([&] {
+            auto prior = _relocation_target_attempts.find (*waiting_on);
+            if (prior != _relocation_target_attempts.end () && prior->second.terminal == wait
+                && prior->second.waiters != 0)
+                --prior->second.waiters;
+        });
+    observed.value ();
     co_return false;
 }
 

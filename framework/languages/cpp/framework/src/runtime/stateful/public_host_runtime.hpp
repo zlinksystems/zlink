@@ -1390,16 +1390,23 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     static stateful::relocation_authority_fence_t
     relocation_target_fence (const relocation_target_attempt_t &attempt);
     relocation_target_settlement_t
-    observe_relocation_target (const stateful::relocation_authority_fence_t &fence) const noexcept;
+    observe_relocation_target (const stateful::relocation_authority_fence_t &fence,
+                               bool contended = false) const noexcept;
     bool
     adopt_committed_session_route_authorities (relocation_target_attempt_t &attempt) const noexcept;
     struct pending_relocation_assembly_t;
     using participant_key_t = std::pair<stateful::object_kind_t, std::string>;
+    struct prepared_actor_t
+    {
+        stateful::relocation_authority_fence_t fence;
+        std::string version;
+    };
     struct relocation_target_attempt_t
     {
         std::vector<participant_key_t> participants;
-        std::string prepared_version;
-        bool contended = false;
+        std::shared_ptr<prepared_actor_t> prepared_actor;
+        std::size_t waiters = 0;
+        std::chrono::steady_clock::time_point warning_at{};
         bool adoption_only = false;
         struct session_route_state_t
         {
@@ -1571,9 +1578,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       const relocation_attempt_key_t &key,
       const pending_relocation_assembly_t &pending,
       const std::vector<stateful::relocation_participant_identity_t> &inventory);
-    task_t<void> settle_actor_discard (stateful::relocation_authority_fence_t fence,
-                                       std::string version);
-    std::stop_source _target_discard_stop;
+    void register_actor_discard (relocation_target_attempt_t &attempt);
+    task_t<void> settle_actor_discard (std::shared_ptr<prepared_actor_t> prepared,
+                                       task_t<void> released,
+                                       std::stop_token stop);
+    std::mutex _actor_discard_mutex;
+    std::set<std::shared_ptr<task_completion_source_t<void>>> _actor_discards;
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
     std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;

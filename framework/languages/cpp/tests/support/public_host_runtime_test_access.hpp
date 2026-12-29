@@ -41,15 +41,21 @@ struct public_host_runtime_test_access_t
         host._relocation_authority = std::move (authority);
         public_host_runtime_t::relocation_target_attempt_t attempt;
         attempt.prepare = prepare;
-        if (!host._relocation_authority
-               ->record_target_prepared (source, prepare, &attempt.prepared_version)
+        std::string version;
+        if (!host._relocation_authority->record_target_prepared (source, prepare, &version)
                .result ()
                .value ())
             throw std::logic_error ("Target preparation was rejected");
         attempt.sources = {source};
         attempt.targets = {target};
         attempt.terminal = std::make_shared<task_completion_source_t<void>> ();
-        host.discard_relocation_target_attempts ({attempt}).result ().value ();
+        attempt.prepared_actor = std::make_shared<public_host_runtime_t::prepared_actor_t> (
+          public_host_runtime_t::prepared_actor_t{host.relocation_target_fence (attempt), version});
+        host._relocation_target_attempts.emplace (
+          public_host_runtime_t::relocation_attempt_key_t{
+            prepare.relocation.high, prepare.relocation.low, prepare.target_attempt_generation},
+          std::move (attempt));
+        host.seal_relocation_targets ().result ().value ();
     }
 
     using target_outcome_t = public_host_runtime_t::relocation_target_settlement_t;

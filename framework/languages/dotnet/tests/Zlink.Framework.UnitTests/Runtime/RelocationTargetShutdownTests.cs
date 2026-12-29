@@ -215,7 +215,18 @@ public sealed partial class RelocationBehaviorConformanceTests
     [Fact]
     public async Task Host_relocation_14_cleanup_order() => await ShutdownTargetAsync(true, 4);
 
-    private async Task ShutdownTargetAsync(bool spot, int order, string? completion = null)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Actor_target_follows_host_relocation_section_fourteen(bool deadline) =>
+        await ShutdownTargetAsync(false, 0, holdAbort: deadline);
+
+    private async Task ShutdownTargetAsync(
+        bool spot,
+        int order,
+        string? completion = null,
+        bool holdAbort = false
+    )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
             "ZLINK_RELOCATION_TEST_FLOW_PATH"
@@ -224,7 +235,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ? new TestHostMessageFlowListener($"{flowPath}.{spot}.{order}.{completion}")
             : null;
         var observeWork = spot && order is 1 or 2;
-        var expire = completion == "expire";
+        var expire = completion == "expire" || holdAbort;
         var failure = completion == "throw" ? new InvalidOperationException() : null;
         var diagnostics = new ConcurrentQueue<Exception>();
         var releaseInitialize = new TaskCompletionSource(
@@ -438,6 +449,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 target.Runtime.Registration.Locations,
                 order
             );
+            settlement.HoldAbort = holdAbort;
             Task? cutover = null;
             if (order is 1 or 2)
             {
@@ -518,6 +530,23 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 trace.ReleaseTargetLifecycle.TrySetResult();
             }
+            if (holdAbort)
+            {
+                await settlement.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, forced.Reason);
+                settlement.Release.TrySetResult();
+                await settlement.Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(1, settlement.AbortCount);
+                var sourceState = await source.Runtime.EnsureStartedStateAsync(
+                    CancellationToken.None
+                );
+                using var release = sourceState.ForceStopTokenSource.Token.Register(() =>
+                    probe.ReleaseCutoverSend.TrySetResult()
+                );
+                await source.Runtime.ForceStopAsync(CancellationToken.None);
+                return;
+            }
             if (order is 0 or 3)
             {
                 var stopped = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
@@ -533,6 +562,17 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 if (order == 0)
                 {
+                    if (!spot)
+                    {
+                        Assert.Equal(1, settlement.AbortCount);
+                        var stored = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                            settlement.AbortResult
+                        );
+                        Assert.Equal(
+                            Zlink.Framework.Runtime.Protocol.ServiceWireV1.RelocationPhase.Aborted,
+                            stored.Snapshot.Relocation!.Phase
+                        );
+                    }
                     await probe.DeliverCapturedCutoverAsync();
                     var sourceRid = source.LocalNodeRid;
                     var sourceState = await source.Runtime.EnsureStartedStateAsync(
@@ -708,6 +748,9 @@ public class ShutdownSettlementRepository : DispatchProxy
     private Task? _holdReadAfter;
     private bool _sourceReadHeld;
     internal CancellationToken SourceReadCancellation;
+    internal bool HoldAbort;
+    internal int AbortCount;
+    internal object? AbortResult;
     internal int TargetCasCount;
     internal object? CommitResult;
     internal TaskCompletionSource Blocked { get; } =
@@ -732,10 +775,45 @@ public class ShutdownSettlementRepository : DispatchProxy
         return proxy;
     }
 
+    private async ValueTask<ZLinkAuthorityCompareExchangeResult> AbortAsync(object?[] args)
+    {
+        Interlocked.Increment(ref AbortCount);
+        if (HoldAbort)
+        {
+            Blocked.TrySetResult();
+            await Release.Task;
+            Settled.TrySetResult();
+            throw new IOException();
+        }
+        var result = await _inner.CompareExchangeAuthorityAsync(
+            (ZLinkAuthorityKey)args[0]!,
+            (string)args[1]!,
+            (ZLinkAuthorityMutation)args[2]!,
+            (CancellationToken)args[3]!
+        );
+        AbortResult = result;
+        return result;
+    }
+
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (
             method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
+            && args![2]
+                is ZLinkAuthorityMutation.Put
+                {
+                    Relocation.Phase: Zlink
+                        .Framework
+                        .Runtime
+                        .Protocol
+                        .ServiceWireV1
+                        .RelocationPhase
+                        .Aborted
+                }
+        )
+            return AbortAsync(args);
+        if (
+            method.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
             && args![2]
                 is ZLinkAuthorityMutation.Put
                 {

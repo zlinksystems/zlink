@@ -24,6 +24,7 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
+#include "runtime/timers/async_delay.hpp"
 
 #include <gtest/gtest.h>
 #include <zlink/framework.hpp>
@@ -257,6 +258,48 @@ mesh::raw_mesh_node_options_t node_options (std::string_view rid)
 
 // One target host that owns the execution gate and the handlers of the restored Spot. The test
 // is the source: it sends the payload, the records before the cutover, and the cutover.
+class target_authority_t final : public m6c_test::memory_authority_store_t
+{
+  public:
+    fw::task_t<bool> record_target_prepared (const sf::object_ref_t &,
+                                             const wire::relocation_prepare_t &prepare,
+                                             std::string *version) override
+    {
+        const auto generation = prepare.target_attempt_generation;
+        if (generation == rejected)
+            co_return false;
+        if (version)
+            *version = std::to_string (generation);
+        co_return true;
+    }
+
+    fw::task_t<sf::relocation_authority_t>
+    abort_prepared_actor (const sf::relocation_authority_fence_t &fence,
+                          const std::string &version,
+                          std::stop_token) override
+    {
+        EXPECT_EQ (version, std::to_string (fence.target_attempt_generation));
+        discarded.store (fence.target_attempt_generation);
+        ++submissions;
+        if (response)
+            co_return co_await response->task ();
+        co_return sf::relocation_authority_t::source_preserved;
+    }
+
+    sf::relocation_authority_t
+    observe_contended_relocation (const sf::relocation_authority_fence_t &fence) override
+    {
+        ++contended_reads;
+        return observe_relocation (fence);
+    }
+
+    std::atomic<int> contended_reads{0};
+    std::atomic<std::uint64_t> rejected{0};
+    std::atomic<std::uint64_t> discarded{0};
+    std::atomic<int> submissions{0};
+    std::shared_ptr<fw::task_completion_source_t<sf::relocation_authority_t>> response;
+};
+
 class RelocationPublishReceive : public testing::Test
 {
   protected:
@@ -577,8 +620,9 @@ class RelocationPublishReceive : public testing::Test
                 "authority-v1"};
     }
 
-    std::shared_ptr<m6c_test::memory_authority_store_t> authority =
-      std::make_shared<m6c_test::memory_authority_store_t> ();
+    std::mutex delay_mutex;
+    detail::delay_owner_t delays{delay_mutex};
+    std::shared_ptr<target_authority_t> authority = std::make_shared<target_authority_t> ();
     std::shared_ptr<published_room_t> room = std::make_shared<published_room_t> ();
     std::shared_ptr<detail::spot_node_builder_state_t> node;
     std::shared_ptr<detail::spot_context_state_t> state;
@@ -691,7 +735,8 @@ TEST_F (RelocationPublishReceive, TargetObservationSectionFour)
         std::lock_guard lock (authority->mutex);
         return authority->observations;
     };
-    ASSERT_TRUE (pump_until ([&] { return observed () >= 1; }));
+    ASSERT_TRUE (
+      pump_until ([&] { return observed () >= 1 && authority->contended_reads.load () > 0; }));
     EXPECT_FALSE (next.await_ready ());
     {
         std::lock_guard lock (authority->mutex);
@@ -803,6 +848,36 @@ TEST_F (RelocationPublishReceive, TargetShutdownSectionFour)
     ASSERT_TRUE (pump_until ([&] { return closing.await_ready (); }));
     EXPECT_TRUE (closing.result ());
     EXPECT_FALSE (target_holds (room_object ()));
+}
+
+TEST_F (RelocationPublishReceive, ActorHandoverSectionNine)
+{
+    ASSERT_TRUE (restore (member_object (), {}));
+    ASSERT_TRUE (restore (member_object (), {}, 2));
+    EXPECT_EQ (authority->submissions.load (), 0);
+    authority->rejected = 3;
+    EXPECT_FALSE (restore (member_object (), {}, 3));
+    ASSERT_TRUE (pump_until ([&] { return authority->submissions.load () != 0; }));
+    EXPECT_EQ (authority->discarded.load (), 2u);
+    EXPECT_EQ (authority->submissions.load (), 1);
+}
+
+TEST_F (RelocationPublishReceive, TargetHostSectionFourteen)
+{
+    target->set_delay_owner (delays);
+    ASSERT_TRUE (restore (member_object (), {}));
+    authority->response =
+      std::make_shared<fw::task_completion_source_t<sf::relocation_authority_t>> ();
+    auto closing = target->seal_relocation_targets ();
+    const auto submitted = pump_until ([&] { return authority->submissions.load () != 0; });
+    EXPECT_TRUE (submitted);
+    EXPECT_FALSE (target_holds (member_object ()));
+    EXPECT_FALSE (closing.await_ready ());
+    delays.request_stop ();
+    EXPECT_TRUE (pump_until ([&] { return closing.await_ready (); }));
+    authority->response->complete (
+      fw::result_t<sf::relocation_authority_t>::success (sf::relocation_authority_t::unsettled));
+    EXPECT_EQ (authority->submissions.load (), 1);
 }
 
 TEST_F (RelocationPublishReceive, TargetHandoverSectionNine)

@@ -527,7 +527,19 @@ async function standaloneActorFixture({
       envelope: resolved.envelope,
       discard: (signal) => receiver.abortTargetReservation(reservation, signal),
       release: () => receiver.releaseUnpublishedReservation(reservation),
-      drain: () => receiver.drainTargetAttempts(),
+      drain: (deadline) => {
+        receiver.options.shutdownRequested = () => AbortSignal.abort();
+        receiver.targetStages.set('target', {
+          lane: Promise.resolve(),
+          phase: 'ready',
+          cutoverReceived: false,
+          offer: { reservation },
+          owner: { abort: async () => {} },
+          releaseActivation() {},
+          releaseJoinAdmission() {}
+        });
+        return receiver.drainTargetAttempts(deadline);
+      },
       commit: () =>
         receiver.commitTargetReservation(
           {
@@ -636,6 +648,12 @@ test('standalone Actor target respects Location runtime §9.1', async () => {
   assert.equal((await fixture.readAuthority()).storeVersion.value, committed.storeVersion.value);
 });
 
+test('standalone Actor drain follows Host relocation §14', async () => {
+  const { prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  await attempt.drain();
+  assert.equal((await readAuthority()).relocation.phase, 'aborted');
+});
 
 test('standalone Actor host follows Location runtime §10', async () => {
   const { repository, prepareAttempt, readAuthority } = await standaloneActorFixture();
@@ -644,7 +662,9 @@ test('standalone Actor host follows Location runtime §10', async () => {
   let submitted = 0;
   let reads = 0;
   let respond;
-  const blocked = new Promise((resolve) => { respond = resolve; });
+  const blocked = new Promise((resolve) => {
+    respond = resolve;
+  });
   repository.compareExchangeAuthority = async () => {
     submitted += 1;
     await blocked;
@@ -655,11 +675,18 @@ test('standalone Actor host follows Location runtime §10', async () => {
     reads += 1;
     return read(...args);
   };
-  attempt.release();
+  const deadline = new AbortController();
+  let finished = false;
+  const drained = attempt.drain(deadline.signal).then(() => {
+    finished = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(submitted, 1);
-  const drained = attempt.drain();
-  respond();
+  assert.equal(finished, false);
+  deadline.abort();
   await drained;
+  respond();
+  await new Promise((resolve) => setImmediate(resolve));
   attempt.release();
   assert.equal(submitted, 1);
   assert.equal(reads, 0);

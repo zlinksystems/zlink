@@ -870,6 +870,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     } catch (error) {
       errors.push(error);
     }
+    this.targetPublicationStop.abort();
     this.targetStages.clear();
     this.terminalTargets.clear();
     const stoppedAssemblyError = new ZLinkFrameworkException(
@@ -963,7 +964,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
       })
     );
-    await Promise.allSettled(this.targetAborts);
+    const stop = this.targetPublicationStop.signal;
+    if (!stop.aborted) {
+      await raceAbort(Promise.allSettled(this.targetAborts), stop).catch((error: unknown) => {
+        if (!stop.aborted) throw error;
+      });
+    }
     const errors = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason as unknown] : []
     );
@@ -6511,7 +6517,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   // Before verification this host cannot have submitted NewOwner. Local
   // rollback need not wait for the Store to retire the reservation.
   private releaseUnpublishedReservation(reservation: TargetRelocationReservation): void {
-    const signal = this.targetPreparationStop.signal;
+    const signal = this.targetPublicationStop.signal;
     if (signal.aborted) return;
     const pending = this.abortTargetReservation(reservation, signal)
       .then(
@@ -6558,17 +6564,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         })
       }
     };
-    while (!signal.aborted && !this.disposed) {
+    while (!signal.aborted) {
       const result = await this.requireLocationStore()
         .compareExchangeAuthority(key, expected.storeVersion, mutation, signal)
         .catch((error: unknown) => {
           if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
           return undefined;
         });
-      if (result?.kind === 'stored' || signal.aborted || this.disposed) return undefined;
+      if (result?.kind === 'stored' || signal.aborted) return undefined;
       const observed = await this.readAggregateForCommitRetry(publication, signal);
       if (observed.kind === 'committed') return observed.authorities.get(key.value);
-      if (observed.kind === 'stale' || signal.aborted || this.disposed) return undefined;
+      if (observed.kind === 'stale' || signal.aborted) return undefined;
       if (
         await this.exactSourceLeaseExpired(plan.targetOwner, signal).catch((error: unknown) => {
           if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;

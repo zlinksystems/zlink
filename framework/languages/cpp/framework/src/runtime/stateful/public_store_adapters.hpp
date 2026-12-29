@@ -609,6 +609,16 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     relocation_authority_t observe_relocation (const relocation_authority_fence_t &fence) override
     {
+        return observe_target (fence, false);
+    }
+    relocation_authority_t
+    observe_contended_relocation (const relocation_authority_fence_t &fence) override
+    {
+        return observe_target (fence, true);
+    }
+    relocation_authority_t observe_target (const relocation_authority_fence_t &fence,
+                                           bool contended)
+    {
         try {
             const auto key =
               relocation_authority_key (object_ref_t{.kind = fence.kind, .key = fence.key});
@@ -618,7 +628,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             };
             const auto read = primary ();
             const auto observed = settlement_of (read, fence);
-            if (observed != relocation_authority_t::unsettled
+            if (!contended || observed != relocation_authority_t::unsettled
                 || fence.kind != object_kind_t::user_spot)
                 return observed;
             const auto &row = std::get<authority_snapshot_t> (read);

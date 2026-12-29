@@ -215,6 +215,11 @@ class authority_relocation_port_t
                  ? relocation_authority_t::target_committed
                  : relocation_authority_t::unsettled;
     }
+    virtual relocation_authority_t
+    observe_contended_relocation (const relocation_authority_fence_t &fence)
+    {
+        return observe_relocation (fence);
+    }
     /* Source-side historical commit and current first-target Follow decision
      * (Location runtime §10), shared by observation and Preserve conflicts. */
     virtual task_t<source_relocation_settlement_t>

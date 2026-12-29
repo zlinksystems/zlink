@@ -409,6 +409,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                             prepared.Payload,
                             cancellationToken
                         )
+                        .AsTask()
+                        .WaitAsync(cancellationToken)
                         .ConfigureAwait(false)
                     is not null
                 )
@@ -421,6 +423,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             }
             cancellationToken.ThrowIfCancellationRequested();
             var current = await TryReadAfterUncertainAsync(key, cancellationToken)
+                .AsTask()
+                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
             if (current is ZLinkAuthorityReadResult.Found found)
             {
