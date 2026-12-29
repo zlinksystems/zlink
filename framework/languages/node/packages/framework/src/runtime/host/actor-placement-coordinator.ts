@@ -295,18 +295,46 @@ export class ZLinkActorPlacementCoordinator {
           'Actor creation'
         );
         let reserved;
+        const reservation = this.options.store.reserve(
+          {
+            key: { kind: 'actor', globalId: actorId },
+            intent: { stableType, requestBytes: requestPayload },
+            target: reservationTarget(target),
+            creatingPayload,
+            capacity: { actors: 1, spots: 0 }
+          },
+          reservationDeadline.signal,
+          BigInt(deadlineUnixMs)
+        );
         try {
-          reserved = await this.options.store.reserve(
-            {
-              key: { kind: 'actor', globalId: actorId },
-              intent: { stableType, requestBytes: requestPayload },
-              target: reservationTarget(target),
-              creatingPayload,
-              capacity: { actors: 1, spots: 0 }
-            },
-            reservationDeadline.signal,
-            BigInt(deadlineUnixMs)
-          );
+          reserved = await awaitWithAbort(reservation, deadline.signal);
+        } catch (error) {
+          if (deadline.signal.aborted) {
+            void reservation
+              .then(async (late) => {
+                if (late.kind !== 'reserved') return;
+                const cleanup = createObjectOperationDeadline(
+                  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+                  'Actor creation'
+                );
+                try {
+                  await this.options.store.abort(
+                    {
+                      key: { kind: 'actor', globalId: actorId },
+                      reservationId: late.creating.pendingCreation!.reservationId,
+                      expectedStoreVersion: late.creating.storeVersion.value,
+                      target: reservationTarget(target)
+                    },
+                    cleanup.signal
+                  );
+                } finally {
+                  cleanup.close();
+                }
+              })
+              .catch(() => undefined);
+            deadline.signal.throwIfAborted();
+          }
+          throw error;
         } finally {
           reservationDeadline.close();
         }

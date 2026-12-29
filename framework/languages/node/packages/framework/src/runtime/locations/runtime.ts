@@ -253,8 +253,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private readonly ownerAdmissionChangedHandlers = new Set<(open: boolean) => void>();
   private readonly executionWakes = new Set<() => void>();
 
-  captureExecutionTerm(): number {
-    return this.executionRight.state().term;
+  captureExecutionTerm(): number | undefined {
+    return this.started ? this.executionRight.state().term : undefined;
   }
 
   checkExecutionTerm(createdIn: number): ZLinkExecutionDecision {

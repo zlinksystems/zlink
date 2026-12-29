@@ -272,37 +272,63 @@ export class ZLinkUserSpotCreationCoordinator {
             Math.max(0, deadlineMs - performance.now()),
             'User Spot creation'
           );
-          try {
-            reserved = await this.options.store.reserve(
-              {
-                key: { kind: 'user_spot', globalId: String(request.spotId) },
-                intent: { stableType: request.stableType, requestBytes: request.requestPayload },
-                target: authorityTarget,
-                creatingPayload: encodeServiceUserSpotAuthorityPayload({
-                  state: 'creating',
+          const reservation = this.options.store.reserve(
+            {
+              key: { kind: 'user_spot', globalId: String(request.spotId) },
+              intent: { stableType: request.stableType, requestBytes: request.requestPayload },
+              target: authorityTarget,
+              creatingPayload: encodeServiceUserSpotAuthorityPayload({
+                state: 'creating',
+                stableType: request.stableType,
+                spotId: String(request.spotId),
+                ownerId: owner.ownerId,
+                ownerLeaseGeneration: owner.leaseGeneration,
+                ownerMeshName: target.meshName,
+                ownerNodeRid: String(target.nodeRid),
+                ownerNodeGeneration: target.nodeGeneration
+              }),
+              capacity: {
+                actors: 0,
+                spots: 1,
+                spotType: {
+                  objectKind: 'user_spot',
                   stableType: request.stableType,
-                  spotId: String(request.spotId),
-                  ownerId: owner.ownerId,
-                  ownerLeaseGeneration: owner.leaseGeneration,
-                  ownerMeshName: target.meshName,
-                  ownerNodeRid: String(target.nodeRid),
-                  ownerNodeGeneration: target.nodeGeneration
-                }),
-                capacity: {
-                  actors: 0,
-                  spots: 1,
-                  spotType: {
-                    objectKind: 'user_spot',
-                    stableType: request.stableType,
-                    count: 1
-                  }
+                  count: 1
                 }
-              },
-              reservationDeadline.signal,
-              BigInt(deadlineUnixMs)
-            );
+              }
+            },
+            reservationDeadline.signal,
+            BigInt(deadlineUnixMs)
+          );
+          try {
+            reserved = await awaitWithAbort(reservation, signal);
           } catch (error) {
             deadline.close();
+            if (signal.aborted) {
+              void reservation
+                .then(async (late) => {
+                  if (late.kind !== 'reserved') return;
+                  const cleanup = createObjectOperationDeadline(
+                    this.options.cleanupTimeoutMs ?? DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+                    'User Spot creation'
+                  );
+                  try {
+                    await this.options.store.abort(
+                      {
+                        key: { kind: 'user_spot', globalId: String(request.spotId) },
+                        reservationId: late.creating.pendingCreation!.reservationId,
+                        expectedStoreVersion: late.creating.storeVersion.value,
+                        target: authorityTarget
+                      },
+                      cleanup.signal
+                    );
+                  } finally {
+                    cleanup.close();
+                  }
+                })
+                .catch(() => undefined);
+              signal.throwIfAborted();
+            }
             if (error instanceof ZLinkFrameworkException) throw error;
             throw createInternalFrameworkException(
               ZLinkFrameworkInternalErrorKind.RequestFailed,
