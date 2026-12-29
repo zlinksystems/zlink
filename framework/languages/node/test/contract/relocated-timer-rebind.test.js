@@ -954,3 +954,19 @@ for (const [objectKind, mode] of [
     assert.equal(clock.pending, 0);
   });
 }
+
+test('Location runtime §7.1 (5)', async () => {
+  for (const objectKind of ['user_spot', 'instance_spot']) {
+    let closed = 0;
+    class StageSpot {
+      onClosing() {
+        closed++;
+      }
+    }
+    const { manager, runtime } = relocationTarget(StageSpot, createClock(), { objectKind });
+    const stage = await restoreTarget(runtime, [], objectKind);
+    await manager.abortRelocationSpot(activationOf(stage));
+    assert.equal(closed, 0);
+    assert.equal(manager.resolveRelocationActivation(MESH, SPOT_ID), undefined);
+  }
+});

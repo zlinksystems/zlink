@@ -602,8 +602,26 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     }
     if (settled ())
         co_return;
+    // Only the lifecycle lane reads started/closing. The seal is visible across lanes.
+    const auto require_creation_open = [&] (bool stopped) {
+        if (!stopped && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+            return;
+        if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
+            if (snapshot->allocation.object_kind != placement_object_kind_t::instance_spot
+                || snapshot->allocation.stable_type != request.target.stable_type)
+                throw framework_exception_t (framework_error_kind_t::type_mismatch,
+                                             "Instance Spot type does not match");
+            if (snapshot->owner.owner_id != instance_owner->owner_id
+                || snapshot->owner.lease_generation != instance_owner->lease_generation)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Instance Spot activation conflicted");
+        }
+        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                     "Instance Spot activation target stopped");
+    };
     auto current_ready = decode_current_authority (current);
     if (request.target.authority_owner_generation == 0) {
+        require_creation_open (false);
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
             const auto &ready = current_ready;
             const auto local = status ();
@@ -629,6 +647,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 else
                     current = co_await store->read_authority (authority_key);
                 current_ready = decode_current_authority (current);
+                require_creation_open (false);
             }
         }
     }
@@ -691,6 +710,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     co_await _lifecycle_configuration_lane.run_task ([&] {
         const auto tail = _instance_spot_activation_admissions.find (request.target.spot_id);
         if (tail != _instance_spot_activation_admissions.end () && !settled ()) {
+            require_creation_open (!_started || _closing);
             auto &received = *operation->received;
             if (!operation_key.empty ())
                 received.insert_or_assign (operation_key, operation);

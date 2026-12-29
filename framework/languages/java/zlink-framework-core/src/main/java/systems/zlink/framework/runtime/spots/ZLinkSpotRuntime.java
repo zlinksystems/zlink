@@ -3626,6 +3626,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private static final int INSTANCE_TARGET_PAGE_SIZE = 1000;
 
+    private void requireInstanceCreationOpen(
+            ZLinkInstanceActivationRequest envelope, ZLinkAuthoritySnapshot current) {
+        // A relocation keeps the admission already held.
+        if (!activationAdmission(envelope.targetMeshName()).isShuttingDown()) return;
+        if (current != null && !ownerOf(current).equals(currentLocationOwnerToken())) {
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE, "Instance Spot activation conflicted");
+        }
+        throw ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Instance Spot activation is closed");
+    }
+
     CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotActivationTarget(
             ZLinkInstanceActivationRequest envelope) {
         var store = requireUserSpotLocationStore();
@@ -3710,6 +3722,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                     ZLinkFrameworkErrorKind.TYPE_MISMATCH,
                                                     "Instance Spot type does not match"));
                                 }
+                                requireInstanceCreationOpen(envelope, current);
                                 if (current.allocation().state()
                                         != systems.zlink.framework.runtime.internal.locations
                                                 .ZLinkPlacementAllocationState.ACTIVE) {
@@ -3813,6 +3826,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         new ZLinkLocationOwnerToken(
                                                                 descriptor.ownerId(),
                                                                 descriptor.leaseGeneration());
+                                                requireInstanceCreationOpen(envelope, null);
                                                 return ZLinkTargetReservation.reserve(
                                                                 store,
                                                                 tracker,
