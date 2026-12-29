@@ -3341,30 +3341,33 @@ final class ZLinkProviderAuthorityRepository {
                                                                         ZLinkAggregateProgressSnapshot>>
                                                         progress;
                                                 if (failure == null) {
-                                                    progress = completed(
-                                                            Optional.of(
-                                                                    new ZLinkAggregateProgressSnapshot(
-                                                                            fence,
-                                                                            found.value()
-                                                                                    .version()
-                                                                                    .value(),
-                                                                            participants
-                                                                                    .request())));
+                                                    progress =
+                                                            completed(
+                                                                    Optional.of(
+                                                                            new ZLinkAggregateProgressSnapshot(
+                                                                                    fence,
+                                                                                    found.value()
+                                                                                            .version()
+                                                                                            .value(),
+                                                                                    participants
+                                                                                            .request())));
                                                 } else if (!ZLinkAggregateInventoryStore
                                                         .isMissingInventoryValue(failure)) {
                                                     progress = failed(failure);
                                                 } else {
-                                                    progress = aggregateInventory
-                                                            .rootMissing(
-                                                                    fence, adapt(cancellation))
-                                                            .thenCompose(
-                                                                    missing ->
-                                                                            missing
-                                                                                    ? completed(
-                                                                                            Optional
-                                                                                                    .empty())
-                                                                                    : failed(
-                                                                                            failure));
+                                                    progress =
+                                                            aggregateInventory
+                                                                    .rootMissing(
+                                                                            fence,
+                                                                            adapt(cancellation))
+                                                                    .thenCompose(
+                                                                            missing ->
+                                                                                    missing
+                                                                                            ? completed(
+                                                                                                    Optional
+                                                                                                            .empty())
+                                                                                            : failed(
+                                                                                                    failure));
                                                 }
                                                 return progress;
                                             })
@@ -3537,14 +3540,16 @@ final class ZLinkProviderAuthorityRepository {
                                                                 ignored ->
                                                                         write(
                                                                                         new ZLinkStoreWriteRequest(
-                                                                                                List.of(
-                                                                                                        new ZLinkStoreVersionCondition(
-                                                                                                                key,
-                                                                                                                found.value()
-                                                                                                                        .version())),
-                                                                                                List.of(
-                                                                                                        new ZLinkStoreDelete(
-                                                                                                                key))),
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                new ZLinkStoreVersionCondition(
+                                                                                                                        key,
+                                                                                                                        found.value()
+                                                                                                                                .version())),
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                new ZLinkStoreDelete(
+                                                                                                                        key))),
                                                                                         opaqueCancellation)
                                                                                 .thenCompose(
                                                                                         result ->

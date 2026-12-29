@@ -28,8 +28,8 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanCursor;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
-import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
@@ -48,9 +48,9 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1344,20 +1344,26 @@ final class ZLinkProviderAuthorityIsolationTest {
         var repository = new ZLinkProviderAuthorityRepository(recording);
         var staleParticipant = fixture.request().participants().getLast();
         var key = ZLinkAuthorityKeyCodec.storeKey(staleParticipant.authorityKey());
-        var current = assertInstanceOf(
-                ZLinkStoreReadFound.class, fixture.store().read(key, OPEN).toCompletableFuture().join());
+        var current =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.store().read(key, OPEN).toCompletableFuture().join());
         put(fixture.store(), key, current.value().bytes());
         recording.clearWrites();
 
         assertInstanceOf(
                 ZLinkAggregateConflict.class,
-                repository.prepareAggregate(fixture.request(), REPO_OPEN).toCompletableFuture().join());
+                repository
+                        .prepareAggregate(fixture.request(), REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
 
         var fence = fenceOf(fixture);
         String inventoryPrefix = inventoryPrefix(fence);
         String aggregate = ZLinkProviderAuthorityRepository.aggregateKey(fence).value();
         assertTrue(recording.firstAuthorityPut() >= 0, recording.events.toString());
-        assertTrue(recording.firstEvent("delete", inventoryPrefix) >= 0, recording.events.toString());
+        assertTrue(
+                recording.firstEvent("delete", inventoryPrefix) >= 0, recording.events.toString());
         assertEquals(
                 "delete:" + aggregate,
                 recording.events.getLast(),
@@ -1370,8 +1376,10 @@ final class ZLinkProviderAuthorityIsolationTest {
         var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
         var staleParticipant = fixture.request().participants().getLast();
         var staleKey = ZLinkAuthorityKeyCodec.storeKey(staleParticipant.authorityKey());
-        var staleRecord = assertInstanceOf(
-                ZLinkStoreReadFound.class, fixture.store().read(staleKey, OPEN).toCompletableFuture().join());
+        var staleRecord =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        fixture.store().read(staleKey, OPEN).toCompletableFuture().join());
         put(fixture.store(), staleKey, staleRecord.value().bytes());
         var markerPuts = new java.util.concurrent.atomic.AtomicInteger();
         var refusingCleanup =
@@ -1393,7 +1401,10 @@ final class ZLinkProviderAuthorityIsolationTest {
 
         assertInstanceOf(
                 ZLinkAggregateConflict.class,
-                repository.prepareAggregate(fixture.request(), REPO_OPEN).toCompletableFuture().join());
+                repository
+                        .prepareAggregate(fixture.request(), REPO_OPEN)
+                        .toCompletableFuture()
+                        .join());
 
         var fence = fenceOf(fixture);
         assertTrue(markerPuts.get() >= 2, "marker cleanup write was not refused");
@@ -1421,7 +1432,8 @@ final class ZLinkProviderAuthorityIsolationTest {
                                                         mutation instanceof ZLinkStorePut put
                                                                 && put.key()
                                                                         .value()
-                                                                        .startsWith("authority\0")));
+                                                                        .startsWith(
+                                                                                "authority\0")));
 
         assertEquals(
                 ZLinkAggregateAbortResult.STALE,
@@ -1447,9 +1459,11 @@ final class ZLinkProviderAuthorityIsolationTest {
         var read = repository.readAggregateProgress(fence, REPO_OPEN).toCompletableFuture();
         assertTrue(gated.rootReadEntered.await(3, TimeUnit.SECONDS), "inventory root was not read");
         try {
-            assertTrue(repository.removeAggregateProgress(fence, version, REPO_OPEN)
-                    .toCompletableFuture()
-                    .join());
+            assertTrue(
+                    repository
+                            .removeAggregateProgress(fence, version, REPO_OPEN)
+                            .toCompletableFuture()
+                            .join());
         } finally {
             gated.releaseRootRead.complete(null);
         }
@@ -2063,8 +2077,7 @@ final class ZLinkProviderAuthorityIsolationTest {
             this(delegate, ignored -> false);
         }
 
-        RecordingStore(
-                ZLinkLocationStore delegate, Predicate<ZLinkStoreWriteRequest> conflictOn) {
+        RecordingStore(ZLinkLocationStore delegate, Predicate<ZLinkStoreWriteRequest> conflictOn) {
             this.delegate = delegate;
             this.conflictOn = conflictOn;
         }

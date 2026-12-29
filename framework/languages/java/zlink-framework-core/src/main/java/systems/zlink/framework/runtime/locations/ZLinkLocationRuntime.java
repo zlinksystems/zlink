@@ -116,10 +116,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private void reportPublicationClearFailure(Throwable failure) {
-        LOGGER.log(
-                Level.WARNING,
-                "[zlink.runtime.relocation.publication_clear_failed]",
-                failure);
+        LOGGER.log(Level.WARNING, "[zlink.runtime.relocation.publication_clear_failed]", failure);
         for (var tags : metricScopes)
             ZLinkRuntimeMetrics.increment(
                     ZLinkRuntimeMetrics.Metric.RELOCATION_PUBLICATION_CLEAR_FAILED.metricName(),

@@ -50,10 +50,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
@@ -161,7 +161,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                     new IllegalStateException("cleanup provider unavailable")),
                     () -> false);
 
-            assertTrue(recorded.await(3, TimeUnit.SECONDS), "cleanup failure counter was not emitted");
+            assertTrue(
+                    recorded.await(3, TimeUnit.SECONDS), "cleanup failure counter was not emitted");
             assertEquals(Map.of("mesh_name", "cleanup-metrics"), tags.get());
             assertEquals(1, warnings.size());
             assertTrue(warnings.getFirst().getThrown() != null);
