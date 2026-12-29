@@ -2641,6 +2641,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     auto evidence = std::make_shared<observations_t> ();
     // Long Join deadline so source_preserved happens while stopping and before s->deadline.
     evidence->join_timeout = 10s;
+    evidence->completion_to_hold = 1;
     auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     preserve_first_pair_t pair (shared);
     struct release_guard_t
@@ -2718,8 +2719,21 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         EXPECT_EQ (fail->error_kind, fw::framework_error_kind_t::deadline_exceeded);
     }
     EXPECT_TRUE (pair.target_write_conflicted ());
-    (void) shutdown_task.result ();
-    (void) target.app.shutdown (1s).result ();
+    ASSERT_TRUE (contract_wait_task (evidence->join_completed.task (), wait_budget));
+    EXPECT_FALSE (shutdown_task.await_ready ());
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_TRUE (spot_state->lane
+                   .run ([&] {
+                       return spot_state->actor_instances.contains (actor_key)
+                              && spot_state->actor_spot_ids.contains (actor_key);
+                   })
+                   .get ());
+#endif
+    evidence->release_completion.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (shutdown_task.result_for (wait_budget));
+    ASSERT_TRUE (target.app.shutdown (1s).result_for (wait_budget));
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (evidence->completions.size (), 1u);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts, SpotRestoreReservationRespectsDrainAndSeal)

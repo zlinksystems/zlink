@@ -1557,7 +1557,11 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
             ++submitted;
         }
     });
-    fw::test::scope_exit_t stop_sender ([&] { stop = true; });
+    fw::test::scope_exit_t stop_sender ([&] {
+        stop = true;
+        if (sending.valid ())
+            (void) app.shutdown (100ms);
+    });
     int completed = 0;
     ASSERT_TRUE (fw::test::host_lifecycle::wait_until (
       [&] {

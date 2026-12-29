@@ -91,6 +91,7 @@ class KotlinSpotShutdownTest {
             try {
                 probe.cancelled.get(5, TimeUnit.SECONDS)
                 assertEquals("DEADLINE_EXCEEDED", stop.get(5, TimeUnit.SECONDS).reason().name)
+                assertEquals(kind != Kind.INITIALIZE, probe.closingEntered.isDone)
                 assertEquals(kind != Kind.INITIALIZE, probe.closed.isDone)
             } finally {
                 job.cancel()
@@ -175,13 +176,15 @@ class KotlinSpotShutdownTest {
 
     private class Probe(val kind: Kind) {
         suspend fun closing() {
-            closed.complete(Unit)
+            closingEntered.complete(Unit)
             currentCoroutineContext().ensureActive()
             check(cancelled.isDone)
+            closed.complete(Unit)
         }
 
         val entered = CompletableFuture<kotlinx.coroutines.Job>()
         val cancelled = CompletableFuture<Unit>()
+        val closingEntered = CompletableFuture<Unit>()
         val closed = CompletableFuture<Unit>()
 
         suspend fun hold() {
