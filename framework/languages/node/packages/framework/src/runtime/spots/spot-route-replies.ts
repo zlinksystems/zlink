@@ -83,10 +83,7 @@ export function submitRoutedActorJoinError(
   return submitRouteReply(
     appendRouteReplyParts(
       received.reply(),
-      encodeChannelErrorReplyParts(
-        requireRoutedActorJoinEnvelope(decoded).header,
-        error instanceof Error ? error.message : String(error)
-      )
+      encodeChannelErrorReplyParts(requireRoutedActorJoinEnvelope(decoded).header, error)
     )
   );
 }

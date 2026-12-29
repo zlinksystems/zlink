@@ -141,9 +141,9 @@ spot_node_runtime_t::transfer_actor_out (const actor_ref_t &actor_ref,
             });
         });
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         replay_actor_handoff_until_move_closed (actor_ref);
-        co_return detail::result_access_t::failure<std::string> (error);
+        co_return detail::result_access_t::failure<std::string> (std::current_exception ());
     }
     co_return content_type;
 }

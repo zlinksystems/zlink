@@ -902,7 +902,7 @@ test('IMP-ND-03 channel Error maps a non-framework error to InternalFailure', ()
       () => envelope.decodeChannelReply(readable(replyParts)),
       (error) => error instanceof framework.ZLinkFrameworkException
         && error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure
-        && error.message === failure.message
+        && error.message === 'The request failed.'
     );
   } finally {
     envelope.closeMessages(requestParts);

@@ -122,8 +122,8 @@ result_t<session_actor_t> session_actor_manager_t::create (std::string actor_typ
         return create_erased (std::move (actor_type), std::move (actor_id),
                               detail::message_to_raw (request, *_state->serializers));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<session_actor_t> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<session_actor_t> (std::current_exception ());
     }
 }
 
@@ -149,9 +149,7 @@ result_t<session_actor_t> session_actor_manager_t::create_erased (
     if (dispatcher) {
         auto created = dispatcher (actor_type, actor_id, request);
         if (!created) {
-            return result_t<session_actor_t>::failure (detail::failure_kind (created),
-                                                       created.error () ? created.error ()->what ()
-                                                                        : "Actor creation failed");
+            return detail::propagate_failure<session_actor_t> (created, "Actor creation failed");
         }
         ref = created.value ();
     } else {
@@ -261,8 +259,8 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create (std::string ac
         return get_or_create_erased (std::move (actor_type), std::move (actor_id),
                                      detail::message_to_raw (request, *_state->serializers));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<session_actor_t> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<session_actor_t> (std::current_exception ());
     }
 }
 

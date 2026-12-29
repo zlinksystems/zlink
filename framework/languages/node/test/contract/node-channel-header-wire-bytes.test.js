@@ -7,21 +7,45 @@ const { buildCases, decodeHeader } = require('../helpers/channel-header-wire-cas
 
 // test/fixtures/channel-header-wire-golden.json was captured from the origin/main
 // build with test/helpers/channel-header-wire-cases.js. Never regenerate it from
-// the code under test: a change in any encoded header or frame byte must fail.
+// the code under test. The unmarked application-error case may differ only in
+// errorMessage; all other header fields and every application frame stay equal.
 const golden = require('../fixtures/channel-header-wire-golden.json');
 const serviceGolden = require('../fixtures/service-record-v2-protoc.json');
 const dist = path.resolve(__dirname, '../../packages/framework/dist');
 const envelope = require(`${dist}/runtime/channels/channel-envelope`);
+const wire = require(`${dist}/runtime/foundation/service-wire-m6a-codec`);
 const actual = buildCases(dist);
 
-test('channel header and internal application frame bytes equal origin/main', () => {
+test('channel headers and internal application frames match origin/main', () => {
   assert.equal(actual.cases.length, golden.cases.length);
   for (let index = 0; index < golden.cases.length; index += 1) {
     const expected = golden.cases[index];
     const got = actual.cases[index];
     assert.equal(got.name, expected.name);
-    assert.equal(got.header, expected.header, `${expected.name}: channel header bytes`);
-    assert.equal(got.frame, expected.frame, `${expected.name}: application frame bytes`);
+    if (expected.name === 'error-reply-no-metadata-no-flow') {
+      const expectedFrame = wire.decodeApplicationPayload(Buffer.from(expected.frame, 'hex'));
+      const actualFrame = wire.decodeApplicationPayload(Buffer.from(got.frame, 'hex'));
+      assert.equal(actualFrame.packetName, expectedFrame.packetName);
+      assert.equal(actualFrame.contentType, expectedFrame.contentType);
+      const expectedParts = wire.decodeMultipartParts(expectedFrame.payload, (part) => part);
+      const actualParts = wire.decodeMultipartParts(actualFrame.payload, (part) => part);
+      assert.equal(actualParts.length, expectedParts.length);
+      const expectedHeader = decodeHeader(envelope, expectedParts[0]);
+      const actualHeader = decodeHeader(envelope, actualParts[0]);
+      assert.equal(actualHeader.errorMessage, 'The request failed.');
+      assert.deepEqual(
+        { ...actualHeader, errorMessage: expectedHeader.errorMessage },
+        expectedHeader,
+        `${expected.name}: fields other than the application error message`
+      );
+      for (let partIndex = 1; partIndex < expectedParts.length; partIndex += 1) {
+        assert.deepEqual(actualParts[partIndex], expectedParts[partIndex],
+          `${expected.name}: multipart part ${partIndex}`);
+      }
+    } else {
+      assert.equal(got.header, expected.header, `${expected.name}: channel header bytes`);
+      assert.equal(got.frame, expected.frame, `${expected.name}: application frame bytes`);
+    }
   }
 });
 

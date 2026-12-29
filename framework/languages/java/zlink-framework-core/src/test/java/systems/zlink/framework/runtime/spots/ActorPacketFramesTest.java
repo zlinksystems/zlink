@@ -248,7 +248,7 @@ final class ActorPacketFramesTest {
             try {
                 var json = new ObjectMapper().readTree(decoded.body());
                 assertEquals("internal_failure", json.get("code").asText());
-                assertEquals("handler failed", json.get("message").asText());
+                assertEquals("The request failed.", json.get("message").asText());
             } catch (IOException failure) {
                 throw new AssertionError("error payload is not JSON", failure);
             }

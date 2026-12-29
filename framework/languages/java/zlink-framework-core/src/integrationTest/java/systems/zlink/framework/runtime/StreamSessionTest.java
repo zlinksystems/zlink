@@ -166,7 +166,7 @@ final class StreamSessionTest {
 
             client.getOutputStream().write(frame(requestHeader(11L, "MustFail"), bytes("bad")));
             client.getOutputStream().flush();
-            assertErrorReply(client, 11L, "internal_failure", "public failure");
+            assertErrorReply(client, 11L, "internal_failure", "The request failed.");
 
             client.getOutputStream()
                     .write(frame(requestHeader(13L, "MustFailFramework"), bytes("bad")));

@@ -4,6 +4,8 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/telemetry_record.hpp"
 
+#include <zlink/framework/contracts/errors/error.hpp>
+
 #include <array>
 #include <regex>
 #include <type_traits>
@@ -74,6 +76,16 @@ void dispatch_options_access_t::submit (const dispatch_options_t &options,
         else
             record.observer = options._dispatch_error_observer;
         if (event.exception) {
+            try {
+                std::rethrow_exception (event.exception);
+            }
+            catch (const framework_exception_t &error) {
+                if (auto cause = detail::cause (error))
+                    event.exception = std::move (cause);
+            }
+            catch (...) {
+                // The event already holds the original exception.
+            }
             auto exception = event.exception;
             if constexpr (std::is_same_v<Event, message_dispatch_error_event_t>) {
                 if (event.reason == dispatch_error_reason_t::encode_error)
