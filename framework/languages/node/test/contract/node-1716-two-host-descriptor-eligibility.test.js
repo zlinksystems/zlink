@@ -404,11 +404,24 @@ test(
     assert.notEqual(movedNode.status().localEndpoint, serverEndpoint);
     const movedEndpoint = movedNode.status().localEndpoint;
     const ownerLeaseStore = moved.host.locationOwner.currentRuntime.stores.ownerLeaseStore;
+    const movedOwnerId = moved.host.locationOwner.currentRuntime.ownerId;
+    const clientOwnerLeaseStore = client.host.locationOwner.currentRuntime.stores.ownerLeaseStore;
+    const readClientOwnerLease = clientOwnerLeaseStore.readOwnerLease.bind(clientOwnerLeaseStore);
+    let lastObservedMovedLease;
+    clientOwnerLeaseStore.readOwnerLease = async (ownerId, signal) => {
+      const lease = await readClientOwnerLease(ownerId, signal);
+      if (ownerId === movedOwnerId) lastObservedMovedLease = lease;
+      return lease;
+    };
     ownerLeaseStore.renewOwnerLease = async (_token, leaseTtlMs) => ({
       kind: 'renewed',
       leaseExpiresAt: new Date(Date.now() + leaseTtlMs),
       storeNow: new Date()
     });
+    await client.host.spotNodeRuntime.autoConnectLoops[0].requestPeerReconcile(
+      mesh,
+      'node-1716-server-replacement'
+    );
     const movedIntent = clientNode
       .peers()
       .find((peer) => String(peer.routingId) === 'node-1716-server-replacement').connectionIntentId;
@@ -422,23 +435,19 @@ test(
       movedIntent,
       'the admitted route must retain its original intent before lease expiry'
     );
-    let leaseAtCandidateExclusion;
-    await until(async () => {
-      const lease = await ownerLeaseStore.readOwnerLease(
-        moved.host.locationOwner.currentRuntime.ownerId
+    await until(() => {
+      if (clientNode.runtime.topology.selectChannel('work') !== undefined) return false;
+      assert.ok(
+        lastObservedMovedLease,
+        'candidate exclusion must have a preceding Store lease read'
       );
-      const leaseExpired = lease.kind === 'missing' || lease.leaseExpiresAt <= lease.storeNow;
-      if (clientNode.runtime.topology.selectChannel('work') === undefined && leaseExpired) {
-        leaseAtCandidateExclusion = lease;
-        return true;
-      }
-      return false;
-    }, 'candidate exclusion and Store lease expiry occurring together');
-    assert.ok(
-      leaseAtCandidateExclusion.kind === 'missing' ||
-        leaseAtCandidateExclusion.leaseExpiresAt <= leaseAtCandidateExclusion.storeNow,
-      'the Store lease must already be expired when candidate exclusion is observed'
-    );
+      assert.ok(
+        lastObservedMovedLease.kind === 'missing' ||
+          lastObservedMovedLease.leaseExpiresAt <= lastObservedMovedLease.storeNow,
+        'the preceding Store lease observation must already be expired at the first exclusion'
+      );
+      return true;
+    }, 'candidate exclusion after the preceding Store lease observation expires');
     assert.equal(
       clientNode.peers().find((peer) => String(peer.routingId) === 'node-1716-server-replacement')
         .connectionIntentId,

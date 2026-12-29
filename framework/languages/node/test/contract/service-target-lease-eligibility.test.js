@@ -217,8 +217,11 @@ test('Draining RouteMesh peers remain admitted while Retiring projects as Servin
   assert.equal(capability.executor.isAdmitted(target), true);
 });
 
-test('peer disconnect records the endpoint in failedEndpoints', async () => {
+test('peer disconnect endpoint prevents a retry during Store failure', async () => {
   let peerDisconnected;
+  let storeFails = false;
+  let disconnected = false;
+  let connectAttempts = 0;
   const node = {
     status: () => ({ routingId: 'local', localEndpoint: 'tcp://local:9000' }),
     peers: () => [],
@@ -230,17 +233,41 @@ test('peer disconnect records the endpoint in failedEndpoints', async () => {
   };
   const capability = spotNodeAutoConnectCapability('mesh', { router: true }, node);
   assert.ok(capability);
+  const executor = {
+    connect: async (target) => {
+      connectAttempts++;
+      if (connectAttempts === 2) return false;
+      return capability.executor.connect(target);
+    },
+    disconnect: (target) => capability.executor.disconnect(target),
+    isDisconnected: () => disconnected,
+    onDisconnected: (handler) => capability.executor.onDisconnected(handler)
+  };
   const reconciler = new ZLinkAutoConnectReconciler({
     local: capability.local,
     runtime: {},
-    peerResolver: { listLivePeers: async () => [autoPeerLocation()] },
-    executor: capability.executor,
+    peerResolver: {
+      listLivePeers: async () => {
+        if (storeFails) throw new Error('Store unavailable');
+        return [autoPeerLocation()];
+      }
+    },
+    executor,
     errorSink: {}
   });
 
   await reconciler.tick();
   peerDisconnected('z-peer', 'tcp://peer:9000', 1n);
-  assert.equal(reconciler.failedEndpoints.has('tcp://peer:9000'), true);
+  disconnected = true;
+  await reconciler.tick();
+  assert.equal(connectAttempts, 2, 'the disconnected endpoint has one normal retry attempt');
+  storeFails = true;
+  await reconciler.tick();
+  assert.equal(
+    connectAttempts,
+    2,
+    'Store failure recovery must skip the endpoint reported by the peer-disconnect callback'
+  );
 });
 
 test('same endpoint replacement removes the admitted old peer immediately', async () => {
