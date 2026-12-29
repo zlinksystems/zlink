@@ -4,6 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -89,6 +92,279 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             ZLinkPublishMessageContext context,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AutoConnect_DescriptorRemoval_Preserves_AdmittedPeers_And_InflightReply()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var replyGate = new RouteMeshReplyGate();
+        await using var first = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("aa-route-owner-first"),
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await using var second = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("bb-route-owner-second"),
+            registerServerChannel: true,
+            locationStore: store,
+            configureServices: services => services.AddSingleton(replyGate),
+            configureServerChannel: channel =>
+                channel.AddRequestHandler<
+                    DelayedRouteReplyHandler,
+                    DelayedRouteRequest,
+                    DelayedRouteReply
+                >()
+        );
+
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == second.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        await WaitForStatusAsync(
+            second.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == first.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        var firstPeer = await first.NativeNode._lane.RunAsync(() =>
+            first.NativeNode._peersByRid[second.LocalNodeRid]
+        );
+        var secondPeer = await second.NativeNode._lane.RunAsync(() =>
+            second.NativeNode._peersByRid[first.LocalNodeRid]
+        );
+
+        var pending = first
+            .RouteClient.RequestToChannel(
+                RuntimeFixture.MeshName,
+                new DelayedRouteRequest("in-flight")
+            )
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Async<DelayedRouteReply>()
+            .AsTask();
+        await replyGate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var rows = (
+            await first.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
+        ).Items;
+        foreach (var descriptor in rows)
+            await first.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, descriptor.Rid),
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)
+            );
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            second.LocalNodeRid,
+            CancellationToken.None
+        );
+        await second.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            first.LocalNodeRid,
+            CancellationToken.None
+        );
+
+        Assert.Contains(
+            second.LocalNodeRid,
+            first
+                .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
+                .Select(static peer => peer.RoutingId)
+        );
+        Assert.Contains(
+            first.LocalNodeRid,
+            second
+                .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
+                .Select(static peer => peer.RoutingId)
+        );
+        Assert.True(
+            first.NativeNode._channelSelection.TrySelect(
+                RuntimeFixture.MeshName,
+                out var firstSelected
+            )
+        );
+        Assert.Equal(second.LocalNodeRid, firstSelected);
+        Assert.True(
+            second.NativeNode._channelSelection.TrySelect(
+                RuntimeFixture.MeshName,
+                out var secondSelected
+            )
+        );
+        Assert.Equal(first.LocalNodeRid, secondSelected);
+        Assert.Same(
+            firstPeer,
+            await first.NativeNode._lane.RunAsync(() =>
+                first.NativeNode._peersByRid[second.LocalNodeRid]
+            )
+        );
+        Assert.Same(
+            secondPeer,
+            await second.NativeNode._lane.RunAsync(() =>
+                second.NativeNode._peersByRid[first.LocalNodeRid]
+            )
+        );
+        Assert.False(pending.IsCompleted);
+
+        replyGate.Release.TrySetResult();
+        Assert.Equal("in-flight", (await pending.WaitAsync(TimeSpan.FromSeconds(5))).Value);
+    }
+
+    [Fact]
+    public async Task Manual_Admitted_RouteMesh_Peer_Remains_Candidate_With_Host_Owner_Tracker()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await using var source = await RuntimeFixture.StartManualAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            target.LocalNodeRid,
+            target.ListenEndpoint,
+            registerServerChannel: true,
+            locationStore: store
+        );
+
+        await WaitForStatusAsync(
+            source.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == target.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+
+        Assert.NotNull(source.NativeNode.PeerOwnerValues);
+        var admitted = await source.NativeNode._lane.RunAsync(() =>
+            source.NativeNode._peersByRid[target.LocalNodeRid]
+        );
+        Assert.False(
+            source.NativeNode.PeerOwnerValues.IsTargetOwnerKnownInvalid(
+                RuntimeFixture.MeshName,
+                target.LocalNodeRid,
+                admitted.LifecycleGeneration
+            )
+        );
+        Assert.Contains(
+            target.LocalNodeRid,
+            source
+                .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
+                .Select(static peer => peer.RoutingId)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutoConnect_DescriptorAbsence_CleansUpAfterPeerStops(bool forceStop)
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var first = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await using var second = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == second.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        await WaitForStatusAsync(
+            second.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == first.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+
+        var descriptors = (
+            await first.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
+        ).Items;
+        foreach (var descriptor in descriptors)
+            await first.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, descriptor.Rid),
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)
+            );
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            second.LocalNodeRid,
+            CancellationToken.None
+        );
+        await second.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            first.LocalNodeRid,
+            CancellationToken.None
+        );
+        Assert.Contains(
+            second.LocalNodeRid,
+            first
+                .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
+                .Select(static peer => peer.RoutingId)
+        );
+
+        if (forceStop)
+            await second.NativeNode.ForceStopAsync(CancellationToken.None);
+        else
+            await second.StopAsync();
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            second.LocalNodeRid,
+            CancellationToken.None
+        );
+
+        await WaitForStatusAsync(
+            first.Runtime,
+            status => status.Peers.All(peer => peer.NodeRid != second.LocalNodeRid),
+            TimeSpan.FromSeconds(5)
+        );
+        await Task.Delay(250);
+        Assert.DoesNotContain(
+            first.NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName),
+            peer => peer.RoutingId == second.LocalNodeRid
+        );
+    }
+
+    private sealed record DelayedRouteRequest(string Value);
+
+    private sealed record DelayedRouteReply(string Value);
+
+    private sealed class RouteMeshReplyGate
+    {
+        internal TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class DelayedRouteReplyHandler(RouteMeshReplyGate gate)
+        : IZLinkRequestHandler<DelayedRouteRequest, DelayedRouteReply>
+    {
+        public async ValueTask<DelayedRouteReply> HandleAsync(
+            DelayedRouteRequest request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            gate.Started.TrySetResult();
+            await gate.Release.Task.WaitAsync(cancellationToken);
+            return new DelayedRouteReply(request.Value);
+        }
     }
 
 #if DEBUG
@@ -1996,6 +2272,14 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
 
         internal IZLinkLocationRepository Store => _locations.Store;
 
+        internal ZLinkLocationAutoConnectHost AutoConnect =>
+            _provider.GetRequiredService<ZLinkLocationAutoConnectHost>();
+
+        internal ZLinkManagedMeshNode NativeNode =>
+            (
+                (ZLinkBackendSpotNodeWrapper)FrameworkRuntime.GetMeshNodeRuntime(MeshName).Node
+            ).NativeNode;
+
         internal IZLinkRouteMeshRuntime Runtime { get; }
 
         internal ZLinkFrameworkRuntime FrameworkRuntime =>
@@ -2029,14 +2313,21 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             int channelWeight = 100,
             RoutingId? routingId = null,
             TimeSpan? pollingInterval = null,
-            Action<IZLinkMeshObjectServerBuilder>? configureObjects = null
+            Action<IZLinkMeshObjectServerBuilder>? configureObjects = null,
+            IZLinkLocationStore? locationStore = null,
+            Action<IServiceCollection>? configureServices = null,
+            Action<IZLinkMeshChannelServerBuilder>? configureServerChannel = null
         )
         {
             listenEndpoint ??= $"inproc://route-runtime-{Guid.NewGuid():N}";
             var services = new ServiceCollection();
+            configureServices?.Invoke(services);
             services.AddZLinkFramework(options =>
             {
-                options.UseTestLocationStore();
+                if (locationStore is null)
+                    options.UseTestLocationStore();
+                else
+                    options.AddLocationStore(locationStore);
                 if (pollingInterval is { } interval)
                     options.ConfigureLocations().PollingInterval = interval;
                 var node = options
@@ -2048,7 +2339,10 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 else
                     node.SetRoutingIdPrefix(routingIdPrefix);
                 if (registerServerChannel)
-                    node.Channel(MeshName).Server().SetWeight(channelWeight);
+                {
+                    var channel = node.Channel(MeshName).Server().SetWeight(channelWeight);
+                    configureServerChannel?.Invoke(channel);
+                }
                 if (objectRole == ZLinkMeshNodeObjectRole.Client)
                     node.Objects().Client();
                 else
@@ -2065,14 +2359,18 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             RoutingId peerRid,
             string peerEndpoint,
             bool registerServerChannel = false,
-            int channelWeight = 100
+            int channelWeight = 100,
+            IZLinkLocationStore? locationStore = null
         )
         {
             const string listenEndpoint = "tcp://127.0.0.1:0";
             var services = new ServiceCollection();
             services.AddZLinkFramework(options =>
             {
-                options.UseTestLocationStore();
+                if (locationStore is null)
+                    options.UseTestLocationStore();
+                else
+                    options.AddLocationStore(locationStore);
                 var node = options.AddRouteMesh(MeshName).Listen(listenEndpoint);
                 if (registerServerChannel)
                     node.Channel(MeshName).Server().SetWeight(channelWeight);

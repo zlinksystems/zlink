@@ -167,6 +167,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 {
                     wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
+                    leases.PeerOwners.TargetEligibilityChanged += wrapper
+                        .NativeNode
+                        .RefreshChannelSelectionPlans;
                 }
             }
         }

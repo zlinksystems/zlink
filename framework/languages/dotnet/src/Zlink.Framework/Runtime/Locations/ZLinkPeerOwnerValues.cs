@@ -53,6 +53,7 @@ internal sealed class ZLinkPeerOwnerValues
     private long _sequence;
     private volatile StoreState _state = new(0);
     private volatile Func<DateTimeOffset, bool>? _hasStoreTimeReached;
+    internal event Action? TargetEligibilityChanged;
 
     internal void BindStoreTimeObserver(Func<DateTimeOffset, bool> hasStoreTimeReached) =>
         _hasStoreTimeReached = hasStoreTimeReached;
@@ -156,6 +157,7 @@ internal sealed class ZLinkPeerOwnerValues
                     ApplyMissingDescriptor(currentState, key, entry, readIdentity.Sequence);
             }
         }
+        TargetEligibilityChanged?.Invoke();
     }
 
     internal void ObserveOwnerLease(
@@ -209,6 +211,7 @@ internal sealed class ZLinkPeerOwnerValues
             foreach (var (entry, key, waiter, verified) in completions)
                 CompleteIfStillCurrent(currentState, key, entry, waiter, verified);
         }
+        TargetEligibilityChanged?.Invoke();
     }
 
     internal ZLinkServiceWireCodec.RequestSourceFence? TryGetRemembered(
@@ -262,8 +265,7 @@ internal sealed class ZLinkPeerOwnerValues
                 return entry.AppliedDescriptorSequence != 0;
             if (entry.Verified is { } verified)
                 return HasStoreTimeReached(verified.ExpiresAt);
-            return entry.AppliedLeaseSequence != 0
-                && entry.AppliedLeaseSequence >= entry.AppliedDescriptorSequence;
+            return entry.AppliedLeaseSequence != 0;
         }
     }
 
@@ -612,12 +614,12 @@ internal sealed class ZLinkPeerOwnerValues
         // immediately, even before the new token's lease is verified.
         var ownerTokenChanged = previous is not null && TokenOf(previous) != TokenOf(descriptor);
         if (ownerTokenChanged)
-            entry.AppliedLeaseSequence = sequence;
+            entry.AppliedLeaseSequence = 0;
         if (previous is null || ownerTokenChanged)
             entry.Verified = null;
     }
 
-    private static void ApplyMissingDescriptor(
+    private void ApplyMissingDescriptor(
         StoreState currentState,
         Key key,
         PeerEntry entry,
@@ -627,12 +629,19 @@ internal sealed class ZLinkPeerOwnerValues
         if (!ShouldApply(entry.AppliedDescriptorSequence, sequence))
             return;
         var previous = entry.Descriptor;
+        if (
+            previous is not null
+            && entry.Verified is { } verified
+            && !HasStoreTimeReached(verified.ExpiresAt)
+        )
+            return;
         entry.AppliedDescriptorSequence = sequence;
         entry.Descriptor = null;
         entry.Verified = null;
         if (previous is not null)
             lock (currentState.OwnerIndexGate)
                 UnindexOwnerLocked(currentState, previous.OwnerId, key);
+        entry.AppliedLeaseSequence = 0;
     }
 
     private VerifiedOwner? ApplyLease(
@@ -646,7 +655,7 @@ internal sealed class ZLinkPeerOwnerValues
             entry.Descriptor is not { } descriptor
             || TokenOf(descriptor) != expectedToken
             || !ShouldApply(entry.AppliedLeaseSequence, sequence)
-            || sequence <= entry.AppliedDescriptorSequence
+            || sequence < entry.AppliedDescriptorSequence
         )
             return null;
         entry.AppliedLeaseSequence = sequence;
