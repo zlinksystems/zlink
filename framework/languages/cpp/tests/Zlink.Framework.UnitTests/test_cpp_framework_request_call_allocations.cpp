@@ -958,7 +958,7 @@ TEST (RequestCallAllocations, SpotFinalReceiverUsesFewerAllocationsThanTheConver
     std::optional<fw::request_task_t<transport_reply_t>> prepared;
     unsigned submitted = 0;
     fw::detail::channel_runtime_state_t::spot_mesh_request_t requester =
-      [&] (const zlink::routing_id_t &, const std::string &, std::uint64_t, auto, auto) {
+      [&] (const zlink::routing_id_t &, const std::string &, auto, auto, auto) {
           ++submitted;
           auto selected = std::move (*prepared);
           prepared.reset ();

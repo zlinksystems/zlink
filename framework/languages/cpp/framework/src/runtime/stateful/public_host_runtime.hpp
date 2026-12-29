@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/locations/spot_route_version.hpp"
 
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/configuration/request_defaults.hpp"
@@ -168,12 +169,6 @@ using call_id_t = runtime::call_id_t;
 using spot_request_completion_t =
   std::function<void (foundation::operation_terminal_t, result_t<std::vector<zlink::message_t>>)>;
 
-struct route_fence_t
-{
-    std::uint64_t authority_owner_generation = 0;
-    std::uint64_t owner_lease_generation = 0;
-    std::uint64_t target_node_generation = 0;
-};
 using spot_route_fence_resolver_t = std::function<task_t<std::optional<route_fence_t>> (
   zlink::routing_id_t, std::string, std::uint64_t)>;
 
@@ -572,13 +567,13 @@ class spot_handle_t
     task_t<zlink::submit_result_t>
     send_to_spot (const zlink::routing_id_t &target_node_rid,
                   const std::string &target_spot_id,
-                  std::uint64_t target_spot_generation,
+                  detail::spot_route_version_t target_version,
                   const std::vector<zlink::message_t> &parts,
                   zlink::send_flags_t flags = zlink::send_flags_t::none,
                   std::span<const std::uint8_t> metadata = {});
     task_t<zlink::submit_result_t> request_to_spot (const zlink::routing_id_t &target_node_rid,
                                                     const std::string &target_spot_id,
-                                                    std::uint64_t target_spot_generation,
+                                                    detail::spot_route_version_t target_version,
                                                     const std::vector<zlink::message_t> &parts,
                                                     pending_operation_t &operation,
                                                     zlink::send_flags_t flags,
@@ -896,7 +891,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     send_to_spot_from (std::string source_spot_id,
                        const zlink::routing_id_t &target_node_rid,
                        const std::string &target_spot_id,
-                       std::uint64_t target_spot_generation,
+                       detail::spot_route_version_t target_version,
                        const std::vector<zlink::message_t> &parts,
                        zlink::send_flags_t flags = zlink::send_flags_t::none,
                        std::span<const std::uint8_t> metadata = {});
@@ -904,7 +899,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     request_to_spot_from (std::string source_spot_id,
                           const zlink::routing_id_t &target_node_rid,
                           const std::string &target_spot_id,
-                          std::uint64_t target_spot_generation,
+                          detail::spot_route_version_t target_version,
                           const std::vector<zlink::message_t> &parts,
                           pending_operation_t &operation,
                           zlink::send_flags_t flags,
@@ -1177,7 +1172,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<std::optional<route_fence_t>>
     resolve_spot_route_fence (zlink::routing_id_t target_node_rid,
                               std::string target_spot_id,
-                              std::uint64_t target_spot_generation);
+                              detail::spot_route_version_t target_version);
     bool complete_local_request (const pending_operation_t &operation,
                                  const std::vector<zlink::message_t> &parts);
     result_t<operation_completion_t>

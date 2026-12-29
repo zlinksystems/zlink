@@ -298,8 +298,8 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
               outgoing_identity ? &*outgoing_identity : nullptr);
             auto request_parts =
               codec.encode_envelope_parts (request_header, request, *_serializers);
-            const auto target_generation = co_await spot_runtime.resolve_spot_generation (
-              target_node, follow_target.route.spot_id);
+            const auto target_generation =
+              co_await spot_runtime.resolve_spot_version (target_node, follow_target.route.spot_id);
             if (!target_generation) {
                 co_return result_t<std::optional<zlink::message_t>>::failure (
                   framework_error_kind_t::not_found,

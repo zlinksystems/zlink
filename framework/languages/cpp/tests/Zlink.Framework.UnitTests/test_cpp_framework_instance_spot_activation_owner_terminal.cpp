@@ -303,7 +303,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ClosingOwnerTerminalKeepsRouteUntilI
             zlink::framework::framework_error_kind_t::internal_failure, "unused direct send");
       },
       [&direct_requests, &envelopes, &replies] (const zlink::routing_id_t &, const std::string &,
-                                                std::uint64_t, messaging::message_parts_t parts,
+                                                auto, messaging::message_parts_t parts,
                                                 std::chrono::milliseconds)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<messaging::message_parts_t>> {

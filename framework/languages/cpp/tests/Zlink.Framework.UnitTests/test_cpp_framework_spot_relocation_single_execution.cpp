@@ -5,7 +5,9 @@
 // sender, and the source starts none of them after the Location Store holds the target's commit.
 // Both relocation coordination modes follow the same rule.
 
+#include "../support/channel_messaging_route_fixture.hpp"
 #include "../support/owner_lease_options.hpp"
+#include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/relocated_spot_initialization.hpp"
@@ -38,6 +40,29 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace zlink::framework::runtime::mesh
+{
+struct service_mailbox_test_access_t
+{
+    // Keep the accepted packet in its real mailbox. Only defer the notification
+    // that allows the application consumer to take it.
+    static auto hold_next (service_mailbox_t &mailbox, std::string owner)
+    {
+        auto pending = std::make_shared<std::promise<std::function<void ()>>> ();
+        auto held = std::make_shared<std::atomic_bool> (false);
+        std::lock_guard lock (mailbox._state->mutex);
+        auto &ready = mailbox._state->application_ready;
+        ready = [notify = ready, owner = std::move (owner), pending, held] (const auto &key) {
+            if (key == owner && !held->exchange (true))
+                pending->set_value ([notify, key] { notify (key); });
+            else
+                notify (key);
+        };
+        return pending->get_future ();
+    }
+};
+} // namespace zlink::framework::runtime::mesh
 
 namespace
 {
@@ -531,6 +556,80 @@ TEST (UserSpotInitialization, PreservesStateAndAcceptedWork)
     namespace sf = fw::runtime::stateful;
     EXPECT_TRUE (runtime->native_node ()->objects ().find (sf::object_kind_t::user_spot, room_id,
                                                            sf::object_state_t::ready));
+}
+
+TEST (UserSpotRouting, ResolvedSendAndRequestFollowTheSameOwner)
+{
+    scenario_t scenario;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    auto &resolver =
+      hosts.target_services->get_required<fw::runtime::store_location_resolvers_t> ();
+    const auto original = resolver.resolve_spot_address (mesh_name, room_id).result ().value ();
+    ASSERT_TRUE (original);
+    ASSERT_EQ (original->node_rid.to_string (), source_rid);
+    auto cached =
+      std::make_shared<framework_channel_messaging_fixture::test_spot_address_resolver_t> ();
+    cached->set (room_id, *original);
+    release_steps.run ();
+    const auto moved = hosts.relocate ().result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto current = resolver.resolve_spot_address (mesh_name, room_id).result ().value ();
+    ASSERT_TRUE (current);
+    ASSERT_EQ (current->node_rid.to_string (), target_rid);
+
+    // The transport still has its live resolver. These calls already selected
+    // the previous Ready route, which is within the Message Follow window.
+    auto channel =
+      fw::detail::channel_runtime_t::from (hosts.target.app.advanced ().zlink ().message_bus ());
+    channel.bind_spot_address_resolver (cached);
+    ASSERT_TRUE (hosts.send (5));
+    ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (5) == 1; }));
+    const auto reply = hosts.route->request_to_spot (room_id, asked_t{6})
+                         .timeout (relocation_budget)
+                         .async<asked_t> ()
+                         .result ();
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
+    EXPECT_EQ (reply.value ().item, 6);
+    EXPECT_EQ (cached->resolve_count.load (), 2);
+    EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{5, 6}));
+    const auto missing = hosts.route->send_to_spot ("missing", sent_t{7}).async ().result ();
+    ASSERT_FALSE (missing);
+    EXPECT_EQ (missing.error_kind (), fw::framework_error_kind_t::not_found);
+}
+
+TEST (UserSpotRouting, AcceptedSendFollowsTheCommittedOwner)
+{
+    namespace mesh = fw::runtime::mesh;
+    scenario_t scenario;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    auto runtime =
+      fw::detail::spot_node_runtime_t::from (hosts.source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    auto moving = hosts.relocate ();
+    scenario_t::raise (scenario.capture_release);
+    ASSERT_TRUE (
+      observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }));
+    auto pending = mesh::service_mailbox_test_access_t::hold_next (
+      runtime->native_node ()->transport ().mailbox (),
+      mesh::service_mailbox_t::application_owner (fw::runtime::host::owner_kind_t::spot, room_id));
+    ASSERT_TRUE (hosts.send (5));
+    ASSERT_EQ (pending.wait_for (relocation_budget), std::future_status::ready);
+    fw::test::scope_exit_t deliver (pending.get ());
+    ASSERT_FALSE (scenario.committed ());
+    release_steps.run ();
+    ASSERT_TRUE (observe ([&] { return hosts.source_knows_commit (); }));
+    EXPECT_EQ (scenario.executions.total (5), 0);
+    deliver.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    ASSERT_TRUE (observe ([&] { return scenario.executions.on_target (5) == 1; }));
+    EXPECT_EQ (scenario.executions.total (5), 1);
 }
 
 class SpotRelocationSingleExecution
