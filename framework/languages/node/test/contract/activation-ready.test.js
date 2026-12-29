@@ -1,6 +1,7 @@
 'use strict';
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const test = require('node:test');
 const { holdJobMemory } = require('./helpers/job-memory');
 const framework = require('../../packages/framework/dist/internal');
@@ -17,6 +18,130 @@ const {
 const {
   ZLinkInMemoryAuthorityStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-authority-store');
+const {
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+
+for (const generatedIdentity of [false, true]) {
+  test('User Spot placement follows execution admission', async () => {
+    const targets = [];
+    const remoteTargets = [];
+    const waitEntered = deferred();
+    const resumed = deferred();
+    let executionPaused = false;
+    const ownerToken = { ownerId: 'owner', leaseGeneration: 3n };
+    const coordinator = new ZLinkUserSpotCreationCoordinator({
+      admission: {
+        requireSpotCreate() {},
+        runMembershipOperation: (_operation, work) => work(),
+        captureExecutionTerm: () => 1,
+        checkExecutionTerm: () => (executionPaused ? 'paused' : 'allowed'),
+        waitForExecutionTerm: () => {
+          waitEntered.resolve();
+          return resumed.promise;
+        }
+      },
+      store: {
+        async readAuthority() {
+          return { kind: 'missing' };
+        },
+        async reserve(request) {
+          return {
+            kind: 'reserved',
+            creating: {
+              kind: 'snapshot',
+              objectGeneration: 1n,
+              authorityOwnerGeneration: 2n,
+              ownerId: ownerToken.ownerId,
+              ownerLeaseGeneration: ownerToken.leaseGeneration,
+              storeVersion: { value: `version-${request.target.nodeRid}` },
+              pendingCreation: { reservationId: `reservation-${request.target.nodeRid}` },
+              payload: Buffer.alloc(0),
+              allocation: {
+                state: 'reserved',
+                objectKind: 'user_spot',
+                stableType: 'room',
+                descriptor: request.target,
+                descriptorLifecycleGeneration: request.target.nodeLifecycleGeneration,
+                capacity: {
+                  actors: 0,
+                  spots: 1,
+                  spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+                }
+              }
+            }
+          };
+        }
+      },
+      leaseTracker: {
+        async isOwnerTokenLive() {
+          return true;
+        }
+      },
+      target: async (_request, _signal, excluded) => {
+        const targetId = excluded?.contains({ rid: 'node-a', lifecycleGeneration: 4n })
+          ? 'node-b'
+          : 'node-a';
+        targets.push(targetId);
+        return {
+          meshName: 'mesh',
+          nodeRid: targetId,
+          nodeGeneration: 4n,
+          descriptorRevision: 5n,
+          owner: ownerToken,
+          isLocal: false
+        };
+      },
+      remoteCreate: async (_mesh, targetNodeRid) => {
+        remoteTargets.push(targetNodeRid);
+        if (targetNodeRid === 'node-a') {
+          executionPaused = true;
+          return {
+            terminalResult: RequestResult.InternalError,
+            failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
+          };
+        }
+        return {
+          terminalResult: RequestResult.Ok,
+          failureCode: ServiceWireFrameworkErrorCode.none,
+          tail: {
+            kind: 'userSpotCreate',
+            createResult: 'created',
+            objectGeneration: 2n
+          }
+        };
+      }
+    });
+
+    const creation = coordinator.getOrCreate(
+      {
+        meshName: 'mesh',
+        spotId: 'framework-or-user-id',
+        stableType: 'room',
+        requestPayload: Buffer.from('{}'),
+        timeoutMs: 10_000,
+        generatedIdentity
+      },
+      async () => ({ state: framework.ZLinkSpotCreateState.Created })
+    );
+    await waitEntered.promise;
+    assert.deepEqual(targets, ['node-a']);
+    executionPaused = false;
+    resumed.resolve();
+    const result = await creation;
+    assert.equal(result.result.state, framework.ZLinkSpotCreateState.Created);
+    assert.deepEqual(targets, ['node-a', 'node-b']);
+    assert.deepEqual(remoteTargets, ['node-a', 'node-b']);
+  });
+}
 
 function deferred() {
   let resolve;
@@ -25,6 +150,450 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+test('User Spot reservation outcome remains consistent', async () => {
+  let aborts = 0;
+  const owner = { ownerId: 'owner', leaseGeneration: 3n };
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    store: {
+      async readAuthority() {
+        return { kind: 'missing' };
+      },
+      async reserve(request) {
+        return {
+          kind: 'reserved',
+          creating: {
+            kind: 'snapshot',
+            objectGeneration: 1n,
+            authorityOwnerGeneration: 2n,
+            ownerId: owner.ownerId,
+            ownerLeaseGeneration: owner.leaseGeneration,
+            storeVersion: { value: 'version-1' },
+            pendingCreation: { reservationId: 'reservation-1' },
+            payload: Buffer.alloc(0),
+            allocation: {
+              state: 'reserved',
+              objectKind: 'user_spot',
+              stableType: 'room',
+              descriptor: request.target,
+              descriptorLifecycleGeneration: request.target.nodeLifecycleGeneration,
+              capacity: {
+                actors: 0,
+                spots: 1,
+                spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+              }
+            }
+          }
+        };
+      },
+      async abort() {
+        aborts += 1;
+        return { kind: 'aborted' };
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 4n,
+      descriptorRevision: 5n,
+      owner,
+      isLocal: false
+    }),
+    remoteCreate: async () => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected, undefined, {
+        phase: 'submit'
+      });
+    }
+  });
+
+  await assert.rejects(() =>
+    coordinator.getOrCreate(
+      {
+        meshName: 'mesh',
+        spotId: 'held-room',
+        stableType: 'room',
+        requestPayload: Buffer.from('{}'),
+        timeoutMs: 10_000
+      },
+      async () => ({ state: framework.ZLinkSpotCreateState.Created })
+    )
+  );
+  assert.equal(aborts, 1);
+});
+
+test('User Spot creation preserves the accepted Ready authority', async () => {
+  const releaseReply = deferred();
+  const commitEntered = deferred();
+  const controller = new AbortController();
+  const requestPayload = Buffer.from('{}');
+  const snapshot = {
+    kind: 'snapshot',
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 2n,
+    ownerId: 'owner',
+    ownerLeaseGeneration: 3n,
+    storeVersion: { value: 'version-1' },
+    pendingCreation: {
+      reservationId: 'reservation-1',
+      requestContentReference: 'record-v1',
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
+    },
+    payload: Buffer.alloc(0),
+    allocation: {
+      state: 'reserved',
+      objectKind: 'user_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'mesh', rid: 'node' },
+      descriptorLifecycleGeneration: 4n,
+      capacity: {
+        actors: 0,
+        spots: 1,
+        spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+      }
+    }
+  };
+  const calls = { abort: 0, commit: 0, published: 0, publicationAborted: 0, reads: 0 };
+  const store = {
+    async readAuthority() {
+      if (calls.commit > 0 && calls.reads++ === 0) throw new Error('first authority read failed');
+      return snapshot;
+    },
+    async readCreationRequest() {
+      return requestPayload;
+    },
+    async readCreationTerminal() {
+      return { kind: 'missing' };
+    },
+    async commit(_request, signal) {
+      calls.commit += 1;
+      commitEntered.resolve();
+      snapshot.allocation.state = 'active';
+      snapshot.pendingCreation = undefined;
+      await releaseReply.promise;
+      if (signal?.aborted) throw signal.reason;
+      throw new Error('commit response was lost');
+    },
+    async completeCreation() {
+      return { kind: 'failed' };
+    },
+    async abort() {
+      calls.abort += 1;
+      return { kind: 'aborted' };
+    }
+  };
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => undefined
+  });
+  const record = {
+    kind: 'userSpotCreate',
+    meshName: 'mesh',
+    correlation: 7n,
+    operation: { high: 1n, low: 8n },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    spotId: 'held-room',
+    stableType: 'room',
+    deadlineUnixMs: BigInt(Date.now() + 10_000),
+    reservation: {
+      reservationId: 'reservation-1',
+      expectedStoreVersion: 'version-1',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 2n,
+      targetNodeRid: 'node',
+      targetNodeGeneration: 4n,
+      targetOwnerId: 'owner',
+      targetOwnerLeaseGeneration: 3n,
+      pendingCapacityDelta: 1
+    }
+  };
+  const creation = coordinator.handleRemoteCreate(
+    record,
+    async () => ({
+      state: framework.ZLinkSpotCreateState.Created,
+      publication: {
+        async publish() {
+          calls.published += 1;
+        },
+        async abort() {
+          calls.publicationAborted += 1;
+        }
+      }
+    }),
+    undefined,
+    controller.signal
+  );
+  await commitEntered.promise;
+  controller.abort(new Error('request deadline'));
+  releaseReply.resolve();
+
+  const result = await creation;
+  assert.equal(result.result.state, framework.ZLinkSpotCreateState.Created);
+  assert.equal(calls.commit, 1);
+  assert.equal(calls.abort, 0);
+  assert.equal(calls.published, 1);
+  assert.equal(calls.publicationAborted, 0);
+  assert.equal(calls.reads, 2);
+  assert.equal(snapshot.allocation.state, 'active');
+});
+
+test('User Spot creation aborts an uncommitted Ready write so the same ID can be recreated', async () => {
+  const requestPayload = Buffer.from('{}');
+  const ownerToken = { ownerId: 'owner', leaseGeneration: 3n };
+  const makeAuthority = (reservationId) => ({
+    kind: 'snapshot',
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 2n,
+    ownerId: ownerToken.ownerId,
+    ownerLeaseGeneration: ownerToken.leaseGeneration,
+    storeVersion: { value: 'version-1' },
+    pendingCreation: {
+      reservationId,
+      requestContentReference: 'record-v1',
+      requestSha256: createHash('sha256').update(requestPayload).digest(),
+      requestEncodedSize: BigInt(requestPayload.length)
+    },
+    payload: Buffer.alloc(0),
+    allocation: {
+      state: 'reserved',
+      objectKind: 'user_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'mesh', rid: 'node' },
+      descriptorLifecycleGeneration: 4n,
+      capacity: {
+        actors: 0,
+        spots: 1,
+        spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+      }
+    }
+  });
+  let authority = makeAuthority('reservation-1');
+  let commits = 0;
+  let aborts = 0;
+  let materializations = 0;
+  let discarded = 0;
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    store: {
+      async readAuthority() {
+        return authority;
+      },
+      async readCreationRequest() {
+        return requestPayload;
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing' };
+      },
+      async completeCreation() {
+        return { kind: 'failed' };
+      },
+      async commit() {
+        commits += 1;
+        if (commits === 1) throw new Error('uncommitted write reply was lost');
+        authority = {
+          ...authority,
+          pendingCreation: undefined,
+          allocation: { ...authority.allocation, state: 'active' },
+          payload: encodeServiceUserSpotAuthorityPayload({
+            state: 'ready',
+            stableType: 'room',
+            spotId: 'held-room',
+            ownerId: ownerToken.ownerId,
+            ownerLeaseGeneration: ownerToken.leaseGeneration,
+            ownerMeshName: 'mesh',
+            ownerNodeRid: 'node',
+            ownerNodeGeneration: 4n
+          })
+        };
+        return { kind: 'committed', ready: authority };
+      },
+      async abort() {
+        aborts += 1;
+        authority = { kind: 'missing' };
+        return { kind: 'aborted' };
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => undefined
+  });
+  const record = (reservationId, low) => ({
+    kind: 'userSpotCreate',
+    meshName: 'mesh',
+    correlation: 7n,
+    operation: { high: 1n, low },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    spotId: 'held-room',
+    stableType: 'room',
+    deadlineUnixMs: BigInt(Date.now() + 10_000),
+    reservation: {
+      reservationId,
+      expectedStoreVersion: 'version-1',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 2n,
+      targetNodeRid: 'node',
+      targetNodeGeneration: 4n,
+      targetOwnerId: ownerToken.ownerId,
+      targetOwnerLeaseGeneration: ownerToken.leaseGeneration,
+      pendingCapacityDelta: 1
+    }
+  });
+  const materialize = async () => {
+    materializations += 1;
+    return {
+      state: framework.ZLinkSpotCreateState.Created,
+      publication: { async publish() {}, async abort() {} }
+    };
+  };
+
+  await assert.rejects(
+    () =>
+      coordinator.handleRemoteCreate(
+        record('reservation-1', 8n),
+        materialize,
+        async () => {
+          discarded += 1;
+        },
+        new AbortController().signal
+      ),
+    /User Spot Ready commit Store operation failed/
+  );
+  assert.equal(authority.kind, 'missing');
+  assert.ok(aborts >= 1);
+  assert.equal(discarded, 1);
+
+  authority = makeAuthority('reservation-2');
+  const recreated = await coordinator.handleRemoteCreate(
+    record('reservation-2', 9n),
+    materialize,
+    async () => {
+      discarded += 1;
+    },
+    new AbortController().signal
+  );
+  assert.equal(recreated.result.state, framework.ZLinkSpotCreateState.Created);
+  assert.equal(materializations, 2);
+  assert.equal(discarded, 1);
+});
+
+test('User Spot creation keeps the accepted authority', async () => {
+  const remote = deferred();
+  const remoteEntered = deferred();
+  const controller = new AbortController();
+  const owner = { ownerId: 'owner', leaseGeneration: 3n };
+  const creating = {
+    kind: 'snapshot',
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 2n,
+    ownerId: owner.ownerId,
+    ownerLeaseGeneration: owner.leaseGeneration,
+    storeVersion: { value: 'version-1' },
+    pendingCreation: { reservationId: 'reservation-1' },
+    payload: Buffer.alloc(0),
+    allocation: {
+      state: 'reserved',
+      objectKind: 'user_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'mesh', rid: 'node' },
+      descriptorLifecycleGeneration: 4n,
+      capacity: {
+        actors: 0,
+        spots: 1,
+        spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+      }
+    }
+  };
+  let authority = { kind: 'missing' };
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    store: {
+      async readAuthority() {
+        return authority;
+      },
+      async reserve() {
+        authority = creating;
+        return { kind: 'reserved', creating };
+      },
+      async abort() {
+        return { kind: 'aborted' };
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 4n,
+      descriptorRevision: 5n,
+      owner,
+      isLocal: false
+    }),
+    remoteCreate: async () => {
+      remoteEntered.resolve();
+      return await remote.promise;
+    }
+  });
+  const request = {
+    meshName: 'mesh',
+    spotId: 'held-room',
+    stableType: 'room',
+    requestPayload: Buffer.from('{}'),
+    timeoutMs: 10_000,
+    signal: controller.signal
+  };
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      authority = {
+        ...creating,
+        pendingCreation: undefined,
+        allocation: { ...creating.allocation, state: 'active' },
+        payload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: 'room',
+          spotId: 'held-room',
+          ownerId: owner.ownerId,
+          ownerLeaseGeneration: owner.leaseGeneration,
+          ownerMeshName: 'mesh',
+          ownerNodeRid: 'node',
+          ownerNodeGeneration: 4n
+        })
+      };
+      remote.resolve({
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: { kind: 'userSpotCreate', createResult: 'created', objectGeneration: 1n }
+      });
+    },
+    { once: true }
+  );
+  const caller = coordinator.getOrCreate(request, async () => ({
+    state: framework.ZLinkSpotCreateState.Created
+  }));
+  await remoteEntered.promise;
+  controller.abort(new Error('request ended'));
+  await assert.rejects(caller);
+  const existing = await coordinator.getOrCreate({ ...request, signal: undefined }, async () => ({
+    state: framework.ZLinkSpotCreateState.Created
+  }));
+  assert.equal(existing.result.state, framework.ZLinkSpotCreateState.Existing);
+});
 function clock() {
   let now = 0;
   const scheduled = new Set();
@@ -314,200 +883,207 @@ for (const mode of [
 }
 
 for (const handled of [true, false])
-test(`Instance initialization Close waits for Ready and the end of the first message (handler=${handled})`, async (t) => {
-  const {
-    ZLinkInstanceActivationAuthority
-  } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
-  const {
-    ServiceStatefulRuntime
-  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-  const {
-    ZLinkSpotLocationClaims
-  } = require('../../packages/framework/dist/runtime/locations/spot-location-claims');
-  const {
-    encodeAuthorityKey
-  } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
-  const {
-    ApplicationJobQueue,
-    resolveApplicationJobQueueConfiguration
-  } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-  const {
-    ApplicationIngressRecordOwner
-  } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
-  const errors = [];
-  const store = new ZLinkInMemoryAuthorityStore({
-    isOwnerLive: () => true,
-    isTargetLive: () => true
-  });
-  const key = encodeAuthorityKey('instance_spot', 'cold-ready');
-  const held = { ready: deferred() };
-  const release = { ready: deferred(), handler: deferred() };
-  const commit = store.commit.bind(store);
-  store.commit = async (...args) => {
-    held.ready.resolve();
-    await release.ready.promise;
-    return commit(...args);
-  };
-  let ingress;
-  const admitted = deferred();
-  const foundation = new ServiceStatefulRuntime(
-    {
-      topology: {},
-      setServiceIngress(handler) {
-        ingress = handler;
-      },
-      mailbox: {
-        tryEnqueue(record) {
-          admitted.resolve(record);
-          return true;
-        }
-      }
-    },
-    'node',
-    1n
-  );
-  foundation.setDispatchErrorReporter(
-    {
-      captureEnabled: () => true,
-      flow: { flowCreationEnabled: () => false, accepts: () => false },
-      report: (e) => errors.push(String(e.error))
-    },
-    'mesh'
-  );
-  const claims = new ZLinkSpotLocationClaims({}, store);
-  let close;
-  let closeContext;
-  let closing = false;
-  class Instance {
-    onInitialize() {
-      closeContext = this.context;
-    }
-    async onClosing() {
-      closing = true;
-    }
-  }
-  const manager = new framework.DefaultZLinkSpotManager({
-    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
-      new ZLinkRuntimeTaskErrorSink(),
-      new AbortController().signal
-    ),
-    spotFactories: [],
-    instanceSpotFactories: new Map([['mesh', new Map([['instance', Instance]])]]),
-    instanceSpotApplicationTargetProvider: (_, spotId) =>
-      foundation.instanceSpotApplicationTarget(spotId),
-    beginInstanceClosingAuthority: (...args) => claims.beginInstanceClosing(...args)
-  });
-  const host = new framework.ZLinkFrameworkRuntimeHost(
-    { registration: framework.createFrameworkRegistrationWithBuilder(() => {}) },
-    { spotNodeRuntime: { meshNodesByName: new Map([['mesh', foundation]]) } }
-  );
-  host.setSpotManager(manager);
-  foundation.registerAsyncInstanceActivationAuthority(
-    new ZLinkInstanceActivationAuthority({
-      store,
-      meshName: 'mesh',
-      owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
-      onReady: (target, route) =>
-        claims.trackInstanceAuthority({
-          meshName: 'mesh',
-          spotId: target.targetSpotId,
-          stableType: target.stableType,
-          nodeRid: route.targetNodeRid,
-          nodeGeneration: route.targetNodeGeneration,
-          objectGeneration: route.objectGeneration,
-          authorityOwnerGeneration: route.authorityOwnerGeneration,
-          ownerId: route.ownerId,
-          ownerLeaseGeneration: route.leaseGeneration,
-          storeVersion: route.storeVersion
-        })
-    })
-  );
-  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
-  const job = ApplicationIngressRecordOwner.create(
-    queue,
-    await queue.acquire(undefined, 'remote'),
-    { close() {} },
-    100
-  );
-  t.after(() => {
-    for (const gate of Object.values(release)) gate.resolve();
-    job.close();
-    foundation.close();
-  });
-  const target = {
-    targetSpotId: 'cold-ready',
-    stableType: 'instance',
-    targetNodeRid: 'node',
-    targetNodeGeneration: 1n,
-    targetMeshName: 'mesh',
-    descriptorVersion: '1'
-  };
-  const payload = {
-    packetName: 'Notice',
-    contentType: 'application/json',
-    payload: Buffer.from('{}')
-  };
-  const parts = [
-    wire.encodeInstanceSpotActivationHeader(
-      target, 1n, 'node', undefined, 'send', { high: 1n, low: 2n },
-      BigInt(Date.now() + 10000), undefined, undefined, payload
-    ),
-    payload.payload
-  ];
-  const ingressed = ingress({
-    ...decodeRouteMeshIngress(parts, false),
-    parts,
-    sourceRoutingId: 'node',
-    applicationJobOwner: job
-  });
-  await Promise.race([
-    held.ready.promise,
-    ingressed.then(() => held.ready.promise)
-  ]);
-  close = closeContext.close();
-  assert.ok(close instanceof Promise, 'External Close must be admitted before Ready completes.');
-  let settled = false;
-  close.then(() => {
-    settled = true;
-  });
-  assert.equal(settled, false);
-  assert.equal(closing, false);
-  // The first request is already in memory, so it counts now and is admitted without a new permit.
-  const waitingBytes = 4096 + 200;
-  assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
-  assert.equal(queue.jobMemoryBytes, waitingBytes);
-  const memory = holdJobMemory(queue);
-  const heldBytes = queue.jobMemoryBytes;
-  release.ready.resolve();
-  const mailbox = await admitted.promise;
-  assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
-  assert.equal(queue.jobMemoryBytes, heldBytes);
-  assert.equal(queue.snapshot().capacityWaitCount, 0n);
-  memory.releaseBeforeHandler();
-  if (handled) {
-    const handlerEntered = deferred();
-    const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
-      handlerEntered.resolve();
-      await release.handler.promise;
+  test(`Instance initialization Close waits for Ready and the end of the first message (handler=${handled})`, async (t) => {
+    const {
+      ZLinkInstanceActivationAuthority
+    } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
+    const {
+      ServiceStatefulRuntime
+    } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+    const {
+      ZLinkSpotLocationClaims
+    } = require('../../packages/framework/dist/runtime/locations/spot-location-claims');
+    const {
+      encodeAuthorityKey
+    } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+    const {
+      ApplicationJobQueue,
+      resolveApplicationJobQueueConfiguration
+    } = require('../../packages/framework/dist/runtime/host/application-job-queue');
+    const {
+      ApplicationIngressRecordOwner
+    } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
+    const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+    const {
+      decodeRouteMeshIngress
+    } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+    const errors = [];
+    const store = new ZLinkInMemoryAuthorityStore({
+      isOwnerLive: () => true,
+      isTargetLive: () => true
     });
-    await handlerEntered.promise;
+    const key = encodeAuthorityKey('instance_spot', 'cold-ready');
+    const held = { ready: deferred() };
+    const release = { ready: deferred(), handler: deferred() };
+    const commit = store.commit.bind(store);
+    store.commit = async (...args) => {
+      held.ready.resolve();
+      await release.ready.promise;
+      return commit(...args);
+    };
+    let ingress;
+    const admitted = deferred();
+    const foundation = new ServiceStatefulRuntime(
+      {
+        topology: {},
+        setServiceIngress(handler) {
+          ingress = handler;
+        },
+        mailbox: {
+          tryEnqueue(record) {
+            admitted.resolve(record);
+            return true;
+          }
+        }
+      },
+      'node',
+      1n
+    );
+    foundation.setDispatchErrorReporter(
+      {
+        captureEnabled: () => true,
+        flow: { flowCreationEnabled: () => false, accepts: () => false },
+        report: (e) => errors.push(String(e.error))
+      },
+      'mesh'
+    );
+    const claims = new ZLinkSpotLocationClaims({}, store);
+    let close;
+    let closeContext;
+    let closing = false;
+    class Instance {
+      onInitialize() {
+        closeContext = this.context;
+      }
+      async onClosing() {
+        closing = true;
+      }
+    }
+    const manager = new framework.DefaultZLinkSpotManager({
+      detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+        new ZLinkRuntimeTaskErrorSink(),
+        new AbortController().signal
+      ),
+      spotFactories: [],
+      instanceSpotFactories: new Map([['mesh', new Map([['instance', Instance]])]]),
+      instanceSpotApplicationTargetProvider: (_, spotId) =>
+        foundation.instanceSpotApplicationTarget(spotId),
+      beginInstanceClosingAuthority: (...args) => claims.beginInstanceClosing(...args)
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost(
+      { registration: framework.createFrameworkRegistrationWithBuilder(() => {}) },
+      { spotNodeRuntime: { meshNodesByName: new Map([['mesh', foundation]]) } }
+    );
+    host.setSpotManager(manager);
+    foundation.registerAsyncInstanceActivationAuthority(
+      new ZLinkInstanceActivationAuthority({
+        store,
+        meshName: 'mesh',
+        owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
+        onReady: (target, route) =>
+          claims.trackInstanceAuthority({
+            meshName: 'mesh',
+            spotId: target.targetSpotId,
+            stableType: target.stableType,
+            nodeRid: route.targetNodeRid,
+            nodeGeneration: route.targetNodeGeneration,
+            objectGeneration: route.objectGeneration,
+            authorityOwnerGeneration: route.authorityOwnerGeneration,
+            ownerId: route.ownerId,
+            ownerLeaseGeneration: route.leaseGeneration,
+            storeVersion: route.storeVersion
+          })
+      })
+    );
+    const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
+    const job = ApplicationIngressRecordOwner.create(
+      queue,
+      await queue.acquire(undefined, 'remote'),
+      { close() {} },
+      100
+    );
+    t.after(() => {
+      for (const gate of Object.values(release)) gate.resolve();
+      job.close();
+      foundation.close();
+    });
+    const target = {
+      targetSpotId: 'cold-ready',
+      stableType: 'instance',
+      targetNodeRid: 'node',
+      targetNodeGeneration: 1n,
+      targetMeshName: 'mesh',
+      descriptorVersion: '1'
+    };
+    const payload = {
+      packetName: 'Notice',
+      contentType: 'application/json',
+      payload: Buffer.from('{}')
+    };
+    const parts = [
+      wire.encodeInstanceSpotActivationHeader(
+        target,
+        1n,
+        'node',
+        undefined,
+        'send',
+        { high: 1n, low: 2n },
+        BigInt(Date.now() + 10000),
+        undefined,
+        undefined,
+        payload
+      ),
+      payload.payload
+    ];
+    const ingressed = ingress({
+      ...decodeRouteMeshIngress(parts, false),
+      parts,
+      sourceRoutingId: 'node',
+      applicationJobOwner: job
+    });
+    await Promise.race([held.ready.promise, ingressed.then(() => held.ready.promise)]);
+    close = closeContext.close();
+    assert.ok(close instanceof Promise, 'External Close must be admitted before Ready completes.');
+    let settled = false;
+    close.then(() => {
+      settled = true;
+    });
     assert.equal(settled, false);
     assert.equal(closing, false);
-    release.handler.resolve();
-    await handler;
-  }
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
-  assert.equal(closing, false);
-  await mailbox.stateful.onTerminalCompletion();
-  assert.equal(await close, true);
-  assert.equal(closing, true);
-  assert.equal((await store.readAuthority(key)).kind, 'missing');
-  mailbox.applicationJob.close();
-  assert.deepEqual(errors, []);
-});
+    // The first request is already in memory, so it counts now and is admitted without a new permit.
+    const waitingBytes = 4096 + 200;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.jobMemoryBytes, waitingBytes);
+    const memory = holdJobMemory(queue);
+    const heldBytes = queue.jobMemoryBytes;
+    release.ready.resolve();
+    const mailbox = await admitted.promise;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
+    assert.equal(queue.jobMemoryBytes, heldBytes);
+    assert.equal(queue.snapshot().capacityWaitCount, 0n);
+    memory.releaseBeforeHandler();
+    if (handled) {
+      const handlerEntered = deferred();
+      const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
+        handlerEntered.resolve();
+        await release.handler.promise;
+      });
+      await handlerEntered.promise;
+      assert.equal(settled, false);
+      assert.equal(closing, false);
+      release.handler.resolve();
+      await handler;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    assert.equal(closing, false);
+    await mailbox.stateful.onTerminalCompletion();
+    assert.equal(await close, true);
+    assert.equal(closing, true);
+    assert.equal((await store.readAuthority(key)).kind, 'missing');
+    mailbox.applicationJob.close();
+    assert.deepEqual(errors, []);
+  });
 
 for (const mode of [
   framework.ZLinkUserSpotExecutionMode.SpotWide,

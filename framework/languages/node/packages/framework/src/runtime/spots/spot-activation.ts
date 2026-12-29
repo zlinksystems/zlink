@@ -587,7 +587,8 @@ export class ZLinkSpotActivationLifecycle {
     request: ZLinkMessage,
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority,
-    onFactoryStart?: () => void
+    onFactoryStart?: () => void,
+    acceptedInTerm?: number
   ): Promise<ZLinkLocalSpotCreateResult> {
     throwIfAborted(signal);
     const executionMode =
@@ -652,7 +653,8 @@ export class ZLinkSpotActivationLifecycle {
           executionMode,
           authority?.objectGeneration ?? 0n,
           signal,
-          onFactoryStart
+          onFactoryStart,
+          acceptedInTerm
         );
       }
       throw new ZLinkConfigurationException('Core Spot lifecycle generation is not available.');
@@ -675,7 +677,7 @@ export class ZLinkSpotActivationLifecycle {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
     let lifecycleStarted = false;
-    const createdInTerm = this.options.admission?.captureExecutionTerm();
+    const createdInTerm = acceptedInTerm ?? this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       serialExecutor,
       meshName,
@@ -698,6 +700,7 @@ export class ZLinkSpotActivationLifecycle {
       close: this.contextClose(spotGeneration, () => activation)
     });
     try {
+      await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
       onFactoryStart?.();
       spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
       Object.defineProperty(spot, 'context', {
@@ -801,11 +804,12 @@ export class ZLinkSpotActivationLifecycle {
     executionMode: ZLinkUserSpotExecutionMode,
     objectGeneration: bigint,
     signal?: AbortSignal,
-    onFactoryStart?: () => void
+    onFactoryStart?: () => void,
+    acceptedInTerm?: number
   ): Promise<ZLinkLocalSpotCreateResult> {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
-    const createdInTerm = this.options.admission?.captureExecutionTerm();
+    const createdInTerm = acceptedInTerm ?? this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       serialExecutor,
       meshName,
@@ -827,6 +831,7 @@ export class ZLinkSpotActivationLifecycle {
         this.options.leaveActor(spotId, actor, contextSignal, meshName),
       close: this.contextClose(objectGeneration, () => activation)
     });
+    await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
     onFactoryStart?.();
     spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
     Object.defineProperty(spot, 'context', {
@@ -1045,6 +1050,7 @@ export class ZLinkSpotActivationLifecycle {
           reply: this.decodeCreateReply(createResponse.reply)
         };
       }
+      await this.options.admission?.waitForExecutionTerm(activation.createdInTerm, signal);
       await this.options.registerActivation(activation);
       return {
         spotId: activation.spotId,

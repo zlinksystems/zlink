@@ -200,26 +200,253 @@ test('a value of the type that encodes it keeps the messages that type writes', 
   assert.deepEqual([...codec.encode(own).payload], expected);
 });
 
-test('a value without a Protobuf message is still encoded with the default type', () => {
+test('the Protobuf codec accepts a matching plain object and rejects malformed payloads', () => {
   const codec = protobuf.createZlinkStreamProtobufCodec(Note);
-  const expected = [...Note.encode({ text: 'plain' }).finish()];
-  const cyclic = { text: 'plain' };
-  cyclic.self = cyclic;
-  const cyclicMap = new Map();
-  cyclicMap.set(cyclicMap, cyclicMap);
-  const cyclicSet = new Set();
-  cyclicSet.add(cyclicSet);
+  const plain = { text: 'plain' };
+  const encoded = codec.encode(plain);
+  assert.deepEqual([...encoded.payload], [...Note.encode(plain).finish()]);
+  assert.deepEqual(codec.decode(encoded, Note), new Note(plain));
+
+  const reflectionCodec = protobuf.createZlinkStreamProtobufCodec(Kept.$type);
+  assert.doesNotThrow(() => reflectionCodec.encode({}), 'reflection type accepts defaults');
+  assert.doesNotThrow(
+    () => reflectionCodec.encode({ text: 'choice' }),
+    'reflection type accepts valid oneof value'
+  );
+  assert.throws(() => reflectionCodec.encode({ text: 7 }), TypeError, 'reflection type verifies values');
+  assert.throws(
+    () => reflectionCodec.encode({ extra: undefined }),
+    TypeError,
+    'reflection type rejects undeclared fields'
+  );
+
   for (const value of [
-    { text: 'plain' },
-    { text: 'plain', bytes: Uint8Array.of(1), list: [null, { deep: 1 }] },
-    { text: 'plain', map: new Map([['key', 'value']]), set: new Set(['value']) },
-    { text: 'plain', map: cyclicMap, set: cyclicSet },
-    cyclic
+    null,
+    undefined,
+    'text',
+    { text: 123 },
+    { constructor: Note, text: 123 },
+    new Map([['key', 'value']]),
+    new Set(['value'])
   ]) {
-    assert.deepEqual([...codec.encode(value).payload], expected);
+    assert.throws(() => codec.encode(value), TypeError);
   }
-  for (const value of [new Map([['key', 'value']]), new Set(['value'])]) {
-    assert.deepEqual([...codec.encode(value).payload], [...Note.encode(value).finish()]);
+  assert.throws(() => codec.encode(new Kept(fields), Note), TypeError);
+  assert.throws(() => codec.decode(codec.encode(new Note({ text: 'ok' })), String), TypeError);
+});
+
+test('static Protobuf classes accept matching plain objects and reject malformed payloads', (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options] of [
+    ['static-kept.js', []],
+    ['static-kept-no-convert.js', ['--no-convert']]
+  ]) {
+    const Message = require(generate(filename, options)).zlink.codec.generated.Kept;
+    const codec = protobuf.createZlinkStreamProtobufCodec(Message);
+    const plain = { ids: [1, 2], text: 'kept' };
+    const encoded = codec.encode(plain);
+    assert.deepEqual(
+      codec.decode(encoded, Message),
+      Message.decode(Message.encode(plain).finish()),
+      filename
+    );
+
+    if (typeof Message.verify === 'function') {
+      assert.equal(Message.verify({}), null, `${filename} accepts an empty object`);
+    }
+    if (typeof Message.fromObject === 'function') {
+      assert.deepEqual(Object.keys(Message.fromObject({ extra: undefined })), ['ids']);
+    }
+
+    for (const value of [
+      { ids: ['wrong'], text: 'kept' },
+      { ids: [1, 2], text: 3 },
+      { ...plain, constructor: Message },
+      { ...plain, extra: undefined },
+    ]) {
+      assert.throws(() => codec.encode(value), TypeError, filename);
+    }
+    assert.doesNotThrow(() => codec.encode({}), filename);
+  }
+});
+
+test('static Protobuf classes accept empty/default messages and enforce declared oneof fields', (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options, verifiesValues] of [
+    ['static-message.js', [], true],
+    ['static-message-no-verify.js', ['--no-verify'], false]
+  ]) {
+    const generated = require(generate(filename, options)).zlink.codec.generated;
+    const codec = protobuf.createZlinkStreamProtobufCodec(generated.Ping);
+    assert.doesNotThrow(() => codec.encode({}), `${filename} accepts empty Ping`);
+    assert.doesNotThrow(
+      () => protobuf.createZlinkStreamProtobufCodec(generated.Defaults).encode({}),
+      `${filename} accepts default-valued message`
+    );
+    assert.doesNotThrow(
+      () => protobuf.createZlinkStreamProtobufCodec(generated.Kept).encode({ text: 'choice' }),
+      `${filename} accepts a valid oneof value`
+    );
+    const oneof = protobuf.createZlinkStreamProtobufCodec(generated.Kept);
+    if (verifiesValues) {
+      assert.throws(() => oneof.encode({ text: 7 }), TypeError, `${filename} rejects invalid oneof value`);
+    } else {
+      assert.doesNotThrow(
+        () => oneof.encode({ text: 7 }),
+        `${filename} only checks declared fields without verify`
+      );
+    }
+    assert.throws(
+      () => oneof.encode({ text: 'choice', extra: undefined }),
+      TypeError,
+      `${filename} rejects undeclared fields`
+    );
+  }
+});
+
+test('Protobuf codec types must expose both encode and decode', () => {
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  class EncodeOnly {
+    static encode(value) {
+      return Note.encode(value);
+    }
+  }
+  class DecodeOnly {
+    static decode(bytes) {
+      return Note.decode(bytes);
+    }
+  }
+
+  assert.throws(() => protobuf.toProto(new EncodeOnly(), EncodeOnly), TypeError);
+  assert.throws(() => codec.encode(new Note({ text: 'ok' }), EncodeOnly), TypeError);
+  assert.throws(() => codec.encode(new EncodeOnly()), TypeError);
+  assert.throws(
+    () => protobuf.fromProto(codec.encode(new Note({ text: 'ok' })), DecodeOnly),
+    TypeError
+  );
+});
+
+test('connector maps built-in and envelope codec failures to ValidationFailed before write', async () => {
+  const frames = [];
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://127.0.0.1:19000',
+    codec: {
+      encode() {
+        throw new TypeError('envelope rejected');
+      },
+      decode() {
+        throw new TypeError('unreachable');
+      }
+    },
+    transportFactory: {
+      async connect() {
+        return {
+          async write(frame) {
+            frames.push(frame);
+          },
+          async read() {},
+          async close() {}
+        };
+      }
+    }
+  });
+  try {
+    await client.connect();
+    for (const operation of ['send', 'request']) {
+      assert.throws(
+        () => client[operation]({ text: 'invalid' }),
+        (failure) =>
+          failure instanceof connector.ZlinkStreamException &&
+          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+      );
+    }
+    assert.equal(frames.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test('connector preserves ValidationFailed codec exceptions and maps other codes', async () => {
+  const makeClient = (failure) =>
+    connector.zlinkStreamConnectorFactory.create({
+      endpoint: 'ws://127.0.0.1:19000',
+      codec: {
+        encode() {
+          throw failure;
+        },
+        decode() {
+          throw failure;
+        }
+      },
+      transportFactory: {
+        async connect() {
+          return { async write() {}, async read() {}, async close() {} };
+        }
+      }
+    });
+  const validationFailure = new connector.ZlinkStreamException({
+    code: connector.ZlinkStreamErrorCode.ValidationFailed,
+    message: 'already validation failed'
+  });
+  const otherFailure = new connector.ZlinkStreamException({
+    code: connector.ZlinkStreamErrorCode.Disconnected,
+    message: 'codec disconnected'
+  });
+
+  const validationClient = makeClient(validationFailure);
+  const otherClient = makeClient(otherFailure);
+  try {
+    await validationClient.connect();
+    await otherClient.connect();
+    assert.throws(
+      () => validationClient.send({}),
+      (failure) => failure === validationFailure
+    );
+    assert.throws(
+      () => otherClient.send({}),
+      (failure) =>
+        failure instanceof connector.ZlinkStreamException &&
+        failure !== otherFailure &&
+        failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+        failure.error.cause === otherFailure
+    );
+  } finally {
+    await validationClient.close();
+    await otherClient.close();
+  }
+});
+
+test('a failed Protobuf encode leaves the connector ready for a valid message', async () => {
+  const frames = [];
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://127.0.0.1:19000',
+    codec: protobuf.createZlinkStreamProtobufCodec(Note),
+    nameResolver: { resolve: () => 'note' },
+    transportFactory: {
+      async connect() {
+        return {
+          async write(frame) {
+            frames.push(frame);
+          },
+          async read() {},
+          async close() {}
+        };
+      }
+    }
+  });
+  try {
+    await client.connect();
+    assert.throws(
+      () => client.send({ text: 123 }),
+      (failure) =>
+        failure instanceof connector.ZlinkStreamException &&
+        failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+    );
+    assert.equal(frames.length, 0);
+    await client.send(new Note({ text: 'valid' })).submit();
+    assert.equal(frames.length, 1);
+  } finally {
+    await client.close();
   }
 });
 
@@ -250,7 +477,10 @@ for (const [name, codec, refusal] of [
         for (const operation of ['send', 'request']) {
           assert.throws(
             () => client[operation](wrap(new Kept(fields))),
-            (failure) => failure instanceof TypeError && refusal.test(failure.message)
+            (failure) =>
+              failure instanceof connector.ZlinkStreamException &&
+              failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+              refusal.test(failure.error.message)
           );
         }
       }
