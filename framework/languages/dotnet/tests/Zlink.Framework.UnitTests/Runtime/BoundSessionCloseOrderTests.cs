@@ -554,7 +554,8 @@ public sealed class BoundSessionCloseOrderTests
             for (var index = 0; index < packets; index++)
                 await SendRawAsync(stream, new DHold(index), deadline.Token);
             // One handler runs and every other packet that the session relayed waits for it.
-            // A relay never waits, so the packet in the session's hands may pass the count.
+            // A relay never waits for a permit (spec 04 §3), so a packet the session has
+            // already admitted could still be dispatched during the assertions below.
             await UntilAsync(() =>
             {
                 var now = jobs.GetStatus();
@@ -568,8 +569,10 @@ public sealed class BoundSessionCloseOrderTests
             var dispatched = probe.Dispatched;
             // A call on this host is not a job of the STREAM.
             await actors.RequestToActor(idle, new DWhere()).Async<DLocation>();
-            Assert.Equal(dispatched, probe.Dispatched);
-            Assert.Equal(stopped.QueuedApplicationJobs, jobs.GetStatus().QueuedApplicationJobs);
+            var afterIdle = jobs.GetStatus();
+            Assert.Equal(1UL, afterIdle.CapacityWaiters);
+            Assert.InRange(probe.Dispatched, dispatched, limit + 2);
+            Assert.InRange(afterIdle.QueuedApplicationJobs, (ulong)limit, (ulong)limit + 1);
 
             probe.Release.TrySetResult();
             await UntilAsync(() => probe.Finished.Count == packets);
@@ -872,7 +875,9 @@ public sealed class DHoldSession(IZLinkSessionContext context) : IZLinkSession
             return;
         }
         if (dispatch.PacketName == nameof(DHold))
+        {
             _probe.CountDispatched();
+        }
         await Context.Actors.Bound.Single().RelayAsync(message);
     }
 }

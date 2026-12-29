@@ -4,6 +4,8 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -21,8 +23,259 @@ namespace Zlink.Framework.UnitTests.Runtime
             RunForceStopAsync(SpotStopHold.UncooperativeReplay);
 
         [Fact]
+        public Task Shutdown_completes_with_cooperative_spot_handler() =>
+            RunShutdownAsync(SpotStopHold.Replay);
+
+        [Fact]
+        public Task Shutdown_completes_with_uncooperative_spot_handler() =>
+            RunShutdownAsync(SpotStopHold.UncooperativeReplay);
+
+        private async Task RunShutdownAsync(SpotStopHold hold)
+        {
+            var trace = new RelocationBehaviorTrace();
+            var handler = new ForceStopReplayProbe(hold);
+            trace.ConfigureTarget = context =>
+                context.Handlers.AddPacket<ForceStopReplayHandler<BehaviorTargetSpot>>();
+            var store = new CountingLocationStore();
+            var roots = new SynchronizedRelocationStore();
+            var spotId = $"shutdown-force-stop-spot-{Guid.NewGuid():N}";
+            await using var host = await RelocationBehaviorHost.StartAsync(
+                "shutdown-target",
+                trace,
+                store,
+                roots,
+                registerTargetSpot: true,
+                configureServices: services => services.AddSingleton(handler)
+            );
+            Task<ZLinkFrameworkTerminationResult>? shutdown = null;
+            try
+            {
+                _ = await host
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+                    .InMesh(RelocationBehaviorHost.MeshName)
+                    .Request(ZLinkMessage.Empty)
+                    .Timeout(TimeSpan.FromSeconds(10))
+                    .Async();
+                await host
+                    .Services.GetRequiredService<IZLinkSpotClient>()
+                    .SendToSpot(spotId, new ForceStopReplay())
+                    .Async();
+                await handler.Entered.Task.WaitAsync(ObservationLimit);
+
+                var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
+                var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
+                store.Arm();
+                using var countWritesAfterDeadline = host.Runtime.ForceStopToken.Register(
+                    store.Arm
+                );
+
+                shutdown = host
+                    .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .ShutdownAsync(TimeSpan.FromSeconds(1))
+                    .AsTask();
+                ZLinkFrameworkTerminationResult stopped;
+                try
+                {
+                    stopped = await shutdown.WaitAsync(ObservationLimit);
+                }
+                catch (TimeoutException)
+                {
+                    output.WriteLine(
+                        $"{hold}: ShutdownAsync pending after {ObservationLimit.TotalMilliseconds} ms. "
+                            + $"handlerCanceled={handler.Canceled.Task.IsCompletedSuccessfully}, "
+                            + $"handlerExited={handler.Exited.Task.IsCompletedSuccessfully}, "
+                            + $"spotTracked={node.Spots.Contains(activation)}, "
+                            + $"storeCallsAfterArm={store.CallsAfterArmed}"
+                    );
+                    throw;
+                }
+                output.WriteLine(
+                    $"{hold}: {stopped.Outcome}/{stopped.Reason}, "
+                        + $"storeCallsAfterArm={store.CallsAfterArmed}"
+                );
+
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
+                Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
+                Assert.True(host.Runtime.ForceStopToken.IsCancellationRequested);
+                Assert.False(handler.Release.Task.IsCompleted);
+                if (hold == SpotStopHold.Replay)
+                {
+                    // Forced teardown is bounded, so its cleanup can still be
+                    // settling after ShutdownAsync returns. The cooperative
+                    // handler waits on its cancellation token, so it can only
+                    // exit before Release is set by receiving that cancellation.
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+                    Assert.False(handler.Release.Task.IsCompleted);
+                    var cleanupWait = Stopwatch.StartNew();
+                    while (
+                        node.Spots.Contains(activation)
+                        || await host
+                            .Services.GetRequiredService<ZLinkLocationLifecycle>()
+                            .SpotLocations.GetTrackedGenerationAsync(
+                                ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
+                            )
+                            is not null
+                    )
+                    {
+                        Assert.True(
+                            cleanupWait.Elapsed < ObservationLimit,
+                            "spot cleanup did not settle"
+                        );
+                        await Task.Delay(10);
+                    }
+                    // Keep the Store counter armed from before shutdown so work
+                    // started during forced cleanup cannot be hidden.
+                    await Task.Delay(200);
+                    Assert.Equal(0, store.CallsAfterArmed);
+                }
+                else
+                {
+                    // The uncooperative handler observes the same cancellation
+                    // through its registration but keeps running until Release.
+                    try
+                    {
+                        await handler.Canceled.Task.WaitAsync(ObservationLimit);
+                    }
+                    catch (TimeoutException)
+                    {
+                        output.WriteLine(
+                            $"{hold}: handler cancellation pending after stopped. "
+                                + $"handlerExited={handler.Exited.Task.IsCompletedSuccessfully}, "
+                                + $"spotTracked={node.Spots.Contains(activation)}, "
+                                + $"storeWritesAfterArm={store.CallsAfterArmed}: "
+                                + string.Join(" | ", store.RecordsAfterArmed)
+                        );
+                        throw;
+                    }
+                    Assert.False(handler.Exited.Task.IsCompleted);
+                    Assert.Equal(0, store.CallsAfterArmed);
+
+                    handler.Release.TrySetResult();
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+                    var cleanupWait = Stopwatch.StartNew();
+                    while (
+                        node.Spots.Contains(activation)
+                        || await host
+                            .Services.GetRequiredService<ZLinkLocationLifecycle>()
+                            .SpotLocations.GetTrackedGenerationAsync(
+                                ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
+                            )
+                            is not null
+                    )
+                    {
+                        Assert.True(
+                            cleanupWait.Elapsed < ObservationLimit,
+                            "spot cleanup did not settle after release"
+                        );
+                        await Task.Delay(10);
+                    }
+                    await Task.Delay(200);
+                    Assert.Equal(0, store.CallsAfterArmed);
+                }
+            }
+            finally
+            {
+                handler.Release.TrySetResult();
+                if (handler.Entered.Task.IsCompletedSuccessfully)
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+                if (shutdown is not null)
+                    await shutdown.WaitAsync(ObservationLimit);
+            }
+        }
+
+        [Fact]
         public Task Spot_force_stop_cancels_cutover_commit_under_publish_gate() =>
             RunForceStopAsync(SpotStopHold.Commit);
+
+        [Fact]
+        public async Task TryDrain_cancels_promptly_while_spot_handler_is_running()
+        {
+            var trace = new RelocationBehaviorTrace();
+            var handler = new ForceStopReplayProbe(SpotStopHold.UncooperativeReplay);
+            trace.ConfigureTarget = context =>
+                context.Handlers.AddPacket<ForceStopReplayHandler<BehaviorTargetSpot>>();
+            trace.ReleaseJoinHandler.TrySetResult();
+            trace.ReleaseTargetLifecycle.TrySetResult();
+            trace.ReleaseSourceLeave.TrySetResult();
+            var store = new CountingLocationStore();
+            var roots = new SynchronizedRelocationStore();
+            var spotId = $"drain-cancel-spot-{Guid.NewGuid():N}";
+            await using var host = await RelocationBehaviorHost.StartAsync(
+                "drain-target",
+                trace,
+                store,
+                roots,
+                registerTargetSpot: true,
+                configureServices: services => services.AddSingleton(handler)
+            );
+            try
+            {
+                _ = await host
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+                    .InMesh(RelocationBehaviorHost.MeshName)
+                    .Request(ZLinkMessage.Empty)
+                    .Timeout(TimeSpan.FromSeconds(10))
+                    .Async();
+                await host
+                    .Services.GetRequiredService<IZLinkSpotClient>()
+                    .SendToSpot(spotId, new ForceStopReplay())
+                    .Async();
+                await handler.Entered.Task.WaitAsync(ObservationLimit);
+
+                var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
+                var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
+                using var deadline = new CancellationTokenSource();
+                var drain = host
+                    .Runtime.TryDrainSpotsAsync(
+                        relocate: false,
+                        hostShutdown: true,
+                        DateTimeOffset.UtcNow.AddMinutes(1),
+                        deadline.Token
+                    )
+                    .AsTask();
+                // Cancel only after the close has entered the quiescent wait, so
+                // the deadline token is the only thing that can release it.
+                var barrierWait = Stopwatch.StartNew();
+                while (!activation.HasRelocationBarrier)
+                {
+                    Assert.True(
+                        barrierWait.Elapsed < ObservationLimit,
+                        "close barrier did not start"
+                    );
+                    await Task.Delay(5);
+                }
+                store.Arm();
+                deadline.Cancel();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    drain.WaitAsync(ObservationLimit)
+                );
+                output.WriteLine(
+                    $"storeCallsAfterArm={store.CallsAfterArmed}: "
+                        + string.Join(" | ", store.RecordsAfterArmed)
+                );
+                Assert.Equal(0, store.CallsAfterArmed);
+                Assert.False(handler.Release.Task.IsCompleted);
+                // The cancelled host-shutdown close leaves the Spot tracked and
+                // its location claimed, so forced-stop cleanup can close it.
+                Assert.Contains(activation, node.Spots);
+                Assert.NotNull(
+                    await host
+                        .Services.GetRequiredService<ZLinkLocationLifecycle>()
+                        .SpotLocations.GetTrackedGenerationAsync(
+                            ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
+                        )
+                );
+            }
+            finally
+            {
+                handler.Release.TrySetResult();
+                if (handler.Entered.Task.IsCompletedSuccessfully)
+                    await handler.Exited.Task.WaitAsync(ObservationLimit);
+            }
+        }
 
         private static readonly TimeSpan ObservationLimit = TimeSpan.FromSeconds(5);
 
@@ -351,6 +604,68 @@ namespace Zlink.Framework.UnitTests.Runtime
             ForceStopReplay message,
             CancellationToken cancellationToken
         ) => probe.HandleAsync(cancellationToken);
+    }
+
+    // Counts Store writes after Arm(). Reads and scans also run on periodic
+    // background loops, so only writes can show work started after a deadline.
+    internal sealed class CountingLocationStore : IZLinkLocationStore
+    {
+        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _records = new();
+        private int _callsAfterArmed;
+        private volatile bool _armed;
+
+        internal int CallsAfterArmed => Volatile.Read(ref _callsAfterArmed);
+
+        internal string[] RecordsAfterArmed => _records.ToArray();
+
+        internal void Arm()
+        {
+            Volatile.Write(ref _callsAfterArmed, 0);
+            _records.Clear();
+            _armed = true;
+        }
+
+        private void Count(string description)
+        {
+            if (!_armed)
+                return;
+            Interlocked.Increment(ref _callsAfterArmed);
+            _records.Enqueue(description);
+        }
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => _inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Count(
+                "write:"
+                    + string.Join(
+                        ",",
+                        request.Mutations.Select(mutation =>
+                            mutation switch
+                            {
+                                ZLinkStoreMutation.Put put => put.Key.Value,
+                                ZLinkStoreMutation.Delete delete => delete.Key.Value,
+                                ZLinkStoreMutation.Add add => add.Key.Value,
+                                _ => "?",
+                            }
+                        )
+                    )
+            );
+            return _inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => _inner.ScanAsync(request, cancellationToken);
     }
 
     public class SpotForceStopRepository : DispatchProxy

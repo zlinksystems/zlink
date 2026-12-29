@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -70,14 +68,21 @@ public sealed class ShutdownHeldHandlerTests
         var probe = new Probe { Late = late };
         using var server = Build(store, probe, work, 0);
         await server.StartAsync();
-        var port = BoundPort(server, work);
+        var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var listener = work switch
+        {
+            Work.ClientServer => runtime.GetListenerStatus(ZLinkListenerKind.ClientServer, Channel),
+            Work.Fanout => runtime.GetListenerStatus(ZLinkListenerKind.Fanout, Channel),
+            _ => runtime.GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh),
+        };
+        var serverEndpoint = listener.Endpoint ?? throw new InvalidOperationException();
+        var port = new Uri(serverEndpoint).Port;
         var serverRid = work == Work.MeshNode ? NodeRid(server) : default;
         using var caller = work is Work.Fanout or Work.SpotLocal or Work.ActorLocal
             ? null
-            : BuildCaller(store, work, BoundPort(server, work));
+            : BuildCaller(store, work, serverEndpoint);
         if (caller is not null)
             await caller.StartAsync();
-        var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
         {
@@ -209,6 +214,7 @@ public sealed class ShutdownHeldHandlerTests
     public async Task Dispose_after_route_mesh_listener_bind_failure_is_safe(bool asynchronous)
     {
         using var blocker = new TcpListener(IPAddress.Loopback, 0);
+        blocker.Server.ExclusiveAddressUse = true;
         blocker.Start();
         var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
         var server = Build(
@@ -333,21 +339,6 @@ public sealed class ShutdownHeldHandlerTests
             .GetMeshNodeRuntime(Mesh)
             .Node.RoutingId;
 
-    private static int BoundPort(IHost host, Work work)
-    {
-        var (kind, name) = work switch
-        {
-            Work.ClientServer => (ZLinkListenerKind.ClientServer, Channel),
-            Work.Fanout => (ZLinkListenerKind.Fanout, Channel),
-            _ => (ZLinkListenerKind.RouteMesh, Mesh),
-        };
-        var endpoint = host
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .GetListenerStatus(kind, name)
-            .Endpoint;
-        return new Uri(endpoint).Port;
-    }
-
     private static IHost Build(
         ZLinkInMemoryProviderLocationStore store,
         Probe probe,
@@ -401,7 +392,11 @@ public sealed class ShutdownHeldHandlerTests
         return builder.Build();
     }
 
-    private static IHost BuildCaller(ZLinkInMemoryProviderLocationStore store, Work work, int port)
+    private static IHost BuildCaller(
+        ZLinkInMemoryProviderLocationStore store,
+        Work work,
+        string? serverEndpoint
+    )
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -410,7 +405,7 @@ public sealed class ShutdownHeldHandlerTests
             options.AddLocationStore(store);
             if (work == Work.ClientServer)
             {
-                options.AddClientServerChannel(Channel).Client().Connect($"tcp://127.0.0.1:{port}");
+                options.AddClientServerChannel(Channel).Client().Connect(serverEndpoint!);
                 return;
             }
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);

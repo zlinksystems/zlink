@@ -70,7 +70,7 @@ function decodeReplyHeader(replies) {
   return decodeChannelHeader(bytes);
 }
 
-function createDispatch(packetHandlers) {
+function createDispatch(packetHandlers, dispatchErrors) {
   return new ZLinkSpotRoutePacketDispatch({
     packetHandlers,
     nativeSpotId: 'spot-1',
@@ -79,7 +79,8 @@ function createDispatch(packetHandlers) {
         return work();
       }
     },
-    getTarget: () => ({})
+    getTarget: () => ({}),
+    dispatchErrors
   });
 }
 
@@ -121,16 +122,27 @@ test('D5 application handler failure reply never carries the framework origin ma
       throw new Error('application failure');
     }
   }
-  const dispatch = createDispatch(new Map([
-    ['RoutePing', [{ handlerType: FailingHandler }]]
-  ]));
+  const dispatchEvents = [];
+  const dispatch = createDispatch(
+    new Map([['RoutePing', [{ handlerType: FailingHandler }]]]),
+    {
+      flow: { flowCreationEnabled: () => false },
+      captureEnabled: () => true,
+      report: (event) => dispatchEvents.push(event)
+    }
+  );
   const { received, replies } = createReceived(encodeRequestParts('RoutePing', { v: 1 }));
 
   assert.equal(await dispatch.dispatch(received), true);
   const header = decodeReplyHeader(replies);
   assert.equal(header.kind, 5);
+  assert.equal(header.errorCode, 'internal_failure');
   assert.equal(header.errorMessage, 'The request failed.');
+  assert.equal(header.errorMessage.includes('application failure'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(header.metadata ?? {}, ORIGIN_KEY), false);
+  assert.equal(dispatchEvents.length, 1);
+  assert.equal(dispatchEvents[0].reason, 'handler_exception');
+  assert.equal(dispatchEvents[0].error.message, 'application failure');
 });
 
 test('D5 successful spot route reply carries no origin marker', async () => {
