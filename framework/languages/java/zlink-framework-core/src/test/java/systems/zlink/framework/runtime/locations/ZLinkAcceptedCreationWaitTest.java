@@ -754,6 +754,36 @@ final class ZLinkAcceptedCreationWaitTest {
     }
 
     @Test
+    void actorCancellationAfterReserveRetryStartsCannotWriteAnotherReservation() throws Exception {
+        try (var fixture = startRuntime("late-actor-conflict-retry-read")) {
+            String id = "late-actor-conflict-retry-read";
+            var store = fixture.store();
+            store.conflictKey =
+                    ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(id)).value();
+            var request =
+                    fixture.runtime()
+                            .actorManager()
+                            .create(id, "member")
+                            .timeout(Duration.ofSeconds(30))
+                            .submit()
+                            .toCompletableFuture();
+            store.conflicting.get(5, TimeUnit.SECONDS);
+            store.conflict.complete(
+                    new systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict(
+                            java.time.Instant.now()));
+            store.retryReadEntered.get(5, TimeUnit.SECONDS);
+
+            assertTrue(request.cancel(false));
+            store.retryReadRelease.complete(null);
+            store.retryReadFinished.get(5, TimeUnit.SECONDS);
+
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            assertEquals(1, store.reserves.get());
+        }
+    }
+
+    @Test
     void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
         try (var fixture = startRuntime("unsubmitted-spot-owner")) {
             var submission =

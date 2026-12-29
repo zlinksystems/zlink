@@ -311,7 +311,12 @@ public final class ZLinkActorCreationCoordinator
             return CompletableFuture.failedFuture(
                     new java.util.concurrent.CancellationException("Creation has ended"));
         return locations
-                .reserve(request, () -> System.currentTimeMillis() >= deadline, terminal::isDone)
+                .reserve(
+                        request,
+                        () -> System.currentTimeMillis() >= deadline,
+                        () ->
+                                terminal.isDone()
+                                        || (acceptedCreation != null && acceptedCreation.isEnded()))
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectAlreadyExists exists) {
