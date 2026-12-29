@@ -155,6 +155,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.ConnectAsync(RoutingId.From("packet-order-creation-barrier"));
         fixture.EmitReady(peer);
         await fixture.WaitCreatedCountAsync(peer, 2);
+        Assert.Equal(2, fixture.CreatedCount(peer));
         await fixture.WaitConnectedAsync(peer);
         await fixture.AdmitAsync(peer, "fresh-after-creation-ready");
         await fixture.AdmitAsync(peer, "after-stale-packet-barrier");
@@ -179,6 +180,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.ConnectAsync(RoutingId.From("packet-order-failure-barrier"));
         fixture.EmitReady(peer);
         await fixture.WaitCreatedCountAsync(peer, 2);
+        Assert.Equal(2, fixture.CreatedCount(peer));
         await fixture.WaitConnectedAsync(peer);
         await fixture.AdmitAsync(peer, "fresh-after-ready");
         await fixture.AdmitAsync(peer, "packet-after-failed-creation");
@@ -189,6 +191,27 @@ public sealed partial class StreamSessionForcedCleanupTests
             new[] { "fresh-after-ready", "packet-after-failed-creation" },
             await fixture.ReceiveAsync(2)
         );
+    }
+
+    [Fact]
+    public async Task Delayed_ready_after_failed_creation_does_not_create_a_second_session()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-delayed-ready-after-failure");
+        var hold = fixture.HoldCreation(peer, failAfterRelease: true);
+        await fixture.AdmitAsync(peer, "initial-failing-packet");
+        await hold.Entered.Task.WaitAsync(PacketOrderWait);
+
+        hold.Released.Set();
+        await hold.Failed.Task.WaitAsync(PacketOrderWait);
+        await fixture.Socket.DisconnectStarted.Task.WaitAsync(PacketOrderWait);
+
+        // No Disconnected event is sent: this Ready belongs to the same connection
+        // generation as the failed packet and must not clear its rejection.
+        fixture.EmitReady(peer);
+        await fixture.ConnectAsync(RoutingId.From("packet-order-delayed-ready-barrier"));
+
+        Assert.Equal(1, fixture.CreatedCount(peer));
     }
 
     [Fact]
