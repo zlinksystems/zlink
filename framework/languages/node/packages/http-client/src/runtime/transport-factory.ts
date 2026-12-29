@@ -2,8 +2,9 @@
 
 import { readFileSync } from 'node:fs';
 import { rootCertificates } from 'node:tls';
-import { Agent, Client, ProxyAgent, type Dispatcher } from 'undici';
+import { Agent, buildConnector, Client, Pool, ProxyAgent, type Dispatcher } from 'undici';
 import type { HttpClientOptions } from './options';
+import { ConnectionTracker } from './connection-tracker';
 
 /**
  * Builds the undici dispatcher for the wrapper: a `ProxyAgent` when a proxy is configured (proxy
@@ -11,7 +12,10 @@ import type { HttpClientOptions } from './options';
  * certificate + mTLS client certificate) and the connector timeout. Separated from the runtime so
  * dispatcher construction is independent of request orchestration.
  */
-export function createDispatcher(options: HttpClientOptions): Dispatcher | undefined {
+export function createDispatcher(
+  options: HttpClientOptions,
+  tracker: ConnectionTracker
+): Dispatcher {
   const connect: Record<string, unknown> = {};
   if (options.trustCertificateFile !== undefined) {
     // Add the custom certificate to the default roots rather than replacing them, so public-CA
@@ -23,22 +27,31 @@ export function createDispatcher(options: HttpClientOptions): Dispatcher | undef
     connect['key'] = readFileSync(options.clientCertificate.keyPath);
   }
 
-  // The attempt budget must also bound connection establishment, which the
-  // request abort signal does not reach while a socket is still connecting:
-  // undici destroys a socket that has not connected within the connector
-  // timeout, so carry the client timeout into every connector it builds.
-  connect['timeout'] = options.timeoutMs;
+  connect['timeout'] = 0;
+  const wrapConnector = (connector: ReturnType<typeof buildConnector>) => tracker.wrap(connector);
   if (options.proxy !== undefined) {
     return new ProxyAgent({
       uri: options.proxy,
       ...(options.proxyAuthorization !== undefined ? { token: options.proxyAuthorization } : {}),
-      proxyTls: { timeout: options.timeoutMs },
+      proxyTls: { timeout: 0 },
       requestTls: connect,
-      // The CONNECT exchange itself runs on this tunnel client; bound its
-      // response wait by the same budget instead of the dispatcher default.
-      clientFactory: (origin, factoryOptions) =>
-        new Client(origin, { ...factoryOptions, headersTimeout: options.timeoutMs })
+      clientFactory: (origin, factoryOptions) => {
+        const proxyConnect = (factoryOptions as { connect: ReturnType<typeof buildConnector> })
+          .connect;
+        return new Client(origin, {
+          ...factoryOptions,
+          connect: wrapConnector(proxyConnect),
+          headersTimeout: 0
+        });
+      },
+      factory: (origin, poolOptions) => {
+        const requestConnect = (poolOptions as { connect: ReturnType<typeof buildConnector> })
+          .connect;
+        return new Pool(origin, { ...poolOptions, connect: wrapConnector(requestConnect) });
+      }
     });
   }
-  return new Agent({ connect });
+  return new Agent({
+    connect: wrapConnector(buildConnector(connect as Parameters<typeof buildConnector>[0]))
+  });
 }

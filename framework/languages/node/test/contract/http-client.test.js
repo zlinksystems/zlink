@@ -10,6 +10,7 @@ const tls = require('node:tls');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const protobuf = require('protobufjs');
 
 const { ZLinkHttpClient } = require('../../packages/http-client/dist');
@@ -140,7 +141,10 @@ function startServer(handler) {
       }
     });
   });
-  return listen(server);
+  return listen(server).then((result) => ({
+    ...result,
+    onConnection(handler) { server.on('connection', handler); }
+  }));
 }
 
 function startTlsServer(handler, { requireClientCert = false } = {}) {
@@ -885,6 +889,211 @@ test('request timeout budget covers proxied connection setup', { timeout: 15000 
     await target.close();
   }
 });
+
+test('HTTPS proxy tunnel preserves proxy authorization and keeps it away from the target', async () => {
+  let proxyAuthorization;
+  let targetProxyAuthorization;
+  const target = await startTlsServer((req, res) => {
+    targetProxyAuthorization = req.headers['proxy-authorization'];
+    res.end('{}');
+  });
+  const proxy = await startConnectProxy((request) => {
+    proxyAuthorization = request.headers['proxy-authorization'];
+    return 200;
+  });
+  const token = `Basic ${Buffer.from('proxy-user:proxy-password').toString('base64')}`;
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .proxyBasicAuth('proxy-user', 'proxy-password')
+    .build();
+  try {
+    const response = await client.get('/through-proxy').submitRaw();
+    assert.equal(response.status, 200);
+    assert.equal(proxyAuthorization, token);
+    assert.equal(targetProxyAuthorization, undefined);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('HTTP target traffic traverses the configured proxy with proxy authentication', async () => {
+  let targetProxyAuthorization;
+  const target = await startServer((req, res) => {
+    targetProxyAuthorization = req.headers['proxy-authorization'];
+    res.end('{}');
+  });
+  const proxy = await startConnectProxy(() => 200);
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .proxyBasicAuth('proxy-user', 'proxy-password')
+    .build();
+  try {
+    const response = await client.get('/through-proxy').submitRaw();
+    assert.equal(response.status, 200);
+    assert.equal(targetProxyAuthorization, undefined);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('HTTPS proxy CONNECT rejection remains Unavailable with the undici cause', async () => {
+  const target = await startTlsServer((_req, res) => res.end('{}'));
+  const proxy = await startConnectProxy(() => 407);
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    await assert.rejects(client.get('/rejected').submitRaw(), (error) => {
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.match(error.cause?.message ?? '', /Proxy response \(407\) !== 200 when HTTP Tunneling/);
+      return true;
+    });
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('each direct and proxied TLS connection retry is bounded by its 900ms attempt timeout', { timeout: 60000 }, async () => {
+  const target = await startRawStalledServer(() => {});
+  const proxy = await startConnectProxy(() => 200);
+  const directClient = ZLinkHttpClient.create(`https://127.0.0.1:${target.port}`)
+    .timeout(900)
+    .retry(2)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  const proxiedClient = ZLinkHttpClient.create(`https://127.0.0.1:${target.port}`)
+    .timeout(900)
+    .retry(2)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    for (const [name, client] of [['direct', directClient], ['proxy', proxiedClient]]) {
+      for (let repetition = 0; repetition < 3; repetition++) {
+        const startedAt = Date.now();
+        await assert.rejects(client.get('/stalled-tls').submitRaw(), (error) => {
+          assert.equal(error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+          return true;
+        }, `${name} repetition ${repetition + 1}`);
+        assert.ok(Date.now() - startedAt >= 2700, `${name} ended before all three attempt budgets`);
+      }
+    }
+  } finally {
+    await directClient.close();
+    await proxiedClient.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test('per-request timeouts share one keep-alive connection', async () => {
+  let connections = 0;
+  const server = await startServer((_req, res) => res.end('{}'));
+  server.onConnection(() => { connections++; });
+  const client = ZLinkHttpClient.create(server.baseUrl).timeout(1000).build();
+  try {
+    for (let i = 0; i < 10; i++) {
+      await client.get(`/reuse-${i}`).timeout(1200 + i).submitRaw();
+      await new Promise(setImmediate);
+    }
+    assert.equal(connections, 1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('close destroys a stalled TLS socket so a child process exits normally', { timeout: 10000 }, () => {
+  const clientPath = path.resolve(__dirname, '../../packages/http-client/dist');
+  const certificatePath = tlsPath('server-cert.pem');
+  const child = `
+    const net = require('node:net');
+    const { ZLinkHttpClient } = require(${JSON.stringify(clientPath)});
+    (async () => {
+      const server = net.createServer();
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const client = ZLinkHttpClient.create('https://127.0.0.1:' + server.address().port)
+        .timeout(5000).trustCertificateFile(${JSON.stringify(certificatePath)}).build();
+      const request = client.get('/stalled').submitRaw().catch(() => {});
+      await new Promise((resolve) => server.once('connection', resolve));
+      await client.close();
+      await request;
+      await new Promise((resolve) => server.close(resolve));
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `;
+  execFileSync(process.execPath, ['-e', child], { timeout: 5000, stdio: 'pipe' });
+});
+
+test('close makes default and per-request timeout submissions Unavailable', async () => {
+  const server = await startServer((_req, res) => res.end('{}'));
+  const client = ZLinkHttpClient.create(server.baseUrl).build();
+  await client.close();
+  try {
+    for (const request of [client.get('/default'), client.get('/override').timeout(2000)]) {
+      await assert.rejects(request.submitRaw(), (error) => {
+        assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+        return true;
+      });
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+function startConnectProxy(onConnect) {
+  const sockets = new Set();
+  const server = net.createServer((clientSocket) => {
+    sockets.add(clientSocket);
+    clientSocket.on('close', () => sockets.delete(clientSocket));
+    clientSocket.on('error', () => {});
+    let buffered = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buffered = Buffer.concat([buffered, chunk]);
+      const end = buffered.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      clientSocket.off('data', onData);
+      const [requestLine, ...headerLines] = buffered.subarray(0, end).toString('latin1').split('\r\n');
+      const headers = Object.fromEntries(headerLines.map((line) => {
+        const separator = line.indexOf(':');
+        return [line.slice(0, separator).toLowerCase(), line.slice(separator + 1).trim()];
+      }));
+      const statusCode = onConnect({ requestLine, headers });
+      if (statusCode !== 200) {
+        clientSocket.end(`HTTP/1.1 ${statusCode} Proxy Rejected\r\nContent-Length: 0\r\n\r\n`);
+        return;
+      }
+      const targetProtocol = requestLine.startsWith('CONNECT ') ? 'https' : 'http';
+      const target = new URL(`${targetProtocol}://${requestLine.split(' ')[1]}`);
+      const upstream = net.connect(Number(target.port || 443), target.hostname, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const remaining = buffered.subarray(end + 4);
+        if (remaining.length > 0) upstream.write(remaining);
+        clientSocket.pipe(upstream).pipe(clientSocket);
+      });
+      sockets.add(upstream);
+      upstream.on('close', () => sockets.delete(upstream));
+      upstream.on('error', () => {});
+    };
+    clientSocket.on('data', onData);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port,
+      close: () => new Promise((done) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(done);
+      })
+    }));
+  });
+}
 
 test('request timeout overrides a shorter client default during TLS setup', { timeout: 15000 }, async () => {
   const server = await startDelayedTlsServer(1200);
