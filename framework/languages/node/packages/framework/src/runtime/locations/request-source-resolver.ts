@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { ZLinkFrameworkRuntimeState } from '../../contracts';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import type { RoutingId } from '../../contracts/Common';
@@ -166,6 +167,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   private nextSeq = 0;
   private disposed = false;
   private readonly placementChanges = new Map<string, Set<() => void>>();
+  private readonly targetCandidateChanges = new Map<string, Set<() => void>>();
   private readonly hasStoreTimeReached?: (storeTime: Date) => boolean;
 
   constructor(private readonly options: ZLinkRequestSourceResolverOptions) {
@@ -175,6 +177,72 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   /** Current Store epoch. Incremented whenever `clear()` replaces Store-derived state. */
   storeEpoch(): number {
     return this.state.epoch;
+  }
+
+  /** Whether a RouteMesh target remains eligible under the latest Location observation. */
+  isTargetCandidateEligible(
+    meshName: string,
+    nodeRoutingId: string,
+    nodeGeneration: bigint,
+    deferMissingDescriptor = false
+  ): boolean {
+    const observation = this.state.meshes.get(meshName);
+    if (observation === undefined) return true;
+    const entry = this.findEntry(
+      this.state,
+      meshName,
+      encodeRoutingIdStorageHex(nodeRoutingId as RoutingId),
+      nodeGeneration
+    );
+    if (entry === undefined) return true;
+    return this.isEntryEligible(entry, observation.read, deferMissingDescriptor);
+  }
+
+  private isEntryEligible(entry: PeerEntry, read: number, deferMissingDescriptor = false): boolean {
+    const confirmedLeaseInvalid =
+      entry.appliedLeaseSeq > 0 &&
+      entry.appliedLeaseSeq >= entry.tokenChangedSeq &&
+      !this.hasUsableVerified(entry);
+    if (confirmedLeaseInvalid) return false;
+    if (entry.appliedDescriptorSeq < read) return deferMissingDescriptor;
+    // New peers and Store failures remain candidates until an exact read confirms
+    // Missing, a token mismatch, or expiry.
+    return true;
+  }
+
+  /** Drops a remembered invalid target after its admitted MeshNode route has ended. */
+  forgetTargetCandidate(
+    meshName: string,
+    nodeRid: RoutingId | undefined,
+    nodeGeneration: bigint,
+    endpoint: string | undefined
+  ): void {
+    if (nodeRid === undefined || endpoint === undefined) return;
+    const current = this.state;
+    const observation = current.meshes.get(meshName);
+    if (observation === undefined) return;
+    const ridHex = encodeRoutingIdStorageHex(nodeRid);
+    const slot = observation.entries.get(ridHex);
+    if (slot === undefined) return;
+    const entries = Array.isArray(slot) ? slot : [slot];
+    let removed = false;
+    for (const entry of entries) {
+      // A late close for the old address must not unindex a replacement with the same RID.
+      if (
+        entry.nodeGeneration !== nodeGeneration ||
+        entry.descriptor === undefined ||
+        normalizeEndpoint(entry.descriptor.endpoint) !== normalizeEndpoint(endpoint)
+      )
+        continue;
+      this.removeEntry(current, entry);
+      removed = true;
+    }
+    if (!removed) return;
+    const kept = entries.filter((entry) => !entry.removed);
+    if (kept.length === 0) observation.entries.delete(ridHex);
+    else observation.entries.set(ridHex, kept.length === 1 ? kept[0]! : kept);
+    observation.liveEntries = observation.liveEntries.filter((live) => !live.entry.removed);
+    this.notifyTargetCandidateChange(meshName);
   }
 
   /** Captures the current Store epoch and monotonic start order before a Store read. */
@@ -221,10 +289,33 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     if (order.epoch !== current.epoch) return;
     const entries = current.peersByOwner.get(ownerId);
     if (entries === undefined) return;
+    const changedMeshes = new Set<string>();
     for (const entry of [...entries]) {
       if (entry.removed || order.sequence <= entry.appliedLeaseSeq) continue;
+      const observation = current.meshes.get(entry.meshName);
+      const wasEligible =
+        observation === undefined || this.isEntryEligible(entry, observation.read);
       this.applyLeaseResult(entry, order.sequence, ownerId, result);
+      const isEligible = observation === undefined || this.isEntryEligible(entry, observation.read);
+      if (wasEligible !== isEligible && observation?.latestPublication?.settled !== false) {
+        changedMeshes.add(entry.meshName);
+      }
     }
+    for (const meshName of changedMeshes) this.notifyTargetCandidateChange(meshName);
+  }
+
+  /** Rebuild synchronous RouteMesh selection plans when owner evidence changes. */
+  onPlacementChanged(meshName: string, listener: () => void): () => void {
+    let listeners = this.targetCandidateChanges.get(meshName);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.targetCandidateChanges.set(meshName, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) this.targetCandidateChanges.delete(meshName);
+    };
   }
 
   /** Reads and publishes the live descriptors for both scheduled discovery and placement. */
@@ -324,6 +415,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       // the replacement candidates finish exact lease verification (avoids spurious rescans).
       observation.liveEntries = retained;
     }
+    this.notifyTargetCandidateChange(meshName);
 
     const controller = new AbortController();
     const combined = combineSignals(current.controller.signal, controller.signal);
@@ -409,6 +501,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           }
         }
         observation.liveEntries = liveEntries;
+        this.notifyTargetCandidateChange(meshName);
         publication.error = firstRejected?.reason;
         publication.settled = true;
         this.notifyPlacementChange(meshName);
@@ -649,6 +742,9 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     this.state = createStoreState(previous.epoch + 1);
     previous.controller.abort(createAbortError());
     for (const meshName of this.placementChanges.keys()) this.notifyPlacementChange(meshName);
+    for (const meshName of this.targetCandidateChanges.keys()) {
+      this.notifyTargetCandidateChange(meshName);
+    }
   }
 
   /** Permanently closes placement waits during host shutdown. */
@@ -923,10 +1019,17 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     }
   }
 
+  private hasUsableVerified(entry: PeerEntry): boolean {
+    return (
+      entry.verified !== undefined &&
+      this.hasStoreTimeReached?.(entry.verified.storeExpiresAt) !== true
+    );
+  }
+
   private usableVerified(entry: PeerEntry): VerifiedOwner | undefined {
     const verified = entry.verified;
     if (verified === undefined) return undefined;
-    if (this.hasStoreTimeReached?.(verified.storeExpiresAt) === true) {
+    if (!this.hasUsableVerified(entry)) {
       entry.verified = undefined;
       return undefined;
     }
@@ -958,9 +1061,11 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   }
 
   private canPrune(entry: PeerEntry, sequence: number): boolean {
-    if (entry.appliedDescriptorSeq > sequence || entry.appliedLeaseSeq > sequence) return false;
-    if (entry.inFlight !== undefined) return false;
-    return this.usableVerified(entry) === undefined;
+    return (
+      entry.descriptor === undefined &&
+      entry.appliedDescriptorSeq <= sequence &&
+      entry.inFlight === undefined
+    );
   }
 
   private removeEntry(current: StoreState, entry: PeerEntry): void {
@@ -977,6 +1082,33 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       current.meshes.set(meshName, observation);
     }
     return observation;
+  }
+
+  pruneDisconnectedTargetCandidates(
+    meshName: string,
+    isConnected: (nodeRoutingId: string, nodeGeneration: bigint) => boolean
+  ): void {
+    const current = this.state;
+    const observation = current.meshes.get(meshName);
+    if (observation === undefined) return;
+    let removedCount = 0;
+    for (const [ridHex, slot] of [...observation.entries]) {
+      const entries = Array.isArray(slot) ? slot : [slot];
+      const kept = entries.filter((entry) => {
+        const descriptor = entry.descriptor;
+        if (descriptor === undefined || this.isEntryEligible(entry, observation.read)) return true;
+        if (isConnected(String(descriptor.rid), entry.nodeGeneration)) return true;
+        this.removeEntry(current, entry);
+        removedCount++;
+        return false;
+      });
+      if (kept.length === 0) observation.entries.delete(ridHex);
+      else if (kept.length === 1) observation.entries.set(ridHex, kept[0]!);
+      else if (kept.length !== entries.length) observation.entries.set(ridHex, kept);
+    }
+    if (removedCount === 0) return;
+    observation.liveEntries = observation.liveEntries.filter((live) => !live.entry.removed);
+    this.notifyTargetCandidateChange(meshName);
   }
 
   private findEntry(
@@ -1043,6 +1175,10 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
 
   private notifyPlacementChange(meshName: string): void {
     for (const notify of this.placementChanges.get(meshName) ?? []) notify();
+  }
+
+  private notifyTargetCandidateChange(meshName: string): void {
+    for (const notify of this.targetCandidateChanges.get(meshName) ?? []) notify();
   }
 
   private waitForPlacementChange(meshName: string, signal?: AbortSignal): Promise<void> {

@@ -92,6 +92,8 @@ export class ServiceTopologyRegistry {
   private readonly notRequiredByRid = new Map<string, ServiceRouteAdmission>();
   private readonly knownByRid = new Map<string, ServiceNodeDescriptor>();
   private readonly selections = new Map<string, ServiceSelectionCacheEntry>();
+  private targetCandidateEligible: (nodeRoutingId: string, generation: bigint) => boolean = () =>
+    true;
 
   constructor(local: ServiceNodeDescriptor) {
     validateDescriptor(local);
@@ -100,6 +102,16 @@ export class ServiceTopologyRegistry {
 
   localDescriptor(): ServiceNodeDescriptor {
     return cloneDescriptor(this.local);
+  }
+
+  setTargetCandidateEligibility(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void {
+    this.targetCandidateEligible = eligible;
+  }
+
+  refreshTargetCandidates(): void {
+    this.rebuildSelections();
   }
 
   publishLocal(descriptor: ServiceNodeDescriptor): void {
@@ -422,7 +434,8 @@ export class ServiceTopologyRegistry {
         (descriptor.state === 'serving' ||
           descriptor.state === 'retiring' ||
           descriptor.state === 'draining') &&
-        findChannel(descriptor, channelName) !== undefined
+        findChannel(descriptor, channelName) !== undefined &&
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration)
     );
   }
 
@@ -457,14 +470,24 @@ export class ServiceTopologyRegistry {
             ): value is {
               peer: AdmittedServicePeer;
               channel: ServiceChannelDescriptor;
-            } => value.channel !== undefined
+            } =>
+              value.channel !== undefined &&
+              this.targetCandidateEligible(
+                value.peer.descriptor.nodeRoutingId,
+                value.peer.descriptor.lifecycleGeneration
+              )
           ),
       (value) => value.channel.weight,
       (value) => value.peer.descriptor.nodeRoutingId,
       (left, right) =>
         compareOrdinal(left.peer.descriptor.nodeRoutingId, right.peer.descriptor.nodeRoutingId),
       (value) =>
-        this.readyPeer(value.peer.descriptor.nodeRoutingId) !== undefined && isReady(value.peer)
+        this.targetCandidateEligible(
+          value.peer.descriptor.nodeRoutingId,
+          value.peer.descriptor.lifecycleGeneration
+        ) &&
+        this.readyPeer(value.peer.descriptor.nodeRoutingId) !== undefined &&
+        isReady(value.peer)
     )?.peer;
   }
 
@@ -479,6 +502,10 @@ export class ServiceTopologyRegistry {
             const descriptor = peer.descriptor;
             return (
               descriptor.state === 'serving' &&
+              this.targetCandidateEligible(
+                descriptor.nodeRoutingId,
+                descriptor.lifecycleGeneration
+              ) &&
               descriptor.objectRole === 'server' &&
               descriptor.placementWeight > 0 &&
               descriptor.activeCapacityUsed < descriptor.activeCapacityLimit &&
@@ -517,7 +544,9 @@ export class ServiceTopologyRegistry {
       (descriptor) => descriptor.placementWeight,
       (descriptor) => descriptor.nodeRoutingId,
       (left, right) => compareOrdinal(left.nodeRoutingId, right.nodeRoutingId),
-      isReady
+      (descriptor) =>
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration) &&
+        isReady(descriptor)
     );
     return descriptor === undefined
       ? { status: 'unavailable' }
@@ -545,6 +574,7 @@ export class ServiceTopologyRegistry {
     ].filter(
       (descriptor) =>
         descriptor.state === 'serving' &&
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration) &&
         descriptor.objectRole === 'server' &&
         descriptor.statefulCapabilities?.some(
           (capability) => capability.stableType === stableType
