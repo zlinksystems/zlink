@@ -826,12 +826,7 @@ public final class ZLinkActorCreationCoordinator
                                 ZLinkObjectCreationDeadline.exceeded(null));
                     }
                     Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
-                            () ->
-                                    locations.commit(
-                                            reservation,
-                                            ready,
-                                            terminal,
-                                            request.intent().deadlineUnixMs());
+                            () -> locations.commit(reservation, ready, terminal, OPEN);
                     return (creation == null ? write.get() : creation.writeReady(write))
                             .thenCompose(
                                     status -> {
