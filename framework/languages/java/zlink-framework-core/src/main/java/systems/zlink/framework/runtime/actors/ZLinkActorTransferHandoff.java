@@ -176,23 +176,6 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
 
     void retain(
             String actorId,
-            ZLinkBackendActorRef sourceActorRef,
-            ZLinkBackendActorRef targetActorRef,
-            String targetMeshName,
-            Duration duration,
-            Consumer<MessageFollowSource> removal) {
-        retain(
-                actorId,
-                targetMeshName,
-                sourceActorRef,
-                targetActorRef,
-                targetMeshName,
-                duration,
-                removal);
-    }
-
-    void retain(
-            String actorId,
             String sourceMeshName,
             ZLinkBackendActorRef sourceActorRef,
             ZLinkBackendActorRef targetActorRef,
@@ -209,29 +192,6 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
                 targetMeshName,
                 null,
                 null,
-                duration,
-                removal);
-    }
-
-    void retain(
-            String actorId,
-            ZLinkBackendActorRef sourceActorRef,
-            ZLinkBackendActorRef targetActorRef,
-            SpotTransportAddress targetAddress,
-            String targetMeshName,
-            ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
-            ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute,
-            Duration duration,
-            Consumer<MessageFollowSource> removal) {
-        retain(
-                actorId,
-                targetMeshName,
-                sourceActorRef,
-                targetActorRef,
-                targetAddress,
-                targetMeshName,
-                sourceRoute,
-                targetRoute,
                 duration,
                 removal);
     }

@@ -102,6 +102,7 @@ final class ZLinkMessageFollowSuppressionConformanceTest {
                         ZLinkSpotKind.USER);
         handoff.retain(
                 "actor-17",
+                "first",
                 new ZLinkBackendActorRef(RoutingId.from("source"), "actor-17", 31),
                 new ZLinkBackendActorRef(RoutingId.from("target"), "actor-17", 31),
                 targetAddress,
@@ -176,6 +177,7 @@ final class ZLinkMessageFollowSuppressionConformanceTest {
                         ZLinkSpotKind.USER);
         handoff.retain(
                 "actor-17",
+                "first",
                 new ZLinkBackendActorRef(RoutingId.from("source"), "actor-17", 31),
                 new ZLinkBackendActorRef(target.targetNodeRid(), "actor-17", 31),
                 address,

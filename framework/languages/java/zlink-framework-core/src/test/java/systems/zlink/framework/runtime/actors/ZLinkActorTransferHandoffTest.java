@@ -79,6 +79,7 @@ final class ZLinkActorTransferHandoffTest {
         List<String> removed = new ArrayList<>();
         handoff.retain(
                 "first",
+                "game",
                 ref("source", 1),
                 ref("target", 2),
                 "game",
@@ -89,6 +90,7 @@ final class ZLinkActorTransferHandoffTest {
                 });
         handoff.retain(
                 "second",
+                "game",
                 ref("source", 3),
                 ref("target", 4),
                 "game",
@@ -113,6 +115,7 @@ final class ZLinkActorTransferHandoffTest {
         IllegalStateException removalFailure = new IllegalStateException("source removal failed");
         handoff.retain(
                 "source",
+                "game",
                 ref("source", 1),
                 ref("target", 2),
                 "game",
@@ -205,6 +208,7 @@ final class ZLinkActorTransferHandoffTest {
         CountDownLatch removed = new CountDownLatch(1);
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 1),
                 ref("target", 2),
                 "game",
@@ -305,6 +309,7 @@ final class ZLinkActorTransferHandoffTest {
         CountDownLatch removed = new CountDownLatch(2);
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 1),
                 ref("target", 2),
                 "game",
@@ -315,6 +320,7 @@ final class ZLinkActorTransferHandoffTest {
                 });
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 3),
                 ref("target", 4),
                 "game",
@@ -340,6 +346,7 @@ final class ZLinkActorTransferHandoffTest {
         List<Long> removedTargets = new CopyOnWriteArrayList<>();
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 1),
                 ref("target", 2),
                 "game",
@@ -391,6 +398,7 @@ final class ZLinkActorTransferHandoffTest {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 7),
                 ref("target", 7),
                 "game",
@@ -411,6 +419,7 @@ final class ZLinkActorTransferHandoffTest {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 7),
                 ref("target", 7),
                 "game",
@@ -530,6 +539,7 @@ final class ZLinkActorTransferHandoffTest {
                         "router", RoutingId.from("target"), "spot", 7, 5, 6, 7, ZLinkSpotKind.USER);
         handoff.retain(
                 "actor",
+                "first",
                 ref("source", 7),
                 ref("target", 7),
                 targetAddress,
@@ -563,6 +573,7 @@ final class ZLinkActorTransferHandoffTest {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
         handoff.retain(
                 "actor",
+                "game",
                 ref("source", 7),
                 ref("target", 7),
                 "game",
@@ -594,6 +605,7 @@ final class ZLinkActorTransferHandoffTest {
         try {
             handoff.retain(
                     "actor",
+                    "same-mesh",
                     ref("same-node", 7),
                     ref("same-node", 7),
                     "same-mesh",
@@ -648,6 +660,7 @@ final class ZLinkActorTransferHandoffTest {
         try {
             handoff.retain(
                     "actor",
+                    "same-mesh",
                     ref("same-node", 7),
                     ref("same-node", 7),
                     "same-mesh",
@@ -712,6 +725,7 @@ final class ZLinkActorTransferHandoffTest {
                         ZLinkSpotKind.USER);
         handoff.retain(
                 "actor",
+                "first",
                 ref("source", 7),
                 ref("target", 7),
                 targetAddress,
@@ -745,6 +759,7 @@ final class ZLinkActorTransferHandoffTest {
                 () ->
                         handoff.retain(
                                 "actor",
+                                "first",
                                 ref("source", 7),
                                 ref("target", 7),
                                 targetAddress,
