@@ -94,3 +94,70 @@ test('the published Entry Spot ID resolves its local Actor Join fence', async (t
   assert.equal(spots.requireActorJoinTarget(meshName, published.entrySpotId), undefined);
   assert.throws(() => spots.requireActorJoinTarget(meshName, nodeRid), /is not active/);
 });
+
+test('Message Follow notification selects the MeshNode by MeshName when RIDs match', async (t) => {
+  const sharedRid = 'shared-fixed-rid';
+  const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    for (const meshName of ['first', 'second']) {
+      builder
+        .addRouteMesh(meshName)
+        .routingId(sharedRid)
+        .objects()
+        .server();
+    }
+  });
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  const errorSink = new ZLinkRuntimeTaskErrorSink();
+  const detachedTaskRunner = new ZLinkRuntimeTaskRunner(errorSink, new AbortController().signal);
+  const manager = new ZLinkSpotNodeRuntimeManager({
+    registration,
+    backendAdapterFactory: factory,
+    context,
+    errorSink,
+    detachedTaskRunner
+  });
+  t.after(async () => {
+    try {
+      await manager.dispose();
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  await manager.start();
+  const calls = [];
+  for (const meshName of ['first', 'second']) {
+    const node = manager.meshNode(meshName);
+    assert.equal(node.status().routingId, sharedRid);
+    node.sendMessageFollowNotification = async (targetNodeRid) => {
+      calls.push({ meshName, targetNodeRid });
+      return true;
+    };
+  }
+
+  assert.equal(
+    await manager.sendMessageFollowNotification('second', sharedRid, 'target-node', { source: {}, target: {} }),
+    true
+  );
+  assert.deepEqual(calls, [{ meshName: 'second', targetNodeRid: 'target-node' }]);
+
+  const createCalls = [];
+  for (const meshName of ['first', 'second']) {
+    registration.spotNodes.set(meshName, {
+      ...registration.spotNodes.get(meshName),
+      entrySpotType: class Entry {}
+    });
+    manager.entryActivations.set(meshName, {
+      nodeRid: sharedRid,
+      dispose() {},
+      async notifyCreateActor() {
+        createCalls.push(meshName);
+        return { accepted: true };
+      }
+    });
+  }
+  await manager.notifyEntrySpotActorCreated('second', sharedRid, {}, {});
+  assert.deepEqual(createCalls, ['second']);
+});
