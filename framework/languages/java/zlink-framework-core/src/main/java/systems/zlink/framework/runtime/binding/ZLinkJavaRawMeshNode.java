@@ -6154,9 +6154,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             }
                             helloExchanges.clear();
                             endedAdmissions.clear();
-                            pendingRouteRemovals.clear();
                             selectedRoutes = Map.of();
                             publishPeerObservation();
+                            pendingRouteRemovals.clear();
                             return null;
                         });
                 actorIngressOrder.close(new IllegalStateException("MeshNode is closed"));
@@ -9805,6 +9805,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     if (!generation.equals(previous.get(peerRid))) changes.add(peerRid);
                 });
         publishPeerObservation();
+        if (!pendingRouteRemovals.isEmpty())
+            pendingRouteRemovals.removeIf(
+                    rid -> !Objects.equals(previous.get(rid), observed.get(rid)));
         return List.copyOf(changes);
     }
 
@@ -9828,7 +9831,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
      * expected RID resolves it through the new handshake.
      */
     private boolean endRouteAdmission(RoutingId peerRid, long generation) {
-        pendingRouteRemovals.remove(peerRid);
         helloExchanges.computeIfPresent(
                 peerRid,
                 (ignored, exchange) -> exchange.routeGeneration() == generation ? null : exchange);
@@ -10310,11 +10312,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     // The removal revision at that read. Owned by the transport lane.
     private long connectionAttemptsReadAt;
     // A reconnect may already have replaced the generation the receive pump last observed.
-    private final Set<RoutingId> pendingRouteRemovals = new java.util.HashSet<>();
+    private final Set<RoutingId> pendingRouteRemovals = ConcurrentHashMap.newKeySet();
 
     private PeerRouteObservation requestRoute(RoutingId target, long generation) {
+        // The first request attempt can run outside the transport lane. The owner
+        // publishes the new route before clearing the pending observation.
+        boolean pending = pendingRouteRemovals.contains(target);
         var route = observePeerRoute(target, generation);
-        if (route.ready() && pendingRouteRemovals.contains(target))
+        if (route.ready() && pending)
             return new PeerRouteObservation(route.selectedGeneration(), false, route.expectation());
         return route;
     }

@@ -19,6 +19,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterRoute;
 import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
@@ -193,6 +195,66 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                     ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
                             | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
 
+            fixture.admitRoute();
+            fixture.assertAnswered(waiting);
+        }
+    }
+
+    @Test
+    void requestSubmissionReportsTheFrameworkResult() throws Exception {
+        try (var fixture = new Fixture();
+                var body = Message.from("question")) {
+            fixture.admitRoute();
+            fixture.settle();
+            var selected = fixture.port.routesSnapshot(fixture.router);
+            fixture.node.removePeerConnection(fixture.intent);
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while ((fixture.port.waitForReady(fixture.router, Duration.ofMillis(10))
+                            & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED)
+                    == 0) assertTrue(System.nanoTime() < deadline, "Core must signal route loss");
+            // Deliver the last selected route with the connection change. The receive
+            // pump has not yet observed the route ending when the real binding is called.
+            fixture.node.router =
+                    (RouterSocket)
+                            Proxy.newProxyInstance(
+                                    RouterSocket.class.getClassLoader(),
+                                    new Class<?>[] {RouterSocket.class},
+                                    (proxy, method, args) ->
+                                            method.getName().equals("routesSnapshot")
+                                                    ? selected
+                                                    : method.invoke(fixture.router, args));
+            try {
+                fixture.observe(ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED);
+            } finally {
+                fixture.node.router = fixture.router;
+            }
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            var request =
+                    fixture.node
+                            .requestNode(
+                                    fixture.peerRid,
+                                    MetadataFrame.getDefaultInstance(),
+                                    List.of(body),
+                                    WAIT,
+                                    null,
+                                    null,
+                                    null)
+                            .toCompletableFuture();
+            var failure =
+                    assertThrows(ExecutionException.class, () -> request.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            int ready = fixture.port.waitForReady(fixture.router, Duration.ZERO);
+            assertNotEquals(0, ready & ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            fixture.observe(ready);
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            var waiting = fixture.request();
+            Fixture.awaitRouteEnd(fixture.peerPort, fixture.peer);
+            fixture.connect();
+            fixture.observe(
+                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
+                            | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
             fixture.admitRoute();
             fixture.assertAnswered(waiting);
         }
