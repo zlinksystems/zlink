@@ -43,11 +43,17 @@ internal sealed class ZLinkAdmissionQueueNode(
         internal CancellationTokenSource? Attempt;
     }
 
-    private sealed class Waiter(PendingEnqueue pending, long arrival, CancellationToken token)
+    private sealed class Waiter(
+        PendingEnqueue pending,
+        long arrival,
+        CancellationToken token,
+        CancellationToken sessionStop
+    )
     {
         internal PendingEnqueue Pending => pending;
         internal long Arrival => arrival;
         internal CancellationToken Token => token;
+        internal CancellationToken SessionStop => sessionStop;
         internal LinkedListNode<Waiter> Deadline = null!;
         internal LinkedListNode<Waiter> Member = null!;
         internal TaskCompletionSource<AdmissionDelivery> Reply { get; } =
@@ -118,7 +124,7 @@ internal sealed class ZLinkAdmissionQueueNode(
                         pending.Position = _pending.AddLast(pending);
                     }
 
-                    var caller = new Waiter(pending, arrival, token);
+                    var caller = new Waiter(pending, arrival, token, sessionStop);
                     caller.Member = pending.Waiters.AddLast(caller);
                     caller.Deadline = _deadlines.AddLast(caller);
                     if (_deadlines.First == caller.Deadline)
@@ -416,14 +422,23 @@ internal sealed class ZLinkAdmissionQueueNode(
             _used.Add(Session(streamName, sessionRid));
         });
 
-    internal ValueTask EndedAsync(string streamName, RoutingId sessionRid) =>
+    internal ValueTask EndedAsync(
+        string streamName,
+        RoutingId sessionRid,
+        CancellationToken sessionStop
+    ) =>
         _lane.RunAsync(() =>
         {
             var session = Session(streamName, sessionRid);
             _ended.Add(session);
             if (_bySession.TryGetValue(session, out var pending))
-                while (pending.Waiters.First is { } first)
-                    Cancel(first.Value);
+                for (var waiter = pending.Waiters.First; waiter is { } current; )
+                {
+                    var next = current.Next;
+                    if (current.Value.SessionStop == sessionStop)
+                        Cancel(current.Value);
+                    waiter = next;
+                }
         });
 
     internal async ValueTask ReleaseAsync(ulong id)

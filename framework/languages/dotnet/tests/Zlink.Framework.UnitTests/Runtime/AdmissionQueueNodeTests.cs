@@ -100,11 +100,14 @@ public sealed class AdmissionQueueNodeTests
             var node = await QueueAsync(host, token);
             var requests = Submit(node, "session", token);
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var sessionEnded = CancellationTokenSource.CreateLinkedTokenSource(token);
             var canceled = node.EnqueueAsync("login", RoutingId.From("cancel"), cancel.Token)
                 .AsTask();
-            var ended = node.EnqueueAsync("login", RoutingId.From("end"), token).AsTask();
+            var ended = node.EnqueueAsync("login", RoutingId.From("end"), sessionEnded.Token)
+                .AsTask();
             var repeat = node.EnqueueAsync("login", RoutingId.From("session-0"), token).AsTask();
-            await node.EndedAsync("login", RoutingId.From("end"));
+            sessionEnded.Cancel();
+            await node.EndedAsync("login", RoutingId.From("end"), sessionEnded.Token);
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 canceled.WaitAsync(token)
@@ -134,6 +137,40 @@ public sealed class AdmissionQueueNodeTests
             }
             Assert.Equal(delivery, await repeat.WaitAsync(token));
             Assert.Equal(0, spot.Enqueues.Reader.Count);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task EndOfPreviousSessionDoesNotCancelReconnectedSessionWaiter()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var spot = new ScriptedSpotClient(42, null);
+        using var host = CreateNodeHost(spot);
+        await host.StartAsync(token);
+        try
+        {
+            var node = await QueueAsync(host, token);
+            using var oldSession = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var newSession = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var routingId = RoutingId.From("reconnected");
+
+            var oldWaiter = node.EnqueueAsync("login", routingId, token, oldSession.Token).AsTask();
+            var newWaiter = node.EnqueueAsync("login", routingId, token, newSession.Token).AsTask();
+            await node.EndedAsync("login", routingId, oldSession.Token);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                oldWaiter.WaitAsync(token)
+            );
+            Assert.False(newWaiter.IsCompleted);
+            newSession.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                newWaiter.WaitAsync(token)
+            );
         }
         finally
         {
@@ -415,6 +452,7 @@ public sealed class AdmissionQueueNodeTests
         var clock = new ControllableTimeProvider();
         var spot = new ScriptedSpotClient(42, null);
         using var host = CreateNodeHost(spot, clock);
+        var sessionStops = new Dictionary<int, CancellationTokenSource>();
         await host.StartAsync(token);
         try
         {
@@ -434,7 +472,7 @@ public sealed class AdmissionQueueNodeTests
             var survivors = Enumerable.Range(0, 16).Select(Join).ToArray();
             var shared = Join(16);
             var ended = Join(500);
-            await node.EndedAsync("login", RoutingId.From("id-500"));
+            await node.EndedAsync("login", RoutingId.From("id-500"), SessionStop(500));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ended.WaitAsync(token));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 initial[500].WaitAsync(token)
@@ -454,7 +492,7 @@ public sealed class AdmissionQueueNodeTests
             await shared.WaitAsync(token);
             for (var i = 1; i < 16; i++)
             {
-                await node.EndedAsync("login", RoutingId.From($"id-{i}"));
+                await node.EndedAsync("login", RoutingId.From($"id-{i}"), SessionStop(i));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     survivors[i].WaitAsync(token)
                 );
@@ -469,11 +507,21 @@ public sealed class AdmissionQueueNodeTests
             Assert.Equal(0, spot.Enqueues.Reader.Count);
 
             Task<AdmissionDelivery> Join(int i) =>
-                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token).AsTask();
+                node.EnqueueAsync("login", RoutingId.From($"id-{i}"), token, SessionStop(i))
+                    .AsTask();
         }
         finally
         {
+            foreach (var sessionStop in sessionStops.Values)
+                sessionStop.Dispose();
             await host.StopAsync(CancellationToken.None);
+        }
+
+        CancellationToken SessionStop(int i)
+        {
+            if (!sessionStops.TryGetValue(i, out var stop))
+                sessionStops.Add(i, stop = CancellationTokenSource.CreateLinkedTokenSource(token));
+            return stop.Token;
         }
     }
 

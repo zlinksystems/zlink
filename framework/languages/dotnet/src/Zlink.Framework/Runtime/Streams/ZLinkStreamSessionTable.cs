@@ -33,8 +33,9 @@ internal sealed class ZLinkStreamSessionTable(
         TaskCompletionSource<ZLinkStreamSessionRuntime?>
     > _sessionCreations = [];
 
-    // Packets of a connection that wait in the shared session ingress queue.
-    private readonly Dictionary<RoutingId, int> _queuedPackets = [];
+    // Packets of a connection that wait in the shared session ingress queue. Disconnect advances
+    // the generation so work admitted for the old connection cannot attach to a same-RID session.
+    private readonly Dictionary<RoutingId, QueuedPacketState> _queuedPackets = [];
     private readonly HashSet<RoutingId> _rejectedCreations = [];
     private readonly Queue<RoutingId> _rejectedCreationOrder = [];
     private readonly Dictionary<RoutingId, LinkedListNode<RoutingId>> _disconnected = [];
@@ -96,15 +97,20 @@ internal sealed class ZLinkStreamSessionTable(
     public async ValueTask<ZLinkStreamSessionRuntime?> GetOrCreateAsync(
         RoutingId routingId,
         CancellationToken cancellationToken,
-        ZlinkStreamHeader? firstPacket = null
+        ZlinkStreamHeader? firstPacket = null,
+        long? queuedPacketGeneration = null
     )
     {
         var admission = await _lane
-            .RunAsync(() => PrepareGetOrCreate(routingId, cancellationToken))
+            .RunAsync(() =>
+                PrepareGetOrCreate(routingId, cancellationToken, queuedPacketGeneration)
+            )
             .ConfigureAwait(false);
         if (admission.Existing is { } existing)
             return existing;
         if (admission.Stopped)
+            return null;
+        if (admission.StalePacket)
             return null;
         if (admission.Reject)
         {
@@ -291,10 +297,15 @@ internal sealed class ZLinkStreamSessionTable(
             if (_disconnected.ContainsKey(routingId) || _rejectedCreations.Contains(routingId))
                 return PacketAdmission.Rejected;
             var queued = _queuedPackets.GetValueOrDefault(routingId);
-            if (queued == 0 && _sessions.TryGetValue(routingId, out var session))
+            if (
+                (queued is null || queued.Count == 0)
+                && _sessions.TryGetValue(routingId, out var session)
+            )
                 return new(session, true);
-            _queuedPackets[routingId] = queued + 1;
-            return new(null, true);
+            if (queued is null)
+                _queuedPackets.Add(routingId, queued = new QueuedPacketState());
+            queued.Count++;
+            return new(null, true, queued.Generation);
         });
 
     public ValueTask ObserveConnectionReadyAsync(RoutingId routingId) =>
@@ -306,6 +317,8 @@ internal sealed class ZLinkStreamSessionTable(
             if (routingId is not RoutingId disconnectedRoutingId)
                 return null;
             RememberDisconnected(disconnectedRoutingId);
+            if (_queuedPackets.TryGetValue(disconnectedRoutingId, out var queued))
+                queued.Generation++;
             if (!_sessions.Remove(disconnectedRoutingId, out var session))
                 return null;
             _retiredSessions.Add(session);
@@ -316,10 +329,11 @@ internal sealed class ZLinkStreamSessionTable(
     public ValueTask CompleteQueuedPacketAsync(RoutingId routingId) =>
         _lane.RunAsync(() =>
         {
-            if (_queuedPackets[routingId] == 1)
+            var queued = _queuedPackets[routingId];
+            if (queued.Count == 1)
                 _queuedPackets.Remove(routingId);
             else
-                _queuedPackets[routingId]--;
+                queued.Count--;
         });
 
     private void MarkLivenessDue(ZLinkStreamSessionRuntime.LivenessTimer timer) =>
@@ -432,24 +446,31 @@ internal sealed class ZLinkStreamSessionTable(
 
     private SessionCreationAdmission PrepareGetOrCreate(
         RoutingId routingId,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        long? queuedPacketGeneration
     )
     {
+        if (
+            queuedPacketGeneration is { } generation
+            && _queuedPackets.GetValueOrDefault(routingId)?.Generation != generation
+        )
+            return new(null, null, false, false, false, true, cancellationToken);
         if (
             _stopping
             || _rejectedCreations.Contains(routingId)
             || _disconnected.ContainsKey(routingId)
         )
-            return new(null, null, false, false, true, cancellationToken);
+            return new(null, null, false, false, true, false, cancellationToken);
 
         if (_sessions.TryGetValue(routingId, out var existing))
-            return new(existing, null, false, false, false, cancellationToken);
+            return new(existing, null, false, false, false, false, cancellationToken);
         var reject = _rejectionCancellationToken.HasValue || drainAdmission.IsSealedOrShuttingDown;
         if (reject)
             return new(
                 null,
                 null,
                 true,
+                false,
                 false,
                 false,
                 _rejectionCancellationToken ?? cancellationToken
@@ -461,10 +482,10 @@ internal sealed class ZLinkStreamSessionTable(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             _sessionCreations.Add(routingId, creation);
-            return new(null, creation, false, true, false, cancellationToken);
+            return new(null, creation, false, true, false, false, cancellationToken);
         }
 
-        return new(null, creation, false, false, false, cancellationToken);
+        return new(null, creation, false, false, false, false, cancellationToken);
     }
 
     private SessionCreationCompletion CompleteCreation(
@@ -514,8 +535,15 @@ internal sealed class ZLinkStreamSessionTable(
         bool Reject,
         bool Creator,
         bool Stopped,
+        bool StalePacket,
         CancellationToken RejectionCancellationToken
     );
+
+    private sealed class QueuedPacketState
+    {
+        internal int Count;
+        internal long Generation;
+    }
 
     private readonly record struct SessionCreationCompletion(
         ZLinkStreamSessionRuntime? Result,
@@ -563,7 +591,8 @@ internal sealed class ZLinkStreamSessionTable(
 
     internal readonly record struct PacketAdmission(
         ZLinkStreamSessionRuntime? Session,
-        bool Accepted
+        bool Accepted,
+        long Generation = 0
     )
     {
         public static PacketAdmission Rejected => new(null, false);

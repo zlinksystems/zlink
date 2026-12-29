@@ -263,7 +263,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         Capture(() => _removeSession(this));
         if (_enqueuedForAdmission)
             await CaptureAsync(() =>
-                    _admissionQueue!.EndedAsync(_streamName!, Stream.RoutingId!.Value)
+                    _admissionQueue!.EndedAsync(
+                        _streamName!,
+                        Stream.RoutingId!.Value,
+                        _admissionClosed
+                    )
                 )
                 .ConfigureAwait(false);
         await CaptureAsync(_handlerInstances.DisposeAsync).ConfigureAwait(false);

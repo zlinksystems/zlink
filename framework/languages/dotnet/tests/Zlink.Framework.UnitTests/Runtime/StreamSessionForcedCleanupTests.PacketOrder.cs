@@ -123,6 +123,26 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
+    public async Task Packet_queued_before_disconnect_is_not_delivered_to_session_after_ready()
+    {
+        await using var fixture = new PacketOrderFixture();
+        var peer = RoutingId.From("packet-order-queued-before-disconnect");
+
+        await using (await fixture.HoldIngressAsync("packet-order-disconnect-blocker"))
+        {
+            await fixture.AdmitAsync(peer, "stale-before-disconnect");
+            fixture.EmitDisconnected(peer);
+            await fixture.ConnectAsync(RoutingId.From("packet-order-disconnect-barrier"));
+            fixture.EmitReady(peer);
+            await fixture.WaitCreatedAsync(peer);
+            await fixture.WaitConnectedAsync(peer);
+            await fixture.AdmitAsync(peer, "fresh-after-ready");
+        }
+
+        Assert.Equal(new[] { "fresh-after-ready" }, await fixture.ReceiveAsync(1));
+    }
+
+    [Fact]
     public async Task First_packet_keeps_its_permit_while_connected_lifecycle_is_held()
     {
         await using var fixture = new PacketOrderFixture();

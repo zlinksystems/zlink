@@ -901,7 +901,12 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             try
             {
                 var session = await _sessions
-                    .GetOrCreateAsync(routingId, cancellationToken, decoded)
+                    .GetOrCreateAsync(
+                        routingId,
+                        cancellationToken,
+                        decoded,
+                        packetAdmission.Generation
+                    )
                     .ConfigureAwait(false);
                 if (session is not null)
                 {
