@@ -56,15 +56,20 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
 
     @Test
     void anUnknownSecondSubmissionDoesNotReplayTheFirstExclusion() {
-        assertPlacementAfterExclusion(false);
+        assertPlacementAfterExclusion(false, false);
     }
 
     @Test
     void aStoredExclusionAfterReplyLossAllowsCreationAtTheNextTarget() {
-        assertPlacementAfterExclusion(true);
+        assertPlacementAfterExclusion(true, false);
     }
 
-    private void assertPlacementAfterExclusion(boolean lostReply) {
+    @Test
+    void aStoredCreationAfterSecondReplyLossIsReturned() {
+        assertPlacementAfterExclusion(false, true);
+    }
+
+    private void assertPlacementAfterExclusion(boolean lostFirstReply, boolean lostSecondReply) {
         var attempts = new java.util.ArrayList<RoutingId>();
         var targets =
                 List.of(RoutingId.from("one"), RoutingId.from("two"), RoutingId.from("three"));
@@ -97,14 +102,15 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                             attempts.add(target);
                             if (attempts.size() == 1) {
                                 save.accept(disconnected);
-                                if (lostReply)
+                                if (lostFirstReply)
                                     return CompletableFuture.failedFuture(
                                             new IllegalStateException("The first reply was lost"));
                                 return CompletableFuture.completedFuture(
                                         new ZLinkInternalMeshNode.ActorCreateResponse(
                                                 disconnected));
                             }
-                            if (!lostReply) return CompletableFuture.failedFuture(unknown);
+                            if (!lostFirstReply && !lostSecondReply)
+                                return CompletableFuture.failedFuture(unknown);
                             var created =
                                     new ZLinkServiceM6BWireCodec()
                                             .encodeCreationOperationTerminal(
@@ -124,6 +130,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                                                             target)),
                                                             null));
                             save.accept(created);
+                            if (lostSecondReply) return CompletableFuture.failedFuture(unknown);
                             return CompletableFuture.completedFuture(
                                     new ZLinkInternalMeshNode.ActorCreateResponse(created));
                         });
@@ -145,7 +152,7 @@ final class ZLinkActorCreationCoordinatorTargetSelectionTest {
                                 Duration.ofSeconds(5),
                                 null)
                         .toCompletableFuture();
-        if (lostReply) {
+        if (lostFirstReply || lostSecondReply) {
             var created =
                     org.junit.jupiter.api.Assertions.assertInstanceOf(
                             ZLinkActorCreateResult.Created.class, result.join());

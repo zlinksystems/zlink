@@ -392,15 +392,13 @@ public final class ZLinkActorCreationCoordinator
                                                     locations.readCreationTerminal(
                                                             operation, cancellation),
                                             envelope -> {
-                                                if (!excludedTargets.isEmpty()) {
-                                                    return CompletableFuture.failedFuture(cause);
-                                                }
                                                 return completedResult(
                                                         envelope,
                                                         target.meshName(),
                                                         target.rid(),
                                                         excludeAndRetry,
-                                                        rereadAndRetry);
+                                                        rereadAndRetry,
+                                                        excludedTargets.isEmpty() ? null : cause);
                                             });
                         })
                 .thenCompose(result -> result);
@@ -1302,12 +1300,27 @@ public final class ZLinkActorCreationCoordinator
             RoutingId targetNodeRid,
             Supplier<CompletionStage<ZLinkActorCreateResult>> excludeAndRetry,
             Supplier<CompletionStage<ZLinkActorCreateResult>> rereadAndRetry) {
+        return completedResult(
+                envelope, targetMeshName, targetNodeRid, excludeAndRetry, rereadAndRetry, null);
+    }
+
+    private CompletionStage<ZLinkActorCreateResult> completedResult(
+            byte[] envelope,
+            String targetMeshName,
+            RoutingId targetNodeRid,
+            Supplier<CompletionStage<ZLinkActorCreateResult>> excludeAndRetry,
+            Supplier<CompletionStage<ZLinkActorCreateResult>> rereadAndRetry,
+            Throwable repeatedRouteNotConnectedFailure) {
         try {
             var terminal =
                     wire.decodeCreationOperationTerminal(envelope, targetMeshName, targetNodeRid);
             if (excludeAndRetry != null
                     && (terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
                             || terminal.terminalResult() == RequestResult.TERMINATED.value())) {
+                if (terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
+                        && repeatedRouteNotConnectedFailure != null) {
+                    return CompletableFuture.failedFuture(repeatedRouteNotConnectedFailure);
+                }
                 return excludeAndRetry.get();
             }
             if (rereadAndRetry != null
