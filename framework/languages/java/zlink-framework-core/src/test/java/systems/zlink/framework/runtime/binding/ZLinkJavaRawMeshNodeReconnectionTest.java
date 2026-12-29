@@ -53,7 +53,9 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         try (var fixture = new Fixture()) {
             fixture.admitRoute();
             fixture.reconnect();
-            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            fixture.observe(
+                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
+                            | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
             var waiting = fixture.request();
             if (peerHelloFirst) {
                 // Answering the peer's HELLO starts the exchange before this node's own HELLO.
@@ -180,12 +182,14 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         try (var fixture = new Fixture()) {
             fixture.admitRoute();
             long removed = fixture.connectionIntent();
+            long previouslyObservedRoute = fixture.node.selectedRoutes.get(fixture.peerRid);
             fixture.observe(ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED);
 
             fixture.reconnect();
             // Core has not reported the removal to the node when the request starts to wait.
             var waiting = fixture.request();
             assertNotEquals(removed, fixture.connectionIntent());
+            assertEquals(previouslyObservedRoute, fixture.node.selectedRoutes.get(fixture.peerRid));
             fixture.observe(
                     ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
                             | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
