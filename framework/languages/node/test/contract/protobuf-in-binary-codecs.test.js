@@ -200,13 +200,19 @@ test('a value of the type that encodes it keeps the messages that type writes', 
   assert.deepEqual([...codec.encode(own).payload], expected);
 });
 
-test('the Protobuf codec rejects values that are not instances of its message type', () => {
+test('the Protobuf codec accepts a matching plain object and rejects malformed payloads', () => {
   const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  const plain = { text: 'plain' };
+  const encoded = codec.encode(plain);
+  assert.deepEqual([...encoded.payload], [...Note.encode(plain).finish()]);
+  assert.deepEqual(codec.decode(encoded, Note), new Note(plain));
+
   for (const value of [
     null,
     undefined,
     'text',
-    { text: 'plain' },
+    { text: 123 },
+    { constructor: Note, text: 123 },
     new Map([['key', 'value']]),
     new Set(['value'])
   ]) {
@@ -214,6 +220,28 @@ test('the Protobuf codec rejects values that are not instances of its message ty
   }
   assert.throws(() => codec.encode(new Kept(fields), Note), TypeError);
   assert.throws(() => codec.decode(codec.encode(new Note({ text: 'ok' })), String), TypeError);
+});
+
+test('Protobuf codec types must expose both encode and decode', () => {
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  class EncodeOnly {
+    static encode(value) {
+      return Note.encode(value);
+    }
+  }
+  class DecodeOnly {
+    static decode(bytes) {
+      return Note.decode(bytes);
+    }
+  }
+
+  assert.throws(() => protobuf.toProto(new EncodeOnly(), EncodeOnly), TypeError);
+  assert.throws(() => codec.encode(new Note({ text: 'ok' }), EncodeOnly), TypeError);
+  assert.throws(() => codec.encode(new EncodeOnly()), TypeError);
+  assert.throws(
+    () => protobuf.fromProto(codec.encode(new Note({ text: 'ok' })), DecodeOnly),
+    TypeError
+  );
 });
 
 test('connector maps built-in and envelope codec failures to ValidationFailed before write', async () => {
@@ -256,6 +284,53 @@ test('connector maps built-in and envelope codec failures to ValidationFailed be
   }
 });
 
+test('connector preserves ValidationFailed codec exceptions and maps other codes', async () => {
+  const makeClient = (failure) =>
+    connector.zlinkStreamConnectorFactory.create({
+      endpoint: 'ws://127.0.0.1:19000',
+      codec: {
+        encode() {
+          throw failure;
+        },
+        decode() {
+          throw failure;
+        }
+      },
+      transportFactory: {
+        async connect() {
+          return { async write() {}, async read() {}, async close() {} };
+        }
+      }
+    });
+  const validationFailure = new connector.ZlinkStreamException({
+    code: connector.ZlinkStreamErrorCode.ValidationFailed,
+    message: 'already validation failed'
+  });
+  const otherFailure = new connector.ZlinkStreamException({
+    code: connector.ZlinkStreamErrorCode.Disconnected,
+    message: 'codec disconnected'
+  });
+
+  const validationClient = makeClient(validationFailure);
+  const otherClient = makeClient(otherFailure);
+  try {
+    await validationClient.connect();
+    await otherClient.connect();
+    assert.throws(() => validationClient.send({}), (failure) => failure === validationFailure);
+    assert.throws(
+      () => otherClient.send({}),
+      (failure) =>
+        failure instanceof connector.ZlinkStreamException &&
+        failure !== otherFailure &&
+        failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed &&
+        failure.error.cause === otherFailure
+    );
+  } finally {
+    await validationClient.close();
+    await otherClient.close();
+  }
+});
+
 test('a failed Protobuf encode leaves the connector ready for a valid message', async () => {
   const frames = [];
   const client = connector.zlinkStreamConnectorFactory.create({
@@ -277,7 +352,7 @@ test('a failed Protobuf encode leaves the connector ready for a valid message', 
   try {
     await client.connect();
     assert.throws(
-      () => client.send({ text: 'invalid' }),
+      () => client.send({ text: 123 }),
       (failure) =>
         failure instanceof connector.ZlinkStreamException &&
         failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed

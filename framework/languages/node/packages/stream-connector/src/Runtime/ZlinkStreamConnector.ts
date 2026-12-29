@@ -10,6 +10,7 @@ import {
   ZlinkStreamEncodedPayload,
   ZlinkStreamError,
   ZlinkStreamErrorCode,
+  ZlinkStreamException,
   ZlinkStreamExpectNoneCall,
   zlinkStreamJsonCodec,
   ZlinkStreamMessage,
@@ -484,6 +485,12 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
     try {
       return codec.encode(payload, messageType);
     } catch (cause) {
+      if (
+        cause instanceof ZlinkStreamException &&
+        cause.error.code === ZlinkStreamErrorCode.ValidationFailed
+      ) {
+        throw cause;
+      }
       throw connectorError(
         ZlinkStreamErrorCode.ValidationFailed,
         cause instanceof Error ? cause.message : String(cause),

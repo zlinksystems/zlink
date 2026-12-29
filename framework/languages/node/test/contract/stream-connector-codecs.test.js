@@ -75,6 +75,7 @@ test('stream connector protobuf codec uses supplied protobuf type', () => {
 test('request submit receives a Protobuf reply constructor through the existing codec', async () => {
   const type = createLengthPrefixedJsonType();
   class Reply {
+    static encode(value) { return type.encode(value); }
     static decode(bytes) { return Object.assign(new Reply(), type.decode(bytes)); }
   }
   const transportFactory = new MemoryTransportFactory();
@@ -105,6 +106,7 @@ test('request submit receives a Protobuf reply constructor through the existing 
 test('request submitCallback receives a Protobuf reply constructor through the existing codec', async () => {
   const type = createLengthPrefixedJsonType();
   class Reply {
+    static encode(value) { return type.encode(value); }
     static decode(bytes) { return Object.assign(new Reply(), type.decode(bytes)); }
   }
   const transportFactory = new MemoryTransportFactory();
