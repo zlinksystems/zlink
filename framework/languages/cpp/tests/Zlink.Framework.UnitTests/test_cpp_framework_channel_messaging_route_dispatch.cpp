@@ -288,6 +288,39 @@ int verify_route_dispatch (
     route_handlers.on_send<local_handler_t, event_t> ("game.route", "event",
                                                       &local_handler_t::handle_route_send);
     zlink::framework::detail::no_route_internal_packet_dispatcher_t no_internal;
+    route_handlers.on_request<local_handler_t, request_t, reply_t> (
+      "game.route", "failure", &local_handler_t::fail_route_request);
+    test_route_receive_pump_t failures{zlink::framework::detail::route_packet_dispatcher_t (
+      "game.route", provider, serializers, route_handlers, no_internal, local_dispatch, nullptr,
+      zlink::framework::handler_dispatch_kind_t::node_direct_send,
+      zlink::framework::handler_dispatch_kind_t::node_direct_request)};
+    auto failure_header = request_header;
+    failure_header.channel_name = "game.route";
+    failure_header.message_name = "failure";
+    for (const std::string mode : {"1", "2", "3"}) {
+        const bool rejected = mode == "2";
+        clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
+        auto parts =
+          envelope_codec.encode_raw_body_parts (failure_header, zlink::message_t::from (mode));
+        failures.enqueue (zlink::framework::detail::route_received_packet_t{
+          zlink::routing_id_t::from (std::string ("source-node")), 76, std::move (parts)});
+        const auto terminal = failures.drain ();
+        if (!terminal || terminal.value ().replies.size () != 1)
+            return 205;
+        const auto reply = envelope_codec.decode_header (terminal.value ().replies[0].parts);
+        if (!reply
+            || reply.value ().error_code.value_or ("")
+                 != (rejected ? "rejected" : "internal_failure")
+            || reply.value ().error_message.value_or ("")
+                 != (rejected ? "Join denied" : "The request failed."))
+            return 206;
+        const auto events = wait_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
+        if (events.size () != 1 || !events.front ().exception
+            || events.front ().error_message.value_or ("")
+                 != (rejected ? "Join denied" : "private route detail"))
+            return 207;
+    }
+    clear_dispatch_errors (dispatch_errors, dispatch_errors_mutex);
     const auto route_dispatch_thread = std::this_thread::get_id ();
     bool application_permit_released = false;
     provider.get_required<local_handler_state_t> ().application_permit_released =

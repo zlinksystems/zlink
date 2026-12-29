@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "spot_runtime_internal.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
@@ -303,12 +304,13 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                     if (packet.is_request && reply)
                         terminal = result_t<zlink::message_t>::success (*reply);
                 }
-                catch (const framework_exception_t &error) {
-                    terminal = result_t<zlink::message_t>::failure (error.kind (), error.what ());
+                catch (const framework_exception_t &) {
+                    terminal = detail::result_access_t::failure<zlink::message_t> (
+                      runtime::messaging::handler_failure (std::current_exception ()));
                 }
-                catch (const std::exception &error) {
-                    terminal = result_t<zlink::message_t>::failure (
-                      framework_error_kind_t::internal_failure, error.what ());
+                catch (...) {
+                    terminal = detail::result_access_t::failure<zlink::message_t> (
+                      runtime::messaging::application_failure_from_current_exception ());
                 }
                 if (!relayed && actor_transfer_marker_enabled (message_flow_result_t::failed)) {
                     emit_actor_transfer_marker ("handoff_late_relay_failed", source_actor, key,

@@ -3568,7 +3568,7 @@ test('stream session runtime replies to dispatch errors without session onError 
   assert.equal(header.name, '');
   assert.deepEqual(JSON.parse(new TextDecoder().decode(frame.payload)), {
     code: 'internal_failure',
-    message: 'dispatch failed'
+    message: 'The request failed.'
   });
   assert.equal(ownerCloses, 1);
 });

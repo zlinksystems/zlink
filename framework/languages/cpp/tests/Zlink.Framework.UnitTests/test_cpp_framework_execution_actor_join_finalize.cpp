@@ -11,6 +11,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/spots/spot_route_internal_dispatcher.hpp"
+#include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
@@ -1559,14 +1560,70 @@ static bool verify_actor_join_publication (route_submission_t submission)
       runtime::serial_execution_queue_t::error_handler_t{},
       runtime::serial_lane_policy_t::spot_wide ());
 
+    const auto gateway_state = gateway.weak_state ().lock ();
+    if (!gateway_state)
+        return report_check_failure ();
+    // The target keeps the Restore exception. The source consumes only the commit error reply.
+    {
+        auto restore_errors =
+          std::make_shared<test::telemetry_observations_t<message_dispatch_error_event_t>> ();
+        const std::string restore_id = "transfer-restore-error";
+        dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          node->dispatch,
+          [restore_errors, restore_id] (const message_dispatch_error_event_t &event) {
+              if (event.packet_name == "Restore" && event.correlation_id == restore_id)
+                  restore_errors->record (event);
+          });
+        const auto restore_actor = actor_ref_access_t::make (
+          node_rid_t::from_string ("source-node"), "player", "actor-restore-error", 7);
+        auto &registered = node->actor_factories.at ("player");
+        const auto original = registered;
+        registered.relocation.kind = detail::factory_relocation_kind_t::preserve_state;
+        registered.restore = [] (void *, std::vector<std::byte>, std::stop_token) -> task_t<void> {
+            throw std::runtime_error ("private restore diagnostic");
+        };
+        gateway_state->sync ([&] {
+            gateway_state->actors_by_id.insert_or_assign (
+              "actor-restore-error", detail::actor_record_t{.ref = restore_actor});
+        });
+        set_source_authority (restore_actor, 83);
+        const auto accepted =
+          owner
+            .admit_remote_actor_to_spot (
+              restore_id, restore_actor, spot_id_t ("source-spot"), target->spot_id,
+              zlink::message_t::from (std::string ("prepare")), 73, 77, 83, 1, 29)
+            .result ();
+        if (!accepted || !accepted.value ().accepted)
+            return report_check_failure ();
+        const auto prepared =
+          owner.prepare_remote_actor_to_spot (restore_id, restore_actor, target->spot_id,
+                                              zlink::message_t::from (std::string ("state")),
+                                              gateway.actor_context (restore_actor), true);
+        registered = original;
+        if (prepared || !prepared.error ())
+            return report_check_failure ();
+        const auto failed =
+          detail::propagate_failure<zlink::message_t> (prepared, "remote actor commit failed");
+        if (!failed.error ())
+            return report_check_failure ();
+        const auto response =
+          channel_reply_writer_t{}.create_error_header ("actor-route", header, *failed.error ());
+        if (response.error_code.value_or ("") != "internal_failure"
+            || response.error_message.value_or ("") != "The request failed.")
+            return report_check_failure ();
+        test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
+        const auto reported = restore_errors->snapshot ();
+        if (reported.size () != 1 || !reported.front ().exception
+            || reported.front ().reason != dispatch_error_reason_t::handler_exception
+            || reported.front ().error_message.value_or ("") != "private restore diagnostic")
+            return report_check_failure ();
+    }
+
     // A lifecycle callback failure is reported after the target has committed.
     // The source OperationId still observes exactly one Accepted completion.
     std::atomic_int failed_join_completion_calls{0};
     std::atomic_bool failed_join_completion_identity{false};
     std::atomic_bool failed_join_location_observed{false};
-    const auto gateway_state = gateway.weak_state ().lock ();
-    if (!gateway_state)
-        return report_check_failure ();
     const auto read_failed_registry_ref = [gateway_state] () -> std::optional<actor_ref_t> {
         return gateway_state->sync ([&] () -> std::optional<actor_ref_t> {
             const auto found = gateway_state->actors_by_id.find ("actor-c5");

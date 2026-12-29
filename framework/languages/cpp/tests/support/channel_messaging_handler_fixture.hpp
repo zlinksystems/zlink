@@ -5,6 +5,7 @@
 #include <zlink/framework/contracts/handlers/handler_registry.hpp>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +62,23 @@ class local_handler_t
         state.route_request_saw_permit_release =
           state.application_permit_released != nullptr && *state.application_permit_released;
         return {request.value + 200};
+    }
+
+    zlink::framework::task_t<reply_t>
+    fail_route_request (const request_t &request, const zlink::framework::route_message_context_t &)
+    {
+        if (request.value == 1)
+            throw std::runtime_error ("private route detail");
+        return fail_after_await (request.value);
+    }
+
+    static zlink::framework::task_t<reply_t> fail_after_await (int value)
+    {
+        co_await zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+        if (value == 2)
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::rejected, "Join denied");
+        throw std::runtime_error ("private route detail");
     }
 
     void handle_route_send (const event_t &event,

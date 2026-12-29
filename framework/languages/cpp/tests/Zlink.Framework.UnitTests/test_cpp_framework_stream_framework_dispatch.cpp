@@ -9,6 +9,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/stream_host_service.hpp"
@@ -252,6 +253,50 @@ class throwing_packet_session_t final : public zlink::framework::packet_stream_s
     bool on_error_called = false;
 };
 
+class failing_request_session_t final : public zlink::framework::packet_stream_session_t
+{
+  public:
+    explicit failing_request_session_t (std::string mode) : mode (std::move (mode)) {}
+
+  private:
+    std::string mode;
+
+  public:
+    zlink::framework::task_t<void> on_connected (zlink::framework::stream_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_disconnected (zlink::framework::stream_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_error (zlink::framework::stream_t &,
+                                             const zlink::framework::stream_error_t &) override
+    {
+        return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+    }
+
+    zlink::framework::task_t<void> on_packet (zlink::framework::stream_t &,
+                                              const zlink::framework::session_message_context_t &,
+                                              const zlink::framework::message_t &) override
+    {
+        if (mode == "sync")
+            throw std::runtime_error ("private Session detail");
+        return fail_after_await (mode == "reject");
+    }
+
+    static zlink::framework::task_t<void> fail_after_await (bool reject)
+    {
+        co_await zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
+        if (reject)
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::rejected, "Join denied");
+        throw std::runtime_error ("private Session detail");
+    }
+};
+
 class delayed_reply_session_t final : public zlink::framework::packet_stream_session_t
 {
   public:
@@ -383,6 +428,14 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
               && event.stream_session_id
               && *event.stream_session_id == zlink::routing_id_t::from ("stream-rid").to_hex ())
               flow_state->saw_stream_session_flow.store (true, std::memory_order_release);
+      });
+    auto handler_errors = std::make_shared<zlink::framework::test::telemetry_observations_t<
+      zlink::framework::message_dispatch_error_event_t>> ();
+    zlink::framework::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      flow_options,
+      [handler_errors] (const zlink::framework::message_dispatch_error_event_t &event) {
+          if (event.packet_name == "SessionFailure")
+              handler_errors->record (event);
       });
     zlink::framework::detail::apply_dispatch_options (zlink, flow_options);
     zlink::framework::serializer_registry_t serializers;
@@ -1277,6 +1330,36 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     if (handler_failure || handler_failure.error_kind () != framework_error_kind_t::internal_failure
         || throwing_session.on_error_called) {
         return 13;
+    }
+
+    for (const std::string mode : {"sync", "async", "reject"}) {
+        failing_request_session_t session (mode);
+        auto connection = runtime.open_session ("client-stream");
+        const auto terminal = runtime.dispatch_packet (session, connection, request_header,
+                                                       zlink::message_t::from (mode));
+        if (terminal || !terminal.error ())
+            return 201;
+        handler_errors->clear ();
+        zlink::framework::detail::dispatch_error_reporter_t (flow_options)
+          .report (zlink::framework::message_dispatch_error_event_t{
+            .surface = zlink::framework::dispatch_error_surface_t::stream_session,
+            .message_kind = zlink::framework::dispatch_message_kind_t::request,
+            .reason = zlink::framework::dispatch_error_reason_t::handler_exception,
+            .action = zlink::framework::dispatch_error_action_t::reply_error,
+            .packet_name = "SessionFailure",
+            .exception = terminal.exception ()});
+        zlink::framework::test::acknowledge_delivery ();
+        const auto observed = handler_errors->snapshot ();
+        if (observed.size () != 1 || !observed.front ().exception
+            || observed.front ().error_message.value_or ("")
+                 != (mode == "reject" ? "Join denied" : "private Session detail"))
+            return 204;
+        const auto payload = zlink::framework::detail::stream_error_payload (terminal).to_string ();
+        const bool rejected = mode == "reject";
+        if (payload.find (rejected ? "rejected" : "internal_failure") == std::string::npos
+            || payload.find (rejected ? "Join denied" : "The request failed.") == std::string::npos
+            || payload.find ("private Session detail") != std::string::npos)
+            return 202;
     }
 
     sample_session_t error_session;
