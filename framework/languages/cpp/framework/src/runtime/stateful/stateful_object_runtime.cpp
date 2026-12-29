@@ -1114,9 +1114,8 @@ task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (object_
 task_t<void> stateful_object_runtime_t::await_actor_not_moving_async (object_ref_t actor)
 {
     for (;;) {
-        const auto waiter =
-          co_await _lane.run_task ([this, actor]
-                                   -> std::shared_ptr<detail::lane_completion_waiter_t> {
+        const auto waiter = co_await _lane.run_task (
+          [this, actor] -> std::shared_ptr<detail::lane_completion_waiter_t> {
               if (!_maintenance_inventory_active) {
                   stateful_error_t error = stateful_error_t::none;
                   auto *record = find_record_locked (actor, error);

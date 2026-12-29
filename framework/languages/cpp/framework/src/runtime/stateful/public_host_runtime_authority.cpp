@@ -421,7 +421,7 @@ public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
 }
 
 task_t<void> public_host_runtime_t::await_actor_not_moving_async (std::string actor_id,
-                                                                   std::uint64_t object_generation)
+                                                                  std::uint64_t object_generation)
 {
     const auto host = shared_from_this ();
     stateful::object_ref_t object;

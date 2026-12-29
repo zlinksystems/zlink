@@ -227,8 +227,8 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
         // aborts instead of committing. Wait for that release and continue
         // the destroy instead of failing the finish steps on `moving`.
         while (cleaned == runtime::stateful::stateful_error_t::moving) {
-            co_await native->await_actor_not_moving_async (
-              std::string (actor.actor_id ().value ()), actor.object_generation ());
+            co_await native->await_actor_not_moving_async (std::string (actor.actor_id ().value ()),
+                                                           actor.object_generation ());
             cleaned = co_await native->destroy_application_actor_async (
               std::string (actor.actor_id ().value ()), actor.object_generation ());
         }
