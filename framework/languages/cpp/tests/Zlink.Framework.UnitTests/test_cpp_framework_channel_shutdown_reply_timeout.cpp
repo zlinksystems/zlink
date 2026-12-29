@@ -82,6 +82,7 @@ struct held_request_state_t
     std::mutex mutex;
     std::condition_variable changed;
     std::size_t entered = 0;
+    bool filter_entered = false;
     bool released = false;
 };
 
@@ -95,6 +96,7 @@ class held_filter_t
     {
         {
             std::unique_lock lock (_state.mutex);
+            _state.filter_entered = true;
             ++_state.entered;
             _state.changed.notify_all ();
             _state.changed.wait (lock, [this] { return _state.released; });
@@ -284,8 +286,12 @@ void host_relocation_reply (bool expired, bool filtered = false)
     host.seal_application_dispatch ();
     if (expired)
         EXPECT_FALSE (host.wait_for_accepted_callbacks_until (drain_deadline));
-    if (filtered)
+    if (filtered) {
         host.cancel_execution_waits ();
+        const std::lock_guard lock (state.mutex);
+        EXPECT_TRUE (state.filter_entered);
+        EXPECT_EQ (state.entered, 1u);
+    }
     state.release ();
 
     const auto response = await_reply_parts (std::move (pending)).result ();
