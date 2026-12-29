@@ -14,6 +14,7 @@ add_executable(quickstart_client Client/main.cpp)
 target_link_libraries(quickstart_client PRIVATE zlink::framework)
 target_compile_features(quickstart_client PRIVATE cxx_std_20)
 
+set(_runtime_targets)
 foreach(_target quickstart_server quickstart_client)
   if(MSVC)
     # The framework headers are large enough to exhaust MSVC's default object
@@ -22,12 +23,20 @@ foreach(_target quickstart_server quickstart_client)
     target_compile_options(${_target} PRIVATE /bigobj /utf-8)
   endif()
   if(WIN32)
-    # Windows has no RPATH: the loader looks next to the executable. Core is a
-    # DLL (zlink.dll) that no package manager deploys for us, so copy every
-    # runtime DLL this target links, Core included, beside it.
-    add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        $<TARGET_RUNTIME_DLLS:${_target}> $<TARGET_FILE_DIR:${_target}>
-      COMMAND_EXPAND_LISTS)
+    list(APPEND _runtime_targets ${_target})
   endif()
 endforeach()
+if(_runtime_targets)
+  set(_runtime_dlls)
+  foreach(_target IN LISTS _runtime_targets)
+    list(APPEND _runtime_dlls "$<TARGET_RUNTIME_DLLS:${_target}>")
+  endforeach()
+  list(GET _runtime_targets 0 _runtime_reference_target)
+  add_custom_target(quickstart_runtime_dlls
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      ${_runtime_dlls} "$<TARGET_FILE_DIR:${_runtime_reference_target}>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  foreach(_target IN LISTS _runtime_targets)
+    add_dependencies(${_target} quickstart_runtime_dlls)
+  endforeach()
+endif()

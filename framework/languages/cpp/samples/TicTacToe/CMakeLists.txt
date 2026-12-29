@@ -49,6 +49,7 @@ target_link_libraries(sample_cpp_framework_tictactoe_client PRIVATE
   zlink::http_client zlink::stream_e2e_client)
 
 get_property(_sample_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+set(_runtime_targets)
 foreach(_target IN LISTS _sample_targets)
   target_compile_features(${_target} PRIVATE cxx_std_20)
   set_target_properties(${_target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -59,13 +60,22 @@ foreach(_target IN LISTS _sample_targets)
   endif()
   get_target_property(_target_type ${_target} TYPE)
   if(WIN32 AND _target_type STREQUAL "EXECUTABLE"
-      AND NOT TARGET zlink_framework_cpp_stage_native_runtime) # The Framework build copies them itself.
-    # Windows has no RPATH: the loader looks next to the executable. Core is a
-    # DLL (zlink.dll) that no package manager deploys for us, so copy every
-    # runtime DLL this target links, Core included, beside it.
-    add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        $<TARGET_RUNTIME_DLLS:${_target}> $<TARGET_FILE_DIR:${_target}>
-      COMMAND_EXPAND_LISTS)
+      AND NOT TARGET zlink_framework_cpp_stage_native_runtime)
+    list(APPEND _runtime_targets ${_target})
   endif()
 endforeach()
+if(_runtime_targets)
+  set(_runtime_dlls)
+  foreach(_target IN LISTS _runtime_targets)
+    list(APPEND _runtime_dlls "$<TARGET_RUNTIME_DLLS:${_target}>")
+  endforeach()
+  list(GET _runtime_targets 0 _runtime_reference_target)
+  set(_runtime_copy_target "${CMAKE_PROJECT_NAME}_runtime_dlls")
+  add_custom_target(${_runtime_copy_target}
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      ${_runtime_dlls} "$<TARGET_FILE_DIR:${_runtime_reference_target}>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  foreach(_target IN LISTS _runtime_targets)
+    add_dependencies(${_target} ${_runtime_copy_target})
+  endforeach()
+endif()

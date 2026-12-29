@@ -30,6 +30,7 @@ if(BUILD_TESTING)
   list(APPEND game_targets my-game-domain-test my-game-wire-test)
 endif()
 
+set(_runtime_targets)
 foreach(target IN LISTS game_targets)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   if(MSVC)
@@ -38,8 +39,20 @@ foreach(target IN LISTS game_targets)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
   if(WIN32)
-    add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${target}> $<TARGET_FILE_DIR:${target}>
-      COMMAND_EXPAND_LISTS)
+    list(APPEND _runtime_targets ${target})
   endif()
 endforeach()
+if(_runtime_targets)
+  set(_runtime_dlls)
+  foreach(target IN LISTS _runtime_targets)
+    list(APPEND _runtime_dlls "$<TARGET_RUNTIME_DLLS:${target}>")
+  endforeach()
+  list(GET _runtime_targets 0 _runtime_reference_target)
+  add_custom_target(MyGame_runtime_dlls
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      ${_runtime_dlls} "$<TARGET_FILE_DIR:${_runtime_reference_target}>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  foreach(target IN LISTS _runtime_targets)
+    add_dependencies(${target} MyGame_runtime_dlls)
+  endforeach()
+endif()
