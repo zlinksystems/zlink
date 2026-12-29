@@ -76,6 +76,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
     void force_close_sessions () noexcept override;
+    void cancel_execution_waits () noexcept override;
     void wait_for_application_return () noexcept override;
     std::string running_application () override;
     bool wait_for_accepted_callbacks_until (

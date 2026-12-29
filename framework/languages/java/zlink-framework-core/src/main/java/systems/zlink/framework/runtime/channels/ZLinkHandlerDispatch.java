@@ -22,12 +22,31 @@ final class ZLinkHandlerDispatch {
         return observe(owner.enqueue(operation, admission), claim, completion);
     }
 
+    static CompletionStage<Void> enqueue(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            String packetName,
+            Supplier<CompletionStage<Void>> operation,
+            CompletableFuture<Void> admission,
+            ZLinkMeshDrainCoordinator.Claim claim,
+            Consumer<Throwable> completion) {
+        return observe(owner.enqueue(operation, admission, packetName), claim, completion);
+    }
+
     static boolean tryEnqueue(
             ZLinkApplicationExecutionScheduler.Owner owner,
             Supplier<CompletionStage<Void>> operation,
             ZLinkMeshDrainCoordinator.Claim claim,
             Consumer<Throwable> completion) {
-        CompletionStage<Void> result = owner.tryEnqueue(operation);
+        return tryEnqueue(owner, null, operation, claim, completion);
+    }
+
+    static boolean tryEnqueue(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            String packetName,
+            Supplier<CompletionStage<Void>> operation,
+            ZLinkMeshDrainCoordinator.Claim claim,
+            Consumer<Throwable> completion) {
+        CompletionStage<Void> result = owner.tryEnqueue(operation, packetName);
         if (result == null) return false;
         observe(result, claim, completion);
         return true;

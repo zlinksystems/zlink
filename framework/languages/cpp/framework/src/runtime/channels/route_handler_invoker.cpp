@@ -46,7 +46,8 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
                                       handler_start_callback_ref_t (enter_handler));
           });
         if (!pending.await_ready () && executor)
-            terminal.retain_physical_work (executor->retain_internal_work ());
+            terminal.retain_physical_work (
+              executor->retain_internal_work (&handler.descriptor.packet_name));
         auto reply = co_await pending;
         result = result_t<zlink::message_t>::success (std::move (reply));
     }
@@ -55,12 +56,11 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
           runtime::messaging::handler_failure (std::current_exception ()));
     }
     catch (...) {
-        result =
-          dispatch_kind == handler_dispatch_kind_t::node_direct_request
-              || dispatch_kind == handler_dispatch_kind_t::channel_request
-            ? result_access_t::failure<zlink::message_t> (
-                runtime::messaging::application_failure_from_current_exception ())
-            : current_exception_result<zlink::message_t> ();
+        result = dispatch_kind == handler_dispatch_kind_t::node_direct_request
+                     || dispatch_kind == handler_dispatch_kind_t::channel_request
+                   ? result_access_t::failure<zlink::message_t> (
+                       runtime::messaging::application_failure_from_current_exception ())
+                   : current_exception_result<zlink::message_t> ();
     }
     // Reply encoding/submission and scope cleanup belong to this completing turn.
     // Frame-local terminal ownership follows scope, payload and callback cleanup.

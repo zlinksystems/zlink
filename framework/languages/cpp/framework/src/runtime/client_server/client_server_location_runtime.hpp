@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/dispatch/running_calls.hpp"
 
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
@@ -72,6 +73,12 @@ class client_server_location_runtime_t final : public client_server_runtime_t
 
     void start ();
     void seal_application_dispatch () noexcept;
+    void expire_application () noexcept { _expired.store (true); }
+    std::string running_application ()
+    {
+        std::lock_guard lock (_server_progress_mutex);
+        return _running.collect ("ClientServer");
+    }
     bool wait_for_handlers_until (std::chrono::steady_clock::time_point deadline) noexcept;
     bool
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
@@ -198,6 +205,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();
     std::shared_ptr<manual_endpoint_queue_t> _manual_updates;
+    std::atomic_bool _expired{false};
+    running_calls_t _running;
     std::atomic_bool _stopping{false};
     std::stop_source _stop;
     std::stop_token stop_token ();

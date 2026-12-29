@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/dispatch/running_calls.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -155,7 +156,10 @@ class offload_executor_t
     };
 
     bool try_submit (std::function<void ()> work);
-    bool try_submit_cancellable (std::function<void (std::stop_token)> work);
+    bool try_submit_cancellable (std::function<void (std::stop_token)> work,
+                                 std::shared_ptr<const std::string> owner = {});
+    void expire_application () noexcept { _expired.store (true); }
+    bool application_expired () const noexcept { return _expired.load (); }
     // Internal scheduling retains its separate entry point because shutdown
     // handling differs from public worker submission.
     virtual bool try_submit_internal (std::function<void ()> work);
@@ -180,15 +184,17 @@ class offload_executor_t
 
       private:
         friend class offload_executor_t;
-        explicit retained_work_t (offload_executor_t &executor) noexcept;
+        explicit retained_work_t (offload_executor_t &executor, const std::string *name) noexcept;
+        running_calls_t::ticket_t _ticket;
         offload_executor_t *_executor = nullptr;
     };
-    retained_work_t retain_internal_work () noexcept;
+    retained_work_t retain_internal_work (const std::string *name = nullptr) noexcept;
     std::string running_application (const std::string &kind);
-    std::shared_ptr<void> retain_io ();
+    std::shared_ptr<void> retain_io (std::shared_ptr<const std::string> spot = {});
     struct io_work_t
     {
-        explicit io_work_t (offload_executor_t &owner);
+        explicit io_work_t (offload_executor_t &owner, std::shared_ptr<const std::string> spot);
+        std::shared_ptr<const std::string> spot;
         ~io_work_t ();
         offload_executor_t &owner;
         io_work_t *previous = nullptr;
@@ -264,6 +270,7 @@ class offload_executor_t
         work_t work;
         std::optional<std::stop_source> cancellation;
         bool native = false;
+        std::shared_ptr<const std::string> spot{};
     };
 
     struct worker_t : std::enable_shared_from_this<worker_t>
@@ -283,7 +290,7 @@ class offload_executor_t
         ~retired_worker_joiner_t ();
     };
     static thread_local offload_executor_t *_publishing_executor;
-    bool try_submit_application (work_t work);
+    bool try_submit_application (work_t work, std::shared_ptr<const std::string> spot = {});
     bool publishing_role () const noexcept;
     bool idle_workers_exceed_locked (std::size_t count) const noexcept;
     void add_idle_locked (worker_t &worker) noexcept;
@@ -317,6 +324,8 @@ class offload_executor_t
     // [0, _live_workers) run worker_loop; the rest have returned.
     std::vector<std::shared_ptr<worker_t>> _workers;
     worker_t *_idle_head = nullptr;
+    std::atomic_bool _expired{false};
+    running_calls_t _running;
     io_work_t *_running_io = nullptr;
     std::vector<std::stop_source *> _active_cancellations;
     std::size_t _min_worker_count = 1;

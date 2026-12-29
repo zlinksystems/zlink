@@ -161,6 +161,23 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return client_server_drained && fanout_drained;
     }
 
+    void cancel_execution_waits () noexcept override
+    {
+        if (_client_server && _client_server_started)
+            _client_server->expire_application ();
+        if (_fanout)
+            _fanout->expire_application ();
+    }
+    std::string running_application () override
+    {
+        std::string record;
+        if (_client_server && _client_server_started)
+            record += _client_server->running_application ();
+        if (_fanout)
+            record += _fanout->running_application ();
+        return record;
+    }
+
     void wait_for_application_return () noexcept override
     {
         set_shutdown_deadline (std::chrono::steady_clock::now ());

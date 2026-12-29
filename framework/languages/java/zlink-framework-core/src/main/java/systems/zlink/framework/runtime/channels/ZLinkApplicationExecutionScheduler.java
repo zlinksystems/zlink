@@ -81,7 +81,14 @@ final class ZLinkApplicationExecutionScheduler {
 
         CompletionStage<Void> enqueue(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
-            var record = offer(operation, admission);
+            return enqueue(operation, admission, null);
+        }
+
+        CompletionStage<Void> enqueue(
+                Supplier<CompletionStage<Void>> operation,
+                CompletableFuture<Void> admission,
+                String packetName) {
+            var record = offer(operation, admission, packetName);
             if (record != null) return record.result;
             var failure = new RejectedExecutionException("application owner admission is sealed");
             if (admission != null) admission.completeExceptionally(failure);
@@ -89,7 +96,12 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         CompletionStage<Void> tryEnqueue(Supplier<CompletionStage<Void>> operation) {
-            var record = offer(operation, null);
+            return tryEnqueue(operation, null);
+        }
+
+        CompletionStage<Void> tryEnqueue(
+                Supplier<CompletionStage<Void>> operation, String packetName) {
+            var record = offer(operation, null, packetName);
             return record == null ? null : record.result;
         }
 
@@ -147,12 +159,15 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         private Record offer(
-                Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
+                Supplier<CompletionStage<Void>> operation,
+                CompletableFuture<Void> admission,
+                String packetName) {
             Record record;
             Slot wake;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return null;
                 record = new Record(operation, executor);
+                record.result.packetName = packetName;
                 if (pending.isEmpty()) ready.addLast(this);
                 pending.addLast(record);
                 wake = reserveOneLocked();
@@ -296,14 +311,20 @@ final class ZLinkApplicationExecutionScheduler {
         void collect(java.util.List<String> items, String name) {
             for (var slot : slots) {
                 long start = slot.started;
-                if (start != 0 && slot.get() != null)
-                    items.add(
-                            "host handler "
-                                    + name
-                                    + " "
-                                    + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                                            System.nanoTime() - start)
-                                    + "ms");
+                var record = slot.get();
+                if (start == 0 || record == null) continue;
+                String packet =
+                        record instanceof ChannelRecord channel
+                                ? channel.packetName()
+                                : ((Record) record).result.packetName;
+                items.add(
+                        "host handler "
+                                + name
+                                + (packet == null ? "" : " " + packet)
+                                + " "
+                                + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                        System.nanoTime() - start)
+                                + "ms");
             }
         }
     }
@@ -378,8 +399,8 @@ final class ZLinkApplicationExecutionScheduler {
         private volatile ZLinkApplicationJobQueue.Permit permit;
         private volatile ZLinkMeshDrainCoordinator drains;
         private volatile boolean replyAttempted;
-        private volatile ZLinkChannelEnvelope.Header replyHeader;
         private volatile String packetName;
+        private volatile ZLinkChannelEnvelope.Header replyHeader;
         // Set by the receive owner before the record is offered.
         private ZLinkClientServerReplyQueue.Connection connection;
         private ZLinkClientServerReplyQueue.Arrival arrival;
@@ -587,7 +608,12 @@ final class ZLinkApplicationExecutionScheduler {
     static final class Record extends ScheduledRecord
             implements ZLinkSuspendInvocationContext.ApplicationTurn {
         final Supplier<CompletionStage<Void>> operation;
-        private final CompletableFuture<Void> result = new CompletableFuture<>();
+
+        private static final class DispatchResult extends CompletableFuture<Void> {
+            String packetName;
+        }
+
+        private final DispatchResult result = new DispatchResult();
         private final ZLinkApplicationJobContext.QueuedOwnership ownership =
                 ZLinkApplicationJobContext.transferQueuedOwnership();
         private final ZLinkFlowContext.State flow = ZLinkFlowContext.current();
@@ -619,6 +645,7 @@ final class ZLinkApplicationExecutionScheduler {
         @Override
         public void finish(Throwable failure) {
             returned();
+            result.packetName = null;
             if (ownership != null) ownership.close();
             if (failure == null) result.complete(null);
             else result.completeExceptionally(failure);

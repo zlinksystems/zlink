@@ -65,6 +65,8 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     void request_stop () noexcept;
     void stop (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     void seal_application_dispatch () noexcept;
+    void expire_application () noexcept;
+    std::string running_application ();
     bool
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
     task_t<bool> republish_after_store_recovery (

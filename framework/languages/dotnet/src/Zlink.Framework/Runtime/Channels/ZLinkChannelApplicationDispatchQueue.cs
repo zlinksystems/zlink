@@ -124,6 +124,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             }
             try
             {
+                worker.Handler = null;
                 worker.Started = Environment.TickCount64;
                 var result = dispatch(work, cancellationToken);
                 if (result == default)

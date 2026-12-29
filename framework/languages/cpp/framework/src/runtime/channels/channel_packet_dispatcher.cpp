@@ -386,8 +386,15 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                   make_inbound_context (channel_name, header.value (),
                                         std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
-                    auto physical_work = executor ? executor->retain_internal_work ()
-                                                  : runtime::offload_executor_t::retained_work_t{};
+                    const auto *handler = handlers.find (
+                      channel_name,
+                      header.value ().topic ? std::string_view (*header.value ().topic)
+                                            : std::string_view{},
+                      header.value ().message_name);
+                    auto physical_work =
+                      executor
+                        ? executor->retain_internal_work (handler ? &handler->packet_name : nullptr)
+                        : runtime::offload_executor_t::retained_work_t{};
                     return await_pending_channel_request (
                       _runtime, std::move (channel_name), std::move (parts),
                       std::move (header.value ()), std::move (scope), std::move (physical_work),
@@ -413,8 +420,15 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                   make_inbound_context (channel_name, header.value (),
                                         std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
-                    auto physical_work = executor ? executor->retain_internal_work ()
-                                                  : runtime::offload_executor_t::retained_work_t{};
+                    const auto *handler = handlers.find (
+                      channel_name,
+                      header.value ().topic ? std::string_view (*header.value ().topic)
+                                            : std::string_view{},
+                      header.value ().message_name);
+                    auto physical_work =
+                      executor
+                        ? executor->retain_internal_work (handler ? &handler->packet_name : nullptr)
+                        : runtime::offload_executor_t::retained_work_t{};
                     return await_pending_channel_send (
                       _runtime, std::move (channel_name), std::move (parts),
                       std::move (header.value ()), inbound_kind, std::move (scope),

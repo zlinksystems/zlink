@@ -254,6 +254,12 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
     }
 }
 
+void mesh_node_host_service_t::cancel_execution_waits () noexcept
+{
+    if (_application_dispatch)
+        _application_dispatch->expire_application ();
+}
+
 std::string mesh_node_host_service_t::running_application ()
 {
     return _application_dispatch ? _application_dispatch->running_application ("mesh") : "";
@@ -383,9 +389,10 @@ task_t<void> mesh_node_host_service_t::drain_application_owner (
         const mesh::service_mailbox_t::application_dispatch_t dispatch =
           [&] (const host::ready_record_t &ready, host::receive_record_t &record,
                std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
-              dispatch_application (owned_node, owned_registration, ready, record,
-                                    std::move (parts), reject_only, services, serializers, filters,
-                                    dispatch_options, {}, executor, std::move (permit));
+              dispatch_application (
+                owned_node, owned_registration, ready, record, std::move (parts),
+                reject_only || (executor && executor->application_expired ()), services,
+                serializers, filters, dispatch_options, {}, executor, std::move (permit));
           };
         const std::function<void ()> started = [&owned_node] {
             owned_node->application_work_started ();

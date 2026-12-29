@@ -69,7 +69,7 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 task_t<void> client_server_location_runtime_t::dispatch_server_record (
   std::shared_ptr<raw_client_server_server_t> owner, mesh::service_mailbox_record_t record)
 {
-    if (_stopping.load (std::memory_order_acquire)) {
+    if (_expired.load () || _stopping.load (std::memory_order_acquire)) {
         if (record.reply_token ()) {
             const framework_exception_t error (
               framework_error_kind_t::shutting_down,
@@ -299,8 +299,11 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
             // P5: Reserve the active application drain count BEFORE claiming from the mailbox
             // so wait_for_accepted_callbacks_until() cannot observe pending==0 && active==0
             // in the window between try_claim_owner() and dispatch_server_record().
+            running_calls_t::ticket_t ticket;
+            running_calls_t::name_t *name = nullptr;
             {
                 std::lock_guard lock (_server_progress_mutex);
+                ticket = _running.start (nullptr, &name);
                 ++_active_application_drains;
             }
             bool drain_owned_by_observer = false;
@@ -308,6 +311,7 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
                 if (drain_owned_by_observer)
                     return;
                 std::lock_guard lock (_server_progress_mutex);
+                _running.finish (ticket);
                 if (--_active_application_drains == 0)
                     _server_progress_changed.notify_all ();
             };
@@ -329,6 +333,11 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
 #endif
                 // The hot task enters the pipeline in FIFO order and owns the original
                 // through its reply terminal. The claim only reserves the FIFO prefix.
+                if (name) {
+                    if (const auto *entry =
+                          _handlers->find (original->owner, original->envelope_header.message_name))
+                        name->store (&entry->packet_name, std::memory_order_release);
+                }
                 auto terminal = [&] {
                     // A suspended record retains its own flow through task continuations.
                     // Restore the drain context before entering the next pipeline.
@@ -336,13 +345,15 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
                       runtime::flow_context_t::current ());
                     return dispatch_server_record (owner, std::move (*original));
                 }();
-                detail::observe_task_terminal (terminal, [this] (const result_t<void> &result) {
-                    if (!result)
-                        _channel_runtime.runtime_failures ()->report (result.exception ());
-                    std::lock_guard lock (_server_progress_mutex);
-                    if (--_active_application_drains == 0)
-                        _server_progress_changed.notify_all ();
-                });
+                detail::observe_task_terminal (
+                  terminal, [this, ticket] (const result_t<void> &result) {
+                      if (!result)
+                          _channel_runtime.runtime_failures ()->report (result.exception ());
+                      std::lock_guard lock (_server_progress_mutex);
+                      _running.finish (ticket);
+                      if (--_active_application_drains == 0)
+                          _server_progress_changed.notify_all ();
+                  });
                 drain_owned_by_observer = true;
             }
             catch (...) {

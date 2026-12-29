@@ -142,6 +142,18 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
 
 int verify_workers_and_spot_gate ()
 {
+    zlink::framework::runtime::running_calls_t slots;
+    const std::string first = "first";
+    const std::string next = "next";
+    const auto old = slots.start (&first);
+    slots.finish (old);
+    const auto current = slots.start (&next);
+    slots.finish (old);
+    if (current.index != old.index || slots.collect ("handler").find ("next") == std::string::npos)
+        return 34;
+    slots.finish (current);
+    if (!slots.collect ("handler").empty ())
+        return 35;
     std::vector<std::chrono::seconds> observations;
     auto elapsed = std::chrono::seconds::zero ();
     zlink::framework::detail::shutdown_observation_t::observe (

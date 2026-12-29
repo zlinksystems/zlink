@@ -381,6 +381,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                             boolean accepted =
                                     ZLinkHandlerDispatch.tryEnqueue(
                                             namespace.queue,
+                                            packetName,
                                             () -> {
                                                 CompletionStage<Void> invocation;
                                                 try {
@@ -481,6 +482,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         try {
             ZLinkHandlerDispatch.enqueue(
                     namespace.queue,
+                    packetName,
                     () -> {
                         traceFlow(ZLinkMessageFlowOutcome.ADMITTED, record, packetName);
                         ByteBuffer payload = ZLinkFrameworkMultipartView.buffer(record.parts(), 1);
@@ -620,6 +622,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         try {
             ZLinkHandlerDispatch.enqueue(
                     namespace.queue,
+                    packetName,
                     () -> {
                         traceFlow(ZLinkMessageFlowOutcome.ADMITTED, record, packetName);
                         try {

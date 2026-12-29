@@ -14,6 +14,16 @@ internal sealed class ZLinkProcessExecutionPool
     // owns role assignment; this context only permits inline poller mutations.
     [ThreadStatic]
     private static ZLinkProcessExecutionPool? _receiving;
+
+    [ThreadStatic]
+    private static ApplicationTurn? _currentTurn;
+
+    internal static void NameHandler(string name)
+    {
+        if (_currentTurn is { Source: not null } turn)
+            turn.Handler = name;
+    }
+
     private readonly object _gate = new();
     private IPoller _poller = null!;
     private IZlinkTimer? _wake;
@@ -269,7 +279,7 @@ internal sealed class ZLinkProcessExecutionPool
         lock (pool._gate)
         {
             foreach (var worker in pool._workers)
-                worker.Turn.Source?.Describe(owner, items, worker.Turn.Started);
+                worker.Turn.Source?.Describe(owner, items, worker.Turn);
             foreach (var source in pool._applications)
                 source.CollectRetained(owner, items);
         }
@@ -373,6 +383,7 @@ internal sealed class ZLinkProcessExecutionPool
     private void RunWorker(Worker worker)
     {
         worker.Thread = Thread.CurrentThread;
+        _currentTurn = worker.Turn;
         try
         {
             while (true)
@@ -454,6 +465,7 @@ internal sealed class ZLinkProcessExecutionPool
         }
         finally
         {
+            _currentTurn = null;
             lock (_gate)
                 ReleaseWorkerUnderLock(worker);
             try
@@ -1095,6 +1107,7 @@ internal sealed class ZLinkProcessExecutionPool
     internal sealed class ApplicationTurn : IDisposable
     {
         internal long Started;
+        internal string? Handler;
         internal ApplicationSource? Source;
         internal MeshReadyBatch Ready = new();
         internal MeshReceiveBatch Received = new();
@@ -1120,11 +1133,11 @@ internal sealed class ZLinkProcessExecutionPool
     {
         internal readonly record struct Ticket(int Index, uint Generation);
 
-        private (long Started, int Next, uint Generation)[]? _slots;
+        private (long Started, int Next, uint Generation, string? Name)[]? _slots;
         private int _free;
         private int _used;
 
-        internal Ticket Start(long started)
+        internal Ticket Start(long started, string? name = null)
         {
             int index;
             if (_free == 0)
@@ -1141,6 +1154,7 @@ internal sealed class ZLinkProcessExecutionPool
             ref var slot = ref _slots![index - 1];
             slot.Next = -1;
             slot.Started = started;
+            slot.Name = name;
             return new(index, ++slot.Generation);
         }
 
@@ -1151,6 +1165,7 @@ internal sealed class ZLinkProcessExecutionPool
             ref var slot = ref _slots![ticket.Index - 1];
             if (slot.Next != -1 || slot.Generation != ticket.Generation)
                 return;
+            slot.Name = null;
             slot.Next = _free;
             _free = ticket.Index;
         }
@@ -1160,7 +1175,7 @@ internal sealed class ZLinkProcessExecutionPool
             for (var i = 0; i < _used; i++)
                 if (_slots![i].Next == -1)
                     items.Add(
-                        $"host handler {name} {Environment.TickCount64 - _slots[i].Started}ms"
+                        $"host handler {name} {_slots[i].Name} {Environment.TickCount64 - _slots[i].Started}ms"
                     );
         }
     }
@@ -1279,11 +1294,13 @@ internal sealed class ZLinkProcessExecutionPool
         internal void Describe(
             IZLinkRuntimeFailureReporter expected,
             List<string> items,
-            long started
+            ApplicationTurn turn
         )
         {
-            if (ReferenceEquals(expected, owner))
-                items.Add($"host handler {name} {Environment.TickCount64 - started}ms");
+            if (ReferenceEquals(expected, owner) && turn.Started != 0)
+                items.Add(
+                    $"host handler {name} {turn.Handler} {Environment.TickCount64 - turn.Started}ms"
+                );
         }
 
         internal void CollectRetained(IZLinkRuntimeFailureReporter expected, List<string> items)
@@ -1300,7 +1317,7 @@ internal sealed class ZLinkProcessExecutionPool
                 _retained++;
                 slot =
                     worker is not null && owner is not null
-                        ? _calls.Start(worker.Started)
+                        ? _calls.Start(worker.Started, worker.Handler)
                         : default;
             }
             _ = ObserveRetainedAsync(result, slot);
@@ -1374,7 +1391,11 @@ internal sealed class ZLinkProcessExecutionPool
             lock (pool._gate)
             {
                 if (worker is not null)
+                {
+                    worker.Handler = null;
+                    worker.Started = 0;
                     worker.Source = null;
+                }
                 CompleteUnderLock();
             }
         }
