@@ -64,7 +64,6 @@ interface ZLinkCpuJob<T> {
   readonly name: string;
   started?: number;
   readonly source: string;
-  readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly resolve: (value: T) => void;
   readonly reject: (error: unknown) => void;
@@ -118,10 +117,7 @@ class ZLinkCpuWorkerPool {
   stop(): Promise<void> {
     this.stopping = true;
     for (let job = this.takeQueuedJob(); job !== undefined; job = this.takeQueuedJob()) {
-      job.settled = true;
-      if (job.abortListener !== undefined)
-        job.signal?.removeEventListener('abort', job.abortListener);
-      job.reject(shuttingDown());
+      this.rejectQueued(job, shuttingDown());
     }
     for (const slot of this.slots) {
       const job = slot.job;
@@ -174,22 +170,22 @@ class ZLinkCpuWorkerPool {
         name: work.name || 'anonymous',
         owner,
         source: work.toString(),
-        timeoutMs,
         signal,
         resolve,
         reject,
         settled: false,
         running: false
       } as ZLinkCpuJob<unknown>;
+      owner?.start();
+      if (timeoutMs !== undefined) {
+        job.timeout = scheduleDeadline(() => {
+          const error = workerTimedOut(timeoutMs);
+          if (job.slot) this.cancelRunningJob(job.slot, job, error);
+          else this.cancelQueued(job, error);
+        }, timeoutMs);
+      }
       if (signal !== undefined) {
-        job.abortListener = () => {
-          if (job.settled || job.running) return;
-          job.settled = true;
-          this.removeQueuedJob(job);
-          signal.removeEventListener('abort', job.abortListener!);
-          reject(createAbortError());
-          this.pump();
-        };
+        job.abortListener = () => this.cancelQueued(job, createAbortError());
         signal.addEventListener('abort', job.abortListener, { once: true });
         if (signal.aborted) {
           job.abortListener();
@@ -200,6 +196,21 @@ class ZLinkCpuWorkerPool {
       this.queueCount += 1;
       this.pump();
     });
+  }
+
+  private cancelQueued(job: ZLinkCpuJob<unknown>, error: unknown): void {
+    if (job.settled || job.running) return;
+    this.removeQueuedJob(job);
+    this.rejectQueued(job, error);
+    this.pump();
+  }
+
+  private rejectQueued(job: ZLinkCpuJob<unknown>, error: unknown): void {
+    job.settled = true;
+    job.timeout?.cancel();
+    if (job.abortListener) job.signal?.removeEventListener('abort', job.abortListener);
+    job.owner?.finish();
+    job.reject(error);
   }
 
   private pump(): void {
@@ -249,12 +260,6 @@ class ZLinkCpuWorkerPool {
   }
 
   private assign(slot: ZLinkCpuWorkerSlot, job: ZLinkCpuJob<unknown>): void {
-    if (job.owner && !job.owner.start()) {
-      if (job.abortListener) job.signal?.removeEventListener('abort', job.abortListener);
-      job.settled = true;
-      job.reject(shuttingDown());
-      return;
-    }
     slot.job = job;
     job.slot = slot;
     job.running = true;
@@ -266,11 +271,6 @@ class ZLinkCpuWorkerPool {
     if (slot.idleTimer !== undefined) {
       slot.idleTimer.cancel();
       slot.idleTimer = undefined;
-    }
-    if (job.timeoutMs !== undefined) {
-      job.timeout = scheduleDeadline(() => {
-        this.cancelRunningJob(slot, job, workerTimedOut(job.timeoutMs as number));
-      }, job.timeoutMs);
     }
     if (job.signal !== undefined) {
       job.activeAbortListener = () => {
@@ -586,10 +586,13 @@ class ZLinkIoWorkerRuntime {
         };
         signal.addEventListener('abort', abortListener, { once: true });
       }
+      owner?.start();
       Promise.resolve()
         .then(() => {
-          if (this.stopping || settled) throw shuttingDown();
-          if (owner && !owner.start()) throw shuttingDown();
+          if (this.stopping || settled) {
+            owner?.finish();
+            throw shuttingDown();
+          }
           controller.started = performance.now();
           controller.next = this.first;
           if (this.first !== undefined) this.first.previous = controller;

@@ -28,6 +28,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private readonly ZLinkStateLane _lane = new();
     private Task? _disposeTask;
     private Task? _shutdownClosing;
+    private Task? _entryClosing;
     private IDisposable? _manualConnectionAttachment;
     private bool _stopSourceDisposed;
     private ZLinkPeerOwnerValues? _peerOwnerValues;
@@ -966,8 +967,24 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     internal Task CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline) =>
         _shutdownClosing ??= Task.WhenAll(
             _spots.CloseLifecycleAsync(deadline).AsTask(),
-            _entrySpotActivation?.CloseAsync(deadline).AsTask() ?? Task.CompletedTask
+            CloseEntryAsync(deadline)
         );
+
+    private Task CloseEntryAsync(ZLinkSpotClosingDeadline deadline) =>
+        _entryClosing ??= _entrySpotActivation?.CloseAsync(deadline).AsTask() ?? Task.CompletedTask;
+
+    internal async Task<bool> DrainShutdownAsync(
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken
+    )
+    {
+        var closing = _runtime.ShutdownDeadlineToken is { } signal
+            ? new ZLinkSpotClosingDeadline(deadline, default, signal)
+            : ZLinkSpotClosingDeadline.FromWallTime(deadline, _frameworkRegistration.TimeProvider);
+        var spots = _spots.TryDrainAsync(true, deadline, cancellationToken).AsTask();
+        await Task.WhenAll(CloseEntryAsync(closing), spots).ConfigureAwait(false);
+        return await spots.ConfigureAwait(false);
+    }
 
     internal void DisableShutdownLinger() => Node.DisableShutdownLinger();
 
@@ -1014,31 +1031,16 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             && _services.GetService<ZLinkLocationRuntime>() is { } locations
         )
             locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
-        async Task CloseAndStopAsync()
-        {
-            try
-            {
-                await CloseLifecycleAsync(deadline).ConfigureAwait(false);
-            }
-            finally
-            {
-                try
-                {
-                    await _spots.RequestStopAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    _entrySpotActivation?.RequestStop();
-                }
-            }
-        }
-
-        await failures.CaptureAsync(() => new ValueTask(CloseAndStopAsync())).ConfigureAwait(false);
+        await CaptureAsync(() => new ValueTask(CloseLifecycleAsync(deadline)))
+            .ConfigureAwait(false);
+        failures.Capture(() => _entrySpotActivation?.RequestStop());
+        // A creation admitted before the snapshot may have become Ready in the meantime.
+        // Close it while its lifecycle queue can still run the callback.
+        await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
         RequestStop();
         if (_entryDispatchPump is { } entryDispatchPump)
             await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
-        await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
         // The node owns terminal completion drain. An expired host deadline

@@ -3,10 +3,10 @@ package systems.zlink.framework.runtime.internal.execution;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 
 import java.util.List;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** The pool's shutdown listener stays attached through the physical worker terminal. */
@@ -22,7 +22,6 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         }
 
         private synchronized void start() {
-            if (drained != null) throw new CancellationException("Spot is closing");
             running++;
         }
 
@@ -62,11 +61,22 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         this.owner = owner;
         this.work = work;
         this.kind = kind;
+        if (owner != null) owner.start();
     }
 
-    public final void start() {
-        if (owner != null) owner.start();
+    public final synchronized boolean start(AtomicBoolean settled) {
+        if (returned || settled.get()) return false;
         started = System.nanoTime();
+        return true;
+    }
+
+    public final boolean cancelQueued() {
+        synchronized (this) {
+            if (returned || started != 0) return false;
+            returned = true;
+        }
+        release();
+        return true;
     }
 
     public final void finish() {
@@ -74,19 +84,19 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
             if (returned) return;
             returned = true;
         }
-        if (started != 0 && owner != null) owner.finish();
+        release();
+    }
+
+    private void release() {
+        if (owner != null) owner.finish();
         var waiting = waiter;
         if (waiting != null) waiting.complete(null);
     }
 
-    public final void awaitReturn() {
-        CompletableFuture<Void> waiting;
-        synchronized (this) {
-            if (returned) return;
-            if (waiter == null) waiter = new CompletableFuture<>();
-            waiting = waiter;
-        }
-        waiting.join();
+    public final synchronized CompletableFuture<Void> terminal() {
+        if (returned) return CompletableFuture.completedFuture(null);
+        if (waiter == null) waiter = new CompletableFuture<>();
+        return waiter;
     }
 
     public final void describe(List<String> items) {

@@ -116,6 +116,7 @@ admission을 기다린다. `admitted`는 `Backpressured` 상태를 드러내지 
   [`DeadlineExceeded`](../00-foundation/02-glossary.ko.md#deadlineexceeded)로, 작업 자체가
   실패하면 `InternalFailure`로 끝난다.
 - Timeout이나 cancellation 뒤 늦게 끝난 작업은 두 번째 terminal 결과를 만들지 않는다.
+- Worker 호출의 timeout은 작업을 제출한 때부터 잰다. 실행 차례를 기다린 시간도 포함한다.
 
 ## 4. One-way submit — admission 경계
 

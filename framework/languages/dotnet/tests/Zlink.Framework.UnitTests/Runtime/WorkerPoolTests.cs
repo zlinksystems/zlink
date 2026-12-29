@@ -4,6 +4,84 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class WorkerPoolTests
 {
+    [Fact]
+    public async Task HostShutdown_ClosingCanUseWorkersBeforeDeadline()
+    {
+        using var pool = CreatePool(1);
+        var owner = new ZLinkSpotWorkers("one");
+        await owner.DrainAsync();
+        Assert.Equal(42, await new ZLinkWorkerCall<int>(pool, _ => 42, owner).Async());
+        Assert.Equal(43, await new ZLinkIoWorkerCall<int>(pool, _ => new(43), owner).Async());
+    }
+
+    [Theory]
+    [InlineData("run")]
+    [InlineData("timeout")]
+    [InlineData("stop")]
+    public async Task HostShutdown_ClosingFollowsQueuedWorker(string terminal)
+    {
+        using var pool = CreatePool(1);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new ZLinkSpotWorkers("one");
+        var ran = 0;
+        var closed = 0;
+        var blocker = new ZLinkWorkerCall<int>(
+            pool,
+            _ =>
+            {
+                entered.SetResult();
+                release.Wait();
+                return 0;
+            }
+        );
+        var blocked = blocker.Async().AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var call = new ZLinkWorkerCall<int>(pool, _ => ++ran, owner);
+            if (terminal == "timeout")
+                call.Timeout(TimeSpan.FromMilliseconds(100));
+            var queued = call.Async().AsTask();
+            async Task Close()
+            {
+                await owner.DrainAsync();
+                closed++;
+            }
+            var closing = Close();
+            if (terminal != "timeout")
+                Assert.False(closing.IsCompleted);
+            if (terminal == "run")
+            {
+                release.Set();
+                Assert.Equal(1, await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+            else
+            {
+                if (terminal == "stop")
+                    pool.RequestStop();
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    queued.WaitAsync(TimeSpan.FromSeconds(5))
+                );
+                Assert.Equal(
+                    terminal == "timeout"
+                        ? ZLinkFrameworkErrorKind.DeadlineExceeded
+                        : ZLinkFrameworkErrorKind.ShuttingDown,
+                    failure.Kind
+                );
+            }
+            await closing.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, closed);
+        }
+        finally
+        {
+            release.Set();
+            await ((Task)blocked).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        await pool.DisposeAsync();
+        Assert.Equal(terminal == "run" ? 1 : 0, ran);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

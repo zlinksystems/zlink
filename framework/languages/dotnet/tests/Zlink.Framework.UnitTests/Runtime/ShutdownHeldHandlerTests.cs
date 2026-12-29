@@ -424,6 +424,94 @@ public sealed class ShutdownHeldHandlerTests
         );
     }
 
+    [Fact]
+    public async Task HostShutdown_EntryAndOtherSpotCanCloseWhileOneWorkerIsHeld()
+    {
+        var probe = new Probe();
+        using var server = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(probe);
+                services.AddZLinkFramework(options =>
+                {
+                    options.UseTestLocationStore();
+                    options
+                        .AddRouteMesh(Mesh)
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server()
+                        .AddEntrySpot<WorkerEntry>()
+                        .AddSpotFactory<HoldSpot>(TypeName, factory => factory.DisableRelocation());
+                });
+            })
+            .Build();
+        await server.StartAsync();
+        var manager = server.Services.GetRequiredService<IZLinkSpotManager>();
+        var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        try
+        {
+            foreach (var id in new[] { "held-spot", "other-spot" })
+                await manager
+                    .GetOrCreate(id, TypeName)
+                    .InMesh(Mesh)
+                    .Request(ZLinkMessage.Empty)
+                    .Timeout(Limit)
+                    .Async();
+            var held = probe
+                .HeldContext!.RunIoWorker<int>(async _ =>
+                {
+                    await probe.Release.Task;
+                    return 42;
+                })
+                .Async()
+                .AsTask();
+            var shutdown = runtime.ShutdownAsync(Limit).AsTask();
+            await Task.WhenAll(probe.OtherClosed.Task, probe.Entered.Task).WaitAsync(AfterDeadline);
+            Assert.Equal(0, probe.HeldClosing);
+            Assert.Equal(1, probe.OtherClosing);
+            probe.Release.TrySetResult();
+            Assert.Equal(42, await held.WaitAsync(AfterDeadline));
+            await probe.HeldClosed.Task.WaitAsync(AfterDeadline);
+            Assert.False(shutdown.IsCompleted);
+            probe.ReleaseClosing.TrySetResult();
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await shutdown.WaitAsync(Limit)).Outcome
+            );
+            Assert.Equal(1, probe.HeldClosing);
+            Assert.Equal(44, await probe.FromClosing!.WaitAsync(AfterDeadline));
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            probe.ReleaseClosing.TrySetResult();
+            await server.StopAsync();
+        }
+    }
+
+    public sealed class WorkerEntry(IZLinkEntrySpotContext context, Probe probe) : IZLinkEntrySpot
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public async ValueTask OnClosingAsync(
+            ZLinkSpotClosingContext closing,
+            CancellationToken token
+        )
+        {
+            var cpu = await Context.RunCpuWorker(_ => 42).Async();
+            var io = await Context.RunIoWorker<int>(_ => new ValueTask<int>(cpu + 1)).Async();
+            probe.FromClosing = Context
+                .RunIoWorker<int>(async cancellation =>
+                {
+                    await probe.ReleaseClosing.Task.WaitAsync(cancellation);
+                    return io + 1;
+                })
+                .Async()
+                .AsTask();
+            probe.Entered.TrySetResult();
+        }
+    }
+
     private static RoutingId NodeRid(IHost host) =>
         host
             .Services.GetRequiredService<ZLinkFrameworkRuntime>()
@@ -516,6 +604,12 @@ public sealed class ShutdownHeldHandlerTests
     public sealed class Probe
     {
         internal Late Late { get; init; }
+        internal IZLinkSpotContext? HeldContext;
+        internal Task<int>? FromClosing;
+        internal TaskCompletionSource ReleaseClosing { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource HeldClosed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int OtherClosing;
         internal int HeldClosing;
         internal TaskCompletionSource OtherClosed { get; } =
@@ -610,7 +704,10 @@ public sealed class ShutdownHeldHandlerTests
         public ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken token)
         {
             if (Context.SpotId == "held-spot")
+            {
                 Interlocked.Increment(ref probe.HeldClosing);
+                probe.HeldClosed.TrySetResult();
+            }
             else
             {
                 Interlocked.Increment(ref probe.OtherClosing);
@@ -624,7 +721,12 @@ public sealed class ShutdownHeldHandlerTests
         public ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
             ZLinkMessage request,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(ZLinkSpotCreateResponse.Accept());
+        )
+        {
+            if (Context.SpotId == "held-spot")
+                probe.HeldContext = Context;
+            return ValueTask.FromResult(ZLinkSpotCreateResponse.Accept());
+        }
     }
 
     public sealed class HoldSpotHandler(Probe probe)

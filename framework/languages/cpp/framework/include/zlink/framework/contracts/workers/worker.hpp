@@ -160,13 +160,10 @@ class worker_scheduler_t
     virtual std::stop_token stop_token () const noexcept { return {}; }
 
     // The scheduler belongs to one activation, even when its pool is shared.
-    bool start_work ()
+    void accept_work ()
     {
         std::lock_guard lock (_gate);
-        if (_closing)
-            return false;
         ++_running;
-        return true;
     }
 
     void finish_work ()
@@ -184,7 +181,6 @@ class worker_scheduler_t
     task_t<void> drain ()
     {
         std::lock_guard lock (_gate);
-        _closing = true;
         if (_running == 0)
             return task_t<void> (result_t<void>::success ());
         if (!_drained)
@@ -195,8 +191,45 @@ class worker_scheduler_t
   private:
     std::mutex _gate;
     std::size_t _running = 0;
-    bool _closing = false;
     std::shared_ptr<task_completion_source_t<void>> _drained;
+};
+
+// The queue and cancellation race for one reservation. Once execution
+// claims it, only the physical terminal of the worker releases it.
+template <typename TWork> class queued_worker_t
+{
+  public:
+    queued_worker_t (TWork &&body,
+                     std::shared_ptr<worker_scheduler_t> scheduler,
+                     std::stop_token token) :
+        work (std::move (body)), _scheduler (std::move (scheduler))
+    {
+        _scheduler->accept_work ();
+        _cancel.emplace (token, cancel_t{this});
+    }
+
+    ~queued_worker_t ()
+    {
+        _cancel.reset ();
+        abandon ();
+    }
+    bool claim () { return !_claimed.exchange (true); }
+    TWork work;
+
+  private:
+    void abandon ()
+    {
+        if (claim ())
+            _scheduler->finish_work ();
+    }
+    struct cancel_t
+    {
+        queued_worker_t *item;
+        void operator() () const noexcept { item->abandon (); }
+    };
+    std::shared_ptr<worker_scheduler_t> _scheduler;
+    std::atomic_bool _claimed{false};
+    std::optional<std::stop_callback<cancel_t>> _cancel;
 };
 
 template <typename TResult, typename TWork>

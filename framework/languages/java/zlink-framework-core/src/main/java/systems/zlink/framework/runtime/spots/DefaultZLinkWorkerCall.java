@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -80,30 +82,38 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                                     }
                                 },
                                 timeout);
+        var worker =
+                new ZLinkWorkerShutdown(work, "cpu-worker", owner) {
+                    @Override
+                    public void run() {
+                        if (cancelQueued()) {
+                            if (settled.compareAndSet(false, true)) {
+                                if (timeoutFuture != null) timeoutFuture.cancel(false);
+                                result.completeExceptionally(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                "Worker pool stopped."));
+                            }
+                        } else result.cancel(false);
+                        cancellation.cancel();
+                    }
+                };
         result.whenComplete(
                 (ignored, error) -> {
+                    worker.cancelQueued();
                     if (result.isCancelled() && settled.compareAndSet(false, true)) {
                         cancellation.cancel();
                         cancelTimeout(timeoutFuture);
                     }
                 });
-        var worker =
-                new ZLinkWorkerShutdown(work, "cpu-worker", owner) {
-                    @Override
-                    public void run() {
-                        result.cancel(false);
-                        cancellation.cancel();
-                    }
-                };
         Runnable unregister = pool.registerShutdownListener(worker);
         try {
             pool.execute(
                     () -> {
                         try {
-                            if (settled.get()) return;
+                            if (!worker.start(settled)) return;
                             T value;
                             try {
-                                worker.start();
                                 value = work.run(cancellation);
                             } catch (CancellationException ex) {
                                 if (settled.compareAndSet(false, true)) {

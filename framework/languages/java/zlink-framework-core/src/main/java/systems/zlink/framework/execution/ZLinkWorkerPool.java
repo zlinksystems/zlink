@@ -3,6 +3,7 @@ package systems.zlink.framework.execution;
 import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -150,6 +151,15 @@ public final class ZLinkWorkerPool implements AutoCloseable {
             if (listener instanceof ZLinkWorkerShutdown worker) worker.describe(items);
     }
 
+    CompletableFuture<Void> awaitWorkers() {
+        return CompletableFuture.allOf(
+                shutdownListeners.keySet().stream()
+                        .filter(ZLinkWorkerShutdown.class::isInstance)
+                        .map(ZLinkWorkerShutdown.class::cast)
+                        .map(ZLinkWorkerShutdown::terminal)
+                        .toArray(CompletableFuture[]::new));
+    }
+
     @Override
     public void close() {
         if (shutdownRequested.compareAndSet(false, true)) {
@@ -166,9 +176,7 @@ public final class ZLinkWorkerPool implements AutoCloseable {
                 interrupted = true;
             }
         }
-        for (Runnable listener : shutdownListeners.keySet()) {
-            if (listener instanceof ZLinkWorkerShutdown worker) worker.awaitReturn();
-        }
+        awaitWorkers().join();
         if (interrupted) Thread.currentThread().interrupt();
         ScheduledExecutorService scheduler = timeoutScheduler;
         if (scheduler != null) {

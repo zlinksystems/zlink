@@ -217,8 +217,95 @@ bool verify_spot_worker_closing (bool io)
     return ordered && terminal && *terminal && a == 1 && b == 1;
 }
 
+enum class queued_end_t
+{
+    run,
+    timeout,
+    shutdown
+};
+
+bool verify_queued_worker_closing (bool io, queued_end_t end)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto state = std::make_shared<detail::spot_context_state_t> ();
+    state->worker_scheduler = scheduler;
+    auto context = detail::spot_context_access_t::create (state);
+    std::atomic_int ran{0}, closed{0};
+    auto call =
+      io ? context.run_io_worker ([&] { return task_t<int> (result_t<int>::success (++ran)); })
+         : context.run_cpu_worker ([&] { return ++ran; });
+    if (end == queued_end_t::timeout)
+        call.timeout (std::chrono::milliseconds (100));
+    auto queued = call.async ();
+    auto closing = state->invoke_spot_closing (
+      [&] (void *, const spot_closing_context_t &, std::stop_token) {
+          ++closed;
+          return task_t<void> (result_t<void>::success ());
+      },
+      &closed,
+      {spot_close_reason_t::host_shutdown,
+       std::chrono::system_clock::now () + std::chrono::seconds (5)},
+      {});
+    if (end != queued_end_t::timeout && (closed || closing.await_ready ()))
+        return false;
+    if (end == queued_end_t::run)
+        scheduler->run_worker_job ();
+    if (end == queued_end_t::shutdown)
+        scheduler->request_stop ();
+    auto result = queued.result_for (std::chrono::seconds (5));
+    auto done = closing.result_for (std::chrono::seconds (5));
+    if (!result || !done || !*done || closed != 1)
+        return false;
+    if (end == queued_end_t::run)
+        return *result && ran == 1;
+    scheduler->run_worker_job ();
+    return !*result
+           && result->error_kind ()
+                == (end == queued_end_t::timeout ? framework_error_kind_t::deadline_exceeded
+                                                 : framework_error_kind_t::shutting_down)
+           && ran == 0 && closed == 1;
+}
+
+bool verify_closing_worker (bool io)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto state = std::make_shared<detail::spot_context_state_t> ();
+    state->worker_scheduler = scheduler;
+    auto context = detail::spot_context_access_t::create (state);
+    int ran = 0;
+    auto closing = state->invoke_spot_closing (
+      [&] (void *, const spot_closing_context_t &, std::stop_token) {
+          if (io)
+              return context
+                .run_io_worker ([&] {
+                    ++ran;
+                    return task_t<void> (result_t<void>::success ());
+                })
+                .async ();
+          return context.run_cpu_worker ([&] { ++ran; }).async ();
+      },
+      &ran,
+      {spot_close_reason_t::host_shutdown,
+       std::chrono::system_clock::now () + std::chrono::seconds (5)},
+      {});
+    if (scheduler->worker_job_count () != 1)
+        return false;
+    scheduler->run_worker_job ();
+    auto done = closing.result_for (std::chrono::seconds (5));
+    return done && *done && ran == 1;
+}
+
 int verify_workers_and_spot_gate ()
 {
+    for (bool io : {false, true}) {
+        if (!verify_closing_worker (io))
+            return 37;
+        for (auto end : {queued_end_t::run, queued_end_t::timeout, queued_end_t::shutdown})
+            if (!verify_queued_worker_closing (io, end))
+                return 38;
+    }
     if (!verify_spot_worker_closing (false) || !verify_spot_worker_closing (true))
         return 36;
     zlink::framework::runtime::running_calls_t slots;

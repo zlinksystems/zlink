@@ -35,7 +35,13 @@ public final class ZLinkSpotCloseCallAccess {
         selectedAccess().collectWorkers(pool, items);
     }
 
+    public static CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+        return selectedAccess().awaitWorkers(pool);
+    }
+
     public interface SpotCloseCallAccess {
+        CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool);
+
         void collectWorkers(ZLinkWorkerPool pool, List<String> items);
 
         void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner);

@@ -53,6 +53,11 @@ public final class ZLinkSerialExecutionQueue {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
                     @Override
+                    public CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+                        return pool.awaitWorkers();
+                    }
+
+                    @Override
                     public void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
                         pool.collectRunning(items);
                     }

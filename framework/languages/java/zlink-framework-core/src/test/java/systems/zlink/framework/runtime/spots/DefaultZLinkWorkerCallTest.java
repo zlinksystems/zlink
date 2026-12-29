@@ -92,6 +92,121 @@ class DefaultZLinkWorkerCallTest {
         }
     }
 
+    @Test
+    void closingCanUseWorkersBeforeDeadline() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var owner = new ZLinkWorkerShutdown.Owner("one");
+        var answer = new AtomicInteger();
+        owner.beforeClosing(
+                        () ->
+                                new DefaultZLinkWorkerCall<Integer>(pool, token -> 42, owner)
+                                        .submit()
+                                        .thenCompose(
+                                                n ->
+                                                        new DefaultZLinkIoWorkerCall<Integer>(
+                                                                        pool,
+                                                                        token ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                n
+                                                                                                        + 1),
+                                                                        owner)
+                                                                .submit())
+                                        .thenAccept(answer::set))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(43, answer.get());
+    }
+
+    @Test
+    void closingFollowsQueuedWorker() throws Exception {
+        for (String terminal : new String[] {"run", "timeout", "stop"}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var owner = new ZLinkWorkerShutdown.Owner("one");
+                var entered = new CountDownLatch(1);
+                var release = new CompletableFuture<Void>();
+                var ran = new AtomicInteger();
+                var closed = new AtomicInteger();
+                workers.execute(
+                        () -> {
+                            entered.countDown();
+                            release.join();
+                        });
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    var call =
+                            new DefaultZLinkWorkerCall<Integer>(
+                                    workers, token -> ran.incrementAndGet(), owner);
+                    if (terminal.equals("timeout")) call.timeout(Duration.ofMillis(100));
+                    var queued = call.submit().toCompletableFuture();
+                    var closing =
+                            owner.beforeClosing(
+                                            () -> {
+                                                closed.incrementAndGet();
+                                                return CompletableFuture.completedFuture(null);
+                                            })
+                                    .toCompletableFuture();
+                    if (!terminal.equals("timeout")) assertFalse(closing.isDone());
+                    if (terminal.equals("run")) {
+                        release.complete(null);
+                        assertEquals(1, queued.get(5, TimeUnit.SECONDS));
+                    } else {
+                        if (terminal.equals("stop")) Thread.startVirtualThread(workers::close);
+                        var cause =
+                                assertThrows(
+                                                ExecutionException.class,
+                                                () -> queued.get(5, TimeUnit.SECONDS))
+                                        .getCause();
+                        if (terminal.equals("timeout"))
+                            assertInstanceOf(ZLinkWorkerTimeoutException.class, cause);
+                        else
+                            assertEquals(
+                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                    assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+                    }
+                    closing.get(5, TimeUnit.SECONDS);
+                    assertEquals(1, closed.get());
+                    assertEquals(terminal.equals("run") ? 1 : 0, ran.get());
+                } finally {
+                    release.complete(null);
+                }
+            }
+        }
+    }
+
+    @Test
+    void shutdownAlsoWaitsForWorkersSubmittedWithoutAwaitingInClosing() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var owner = new ZLinkWorkerShutdown.Owner("one");
+        var release = new CompletableFuture<Integer>();
+        var io = new CompletableFuture<Integer>();
+        try {
+            owner.beforeClosing(
+                            () -> {
+                                new DefaultZLinkWorkerCall<Integer>(
+                                                pool, token -> release.join(), owner)
+                                        .submit();
+                                new DefaultZLinkIoWorkerCall<Integer>(pool, token -> io, owner)
+                                        .submit();
+                                return CompletableFuture.completedFuture(null);
+                            })
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var returned =
+                    systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess
+                            .awaitWorkers(pool)
+                            .toCompletableFuture();
+            assertFalse(returned.isDone());
+            release.complete(1);
+            assertFalse(returned.isDone());
+            io.complete(2);
+            returned.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.complete(0);
+            io.complete(0);
+        }
+    }
+
     @AfterEach
     void closePool() {
         if (pool != null) {

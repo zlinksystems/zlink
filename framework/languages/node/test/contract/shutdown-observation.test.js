@@ -249,3 +249,85 @@ for (const io of [false, true]) {
     }
   });
 }
+
+for (const terminal of ['run', 'timeout', 'stop', 'closing']) {
+  test('Host shutdown queued worker ' + terminal, { timeout: 10000 }, async () => {
+    const { setEnvironmentData } = require('node:worker_threads');
+    const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/workers');
+    const { SpotWorkers } = require('../../packages/framework/dist/runtime/workers/spot-workers');
+    const {
+      ZLinkEntrySpotActivation
+    } = require('../../packages/framework/dist/runtime/spots/spot-entry-activation');
+    const owner = new SpotWorkers('a');
+    const gate = new Int32Array(new SharedArrayBuffer(12));
+    setEnvironmentData('queue-gate', gate);
+    const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    let closed = 0;
+    const close = () =>
+      ZLinkEntrySpotActivation.prototype.notifyClosing.call({
+        initialized: true,
+        serial: { workers: owner },
+        spotSerialExecutor: {
+          waitForApplication: async () => {},
+          executeLifecycle: (operation) => operation()
+        },
+        entrySpot: {
+          onClosing: async () => {
+            closed++;
+            if (terminal === 'closing') {
+              assert.equal(await pool.scheduleCpu(() => 42, undefined, undefined, owner), 42);
+              assert.equal(await pool.scheduleIo(async () => 43, undefined, undefined, owner), 43);
+            } else assert.equal(Atomics.load(gate, 2), terminal === 'run' ? 1 : 0);
+          }
+        }
+      });
+    const release = () => {
+      Atomics.store(gate, 1, 1);
+      Atomics.notify(gate, 1);
+    };
+    try {
+      if (terminal === 'closing') {
+        await close();
+        assert.equal(closed, 1);
+        return;
+      }
+      const blocker = pool.scheduleCpu(() => {
+        const gate = process.getBuiltinModule('worker_threads').getEnvironmentData('queue-gate');
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+        Atomics.wait(gate, 1, 0, 8000);
+      });
+      const blocked =
+        terminal === 'stop' ? assert.rejects(blocker, /Worker pool stopped/) : blocker;
+      await Atomics.waitAsync(gate, 0, 0, 5000).value;
+      assert.equal(Atomics.load(gate, 0), 1);
+      const job = pool.scheduleCpu(
+        () => {
+          const gate = process.getBuiltinModule('worker_threads').getEnvironmentData('queue-gate');
+          Atomics.add(gate, 2, 1);
+        },
+        terminal === 'timeout' ? 100 : undefined,
+        undefined,
+        owner
+      );
+      const queued =
+        terminal === 'run'
+          ? job
+          : assert.rejects(job, terminal === 'timeout' ? /timed out/ : /Worker pool stopped/);
+      const closing = close();
+      await new Promise((resolve) => setImmediate(resolve));
+      if (terminal !== 'timeout') assert.equal(closed, 0);
+      if (terminal === 'run') release();
+      if (terminal === 'stop') void pool.stop();
+      await queued;
+      await closing;
+      assert.equal(closed, 1);
+      release();
+      await blocked;
+    } finally {
+      release();
+      await pool.stop();
+      setEnvironmentData('queue-gate', undefined);
+    }
+  });
+}

@@ -398,6 +398,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var hasNonCancelUnknownCommit = false;
         OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
+        if (hostShutdown && !relocate)
+        {
+            // Forced shutdown rejoins the Entry turn and the catalog's close transactions.
+            var closures = Task.WhenAll(
+                spotNodes.Select(node =>
+                    node.DrainShutdownAsync(absoluteDeadline, cancellationToken)
+                )
+            );
+            var results = await closures.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (results.Any(static complete => !complete))
+                return new ZLinkSpotDrainResult(false, 0, SourceTerminalized: true);
+            if (_workerPool is { } pool)
+                await pool.DrainAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new ZLinkSpotDrainResult(true, 0, SourceTerminalized: true);
+        }
         foreach (var spotNode in spotNodes)
         {
             ZLinkSpotDrainResult result;
@@ -2003,9 +2018,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     stateToDispose.FenceOperations();
                     stateToDispose.ForceStopTokenSource.Cancel();
                     stateToDispose.CancelActiveSpotOperations();
-                    if (_workerPool is { } pool)
-                        applicationFailures.Capture(pool.RequestStop);
-                    var workers = _workerPool?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+                    var workers = StopWorkersAsync(_workerPool).AsTask();
                     var nodes = await stateToDispose
                         .RunStateAsync(() => stateToDispose.SpotNodes.Values.ToArray())
                         .ConfigureAwait(false);
@@ -2039,6 +2052,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         },
                         running => logger?.LogWarning("Shutdown pending {Running}", running)
                     );
+                    foreach (var node in nodes)
+                        await applicationFailures
+                            .CaptureAsync(node.Catalog.CloseCreationAdmissionAsync)
+                            .ConfigureAwait(false);
                     var closing = Task.WhenAll(
                         nodes.Select(node => node.CloseLifecycleAsync(closingDeadline))
                     );
@@ -2142,6 +2159,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
     }
 
+    private static ValueTask StopWorkersAsync(ZLinkWorkerPool? pool) =>
+        pool?.DisposeAsync() ?? ValueTask.CompletedTask;
+
     private async ValueTask<List<Exception>> CleanupRuntimeGenerationAsync(
         ZLinkFrameworkComponentState? state,
         DateTimeOffset deadline,
@@ -2165,8 +2185,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             })
             .ConfigureAwait(false);
 
-        if (workerPool is not null)
-            Capture(workerPool.RequestStop);
+        var stoppingWorkers = StopWorkersAsync(workerPool);
         if (logicalMulticastWorkerPool is not null)
             Capture(logicalMulticastWorkerPool.RequestStop);
         // ForceStop does not wait for the runtime operation drain. Stop the
@@ -2218,8 +2237,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Capture(_locationLifecycle.ResetGeneration);
         }
 
-        if (workerPool is not null)
-            await CaptureAsync(workerPool.DisposeAsync).ConfigureAwait(false);
+        await CaptureAsync(() => stoppingWorkers).ConfigureAwait(false);
         if (logicalMulticastWorkerPool is not null && !logicalMulticastPoolDisposed)
             await CaptureAsync(logicalMulticastWorkerPool.DisposeAsync).ConfigureAwait(false);
         await ListenerRecords.ClearAsync().ConfigureAwait(false);

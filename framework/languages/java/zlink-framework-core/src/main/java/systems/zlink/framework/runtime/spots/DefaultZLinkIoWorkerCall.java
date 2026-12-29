@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -69,8 +71,25 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                                 },
                                 timeout);
 
+        var worker =
+                new ZLinkWorkerShutdown(work, "io-worker", owner) {
+                    @Override
+                    public void run() {
+                        if (cancelQueued()) {
+                            if (settled.compareAndSet(false, true)) {
+                                if (timeoutFuture != null) timeoutFuture.cancel(false);
+                                result.completeExceptionally(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                "Worker pool stopped."));
+                            }
+                        } else result.cancel(false);
+                        cancellation.cancel();
+                    }
+                };
         result.whenComplete(
                 (ignored, error) -> {
+                    worker.cancelQueued();
                     if (result.isCancelled() && settled.compareAndSet(false, true)) {
                         cancellation.cancel();
                         if (timeoutFuture != null) {
@@ -78,22 +97,13 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     }
                 });
-        var worker =
-                new ZLinkWorkerShutdown(work, "io-worker", owner) {
-                    @Override
-                    public void run() {
-                        result.cancel(false);
-                        cancellation.cancel();
-                    }
-                };
         Runnable unregister = pool.registerShutdownListener(worker);
-        if (result.isDone()) {
+        if (!worker.start(settled)) {
             worker.finish();
             unregister.run();
             return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
         try {
-            worker.start();
             CompletionStage<T> stage =
                     Objects.requireNonNull(work.run(cancellation), "I/O worker result");
             stage.whenComplete(

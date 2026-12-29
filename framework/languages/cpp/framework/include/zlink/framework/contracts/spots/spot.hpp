@@ -1000,17 +1000,14 @@ class spot_context_t
 
               auto completion = std::make_shared<task_completion_source_t<result_type>> ();
               auto task = completion->task ();
-              auto shared_work = std::make_shared<TWork> (std::move (work));
+              auto shared_work = std::make_shared<detail::queued_worker_t<TWork>> (
+                std::move (work), scheduler, cancellation);
               const auto scheduled = scheduler->try_schedule (
                 [scheduler, shared_work, completion, cancellation] (std::stop_token) mutable {
-                    if (cancellation.stop_requested ())
+                    if (!shared_work->claim ())
                         return;
-                    if (!scheduler->start_work ()) {
-                        completion->complete (result_t<result_type>::failure (
-                          framework_error_kind_t::shutting_down, "Spot is closing"));
-                        return;
-                    }
-                    auto result = detail::run_worker_body<result_type> (*shared_work, cancellation);
+                    auto result =
+                      detail::run_worker_body<result_type> (shared_work->work, cancellation);
                     scheduler->finish_work ();
                     if (cancellation.stop_requested ()) {
                         return;
@@ -1053,20 +1050,17 @@ class spot_context_t
               auto completion = std::make_shared<task_completion_source_t<result_type>> ();
               auto result = completion->task ();
               auto completed = std::make_shared<std::atomic_bool> (false);
-              auto shared_work = std::make_shared<TWork> (std::move (work));
+              auto shared_work = std::make_shared<detail::queued_worker_t<TWork>> (
+                std::move (work), scheduler, cancellation);
               const auto scheduled =
                 scheduler->try_schedule ([scheduler, shared_work, completion, completed,
                                           cancellation] (std::stop_token) mutable {
-                    if (cancellation.stop_requested ())
+                    if (!shared_work->claim ())
                         return;
-                    if (!scheduler->start_work ()) {
-                        completion->complete (result_t<result_type>::failure (
-                          framework_error_kind_t::shutting_down, "Spot is closing"));
-                        return;
-                    }
                     try {
                         auto retained = scheduler->retain_io ();
-                        auto pending = detail::invoke_worker_async (*shared_work, cancellation);
+                        auto pending =
+                          detail::invoke_worker_async (shared_work->work, cancellation);
                         /* The inner task state owns this observer. Capturing
                          * pending in the observer would make an incomplete
                          * I/O task retain its own state after the wrapper has

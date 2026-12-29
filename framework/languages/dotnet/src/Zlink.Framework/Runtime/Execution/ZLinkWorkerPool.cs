@@ -275,6 +275,32 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         internal long StartedAt;
     }
 
+    private TaskCompletionSource? _idle;
+
+    // No Spot can submit more work once all closing callbacks have returned.
+    internal Task DrainAsync()
+    {
+        Task cpu;
+        lock (_sync)
+        {
+            _idle ??= NewCapacitySignal();
+            SignalIdle();
+            cpu = _idle.Task;
+        }
+        return Task.WhenAll(_io.Select(static shard => shard.Close()).Append(cpu));
+    }
+
+    private void SignalIdle()
+    {
+        if (
+            _idle is not null
+            && _queue.Count == 0
+            && _directQueue.Count == 0
+            && _threads.Values.All(static slot => slot.Current is null)
+        )
+            _idle.TrySetResult();
+    }
+
     internal void CollectRunning(List<string> items)
     {
         foreach (var shard in _io)
@@ -296,6 +322,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
                 WorkerItem item;
                 lock (_sync)
                 {
+                    SignalIdle();
                     while (_directQueue.Count == 0 && _queue.Count == 0)
                     {
                         if (_disposed)

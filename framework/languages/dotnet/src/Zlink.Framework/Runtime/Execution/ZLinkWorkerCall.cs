@@ -6,7 +6,6 @@ namespace Zlink.Framework.Runtime.Execution;
 internal sealed class ZLinkSpotWorkers(string spotId)
 {
     private int _running;
-    private bool _closed;
     private TaskCompletionSource? _drained;
 
     internal string SpotId => spotId;
@@ -15,11 +14,6 @@ internal sealed class ZLinkSpotWorkers(string spotId)
     {
         lock (this)
         {
-            if (_closed)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ShuttingDown,
-                    "Spot is closing."
-                );
             _running++;
         }
     }
@@ -35,7 +29,6 @@ internal sealed class ZLinkSpotWorkers(string spotId)
     {
         lock (this)
         {
-            _closed = true;
             if (_running == 0)
                 return Task.CompletedTask;
             _drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -144,14 +137,28 @@ internal sealed class ZLinkWorkerCall<TResult>(
         private readonly Action<Exception> _fail = fail;
         private CancellationToken _callerToken;
         private CancellationTokenRegistration _stopRegistration;
-        private int _settled;
+        private const int Queued = 0;
+        private const int Running = 1;
+        private const int Settled = 2;
+        private int _state;
         private CancellationTokenRegistration _timeoutRegistration;
         private CancellationTokenSource? _timeoutSource;
         private CancellationTokenSource? _workTokenSource;
 
         public void Start(ZLinkWorkerPool pool, CancellationToken callerToken)
         {
-            Bind(pool, callerToken);
+            workers?.Start();
+            try
+            {
+                Bind(pool, callerToken);
+            }
+            catch
+            {
+                if (Interlocked.Exchange(ref _state, Settled) == Queued)
+                    workers?.Finish();
+                Cleanup();
+                throw;
+            }
             if (!TrySubmit(pool, out var submitResult))
             {
                 Cleanup();
@@ -199,7 +206,7 @@ internal sealed class ZLinkWorkerCall<TResult>(
             var result = AwaitStateLane(
                 _lane.RunAsync(() =>
                 {
-                    if (Volatile.Read(ref _settled) != 0)
+                    if (Volatile.Read(ref _state) != Queued)
                         return (Submitted: false, Result: default(ZLinkWorkerSubmitResult));
 
                     return (
@@ -230,17 +237,8 @@ internal sealed class ZLinkWorkerCall<TResult>(
                         _workTokenSource!.Token,
                         _timeoutSource.Token
                     );
-                if (Volatile.Read(ref _settled) != 0)
+                if (Interlocked.CompareExchange(ref _state, Running, Queued) != Queued)
                     return;
-                try
-                {
-                    workers?.Start();
-                }
-                catch (ZLinkFrameworkException)
-                {
-                    FailStopped();
-                    return;
-                }
                 TResult result;
                 try
                 {
@@ -315,10 +313,13 @@ internal sealed class ZLinkWorkerCall<TResult>(
             object? state = null
         )
         {
-            if (Interlocked.Exchange(ref _settled, 1) != 0)
+            var previous = Interlocked.Exchange(ref _state, Settled);
+            if (previous == Settled)
                 // Late completion after timeout/cancellation: drop the result.
                 return;
 
+            if (previous == Queued)
+                workers?.Finish();
             settle(self, state);
         }
 
