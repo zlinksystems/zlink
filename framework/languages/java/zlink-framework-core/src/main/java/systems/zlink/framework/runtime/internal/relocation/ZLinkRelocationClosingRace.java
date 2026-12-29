@@ -1,7 +1,10 @@
 package systems.zlink.framework.runtime.internal.relocation;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -187,12 +190,53 @@ public final class ZLinkRelocationClosingRace {
             long localNodeGeneration,
             Predicate<ZLinkAuthoritySnapshot> extraMatch,
             ZLinkAuthoritySnapshot snapshot) {
-        return snapshot.allocation().objectKind() == kind
+        boolean matches = snapshot.allocation().objectKind() == kind
                 && snapshot.objectGeneration() == objectGeneration
                 && snapshot.allocation().descriptor().meshName().equals(meshName)
                 && snapshot.allocation().descriptor().rid().equals(localNodeRid)
                 && snapshot.allocation().descriptorLifecycleGeneration() == localNodeGeneration
                 && extraMatch.test(snapshot);
+        if (!matches) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Closing authority does not match the local incarnation.");
+        }
+        if (kind != ZLinkPlacementObjectKind.ACTOR && localNodeGeneration != 0) {
+            var authority =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .decode(snapshot.payload())
+                            .orElse(null);
+            var ownerNodeRid =
+                    authority
+                                    instanceof
+                                    ZLinkServiceAuthorityPayloadCodec.UserSpotAuthority user
+                            ? user.nodeRid()
+                            : authority
+                                            instanceof
+                                            ZLinkServiceAuthorityPayloadCodec
+                                                    .InstanceSpotAuthority instance
+                                    ? instance.nodeRid()
+                                    : null;
+            long ownerNodeGeneration =
+                    authority
+                                    instanceof
+                                    ZLinkServiceAuthorityPayloadCodec.UserSpotAuthority user
+                            ? user.nodeGeneration()
+                            : authority
+                                            instanceof
+                                            ZLinkServiceAuthorityPayloadCodec
+                                                    .InstanceSpotAuthority instance
+                                    ? instance.nodeGeneration()
+                                    : 0;
+            if (ownerNodeRid == null
+                    || !ownerNodeRid.equals(localNodeRid)
+                    || ownerNodeGeneration != localNodeGeneration) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "Closing authority owner does not match the local incarnation.");
+            }
+        }
+        return true;
     }
 
     /**

@@ -10,6 +10,17 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -22,6 +33,84 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Order-pinned rules for settling host relocation against an object's {@code Closing} CAS. */
 final class ZLinkRelocationClosingRaceTest {
     private static final ZLinkAuthorityMissing MISSING = new ZLinkAuthorityMissing(Instant.EPOCH);
+
+    @Test
+    void closingAuthorityIncarnationMismatchFailsInsteadOfAllowingRelocation() {
+        var snapshot = instanceSpotSnapshot(18, 7);
+
+        var failure =
+                assertThrows(
+                        ZLinkFrameworkException.class,
+                        () ->
+                                ZLinkRelocationClosingRace.isClosingOrMissing(
+                                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                        "room-a",
+                                        17,
+                                        "mesh",
+                                        RoutingId.from("local-node"),
+                                        7,
+                                        false,
+                                        ignored -> true,
+                                        snapshot));
+
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+    }
+
+    @Test
+    void closingSpotPayloadOwnerGenerationMismatchFails() {
+        var snapshot = instanceSpotSnapshot(17, 8);
+
+        var failure =
+                assertThrows(
+                        ZLinkFrameworkException.class,
+                        () ->
+                                ZLinkRelocationClosingRace.isClosingOrMissing(
+                                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                        "room-a",
+                                        17,
+                                        "mesh",
+                                        RoutingId.from("local-node"),
+                                        7,
+                                        false,
+                                        ignored -> true,
+                                        snapshot));
+
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+    }
+
+    private static ZLinkAuthoritySnapshot instanceSpotSnapshot(
+            long objectGeneration, long payloadNodeGeneration) {
+        var rid = RoutingId.from("local-node");
+        var payload =
+                new ZLinkServiceAuthorityPayloadCodec()
+                        .encodeInstance(
+                                ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
+                                "room",
+                                "room-a",
+                                "owner",
+                                3,
+                                "mesh",
+                                rid,
+                                payloadNodeGeneration);
+        var allocation =
+                new ZLinkPlacementAllocation(
+                        ZLinkPlacementAllocationState.ACTIVE,
+                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                        "room",
+                        new ZLinkMeshNodeDescriptorKey("mesh", rid),
+                        7,
+                        ZLinkPlacementCapacityBundle.spot(
+                                ZLinkPlacementObjectKind.INSTANCE_SPOT, "room", 1));
+        return ZLinkAuthoritySnapshotFixture.authoritySnapshot(
+                "store-version",
+                payload,
+                objectGeneration,
+                4,
+                "owner",
+                3,
+                allocation,
+                Instant.EPOCH);
+    }
 
     @Test
     void activeClosingCasDelaysOperationAndExcludesWhenCommitted() throws Exception {
