@@ -95,7 +95,7 @@ final class ZLinkChannelMessageDispatcher {
             }
         }
         try (received) {
-            replyClientServerShutdownIfReplyable(channelName, received);
+            replyClientServerShutdownIfReplyable(channelName, received, permit);
         }
         return null;
     }
@@ -112,9 +112,10 @@ final class ZLinkChannelMessageDispatcher {
     private void rejectStagedClientServer(
             String channelName, ZLinkApplicationExecutionScheduler.ChannelRecord record) {
         try {
+            record.releasePermit();
             Received current = record.received();
             if (current != null) {
-                replyClientServerShutdownIfReplyable(channelName, current);
+                replyClientServerShutdownIfReplyable(channelName, current, null);
             }
         } finally {
             record.finish(null);
@@ -139,12 +140,13 @@ final class ZLinkChannelMessageDispatcher {
         // Only on drain/fencing or shutdown rejection: decode header to send REJECTED/SHUTTING_DOWN
         // if reply-route remains.
         try (received) {
-            replyClientServerShutdownIfReplyable(channelName, received);
+            replyClientServerShutdownIfReplyable(channelName, received, permit);
         }
         return false;
     }
 
-    private void replyClientServerShutdownIfReplyable(String channelName, Received received) {
+    private void replyClientServerShutdownIfReplyable(
+            String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
         boolean isRequest = received.replyToken().isPresent();
         ZLinkChannelEnvelope.Header replyHeader = null;
         String packetName = null;
@@ -166,6 +168,7 @@ final class ZLinkChannelMessageDispatcher {
         boolean drainingReject =
                 !registry.isClosing() && serverState != null && !serverState.isAcceptingWork();
         if (isRequest && received.getRoutingId().isPresent() && replyHeader != null) {
+            if (permit != null) permit.close();
             errors.replyError(
                     replyOrigin(serverState, received),
                     received,

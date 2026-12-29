@@ -46,7 +46,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
     internal async ValueTask<UserSpotOperationTerminal> CreateAsync(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken,
-        bool preserveApplicationException
+        bool preserveApplicationException,
+        long? acceptedCreationTerm = null
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -57,6 +58,20 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.SpotId);
         var reservation = operation.Reservation.ToReservation(key, registration.SpotNodeName);
+        var creationTerm = acceptedCreationTerm ?? catalog.Runtime.CurrentLocationExecutionTerm;
+        ZLinkFrameworkException? closedAtReceipt = null;
+        if (locationLifecycle is not null && acceptedCreationTerm is null)
+        {
+            try
+            {
+                creationTerm = locationLifecycle.CaptureOwnerExecutionTerm();
+            }
+            catch (ZLinkFrameworkException closed)
+            {
+                closedAtReceipt = closed;
+            }
+        }
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         var (retained, snapshot) = await reservation
             .ReadCreationStateAsync(authorityStore, operationId, cancellationToken)
             .ConfigureAwait(false);
@@ -79,6 +94,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
             )
         )
             throw Moving(operation.SpotId);
+        if (closedAtReceipt is not null)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            throw closedAtReceipt;
+        }
         if (
             !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkUserSpotAuthorityState.Creating
@@ -121,12 +143,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
 
         PreparedReservedSpot? prepared = null;
         var abortedWhilePreparing = false;
-        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
-        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle?.EnsureOwnerAdmissionOpen();
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
             if (!registration.SpotRelocations.TryGetValue(operation.StableType, out var factory))
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.TypeMismatch,
@@ -168,14 +191,10 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 prepared = await preparation.ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (
-                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
-                != ZLinkObjectExecutionStatus.Allowed
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Spot '{operation.SpotId}' execution right changed before Ready write."
-                );
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
             prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
         }
         catch (Exception exception)
@@ -251,8 +270,20 @@ internal sealed class ZLinkUserSpotOperationTarget(
         );
         ZLinkObjectCommitResult.Committed? committed = null;
         ExceptionDispatchInfo? failure = null;
+        var commitSubmitted = false;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                >= checked((long)operation.DeadlineUnixMs)
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"User Spot '{operation.SpotId}' creation deadline elapsed before Ready commit.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            commitSubmitted = true;
             committed =
                 await authorityStore
                     .CommitAsync(
@@ -261,7 +292,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                         DateTimeOffset.FromUnixTimeMilliseconds(
                             checked((long)operation.DeadlineUnixMs)
                         ),
-                        cancellationToken
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed;
         }
@@ -271,6 +302,19 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         if (committed is not null)
             await ConcludeAsync(committed.Snapshot).ConfigureAwait(false);
+        else if (!commitSubmitted)
+        {
+            await ZLinkCreationSettlement
+                .AbortBeforeCommitAsync(
+                    authorityStore,
+                    reservation,
+                    () => catalog.DiscardReservedAsync(prepared with { Admission = null }),
+                    () => prepared.Admission?.Release()
+                )
+                .ConfigureAwait(false);
+            failure?.Throw();
+            throw Moving(operation.SpotId);
+        }
         else
         {
             var settled = await catalog
@@ -280,7 +324,6 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     operationId,
                     outcome => ConcludeAsync(outcome?.Committed)
                 )
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
             if (settled.Terminal is { } retainedTerminal)
                 return ReadTerminal(operation, retainedTerminal);

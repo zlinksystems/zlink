@@ -53,6 +53,54 @@ public sealed class ExecutionRightTests
         AssertAllowed();
     }
 
+    [Fact]
+    public async Task WaitForOpenResumesEveryAcceptedCreation()
+    {
+        var first = _right.WaitForOpenAsync(0, CancellationToken.None).AsTask();
+        var second = _right.WaitForOpenAsync(0, CancellationToken.None).AsTask();
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+
+        Open();
+
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, await first.WaitAsync(SignalTimeout));
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, await second.WaitAsync(SignalTimeout));
+    }
+
+    [Fact]
+    public async Task WaitForOpenEndsOnCancellationAndHostStop()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var canceled = _right.WaitForOpenAsync(0, cancellation.Token).AsTask();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+
+        var stopped = _right.WaitForOpenAsync(0, CancellationToken.None).AsTask();
+        _right.StopWaiters();
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, await stopped);
+        Assert.Equal(
+            ZLinkObjectExecutionStatus.OwnershipLost,
+            await _right.WaitForOpenAsync(0, CancellationToken.None)
+        );
+    }
+
+    [Fact]
+    public async Task WaitForOpenEndsWhenTheCapturedTermIsLost()
+    {
+        Open();
+        var term = _right.Current.Term;
+        LoseStoreUntil(Isolation);
+        AssertPaused(term);
+
+        var waiting = _right.WaitForOpenAsync(term, CancellationToken.None).AsTask();
+        _right.StoreReplaced();
+
+        Assert.Equal(
+            ZLinkObjectExecutionStatus.OwnershipLost,
+            await waiting.WaitAsync(SignalTimeout)
+        );
+    }
+
     // Store outage
 
     [Theory]
