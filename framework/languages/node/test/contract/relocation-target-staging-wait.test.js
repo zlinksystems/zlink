@@ -274,13 +274,15 @@ for (const source of ['local', 'store']) {
     const prior = f.runtime.targetStages.get('attempt');
     const fail = async () => { throw new Error('rollback failed'); };
     if (source === 'local') prior.owner.abort = fail;
-    else f.runtime.abortTargetReservation = fail;
-    const cleanup = f.runtime.discardTargetStage('attempt', prior);
-    f.runtime.trackTargetFinalize(prior, cleanup);
-    await assert.rejects(cleanup, /rollback failed/);
+    else {
+      prior.offer.reservation.prepared = { fence: {} };
+      f.runtime.options.locationStore = () => ({ abortAggregate: fail });
+    }
+    f.runtime.options.shutdownRequested = () => AbortSignal.abort();
+    await assert.rejects(f.runtime.drainTargetAttempts(), /rollback failed/);
     if (source === 'local') {
       assert.equal(f.runtime.targetStages.get('attempt'), prior);
-      await assert.rejects(f.prepareTarget(), error => error.kind === ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(prior.phase, 'failed');
     } else {
       assert.equal(f.runtime.targetStages.has('attempt'), false);
       assert.deepEqual(f.events, ['abort']);
