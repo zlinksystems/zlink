@@ -92,7 +92,7 @@ public final class ZLinkAggregateRelocationCoordinatorTest {
         var store = new FakeAuthorityStore();
         var ticks = new ArrayDeque<Runnable>();
         ZLinkAggregateRelocationCoordinator.Cleanup renewal =
-                (owner, operation) -> {
+                (owner, operation, onTimeout) -> {
                     var done = new CompletableFuture<Void>();
                     var attempt =
                             new Runnable() {

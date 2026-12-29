@@ -1193,7 +1193,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken owner,
             Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
             BooleanSupplier closing) {
-        var cleanup = new CommittedCleanup(owner, operation, closing);
+        return cleanCommitted(owner, operation, closing, ignored -> {});
+    }
+
+    public CompletionStage<Void> cleanCommitted(
+            ZLinkLocationOwnerToken owner,
+            Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+            BooleanSupplier closing,
+            Consumer<Throwable> onTimeout) {
+        var cleanup = new CommittedCleanup(owner, operation, closing, onTimeout);
         cleanup.submit(false);
         return cleanup.done;
     }
@@ -1203,11 +1211,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final Function<ZLinkStoreCancellation, CompletionStage<Void>> operation;
         private final CompletableFuture<Void> done = new CompletableFuture<>();
         private final BooleanSupplier closing;
+        private final Consumer<Throwable> onTimeout;
 
         CommittedCleanup(
                 ZLinkLocationOwnerToken owner,
                 Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
-                BooleanSupplier closing) {
+                BooleanSupplier closing,
+                Consumer<Throwable> onTimeout) {
+            this.onTimeout = onTimeout;
             this.closing = closing;
             this.owner = owner;
             this.operation = operation;
@@ -1256,6 +1267,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     done.complete(null);
                                 } else {
                                     expired.set(true);
+                                    if (failure instanceof OwnerLeaseDeadlineExceeded
+                                            && !retryStopped()) onTimeout.accept(failure);
                                     pendingCleanup.replace(this, true);
                                     cancelIfStopped();
                                 }

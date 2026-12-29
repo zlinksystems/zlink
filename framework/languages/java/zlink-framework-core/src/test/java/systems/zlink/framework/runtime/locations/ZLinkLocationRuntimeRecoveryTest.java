@@ -72,8 +72,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
     private static final Duration HEARTBEAT = Duration.ofSeconds(1);
     private static final Duration CLAIM_TIMEOUT = Duration.ofSeconds(5);
 
-    @Test
-    void committedCleanupFailureEmitsWarningAndMeshCounter() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void committedCleanupFailureEmitsWarningAndMeshCounter(boolean timeout) throws Exception {
         var clock = new AtomicLong(1L);
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var owner = new ZLinkLocationOwnerToken("cleanup-metrics-owner", 1);
@@ -106,6 +107,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 ZLinkOwnerLeaseReleaseResult.RELEASED);
                     }
                 };
+        var increments = new AtomicInteger();
         var recorded = new CountDownLatch(2);
         var tags = new AtomicReference<Map<String, String>>();
         var warnings = new CopyOnWriteArrayList<LogRecord>();
@@ -150,6 +152,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                                     String name, Map<String, String> labels) {
                                                 if (name.equals(
                                                         "zlink.relocation.publication_clear_failed")) {
+                                                    increments.incrementAndGet();
                                                     tags.set(labels);
                                                     recorded.countDown();
                                                 }
@@ -162,20 +165,45 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             .ZLinkAggregateRelocationCoordinatorTest.preparedForCleanup();
             runtime.start(RoutingId.from("cleanup-metrics-node")).toCompletableFuture().join();
 
-            runtime.cleanCommitted(
-                    runtime.currentOwnerToken(),
-                    ignored ->
-                            CompletableFuture.<Void>failedFuture(
-                                            new IllegalStateException(
-                                                    "cleanup provider unavailable"))
-                                    .whenComplete((result, error) -> prepared.warnOnce(error)),
-                    () -> false);
-
+            var attempts = new AtomicInteger();
+            var entered = new CompletableFuture<Void>();
+            var first = new CompletableFuture<Void>();
+            var deadline = scheduler.nextTask(task -> task.getDelay(TimeUnit.SECONDS) == 5);
+            var done =
+                    runtime.cleanCommitted(
+                            runtime.currentOwnerToken(),
+                            signal -> {
+                                if (attempts.incrementAndGet() > 1)
+                                    return CompletableFuture.completedFuture(null);
+                                entered.complete(null);
+                                return first.whenComplete(
+                                        (result, failure) -> {
+                                            if (failure != null
+                                                    && !signal.isCancellationRequested())
+                                                prepared.warnOnce(failure);
+                                        });
+                            },
+                            () -> false,
+                            prepared::warnOnce);
+            entered.get(3, TimeUnit.SECONDS);
+            if (timeout) {
+                var timer = deadline.get(3, TimeUnit.SECONDS);
+                clock.addAndGet(timer.getDelay(TimeUnit.NANOSECONDS));
+                timer.run();
+            }
+            first.completeExceptionally(new IllegalStateException("cleanup provider unavailable"));
+            ZLinkLocationRuntimeTestAccess.awaitCleanupRetry(runtime, Duration.ofSeconds(3));
+            assertTrue(
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(3, TimeUnit.SECONDS));
+            done.toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertEquals(2, attempts.get());
             assertTrue(
                     recorded.await(3, TimeUnit.SECONDS), "cleanup failure counter was not emitted");
             assertEquals(Map.of("mesh_name", "game"), tags.get());
+            assertEquals(1, increments.get());
             assertEquals(1, warnings.size());
-            assertTrue(warnings.getFirst().getThrown() != null);
+            if (timeout) assertInstanceOf(TimeoutException.class, warnings.getFirst().getThrown());
+            else assertInstanceOf(IllegalStateException.class, warnings.getFirst().getThrown());
         } finally {
             logger.removeHandler(capture);
         }

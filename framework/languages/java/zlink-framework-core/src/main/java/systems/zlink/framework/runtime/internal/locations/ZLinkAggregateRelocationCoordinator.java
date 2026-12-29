@@ -28,6 +28,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -53,7 +54,8 @@ public final class ZLinkAggregateRelocationCoordinator {
     public interface Cleanup {
         CompletionStage<Void> submit(
                 ZLinkLocationOwnerToken owner,
-                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation);
+                Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+                Consumer<Throwable> onTimeout);
     }
 
     public ZLinkAggregateRelocationCoordinator(
@@ -168,7 +170,6 @@ public final class ZLinkAggregateRelocationCoordinator {
      */
     public CompletionStage<Void> normalizePublished(
             Prepared prepared, ZLinkStoreCancellation cancellation) {
-        var owner = prepared.request().targetOwner();
         // Dispatch waits for first results. The next Join waits for all successful writes.
         var markers = new ArrayList<CompletableFuture<Void>>();
         var authorities = new ArrayList<CompletableFuture<Void>>();
@@ -179,7 +180,7 @@ public final class ZLinkAggregateRelocationCoordinator {
             authorities.add(row.firstAuthority);
             var write =
                     ZLinkHandlerStages.fromStageSupplier(
-                                    () -> submitCleanup(owner, cancellation, row::normalize))
+                                    () -> submitCleanup(prepared, cancellation, row::normalize))
                             .toCompletableFuture();
             write.whenComplete(row::recordAuthority);
             writes.add(write);
@@ -190,12 +191,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                 .thenRun(() -> prepared.firstAuthority().complete(null));
         var normalized = CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new));
         if (prepared.markerless()) return normalized;
-        normalized.thenRun(() -> discardProgress(owner, cancellation, prepared));
+        normalized.thenRun(() -> discardProgress(prepared, cancellation));
         return normalized;
     }
 
-    private void discardProgress(
-            ZLinkLocationOwnerToken owner, ZLinkStoreCancellation cancellation, Prepared prepared) {
+    private void discardProgress(Prepared prepared, ZLinkStoreCancellation cancellation) {
+        var owner = prepared.request().targetOwner();
         var fence = prepared.fence();
         InventoryCleanup inventory =
                 signal ->
@@ -207,7 +208,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     && ownerLeaseValid.test(owner))
                                                 prepared.warnOnce(error);
                                         });
-        ZLinkHandlerStages.fromStageSupplier(() -> submitCleanup(owner, cancellation, inventory))
+        ZLinkHandlerStages.fromStageSupplier(() -> submitCleanup(prepared, cancellation, inventory))
                 .exceptionally(
                         failure -> {
                             prepared.warnOnce(failure);
@@ -220,10 +221,12 @@ public final class ZLinkAggregateRelocationCoordinator {
             extends Function<ZLinkStoreCancellation, CompletionStage<Void>> {}
 
     private CompletionStage<Void> submitCleanup(
-            ZLinkLocationOwnerToken owner,
+            Prepared prepared,
             ZLinkStoreCancellation cancellation,
             Function<ZLinkStoreCancellation, CompletionStage<Void>> operation) {
-        return cleanup == null ? operation.apply(cancellation) : cleanup.submit(owner, operation);
+        return cleanup == null
+                ? operation.apply(cancellation)
+                : cleanup.submit(prepared.request().targetOwner(), operation, prepared::warnOnce);
     }
 
     CompletionStage<Void> removeProgress(

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "metric_test_reader.hpp"
 #include "../support/m6c_public_authority_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -189,6 +190,7 @@ TEST_F (SingletonSpotInventory, CommittedCleanupRetriesOnRenewalAndStopsAfterSuc
           return runtime.cleanup_committed_inventory (std::move (sealed), std::move (owner),
                                                       std::move (mesh));
       });
+    metric_test::provider_t metrics (false);
     std::atomic_int warnings = 0;
     logging_builder_t logging;
     logging.use_callback_sink ([&] (const log_record_t &record) {
@@ -197,6 +199,7 @@ TEST_F (SingletonSpotInventory, CommittedCleanupRetriesOnRenewalAndStopsAfterSuc
             ++warnings;
     });
     auto monitoring = std::make_shared<zlink::framework::detail::monitoring_runtime_state_t> ();
+    monitoring->use_metric_provider (metrics.api ());
     monitoring->diagnostics_logger = logging.create_logger ("zlink.framework.runtime");
     runtime.bind_monitoring (monitoring);
     store.reject_deletes = 2;
@@ -211,6 +214,10 @@ TEST_F (SingletonSpotInventory, CommittedCleanupRetriesOnRenewalAndStopsAfterSuc
     EXPECT_EQ (store.delete_attempts, 3);
     runtime.stop ();
     EXPECT_EQ (warnings.load (), 1);
+    const auto counters = metrics.collect_fields ("zlink.relocation.publication_clear_failed");
+    ASSERT_EQ (counters.size (), 1u);
+    EXPECT_EQ (counters.front ().at ("mesh_name"), "play");
+    EXPECT_DOUBLE_EQ (std::stod (counters.front ().at ("value")), 1.0);
 }
 
 TEST_F (SingletonSpotInventory, CommittedCleanupStopsAtLeaseLoss)

@@ -4575,7 +4575,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     CompletionStage<Void> cleanCommitted(
             ZLinkLocationOwnerToken owner,
             Function<ZLinkStoreCancellation, CompletionStage<Void>> operation) {
-        return userSpotLocationRuntime.cleanCommitted(owner, operation, () -> draining || closing);
+        return cleanCommitted(owner, operation, ignored -> {});
+    }
+
+    CompletionStage<Void> cleanCommitted(
+            ZLinkLocationOwnerToken owner,
+            Function<ZLinkStoreCancellation, CompletionStage<Void>> operation,
+            java.util.function.Consumer<Throwable> onTimeout) {
+        return userSpotLocationRuntime.cleanCommitted(
+                owner, operation, () -> draining || closing, onTimeout);
     }
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
