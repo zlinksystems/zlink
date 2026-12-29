@@ -382,7 +382,7 @@ sequenceDiagram
     S-->>C: deliver push
     Note over A: when a duplicate bind from another session is accepted under binding §6,<br/>send command 51 boundSessionReplaced to the previous session owner node
     C-xS: connection ends
-    S->>A: disconnect notification · tombstone of the current binding generation (command 38 transition)
+    S->>A: disconnect notification · the Actor turn cleans up that binding after the callback
 ```
 
 While the Actor is relocating to another node, the relocation coordinator and
@@ -395,8 +395,8 @@ expose the target Node RID,
 [binding generation](../00-foundation/02-glossary.en.md#binding-generation) (the order in
 which a binding was replaced within the same session owner process
 lifecycle), the authority fence, or these commands' codec to the application.
-When closing a session, a tombstone of the current binding generation is
-submitted, so a late-arriving close from a previous bind can't release a new
+When a session closes, the disconnect notification carries the identity of the current
+binding, so a late-arriving close from a previous bind can't release a new
 binding.
 
 The contract for passing a packet received by a session to the Actor,
