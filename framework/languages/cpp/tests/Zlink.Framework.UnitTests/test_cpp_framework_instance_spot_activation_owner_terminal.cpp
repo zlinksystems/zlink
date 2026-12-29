@@ -297,7 +297,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ClosingOwnerTerminalKeepsRouteUntilI
     std::atomic_int direct_requests{0};
     runtime.bind_spot_mesh_transport (
       "gamequest",
-      [] (const auto &, const auto &, std::uint64_t,
+      [] (const auto &, const auto &, auto,
           auto) -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           co_return zlink::framework::result_t<void>::failure (
             zlink::framework::framework_error_kind_t::internal_failure, "unused direct send");
