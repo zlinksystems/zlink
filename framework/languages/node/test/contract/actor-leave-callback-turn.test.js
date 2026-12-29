@@ -61,7 +61,7 @@ async function flushTurns() {
   }
 }
 
-function createFixture({ onTimer, onJoined, onCommit, onResolve, owner, actorId = 'alice' }) {
+function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId = 'alice' }) {
   const events = [];
   const actorRef = { actorId, nodeRid: 'node-a', generation: 1n };
   let location = { actor: actorRef, spotId: 'room', spotGeneration: 1n, membershipEpoch: 1n };
@@ -151,14 +151,7 @@ function createFixture({ onTimer, onJoined, onCommit, onResolve, owner, actorId 
 
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => source,
-    entryNodeRid: 'node-a',
-    actorTransferRuntime: {
-      actorEntryNodeRid: () => 'node-a',
-      clearRoutedActor() {
-        events.push('source-clear');
-        state.clearJoinedSpot();
-      }
-    }
+    entryNodeRid: 'node-a'
   });
 
   const node = {
@@ -213,7 +206,12 @@ function createFixture({ onTimer, onJoined, onCommit, onResolve, owner, actorId 
     entrySpotIdProvider: () => 'node-a',
     spotRouteResolver: {
       async resolve() {
-        await onResolve?.((id) => {
+        assert.fail('Leave uses the local Entry Spot');
+      }
+    },
+    actorJoinRelocation: {
+      async awaitPreviousActorRelocation() {
+        await onPrevious?.((id) => {
           state.setJoinedSpot(id, undefined, 2n, 1n);
           location = { ...location, spotId: id, membershipEpoch: 2n };
         });
@@ -487,7 +485,7 @@ for (const mode of ['SpotWide', 'PerActor']) {
   });
 
   test(`Actor membership §4.1 source at admission (${mode})`, async () => {
-    const f = createFixture({ onResolve: (move) => move('other') });
+    const f = createFixture({ onPrevious: (move) => move('other') });
     await assert.rejects(runMember(f, f.leave), (error) =>
       error.kind === framework.ZLinkFrameworkErrorKind.NotFound);
     assert.equal(f.location().spotId, 'other');

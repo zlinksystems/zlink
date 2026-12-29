@@ -34,8 +34,6 @@ import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
 import type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import type { ZLinkSpotActivation } from './spot-activation-state';
-import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
-import type { ZLinkSpotActorTransferRuntime } from './spot-runtime-ports';
 
 export interface ZLinkSpotActorMembershipOptions {
   readonly resolveActivation: (
@@ -53,9 +51,6 @@ export interface ZLinkSpotActorMembershipOptions {
   readonly nodeRidProvider?: (meshName: string) => RoutingId | undefined;
   readonly entryNodeRid?: RoutingId;
   readonly entryNodeRidProvider?: () => RoutingId | undefined;
-  readonly entrySpotIdProvider?: (meshName: string) => string | undefined;
-  readonly spotRouteResolver?: ZLinkSpotRouteResolver;
-  readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
   readonly admission?: ZLinkRuntimeAdmissionGate;
 }
 
@@ -189,7 +184,6 @@ export class ZLinkSpotActorMembership {
         }
       };
       const leave = () => {
-        ensureSource();
         return this.leaveActorCore(
           activation,
           actor,
@@ -220,21 +214,11 @@ export class ZLinkSpotActorMembership {
     signal?: AbortSignal,
     meshName?: string
   ): Promise<void> {
-    const localEntryNodeRid =
+    const entryNodeRid =
       (meshName === undefined ? undefined : this.options.nodeRidProvider?.(meshName)) ??
       this.options.entryNodeRidProvider?.() ??
       this.options.entryNodeRid ??
       this.options.nodeRid;
-    const entrySpotId =
-      meshName === undefined ? undefined : this.options.entrySpotIdProvider?.(meshName);
-    const resolvedEntry =
-      entrySpotId === undefined
-        ? undefined
-        : await this.options.spotRouteResolver?.resolve(entrySpotId);
-    const entryNodeRid =
-      resolvedEntry?.targetNodeRid ??
-      this.options.actorTransferRuntime?.actorEntryNodeRid(actor) ??
-      localEntryNodeRid;
     if (entryNodeRid === undefined) {
       throw new ZLinkConfigurationException(
         'Spot actor leave requires an Entry Spot node routing id.'

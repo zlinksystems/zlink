@@ -139,8 +139,7 @@ export class ZLinkLocalNativeActorJoin {
     signal: AbortSignal | undefined,
     completionOperationId?: ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
-    releaseClaim?: () => void,
-    leave?: ZLinkActorLeave
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const targetNodeRid = spotRouteTarget?.targetNodeRid ?? nodeRid;
@@ -164,12 +163,36 @@ export class ZLinkLocalNativeActorJoin {
         completionOperationId,
         true,
         deadlineAtMs,
-        releaseClaim,
-        leave
+        releaseClaim
       );
     }
+    return await this.joinLocalEntry(
+      node,
+      actor,
+      state,
+      actorRef,
+      request,
+      signal,
+      targetNodeRid,
+      spotRouteTarget?.spotId,
+      spotRouteTarget?.routerChannelId
+    );
+  }
+
+  async joinLocalEntry(
+    node: ZLinkBackendMeshNode,
+    actor: ZLinkActor,
+    state: ZLinkActorRuntimeState,
+    actorRef: ZLinkBackendActorRef,
+    request: Message,
+    signal: AbortSignal | undefined,
+    targetNodeRid: RoutingId,
+    storeSpotId?: RoutingId,
+    routerChannelId?: string,
+    leave?: ZLinkActorLeave
+  ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const target = {
-      routerChannelId: spotRouteTarget?.routerChannelId ?? runtimeActorMeshName(actor, state, ''),
+      routerChannelId: routerChannelId ?? runtimeActorMeshName(actor, state, ''),
       targetNodeRid,
       spotId: toFrameworkRoutingId(node.entrySpot().routingId),
       spotKind: ZLinkSpotKind.Entry,
@@ -181,7 +204,7 @@ export class ZLinkLocalNativeActorJoin {
       state,
       actorRef,
       target,
-      spotRouteTarget?.spotId ?? target.spotId,
+      storeSpotId ?? target.spotId,
       request,
       signal,
       leave
@@ -206,7 +229,7 @@ export class ZLinkLocalNativeActorJoin {
       actor.context.actorId,
       signal
     );
-    // Route resolution and the preceding relocation may both have yielded.
+    // The preceding relocation may have changed the source.
     leave?.ensureSource();
     const locationAfterPrevious = node.actorLookup(actor.context.actorId);
     if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
@@ -340,8 +363,7 @@ export class ZLinkLocalNativeActorJoin {
     completionOperationId: ZLinkActorJoinOperationId | undefined,
     entrySpot: boolean,
     deadlineAtMs?: number,
-    releaseClaim?: () => void,
-    leave?: ZLinkActorLeave
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     deadlineAtMs ??= timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const actorType = state.actorType;
@@ -398,7 +420,6 @@ export class ZLinkLocalNativeActorJoin {
         : undefined;
     const admission = await this.waitForJoinCompletion(
       () => {
-        leave?.ensureSource();
         const remainingTimeoutMs = remainingActorRequestTimeout(
           actor.context.actorId,
           deadlineAtMs
@@ -522,7 +543,6 @@ export class ZLinkLocalNativeActorJoin {
       ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
-      leave?.ensureSource();
       relocated = await relocation.relocateActorJoin({
         meshName,
         actor,
