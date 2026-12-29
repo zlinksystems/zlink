@@ -903,11 +903,36 @@ write committed is treated as the uncertain result of
 [Location Store §6](02-location-store.en.md#6-cancellation-result-loss-and-errors).
 Local teardown does not wait longer because a provider does not respond. After observing local
 resource cleanup, the runtime returns `ForceStopped/TeardownFailed` exactly once if it handed
-over a call, otherwise `ForceStopped/DeadlineExceeded`. No runtime callback remains after the
-return. There is no separate Store cleanup budget.
+over a call or if anything had not finished by the forced teardown limit below, otherwise
+`ForceStopped/DeadlineExceeded`. No runtime callback remains after the
+return, except the scope release described below. There is no separate Store cleanup budget.
 Records whose deletion was not confirmed may remain and follow owner lease expiry and
 the existing conditional release rules in
 [Location runtime §11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down).
+
+<a id="forced-teardown-limit"></a>
+When the deadline expires, the runtime requests cancellation of application code that is still
+running (handlers, lifecycle callbacks, and worker jobs) and observes local cleanup only until
+the **forced teardown limit**. The limit is 5 seconds after expiry and is shared by every
+cleanup step; no step gets a budget of its own. Application code that has not returned by the
+limit despite the cancellation request is handled as follows.
+
+- The host does not wait for that code. It finishes cleaning up the other Spots, owner records,
+  descriptors, listeners, and transports, and returns `ForceStopped/TeardownFailed`.
+- The execution context and scope used by that code are not released until it returns. When it
+  returns, the runtime discards the result and releases only that scope. It starts no other
+  application callback.
+- Framework calls made by that code end with `ShuttingDown`. They do not access a transport or
+  Store that has been cleaned up.
+- A closing callback that shares a gate with that code is not called. The runtime creates one
+  diagnostic record with the Spots whose callback could not be called and the reason.
+- In a language that does not reclaim memory automatically, the function that runs the host does
+  not return, and the host object is not destroyed, until that code returns, even though the
+  result has been returned. This keeps memory that is still in use from being released. The
+  application can end the process based on the returned result.
+
+The host also returns the same result without waiting when the call that closes the Core context
+has not finished by the limit.
 
 Resources used by the prepared final consumer in
 [Submit and Completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)
@@ -1192,6 +1217,10 @@ this section covers only items observable at the host level. Each item maps to o
   exactly once.
 - Callback failure is classified with a defined reason, and state, outcome, reason,
   event, and metric match the wire values.
+- Even with a handler that ignores cancellation and never returns, `Shutdown` returns
+  `ForceStopped/TeardownFailed` within the deadline plus the forced teardown limit (§14). Closing
+  callbacks of other Spots are called, and a Spot that shares a gate with that handler is recorded
+  in the diagnostic record. A Framework call made later by that handler ends with `ShuttingDown`.
 - Topology cleanup doesn't change a different authority.
 
 ---

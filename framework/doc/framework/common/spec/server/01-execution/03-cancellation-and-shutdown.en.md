@@ -143,6 +143,9 @@ for an [asynchronous result completed by the application](01-submit-and-completi
 Application waits that the runtime doesn't register and own require cooperative shutdown;
 their cleanup and shutdown outcome follow the bounded teardown rules in
 [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate).
+Application code that doesn't return after cancellation is requested follows the
+[forced teardown limit](../05-location-relocation/05-host-relocation-flow.en.md#forced-teardown-limit)
+in the same section.
 
 - A normal drain waits for that result like already-accepted work until the deadline defined by
   [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate).

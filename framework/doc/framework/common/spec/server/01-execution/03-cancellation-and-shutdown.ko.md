@@ -135,7 +135,8 @@ Cancellation, timeout, shutdown과 activation barrier
 기다리기 위해 runtime이 등록·소유한 대기는 등록한 실행 문맥의 owner가 끝낸다.
 Runtime이 등록·소유하지 않는 application 대기는 협력적 종료 대상이며, 그 정리와 종료 결과는
 [Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)의
-bounded teardown 규칙을 따른다.
+bounded teardown 규칙을 따른다. 취소를 요청해도 돌아오지 않는 application 코드는 같은 절의
+[강제 정리 상한](../05-location-relocation/05-host-relocation-flow.ko.md#forced-teardown-limit)이 정한다.
 
 - 정상 drain은 [Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)가
   정한 deadline까지 이미 수락한 작업처럼 그 결과를 기다린다.
