@@ -703,15 +703,21 @@ The Client aligns its connections by the endpoints in the descriptors.
 
 <a id="descriptor-removed"></a>
 **When a descriptor disappears, the Server's weight as reported by Core decides whether the
-connection to that endpoint is closed.** The Client decides this each time it aligns its connections.
+connection to that endpoint is closed.** The Client decides this again each time it aligns its
+connections. While any valid descriptor records the same endpoint, the descriptor hasn't disappeared,
+and "restarted on the same endpoint" above applies. [Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received)
+defines when a disappearance is confirmed during a Store failure and right after recovery.
 
 - **If the weight is `0`, the connection isn't closed.** New calls already don't go to that Server,
   and the last replies that a stopping Server sends in the order of [§6](#6-drain) arrive over this
-  connection. Once the connection ends, the Client removes the endpoint's registration the next time
-  it aligns its connections, and doesn't reconnect.
+  connection. The weight `0` arrives on the same connection before those replies. There is no upper
+  limit on how long the connection is kept. The first time the Client aligns its connections after
+  the connection has ended, it removes the endpoint's registration, and from then on it doesn't
+  connect to that endpoint again.
 - **If the weight isn't `0`, or Core hasn't reported it yet, the connection is closed right away.**
   Core could otherwise keep choosing that Server. A Server whose process is hung and whose owner
-  lease alone has expired is such a case.
+  lease alone has expired is such a case. The same applies when a weight that was `0` becomes
+  positive again.
 - The weight that was recorded in the descriptor isn't used for this decision. The Client doesn't
   count the remaining requests, and keeps no timer or state for this.
 
@@ -793,11 +799,16 @@ provided by monitoring.
 
 - No new call goes to a Server that has started draining, and replies to requests already sent arrive.
   Manual and automatic behave the same.
-- An automatic Client receives a reply even if it learns that a stopping Server's descriptor has
-  disappeared before the reply arrives. After that Server's connection ends, it doesn't try to
-  connect to that endpoint again ([§7](#descriptor-removed)).
-- When the owner lease of a Server whose weight isn't `0` expires and its descriptor disappears, the
-  connection is closed right away and new calls go to other Servers.
+- After an automatic Client has received a stopping Server's weight `0`, it receives a reply even if it
+  learns that the Server's descriptor has disappeared before the reply arrives
+  ([§7](#descriptor-removed)).
+- After that Server's connection has ended and the Client has aligned its connections once, no
+  connection from that Client arrives even if a listener is opened again at the same address.
+- With two ready Servers, when the owner lease of one whose weight isn't `0` expires and its
+  descriptor disappears, its connection is closed right away and the other Server receives every new
+  call.
+- When the new descriptor of a Server restarted on the same endpoint replaces the previous one, the
+  registration isn't removed and the new Server receives calls.
 - When one Server disconnects, only the requests sent to it end as `Unavailable`.
 - When a Client with the same RID reconnects before the Server has cleaned up the old connection, a request
   sent over the new connection gets its reply. Manual and automatic behave the same.

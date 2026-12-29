@@ -187,7 +187,7 @@ ClientServer client는 채널마다 `DEALER` 하나로 여러 Server에 연결�
 | Server process 종료, 연결 reset | Core가 즉시 끊김을 안다. | 선택 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다. Core가 다시 연결한다. |
 | 전원 차단이나 망 단절처럼 끊김이 전달되지 않음 | TCP keepalive와 TCP 재전송 상한 | 15초 안팎에 운영체제가 연결을 끊고, 그 뒤는 위와 같다. |
 | Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. 표 아래의 예외가 있다. |
-| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. 표 아래의 예외가 있다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 [ClientServer channel §7](03-client-server-channel.ko.md#descriptor-removed)에 따라 연결을 끊는다. |
+| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. 표 아래의 예외가 있다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라졌을 때 연결을 끊을지는 [ClientServer channel §7](03-client-server-channel.ko.md#descriptor-removed)이 정한다. |
 
 **상대가 살아 있어도 읽지 않으면 Linux는 끊을 수 있다.** 보낸 것을 상대가 15초 동안 받지 못하면, Linux는 상대의 운영체제가 응답하고
 있어도 연결을 끊는다. Process가 멈췄거나, 읽지 않거나, 아주 느리게 읽을 때 그렇다. Windows는 이때 끊지 않는다. Client와 Server 어느 쪽이

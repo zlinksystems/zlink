@@ -2501,11 +2501,12 @@ and the full descriptor list, then applies only the needed connection changes.
 
 A target missing from the first full list re-read after recovery doesn't lose its connection
 intent right away, because a live owner may not have re-published its descriptor yet while
-the Store was empty or its lease had expired. Removal under the condition in
-[MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection) starts only when the target
-is still absent from a full list re-read after the owner lease TTL
-([§5](#5-execution-right-and-new-work-during-a-store-outage)) has passed since recovery. That
-condition doesn't close an admitted peer's connection. A connect to a newly visible target is
+the Store was empty or its lease had expired. Removal starts only when the target is still absent
+from a full list re-read after the owner lease TTL
+([§5](#5-execution-right-and-new-work-during-a-store-outage)) has passed since recovery. A MeshNode
+follows the condition in [MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection),
+which doesn't close an admitted peer's connection. A ClientServer client follows the condition in
+[ClientServer channel §7](../02-channel-transport/03-client-server-channel.en.md#descriptor-removed). A connect to a newly visible target is
 applied right after recovery.
 
 If cancellation happens before starting a provider request, the Store may not be called

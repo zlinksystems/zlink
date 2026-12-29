@@ -605,12 +605,15 @@ Client는 descriptor의 endpoint를 기준으로 연결을 맞춘다.
 
 <a id="descriptor-removed"></a>
 **Descriptor가 사라졌을 때 그 endpoint의 연결을 끊을지는 Core가 알려 준 그 Server의 weight로 정한다.** Client는 연결 목록을
-맞출 때마다 이를 판정한다.
+맞출 때마다 다시 판정한다. 같은 endpoint를 적은 유효한 descriptor가 하나라도 있으면 사라진 것이 아니며, 이때는 위의 "같은 endpoint로
+시작했으면"을 따른다. Store 장애 중과 복구 직후에 사라진 것을 언제 확정하는지는
+[Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)이 정한다.
 
 - **Weight가 `0`이면 끊지 않는다.** 새 호출은 이미 그 Server로 가지 않고, 종료하는 Server가 [§6](#6-drain)의 순서로 내보내는
-  마지막 reply가 이 연결로 온다. 그 연결이 끝나면 다음에 목록을 맞출 때 endpoint의 등록을 지우며 다시 연결하지 않는다.
+  마지막 reply가 이 연결로 온다. Weight `0`은 같은 연결에서 그 reply보다 먼저 온다. 유지하는 시간에 상한을 두지 않는다. 그 연결이 끝난
+  뒤 처음 목록을 맞출 때 endpoint의 등록을 지우며, 그 뒤로는 그 endpoint에 다시 연결하지 않는다.
 - **Weight가 `0`이 아니거나 Core가 아직 알려 주지 않았으면 바로 끊는다.** Core가 그 Server를 계속 고를 수 있기 때문이다.
-  Process가 멈춰 owner lease만 만료된 Server가 그렇다.
+  Process가 멈춰 owner lease만 만료된 Server가 그렇다. `0`이던 weight가 다시 양수가 된 때도 같다.
 - 이 판정에 descriptor에 적혀 있던 weight를 쓰지 않는다. 남은 request를 세지 않고, 이를 위한 timer나 상태를 두지 않는다.
 
 Application이 연결을 제거하거나 Client의 host가 종료할 때는 weight를 보지 않는다.
@@ -674,9 +677,12 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 **재시작과 장애**
 
 - Drain을 시작한 Server에는 새 호출이 가지 않고, 이미 보낸 request의 reply는 온다. Manual과 automatic이 같다.
-- Automatic Client가 종료 중인 Server의 descriptor가 사라진 것을 reply보다 먼저 알아도 그 reply를 받는다. 그 Server의 연결이 끝난
-  뒤에는 그 endpoint로 다시 연결을 시도하지 않는다([§7](#descriptor-removed)).
-- Weight가 `0`이 아닌 Server의 owner lease가 만료되어 descriptor가 사라지면 그 연결을 바로 끊고, 새 호출은 다른 Server로 간다.
+- Automatic Client가 종료 중인 Server의 weight `0`을 받은 뒤 descriptor가 사라진 것을 reply보다 먼저 알아도, 그 reply를 받는다
+  ([§7](#descriptor-removed)).
+- 그 Server의 연결이 끝나고 Client가 목록을 한 번 맞춘 뒤 같은 주소에 listener를 다시 열어도 그 Client의 연결이 들어오지 않는다.
+- Ready Server가 둘일 때 weight가 `0`이 아닌 한 Server의 owner lease가 만료되어 descriptor가 사라지면 그 연결을 바로 끊고, 새 호출은
+  모두 다른 Server가 받는다.
+- 같은 endpoint로 다시 시작한 Server의 새 descriptor가 이전 descriptor를 대신하면, 등록을 지우지 않고 새 Server가 호출을 받는다.
 - Server 하나가 끊기면 그 Server로 나간 request만 `Unavailable`로 끝난다.
 - Server가 옛 연결을 정리하기 전에 같은 RID의 Client가 다시 연결해도, 새 연결로 보낸 request가 reply를 받는다.
   Manual과 automatic이 같다.
