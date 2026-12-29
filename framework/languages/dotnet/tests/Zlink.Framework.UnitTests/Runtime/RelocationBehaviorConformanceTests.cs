@@ -445,7 +445,12 @@ public sealed partial class RelocationBehaviorConformanceTests
             : null;
         var actorId = $"orphaned-relocation-{Guid.NewGuid():N}";
         var spotId = $"orphaned-relocation-destination-{Guid.NewGuid():N}";
-        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = false };
+        var trace = new RelocationBehaviorTrace
+        {
+            ActorId = actorId,
+            ExpectedJoinAccepted = false,
+            CaptureNodes = [],
+        };
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var relocationStore = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
@@ -559,6 +564,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Single(trace.JoinCompletions).Completion
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, completion.Kind);
+        Assert.DoesNotContain("sourceStateCapturing", trace.Events);
         var after = Assert
             .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key))
             .Snapshot;
@@ -5542,7 +5548,7 @@ internal sealed class EntryBehaviorWorkHandler(RelocationBehaviorTrace trace, Be
     }
 }
 
-internal sealed class NextBehaviorJoinHandler
+internal sealed class NextBehaviorJoinHandler(RelocationBehaviorTrace trace)
     : IZLinkSpotActorRequestHandler<
         BehaviorTargetSpot,
         BehaviorActor,
@@ -5558,6 +5564,7 @@ internal sealed class NextBehaviorJoinHandler
         CancellationToken cancellationToken
     )
     {
+        trace.Record("successorJoinHandlerStarted");
         actor.Context.JoinSpot(request.TargetSpotId, request).Timeout(request.Timeout).Defer();
         return ValueTask.FromResult(new BehaviorAck("join"));
     }

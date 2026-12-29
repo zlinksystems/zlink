@@ -2861,9 +2861,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private static bool IsCleanupCandidate(TargetStage stage, TimeSpan now) =>
         stage.ExpiresAt <= now
         && stage.Terminal.Task.IsCompletedSuccessfully
-        // Session route convergence runs detached after admission
-        // opens; an expired but unconverged stage must survive so the
-        // reconciliation poller can keep re-driving the route commit.
         && Volatile.Read(ref stage.SessionRoutesConverged) != 0;
 
     internal void CompleteStage(TargetStage stage, TargetStageTerminalOutcome outcome)

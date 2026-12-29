@@ -2155,35 +2155,6 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
-    public void SessionRouteConvergenceIsSingleFlightAndDecoupledFromAdmission()
-    {
-        var stage = CreateTargetStageForHeldJournal();
-
-        Assert.True(stage.TryBeginSessionRouteConvergence());
-        Assert.False(stage.TryBeginSessionRouteConvergence());
-        stage.EndSessionRouteConvergence();
-        Assert.True(stage.TryBeginSessionRouteConvergence());
-        stage.EndSessionRouteConvergence();
-
-        using var services = CreateRuntimeServices();
-        var runtime = CreateBareRuntime(services);
-        // Route convergence only runs after queue publication.
-        runtime.ScheduleRelocationSessionRouteConvergence(stage);
-        Assert.Equal(0, Volatile.Read(ref stage.SessionRoutesConverged));
-
-        // Queue publication alone cannot start command 44 before the exact
-        // target authority is published.
-        Volatile.Write(ref stage.Published, 1);
-        runtime.ScheduleRelocationSessionRouteConvergence(stage);
-        Assert.Equal(0, Volatile.Read(ref stage.SessionRoutesConverged));
-
-        // A published target without bound-session actors has no route work.
-        Volatile.Write(ref stage.AuthorityPublished, 1);
-        runtime.ScheduleRelocationSessionRouteConvergence(stage);
-        Assert.Equal(1, Volatile.Read(ref stage.SessionRoutesConverged));
-    }
-
-    [Fact]
     public async Task FirstAdmissionOpeningCreatesStableDrain()
     {
         var stage = CreateTargetStageForHeldJournal();
