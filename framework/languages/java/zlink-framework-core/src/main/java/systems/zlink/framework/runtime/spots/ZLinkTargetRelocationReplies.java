@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.errors.ZlinkSubmitException;
-import systems.zlink.contracts.results.SubmitResult;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
