@@ -370,7 +370,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         verified,
                         operation -> {
                             resubmissions.incrementAndGet();
-                            operation.run();
+                            if (acknowledge) operation.run();
                         });
         coordinator
                 .commit(finalPrepared, completion.acceptedRows(), OPEN)
@@ -392,9 +392,14 @@ final class ZLinkTargetRelocationRepliesTest {
             releaseFirstPut.complete(null);
         }
 
-        assertEquals(0, resubmissions.get(), "independent rows do not conflict");
+        assertEquals(
+                acknowledge ? 0 : requests,
+                resubmissions.get(),
+                acknowledge
+                        ? "independent rows do not conflict"
+                        : "transient ACK timeout schedules retry");
         assertEquals(requests, trace.stream().filter("pending-cas"::equals).count());
-        assertEquals(requests, trace.stream().filter("ack-cas"::equals).count());
+        assertEquals(acknowledge ? requests : 0, trace.stream().filter("ack-cas"::equals).count());
         if (requests == 2) {
             assertTrue(trace.indexOf("completed") < trace.lastIndexOf("ack-cas"), trace::toString);
         }
@@ -409,7 +414,7 @@ final class ZLinkTargetRelocationRepliesTest {
                 sourceExpired
                         ? List.of(State.SOURCE_LEASE_EXPIRED)
                         : !acknowledge
-                                ? List.of(State.ALREADY_TERMINAL)
+                                ? List.of(State.PENDING)
                                 : requests == 1
                                         ? List.of(State.TERMINAL_RECEIVED)
                                         : List.of(State.TERMINAL_RECEIVED, State.ALREADY_TERMINAL);
