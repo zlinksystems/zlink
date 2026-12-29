@@ -262,14 +262,20 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         "JoinSpot",
                         null,
                         null,
-                        fence.aggregateId() + "/attempt/" + fence.aggregateGeneration(),
+                        fence.aggregateId()
+                                + "/attempt/"
+                                + fence.aggregateGeneration()
+                                + "/join/"
+                                + Long.toUnsignedString(goal.operationId().high())
+                                + ":"
+                                + Long.toUnsignedString(goal.operationId().low()),
                         request.sourceNodeRid().toString(),
                         goal.targetSpotId().toString(),
                         goal.sourceActor().actorId(),
                         request.meshName(),
                         request.targetNodeRid().toString(),
                         ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
-                        ZLinkDispatchErrorAction.REPLY_ERROR,
+                        ZLinkDispatchErrorAction.DROP,
                         failure.kind().name(),
                         failure.getMessage()));
     }

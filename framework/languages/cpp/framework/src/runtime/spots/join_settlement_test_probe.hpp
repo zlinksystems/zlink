@@ -8,6 +8,7 @@
 namespace zlink::framework::detail
 {
 // Install before starting the hosts and remove after both hosts stop.
-inline std::function<task_t<void> ()> before_unsettled_join_delivery;
+inline std::function<task_t<void> ()> before_preserved_join_delivery;
+inline std::function<void (const spot_id_t &)> host_close_waiting_for_callbacks;
 }
 #endif

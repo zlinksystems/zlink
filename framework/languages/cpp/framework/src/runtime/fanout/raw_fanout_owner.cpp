@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/fanout/raw_fanout_owner.hpp"
+#include "runtime/fanout/publish_test_probe.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
@@ -92,8 +93,11 @@ std::string raw_fanout_publisher_t::endpoint () const
 
 std::chrono::steady_clock::time_point raw_fanout_publisher_t::next_activity () const
 {
-    std::lock_guard lock (_mutex);
-    return _socket ? _next_beacon : std::chrono::steady_clock::now () + fanout_beacon_interval;
+    // A no-drop publication may be waiting for Core. The loop must still
+    // observe stop so its subscriber sockets can close before context shutdown.
+    std::unique_lock lock (_mutex, std::try_to_lock);
+    return lock && _socket ? _next_beacon
+                           : std::chrono::steady_clock::now () + fanout_beacon_interval;
 }
 
 task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
@@ -123,6 +127,10 @@ task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
                                          "fanout publisher is stopped");
         }
         auto operation = std::move (_socket->publish (topic)).message (items[0]).message (items[1]);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (detail::native_publish_started)
+            ++*detail::native_publish_started;
+#endif
         (void) std::move (operation).submit ();
     }
     co_return;
@@ -131,14 +139,14 @@ task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
 bool raw_fanout_publisher_t::tick (std::chrono::steady_clock::time_point now)
 {
     {
-        std::lock_guard lock (_mutex);
-        if (!_socket || now < _next_beacon) {
+        std::unique_lock lock (_mutex, std::try_to_lock);
+        if (!lock || !_socket || now < _next_beacon) {
             return false;
         }
     }
     auto message = zlink::message_t::from (std::vector<std::uint8_t> (beacon_payload ()));
-    std::lock_guard lock (_mutex);
-    if (!_socket || now < _next_beacon) {
+    std::unique_lock lock (_mutex, std::try_to_lock);
+    if (!lock || !_socket || now < _next_beacon) {
         return false;
     }
     const auto submitted = std::move (_socket->publish (reserved_topic ()))

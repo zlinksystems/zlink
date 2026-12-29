@@ -2,7 +2,6 @@
 
 #include "../support/actor_destroy_end.hpp"
 #include "../support/scope_exit.hpp"
-#include "runtime/spots/join_settlement_test_probe.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
@@ -534,18 +533,6 @@ void settlement_after_target_destroy (bool drain)
     auto store = std::make_shared<observed_location_store_t> ();
     auto source_store = std::make_shared<join_settlement_store_t> (store, drain);
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    // Make the deadline decision first. The completion can only run once
-    // shutdown has reached the wait for this Actor's outstanding Join.
-    auto release_delivery = std::make_shared<fw::task_completion_source_t<void>> ();
-    auto delivery_started = std::make_shared<std::atomic_bool> ();
-    if (drain)
-        fw::detail::before_unsettled_join_delivery = [release_delivery, delivery_started] {
-            delivery_started->store (true);
-            return release_delivery->task ();
-        };
-    fw::test::scope_exit_t reset_probe ([] { fw::detail::before_unsettled_join_delivery = {}; });
-#endif
     host_t source, target;
     struct release_store_t
     {
@@ -585,14 +572,6 @@ void settlement_after_target_destroy (bool drain)
       fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
         .front ()
         ->spot_state;
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    if (drain)
-        spot_state->join_delivery_drain_wait_probe = [release_delivery] {
-            release_delivery->complete (fw::result_t<void>::success ());
-        };
-    fw::test::scope_exit_t unblock (
-      [release_delivery] { release_delivery->complete (fw::result_t<void>::success ()); });
-#endif
     spot_state->runtime_failures ()->bind_runtime_reporter (
       [infrastructure_failure] (std::exception_ptr failure) {
           infrastructure_failure->complete (fw::result_t<std::exception_ptr>::success (failure));
@@ -724,6 +703,7 @@ void settlement_after_target_destroy (bool drain)
         std::lock_guard lock (evidence.mutex);
         EXPECT_EQ (evidence.entry_left, 1);
     }
+    std::string diagnostic_operation;
     const fw::log_record_t *drain_log = nullptr;
     if (drain) {
         source.thread.join ();
@@ -744,8 +724,12 @@ void settlement_after_target_destroy (bool drain)
                 && has_field (record, "outcome", "failed")) {
                 ++failed_joins;
                 if (has_field (record, "error_message",
-                               "Actor Join authority unsettled at stop deadline"))
+                               "Actor Join authority unsettled at stop deadline")) {
                     ++deadline_diagnostics;
+                    for (const auto &field : record.fields)
+                        if (field.key == "corr")
+                            diagnostic_operation = field.value;
+                }
             }
             if (record.message == "zlink.runtime.spot.join_drain_unfinished") {
                 EXPECT_EQ (drain_log, nullptr);
@@ -758,52 +742,23 @@ void settlement_after_target_destroy (bool drain)
     std::lock_guard lock (evidence.mutex);
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        EXPECT_TRUE (delivery_started->load ());
-        EXPECT_TRUE (release_delivery->task ().await_ready ());
-#endif
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
-        // leaves one diagnostic record carrying the unit and the reason.
-        ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
-        const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
-        ASSERT_TRUE (diagnostic);
-        ASSERT_TRUE (*diagnostic);
-        ASSERT_NE (diagnostic->value (), nullptr);
-        try {
-            std::rethrow_exception (diagnostic->value ());
-        }
-        catch (const fw::framework_exception_t &error) {
-            const std::string_view what = error.what ();
-            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << what;
-            EXPECT_NE (what.find ("authority unsettled at stop deadline"), std::string_view::npos)
-              << what;
-            EXPECT_NE (what.find (actor_id), std::string_view::npos) << what;
-        }
-        catch (...) {
-            ADD_FAILURE () << "stop-deadline diagnostic is not a framework exception";
-        }
-        ASSERT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 1)
-          << "Source Actor did not receive exactly one deferred Join completion";
-        const auto source_completion = std::ranges::find (evidence.completion_owners, first_rid);
-        const auto index =
-          static_cast<std::size_t> (source_completion - evidence.completion_owners.begin ());
-        const auto *failed = std::get_if<fw::actor_join_failed_t> (&evidence.completions[index]);
-        ASSERT_NE (failed, nullptr);
-        EXPECT_EQ (failed->error_kind, fw::framework_error_kind_t::unavailable);
+        // Host relocation §14 and membership §4, §11 allow one diagnostic and
+        // no second completion on the source for the target's operation.
+        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        EXPECT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 0);
         const auto &accepted = std::get<fw::actor_join_accepted_t> (evidence.completions.front ());
-        EXPECT_EQ ((std::pair{failed->operation_id_high, failed->operation_id_low}),
-                   (std::pair{accepted.operation_id_high, accepted.operation_id_low}));
+        const auto operation = std::to_string (accepted.operation_id_high) + ":"
+                               + std::to_string (accepted.operation_id_low);
+        EXPECT_EQ (diagnostic_operation, operation);
         if (drain_log) {
             ASSERT_EQ (drain_log->fields.size (), 2u);
             EXPECT_EQ (drain_log->fields[0].value, "1");
-            const auto expected_delivery =
-              "operation_id=" + std::to_string (failed->operation_id_high) + ":"
-              + std::to_string (failed->operation_id_low) + " waiting=";
+            const auto expected_delivery = "operation_id=" + operation + " waiting=";
             EXPECT_TRUE (drain_log->fields[1].value.starts_with (expected_delivery));
         }
     }
-    EXPECT_EQ (evidence.completions.size (), drain ? 3u : 2u);
+    EXPECT_EQ (evidence.completions.size (), 2u);
 }
 
 TEST (ActorMaintenanceJoin, ActorLeftConfirmsMissingAfterTargetCommitAndDestroy)

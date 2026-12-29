@@ -28,7 +28,7 @@ together, even a small local counter of a different
 binding. A push/ingress/tombstone from a previous owner lifecycle isn't
 applied to the current session.
 
-Session close observes remote unbind completion within a bounded
+Session close observes the disconnect notification terminal within a bounded
 lifecycle deadline. It doesn't ignore a timeout or terminal failure —
 it returns it as a close failure, and cleans up local binding and
 session transport regardless of success or failure. No additional
