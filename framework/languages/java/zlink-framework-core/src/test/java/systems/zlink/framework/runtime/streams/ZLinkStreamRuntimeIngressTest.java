@@ -270,6 +270,124 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    @Test
+    void firstPacketKeepsItsPermitWhileConnectedLifecycleIsBlocked() throws Exception {
+        var stream = new FakeStream();
+        var connectedGate = new CompletableFuture<Void>();
+        var connectedEntered = new CompletableFuture<Void>();
+        TestSession.connectedGate = connectedGate;
+        TestSession.connectedEntered = connectedEntered;
+        var runtime = startDeterministic(stream, new AtomicLong());
+
+        try {
+            stream.enqueue(PEER_A, frame("first", "{}"));
+            var session = awaitSession();
+            connectedEntered.get(5, TimeUnit.SECONDS);
+            awaitCondition(
+                    () ->
+                            lastRegistration
+                                            .applicationJobQueue()
+                                            .snapshot()
+                                            .queuedApplicationJobs()
+                                    == 1,
+                    "the first packet must remain queued while onConnected is blocked");
+            assertTrue(lastRegistration.applicationJobQueue().snapshot().permitsInUse() >= 1);
+            assertEquals(0, session.dispatchCount.get());
+
+            var closing = runtime.closeAsync().toCompletableFuture();
+            connectedGate.complete(null);
+            closing.get(5, TimeUnit.SECONDS);
+            awaitCondition(
+                    () -> lastRegistration.applicationJobQueue().snapshot().permitsInUse() == 0,
+                    "closing the host must return the packet permit exactly once");
+            assertEquals(
+                    0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
+        } finally {
+            connectedGate.complete(null);
+        }
+    }
+
+    @Test
+    void connectionReadyBeforeFirstPacketKeepsPacketPermit() throws Exception {
+        var stream = new FakeStream();
+        var connectedGate = new CompletableFuture<Void>();
+        var connectedEntered = new CompletableFuture<Void>();
+        TestSession.connectedGate = connectedGate;
+        TestSession.connectedEntered = connectedEntered;
+        var runtime = startDeterministic(stream, new AtomicLong());
+
+        try {
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            stream.enqueue(PEER_A, frame("first", "{}"));
+            var session = awaitSession();
+            connectedEntered.get(5, TimeUnit.SECONDS);
+            awaitCondition(
+                    () ->
+                            lastRegistration
+                                            .applicationJobQueue()
+                                            .snapshot()
+                                            .queuedApplicationJobs()
+                                    == 1,
+                    "the first packet must remain queued while onConnected is blocked");
+            assertTrue(lastRegistration.applicationJobQueue().snapshot().permitsInUse() >= 1);
+            connectedGate.complete(null);
+            session.dispatchLatch.await(5, TimeUnit.SECONDS);
+            runtime.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            awaitCondition(
+                    () -> lastRegistration.applicationJobQueue().snapshot().permitsInUse() == 0,
+                    "the packet permit must be returned after handler entry");
+        } finally {
+            connectedGate.complete(null);
+        }
+    }
+
+    @Test
+    void onConnectedCompletesBeforeFirstPacketAndReleasesPermitAtHandlerEntry() throws Exception {
+        var stream = new FakeStream();
+        var connectedGate = new CompletableFuture<Void>();
+        var connectedEntered = new CompletableFuture<Void>();
+        var order = new CopyOnWriteArrayList<String>();
+        var permitsAtHandlerEntry = new AtomicLong(-1);
+        TestSession.connectedGate = connectedGate;
+        TestSession.connectedEntered = connectedEntered;
+        TestSession.connectionOrderProbe =
+                event -> {
+                    order.add(event);
+                    if (event.equals("packet-handler")) {
+                        permitsAtHandlerEntry.set(
+                                lastRegistration.applicationJobQueue().snapshot().permitsInUse());
+                    }
+                };
+        startDeterministic(stream, new AtomicLong());
+
+        try {
+            stream.enqueue(PEER_A, frame("first", "{}"));
+            var session = awaitSession();
+            connectedEntered.get(5, TimeUnit.SECONDS);
+            awaitCondition(
+                    () ->
+                            lastRegistration
+                                            .applicationJobQueue()
+                                            .snapshot()
+                                            .queuedApplicationJobs()
+                                    == 1,
+                    "the first packet must stay queued while onConnected is blocked");
+            assertTrue(lastRegistration.applicationJobQueue().snapshot().permitsInUse() >= 1);
+            assertEquals(0, session.dispatchCount.get());
+
+            connectedGate.complete(null);
+            assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(
+                    List.of("onConnected-enter", "onConnected-complete", "packet-handler"), order);
+            assertEquals(0L, permitsAtHandlerEntry.get());
+            awaitCondition(
+                    () -> lastRegistration.applicationJobQueue().snapshot().permitsInUse() == 0,
+                    "the packet permit must be returned at handler entry");
+        } finally {
+            connectedGate.complete(null);
+        }
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
@@ -1791,6 +1909,9 @@ final class ZLinkStreamRuntimeIngressTest {
         TestSession.failNextConstruction = false;
         TestSession.constructionHook = null;
         TestSession.onDisconnectedHook = null;
+        TestSession.connectedGate = null;
+        TestSession.connectedEntered = null;
+        TestSession.connectionOrderProbe = null;
         TestSession.recordCreationCallbacks = false;
         TestSession.replacementMode = ReplacementMode.NONE;
         TestSession.decodeWirePayload = false;
@@ -5788,6 +5909,9 @@ final class ZLinkStreamRuntimeIngressTest {
         private static volatile boolean holdFirstDispatch;
         private static volatile boolean failNextConstruction;
         private static volatile Runnable constructionHook;
+        private static volatile CompletableFuture<Void> connectedGate;
+        private static volatile CompletableFuture<Void> connectedEntered;
+        private static volatile Consumer<String> connectionOrderProbe;
         static volatile Runnable onDisconnectedHook;
         private static volatile boolean recordCreationCallbacks;
         private final List<String> creationCallbacks = new CopyOnWriteArrayList<>();
@@ -5833,8 +5957,19 @@ final class ZLinkStreamRuntimeIngressTest {
             if (recordCreationCallbacks) {
                 creationCallbacks.add("connected");
             }
+            Consumer<String> orderProbe = connectionOrderProbe;
+            if (orderProbe != null) orderProbe.accept("onConnected-enter");
             connected.complete(this);
-            return CompletableFuture.completedFuture(null);
+            CompletableFuture<Void> entered = connectedEntered;
+            if (entered != null) entered.complete(null);
+            CompletableFuture<Void> gate = connectedGate;
+            return gate == null
+                    ? CompletableFuture.completedFuture(null)
+                    : gate.thenRun(
+                            () -> {
+                                Consumer<String> probe = connectionOrderProbe;
+                                if (probe != null) probe.accept("onConnected-complete");
+                            });
         }
 
         @Override
@@ -5877,6 +6012,8 @@ final class ZLinkStreamRuntimeIngressTest {
         @Override
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
+            Consumer<String> orderProbe = connectionOrderProbe;
+            if (orderProbe != null) orderProbe.accept("packet-handler");
             if (recordCreationCallbacks) {
                 creationCallbacks.add("packet");
             }

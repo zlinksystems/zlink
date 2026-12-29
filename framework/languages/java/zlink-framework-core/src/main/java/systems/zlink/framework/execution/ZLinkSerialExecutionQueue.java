@@ -1808,7 +1808,9 @@ public final class ZLinkSerialExecutionQueue {
                         ZLinkFlowContext.current(),
                         null,
                         Lane.LIFECYCLE,
-                        false);
+                        false,
+                        null,
+                        !(lanePolicy instanceof ZLinkExecutionLanePolicy.Session));
         incrementOutstanding();
         publish(entry);
         return new EnqueueResult(entry, requestDrainLocked(entry));
@@ -4006,6 +4008,33 @@ public final class ZLinkSerialExecutionQueue {
                 RelocationBoundary relocationBoundary,
                 Lane lane,
                 boolean continuation,
+                CompletableFuture<Void> admission,
+                boolean transferPermit) {
+            this(
+                    sequence,
+                    record,
+                    null,
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission,
+                    transferPermit);
+        }
+
+        private Entry(
+                long sequence,
+                WireRecord record,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> result,
+                ZLinkFlowContext.State flow,
+                RelocationBoundary relocationBoundary,
+                Lane lane,
+                boolean continuation,
                 CompletableFuture<Void> admission) {
             this(
                     sequence,
@@ -4033,12 +4062,41 @@ public final class ZLinkSerialExecutionQueue {
                 Lane lane,
                 boolean continuation,
                 CompletableFuture<Void> admission) {
+            this(
+                    sequence,
+                    record,
+                    lazyRecord,
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission,
+                    true);
+        }
+
+        private Entry(
+                long sequence,
+                WireRecord record,
+                Supplier<WireRecord> lazyRecord,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> result,
+                ZLinkFlowContext.State flow,
+                RelocationBoundary relocationBoundary,
+                Lane lane,
+                boolean continuation,
+                CompletableFuture<Void> admission,
+                boolean transferPermit) {
             this.sequence = sequence;
             this.record = record;
             this.lazyRecord = lazyRecord;
             this.operation = operation;
             this.relocationRelease = relocationRelease;
-            this.applicationJobOwnership = ZLinkApplicationJobContext.transferQueuedOwnership();
+            this.applicationJobOwnership =
+                    transferPermit ? ZLinkApplicationJobContext.transferQueuedOwnership() : null;
             this.result = result == null ? acceptedResult() : result;
             this.admission = admission;
             this.flow = flow;
