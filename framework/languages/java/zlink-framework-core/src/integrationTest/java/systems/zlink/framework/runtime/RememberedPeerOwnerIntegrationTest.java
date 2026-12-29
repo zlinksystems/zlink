@@ -25,6 +25,7 @@ import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
@@ -37,6 +38,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRecordCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -63,6 +65,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -247,7 +250,8 @@ final class RememberedPeerOwnerIntegrationTest {
         String actorId = "silent-actor-" + id;
         String freshActorId = "fresh-actor-" + id;
         var store = new ControllableStore();
-        try (var owner = startOwner("owner-" + id, store, SHORT_POLL, Duration.ofSeconds(5));
+        var ownerStore = new OwnerStore(store);
+        try (var owner = startOwner("owner-" + id, ownerStore, SHORT_POLL, Duration.ofSeconds(5));
                 var autoCaller =
                         startCaller(
                                 "auto-" + id, store, owner, SHORT_POLL, LONG_CACHE, false, false);
@@ -281,8 +285,8 @@ final class RememberedPeerOwnerIntegrationTest {
                     await(
                             ZLinkFrameworkRuntimeTestAccess.storeLocationResolvers(silentPeer)
                                     .resolveActor(freshActorId)));
-            // Let admission prefetch and at least one PollingInterval refresh complete per caller.
-            store.awaitSucceededScans(3);
+            // No caller sends a warm-up message. Observe the receiving host alone.
+            ownerStore.awaitPeerLeases(autoCaller, manualCaller, silentPeer);
 
             try {
                 store.resetScanCounts();
@@ -540,7 +544,7 @@ final class RememberedPeerOwnerIntegrationTest {
 
     private static ZLinkFrameworkRuntime startOwner(
             String rid,
-            ControllableStore store,
+            ZLinkLocationStore store,
             Duration pollingInterval,
             Duration defaultRequestTimeout) {
         var options = ownerOptions(rid, store, pollingInterval, defaultRequestTimeout);
@@ -565,7 +569,7 @@ final class RememberedPeerOwnerIntegrationTest {
 
     private static DefaultZLinkFrameworkOptions ownerOptions(
             String rid,
-            ControllableStore store,
+            ZLinkLocationStore store,
             Duration pollingInterval,
             Duration defaultRequestTimeout) {
         var options = new DefaultZLinkFrameworkOptions();
@@ -698,6 +702,53 @@ final class RememberedPeerOwnerIntegrationTest {
         }
     }
 
+    private static final class OwnerStore implements ZLinkLocationStore {
+        private final ControllableStore store;
+        private final ConcurrentHashMap<ZLinkStoreKey, CompletableFuture<Void>> reads =
+                new ConcurrentHashMap<>();
+
+        OwnerStore(ControllableStore store) {
+            this.store = store;
+        }
+
+        private CompletableFuture<Void> observed(ZLinkStoreKey key) {
+            return reads.computeIfAbsent(key, ignored -> new CompletableFuture<>());
+        }
+
+        void awaitPeerLeases(ZLinkFrameworkRuntime... callers) throws Exception {
+            var ready = new CompletableFuture<?>[callers.length];
+            for (int i = 0; i < callers.length; i++) {
+                String ownerId =
+                        ZLinkFrameworkRuntimeTestAccess.locationRuntime(callers[i]).ownerId();
+                ready[i] = observed(ZLinkOwnerLeaseRecordCodec.key(ownerId));
+            }
+            await(CompletableFuture.allOf(ready));
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            var read = store.read(key, cancellation);
+            read.thenAccept(
+                    result -> {
+                        if (result instanceof ZLinkStoreReadFound) observed(key).complete(null);
+                    });
+            return read;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            return store.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return store.scan(request, cancellation);
+        }
+    }
+
     private static final class ControllableStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicBoolean fail = new AtomicBoolean();
@@ -706,7 +757,6 @@ final class RememberedPeerOwnerIntegrationTest {
                 new AtomicReference<>(CompletableFuture.completedFuture(null));
         private final AtomicInteger reads = new AtomicInteger();
         private final AtomicInteger failedReads = new AtomicInteger();
-        private final AtomicInteger succeededScans = new AtomicInteger();
         private final AtomicInteger failedScans = new AtomicInteger();
         private final AtomicInteger heldOperations = new AtomicInteger();
 
@@ -730,13 +780,8 @@ final class RememberedPeerOwnerIntegrationTest {
         }
 
         void resetScanCounts() {
-            succeededScans.set(0);
             failedScans.set(0);
             heldOperations.set(0);
-        }
-
-        void awaitSucceededScans(int min) throws InterruptedException {
-            awaitCount(succeededScans, min, "succeeded scans");
         }
 
         void awaitFailedScans(int min) throws InterruptedException {
@@ -798,11 +843,7 @@ final class RememberedPeerOwnerIntegrationTest {
                 heldOperations.incrementAndGet();
                 return gate.get().thenCompose(ignored -> inner.scan(request, cancellation));
             }
-            return inner.scan(request, cancellation)
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure == null) succeededScans.incrementAndGet();
-                            });
+            return inner.scan(request, cancellation);
         }
     }
 
