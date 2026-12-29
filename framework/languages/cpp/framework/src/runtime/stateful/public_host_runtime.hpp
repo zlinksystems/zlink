@@ -295,12 +295,72 @@ struct user_spot_materialize_result_t
     std::function<task_t<void> (bool)> preparation_terminal;
 };
 
-using user_spot_materializer_t =
-  std::function<task_t<user_spot_materialize_result_t> (const stateful::object_ref_t &,
-                                                        const std::string &,
-                                                        const std::vector<std::byte> &,
-                                                        const std::string &,
-                                                        std::chrono::steady_clock::time_point)>;
+struct user_spot_materializer_t
+{
+    using fn_t =
+      std::function<task_t<user_spot_materialize_result_t> (const stateful::object_ref_t &,
+                                                            const std::string &,
+                                                            const std::vector<std::byte> &,
+                                                            const std::string &,
+                                                            std::chrono::steady_clock::time_point)>;
+
+    user_spot_materializer_t () = default;
+    user_spot_materializer_t (std::nullptr_t) noexcept {}
+    user_spot_materializer_t (fn_t fn) noexcept : _fn (std::move (fn)) {}
+
+    template <typename Fn>
+        requires (!std::same_as<std::remove_cvref_t<Fn>, user_spot_materializer_t>
+                  && !std::same_as<std::remove_cvref_t<Fn>, fn_t>
+                  && std::invocable<Fn &,
+                                    const stateful::object_ref_t &,
+                                    const std::string &,
+                                    const std::vector<std::byte> &,
+                                    const std::string &,
+                                    std::chrono::steady_clock::time_point>)
+    user_spot_materializer_t (Fn &&fn) : _fn (std::forward<Fn> (fn))
+    {
+    }
+
+    template <typename Fn>
+        requires (!std::same_as<std::remove_cvref_t<Fn>, user_spot_materializer_t>
+                  && !std::same_as<std::remove_cvref_t<Fn>, fn_t>
+                  && !std::invocable<Fn &,
+                                     const stateful::object_ref_t &,
+                                     const std::string &,
+                                     const std::vector<std::byte> &,
+                                     const std::string &,
+                                     std::chrono::steady_clock::time_point>
+                  && std::invocable<Fn &,
+                                    const stateful::object_ref_t &,
+                                    const std::string &,
+                                    const std::vector<std::byte> &,
+                                    const std::string &>)
+    user_spot_materializer_t (Fn &&fn) :
+        _fn ([inner = std::forward<Fn> (fn)] (const stateful::object_ref_t &object,
+                                              const std::string &stable_type,
+                                              const std::vector<std::byte> &payload,
+                                              const std::string &content_type,
+                                              std::chrono::steady_clock::time_point) mutable {
+            return inner (object, stable_type, payload, content_type);
+        })
+    {
+    }
+
+    explicit operator bool () const noexcept { return static_cast<bool> (_fn); }
+
+    task_t<user_spot_materialize_result_t>
+    operator() (const stateful::object_ref_t &object,
+                const std::string &stable_type,
+                const std::vector<std::byte> &payload,
+                const std::string &content_type,
+                std::chrono::steady_clock::time_point deadline) const
+    {
+        return _fn (object, stable_type, payload, content_type, deadline);
+    }
+
+  private:
+    fn_t _fn;
+};
 
 /* Close step 1 of one authority kind (Spot address messaging §7). An empty
  * `release` means step 1 ended the Close with `result` and left the authority
