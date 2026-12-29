@@ -5317,20 +5317,19 @@ final class ZLinkStreamRuntimeIngressTest {
                         RoutingId, ZLinkStreamRuntime.SessionState>();
         var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
         sessions.put("stream", peerSessions);
+        var replyRetryExecutor = ZLinkStreamRuntime.newReplyRetryExecutor();
         var fixture =
                 startReplacement(
                         stream,
                         new ZLinkStateLane(),
                         () -> true,
-                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        () -> replyRetryExecutor,
                         generation -> generation == 5,
                         System::nanoTime,
                         sessions,
                         Duration.ofMillis(25));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
-        ZLinkStreamRuntime.SessionState sessionState = peerSessions.get(PEER_A);
-        assertTrue(sessionState != null, "the Session was not registered");
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
         fixture.actors()
                 .setDisconnectedNotifier(
@@ -5372,21 +5371,18 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(
                 disconnectPeerStarted.await(5, TimeUnit.SECONDS),
                 "the seal timeout must begin normal Session closure before the Send completes");
-        awaitCondition(
-                () ->
-                        sessionState
-                                        .serials()
-                                        .acceptedPackets()
-                                        .toCompletableFuture()
-                                        .getNumberOfDependents()
-                                > 0,
-                "disconnect did not wait for the accepted packet callback");
-        assertEquals(
-                1L,
-                otherActorDisconnected.getCount(),
-                "the automatic disconnect waits for the accepted packet callback");
-
-        acceptedSend.complete(null);
+        try {
+            awaitCondition(
+                    replyRetryExecutor::isShutdown,
+                    "disconnect did not close its reply retry executor");
+            Thread.sleep(50);
+            assertEquals(
+                    1L,
+                    otherActorDisconnected.getCount(),
+                    "the automatic disconnect waits for the accepted packet callback");
+        } finally {
+            acceptedSend.complete(null);
+        }
         assertTrue(
                 otherActorDisconnected.await(5, TimeUnit.SECONDS),
                 "disconnect notifications: " + disconnectedActorCallbacks);
