@@ -484,9 +484,8 @@ task_t<void> mesh_node_runtime_t::start (
         if (--callback_gate->active == 0)
             callback_gate->changed.notify_all ();
     };
-    auto runtime_peer_disconnect = [weak_node, callback_gate,
-                                    failures = _state->spot_state->runtime_failures ()] (
-                                     const mesh_peer_connection_t &connection) {
+    auto runtime_peer_disconnect = [weak_node,
+                                    callback_gate] (const mesh_peer_connection_t &connection) {
         {
             std::lock_guard lock (callback_gate->mutex);
             if (callback_gate->stopping)
@@ -497,18 +496,11 @@ task_t<void> mesh_node_runtime_t::start (
         try {
             node = weak_node.lock ();
             if (node) {
-                if (connection.expected_routing_id) {
-                    (void) failures->capture ([&] {
-                        node->transport ().disconnect_peer_intent (*connection.expected_routing_id,
-                                                                   connection.endpoint, false);
-                    });
-                } else {
-                    try {
-                        node->transport ().disconnect_peer_intent (connection.endpoint);
-                    }
-                    catch (...) {
-                    }
-                }
+                if (connection.expected_routing_id)
+                    node->transport ().disconnect_peer_intent (*connection.expected_routing_id,
+                                                               connection.endpoint, false);
+                else
+                    node->transport ().disconnect_peer_intent (connection.endpoint);
             }
         }
         catch (...) {

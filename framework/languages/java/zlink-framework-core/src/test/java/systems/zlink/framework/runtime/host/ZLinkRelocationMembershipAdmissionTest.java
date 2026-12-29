@@ -1415,6 +1415,10 @@ final class ZLinkRelocationMembershipAdmissionTest {
             fixture.join(fixture.source, leaving, room);
             String incoming = fixture.createOnOther(Kind.ACTOR, "incoming");
 
+            // The first scan finds no eligible target. Hold its retry so the source
+            // remains SERVING until both hosts have reported their ready peers.
+            var retry = new ZLinkRelocationPreflightWorkloadTest.Gate();
+            fixture.holdTargetScan(2, retry);
             var relocation = fixture.relocateSource(WAIT.multipliedBy(2));
             await(fixture.firstTargetScan);
             assertTrue(fixture.allSourceAdmissionsOpen());
@@ -1445,7 +1449,12 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 assertFalse(relocation.toCompletableFuture().isDone());
                 assertFalse(fixture.everClosedDuringScan.get());
 
-                fixture.startTarget();
+                try {
+                    await(retry.entered);
+                    fixture.startTarget();
+                } finally {
+                    retry.release.complete(null);
+                }
                 assertRelocated(relocation);
             }
 

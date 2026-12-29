@@ -199,10 +199,12 @@ struct location_auto_connect_test_access_t
         return service.run_loop (service._runtime->owner_lease_observation ());
     }
 
-    static task_t<void>
-    reconcile (service_t &service, loop_t &loop, std::shared_ptr<const mesh_sources_t> sources)
+    static task_t<void> reconcile (service_t &service,
+                                   loop_t &loop,
+                                   std::shared_ptr<const mesh_sources_t> sources,
+                                   bool published = true)
     {
-        return service.reconcile (&loop, std::move (sources), true);
+        return service.reconcile (&loop, std::move (sources), published);
     }
 
     static task_t<void> finish_loop (service_t &service, task_t<void> pending)
