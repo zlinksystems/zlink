@@ -2155,6 +2155,18 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
+    public void Session_route_convergence_is_single_flight()
+    {
+        var stage = CreateTargetStageForHeldJournal();
+
+        Assert.True(stage.TryBeginSessionRouteConvergence());
+        Assert.False(stage.TryBeginSessionRouteConvergence());
+        stage.EndSessionRouteConvergence();
+        Assert.True(stage.TryBeginSessionRouteConvergence());
+        stage.EndSessionRouteConvergence();
+    }
+
+    [Fact]
     public async Task FirstAdmissionOpeningCreatesStableDrain()
     {
         var stage = CreateTargetStageForHeldJournal();

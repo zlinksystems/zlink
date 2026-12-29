@@ -1115,7 +1115,9 @@ public sealed partial class HostRelocationSealStageTests
             roots,
             true,
             relocateSpots: true,
-            canonicalTransportProbe: canonicalTransportProbe
+            canonicalTransportProbe: canonicalTransportProbe,
+            configureServices: services =>
+                services.AddLogging(logging => logging.AddProvider(backlog))
         );
         var builder = Host.CreateApplicationBuilder();
         var handler = new SealStageHandler();
