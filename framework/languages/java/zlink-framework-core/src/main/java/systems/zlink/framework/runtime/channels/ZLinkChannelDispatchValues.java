@@ -6,6 +6,8 @@ import systems.zlink.framework.ZLinkHandlerFilterContext;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkPublishMessageContext;
 import systems.zlink.framework.channels.ZLinkRouteMessageContext;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 import java.time.Instant;
 import java.util.Map;
@@ -66,6 +68,12 @@ final class DefaultHandlerFilterContext implements ZLinkHandlerFilterContext {
 final class PayloadDecodeDispatchException extends RuntimeException {
     PayloadDecodeDispatchException(String message, Throwable cause) {
         super(message, cause);
+    }
+}
+
+final class FrameworkPayloadDecodeException extends ZLinkFrameworkException {
+    FrameworkPayloadDecodeException(String message, Throwable cause) {
+        super(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, message, cause);
     }
 }
 

@@ -464,9 +464,9 @@ task_t<spot_create_result_t> spot_create_call_t::async ()
         try {
             source->ensure_relocation_turn_open ();
         }
-        catch (const framework_exception_t &error) {
+        catch (const framework_exception_t &) {
             return task_t<spot_create_result_t> (
-              detail::result_access_t::failure<spot_create_result_t> (error));
+              detail::result_access_t::failure<spot_create_result_t> (std::current_exception ()));
         }
     }
     if (!_state->node)
@@ -521,9 +521,10 @@ task_t<std::optional<spot_ref_t>> spot_manager_t::find (spot_id_t spot_id) const
         try {
             source->ensure_relocation_turn_open ();
         }
-        catch (const framework_exception_t &error) {
+        catch (const framework_exception_t &) {
             return task_t<std::optional<spot_ref_t>> (
-              detail::result_access_t::failure<std::optional<spot_ref_t>> (error));
+              detail::result_access_t::failure<std::optional<spot_ref_t>> (
+                std::current_exception ()));
         }
     }
     if (!_state)
@@ -545,8 +546,9 @@ task_t<bool> spot_manager_t::close (spot_ref_t spot)
         try {
             source->ensure_relocation_turn_open ();
         }
-        catch (const framework_exception_t &error) {
-            return task_t<bool> (detail::result_access_t::failure<bool> (error));
+        catch (const framework_exception_t &) {
+            return task_t<bool> (
+              detail::result_access_t::failure<bool> (std::current_exception ()));
         }
     }
     if (!_state)

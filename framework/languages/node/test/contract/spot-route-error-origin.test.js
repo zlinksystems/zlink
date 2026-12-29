@@ -129,7 +129,7 @@ test('D5 application handler failure reply never carries the framework origin ma
   assert.equal(await dispatch.dispatch(received), true);
   const header = decodeReplyHeader(replies);
   assert.equal(header.kind, 5);
-  assert.equal(header.errorMessage, 'application failure');
+  assert.equal(header.errorMessage, 'The request failed.');
   assert.equal(Object.prototype.hasOwnProperty.call(header.metadata ?? {}, ORIGIN_KEY), false);
 });
 
@@ -285,7 +285,7 @@ for (const scenario of [
         });
       } else if (scenario.failing) {
         assert.deepEqual(reply, {
-          error: 'application spot failure',
+          error: 'The request failed.',
           kind: ZLinkFrameworkErrorKind.InternalFailure,
           origin: 'application'
         });

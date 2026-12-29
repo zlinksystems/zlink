@@ -14,6 +14,7 @@
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
@@ -89,9 +90,13 @@ zlink::message_t stream_error_payload (std::string code, std::string message)
 zlink::message_t stream_error_payload (const result_t<void> &error)
 {
     const auto *failure = error.error ();
+    if (!failure)
+        return stream_error_payload (
+          stream_error_code (framework_error_kind_t::internal_failure),
+          std::string (runtime::messaging::remote_application_failure_message));
     return stream_error_payload (
-      stream_error_code (failure ? failure->kind () : framework_error_kind_t::internal_failure),
-      failure ? failure->what () : "STREAM request failed");
+      stream_error_code (failure->kind ()),
+      std::string (runtime::messaging::remote_failure_message (*failure)));
 }
 
 std::string_view stream_content_type (stream_codec_t codec) noexcept
@@ -251,9 +256,12 @@ class stream_write_call_state_t
             try {
                 payload = _compression_codec->compress (payload);
             }
+            catch (const framework_exception_t &) {
+                throw;
+            }
             catch (const std::exception &error) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             error.what ());
+                throw detail::with_cause (
+                  framework_exception_t (framework_error_kind_t::internal_failure, error.what ()));
             }
             flags = flags | stream_header_flags_t::payload_compressed;
         }
@@ -443,16 +451,12 @@ class stream_session_dispatcher_t
                 auto callback_task = finish.callback ();
                 detail::observe_task_completion (callback_task, std::move (finish));
             }
-            catch (const framework_exception_t &error) {
-                finish (detail::result_access_t::failure<void> (error));
-            }
-            catch (const std::exception &error) {
-                finish (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 error.what ()));
+            catch (const framework_exception_t &) {
+                finish (detail::result_access_t::failure<void> (std::current_exception ()));
             }
             catch (...) {
-                finish (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "stream session callback threw an exception"));
+                finish (detail::result_access_t::failure<void> (
+                  runtime::messaging::application_failure_from_current_exception ()));
             }
         };
         bool posted = false;
@@ -552,14 +556,22 @@ task_t<void> dispatch_packet_session_callback (
                 authentication->finish (succeeded);
         }
     } completion{std::move (authentication)};
-    auto task = [&] {
-        const stream_relay_dispatch_scope_t relay_scope (invocation->header,
-                                                         invocation->reply_submission);
-        if (invocation->ticket_used)
-            invocation->ticket_used ();
-        return session->on_packet (stream, invocation->context, invocation->payload);
-    }();
-    co_await task;
+    try {
+        auto task = [&] {
+            const stream_relay_dispatch_scope_t relay_scope (invocation->header,
+                                                             invocation->reply_submission);
+            if (invocation->ticket_used)
+                invocation->ticket_used ();
+            return session->on_packet (stream, invocation->context, invocation->payload);
+        }();
+        co_await task;
+    }
+    catch (const framework_exception_t &) {
+        std::rethrow_exception (runtime::messaging::handler_failure (std::current_exception ()));
+    }
+    catch (...) {
+        throw runtime::messaging::application_failure_from_current_exception ();
+    }
     completion.succeeded = true;
 }
 
@@ -1146,8 +1158,9 @@ stream_send_call_t stream_t::write_packet (const zlink::framework::message_t &pa
                                    _state->compression_codec,
                                    detail::stream_runtime_t::stream_submitter (_state));
     }
-    catch (const framework_exception_t &error) {
-        return stream_send_call_t (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        return stream_send_call_t (
+          detail::result_access_t::failure<void> (std::current_exception ()));
     }
 }
 
@@ -1190,8 +1203,9 @@ stream_write_call_t stream_t::reply_packet (const zlink::framework::message_t &p
         call._state->reply_submission (_reply_submission);
         return call;
     }
-    catch (const framework_exception_t &error) {
-        return stream_write_call_t (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        return stream_write_call_t (
+          detail::result_access_t::failure<void> (std::current_exception ()));
     }
 }
 
@@ -1386,9 +1400,12 @@ decompress_stream_payload (const zlink::message_t &payload,
         }
         return result_t<zlink::message_t>::success (std::move (decoded));
     }
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<zlink::message_t> (std::current_exception ());
+    }
     catch (const std::exception &error) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
-                                                    error.what ());
+        return detail::result_access_t::failure<zlink::message_t> (detail::with_cause (
+          framework_exception_t (framework_error_kind_t::protocol_error, error.what ())));
     }
 }
 

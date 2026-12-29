@@ -17,6 +17,7 @@
 #include "runtime/streams/stream_header_codec.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -311,6 +312,7 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
             continue;
         }
         catch (const framework_exception_t &error) {
+            const auto failure = std::current_exception ();
             detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
                 return message_dispatch_error_event_t{
                   .surface = dispatch_error_surface_t::spot_actor,
@@ -319,13 +321,14 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .action = dispatch_error_action_t::drop,
                   .packet_name = packet_name,
                   .actor_id = actor_id,
-                  .exception = std::make_exception_ptr (error)};
+                  .exception = failure};
             });
-            completion->complete (detail::result_access_t::failure<void> (error));
+            completion->complete (detail::result_access_t::failure<void> (
+              runtime::messaging::handler_failure (failure)));
         }
-        catch (const std::exception &error) {
-            const framework_exception_t failure (framework_error_kind_t::internal_failure,
-                                                 error.what ());
+        catch (const std::exception &) {
+            const framework_exception_t failure =
+              runtime::messaging::application_failure_from_current_exception ();
             detail::dispatch_error_reporter_t (state->dispatch).report_lazy ([&] {
                 return message_dispatch_error_event_t{
                   .surface = dispatch_error_surface_t::spot_actor,
@@ -336,8 +339,7 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .actor_id = actor_id,
                   .exception = std::make_exception_ptr (failure)};
             });
-            completion->complete (
-              result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
+            completion->complete (detail::result_access_t::failure<void> (failure));
         }
         catch (...) {
             const auto exception = std::current_exception ();
@@ -351,9 +353,8 @@ void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &
                   .actor_id = actor_id,
                   .exception = exception};
             });
-            completion->complete (
-              result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                       "actor session relay threw a non-standard exception"));
+            completion->complete (detail::result_access_t::failure<void> (
+              runtime::messaging::application_failure_from_current_exception ()));
         }
     }
 }
@@ -729,8 +730,9 @@ decode_actor_reply (const runtime::messaging::message_parts_t &parts)
         }
         return result_t<std::optional<zlink::message_t>>::success (std::move (body));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<std::optional<zlink::message_t>> (error);
+    catch (const framework_exception_t &) {
+        return detail::result_access_t::failure<std::optional<zlink::message_t>> (
+          std::current_exception ());
     }
     catch (const nlohmann::json::exception &error) {
         return result_t<std::optional<zlink::message_t>>::failure (
@@ -837,9 +839,9 @@ bound_session_send_call_t bound_session_t::send (const message_t &payload)
         auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
         return send_erased (std::move (packet_name), codec, raw_payload);
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         return bound_session_send_call_t (
-          send_call_t (detail::result_access_t::failure<void> (error)));
+          send_call_t (detail::result_access_t::failure<void> (std::current_exception ())));
     }
 }
 
@@ -859,9 +861,9 @@ bound_session_send_call_t bound_session_t::send_typed (
         const auto codec = detail::stream_codec_from_content_type (serialized.content_type);
         return send_erased (std::move (packet_name), codec, payload);
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         return bound_session_send_call_t (
-          send_call_t (detail::result_access_t::failure<void> (error)));
+          send_call_t (detail::result_access_t::failure<void> (std::current_exception ())));
     }
 }
 
@@ -881,9 +883,9 @@ bound_session_send_call_t bound_session_t::send_typed (std::string packet_name,
           detail::stream_codec_from_content_type (_state->serializers->content_type (message_type));
         return send_erased (std::move (packet_name), codec, payload);
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         return bound_session_send_call_t (
-          send_call_t (detail::result_access_t::failure<void> (error)));
+          send_call_t (detail::result_access_t::failure<void> (std::current_exception ())));
     }
 }
 
@@ -1213,8 +1215,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                      co_return detail::current_exception_result<void> ();
                  }
                  catch (const std::exception &error) {
-                     co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                        error.what ());
+                     co_return detail::result_access_t::failure<void> (
+                       detail::with_cause (framework_exception_t (
+                         framework_error_kind_t::internal_failure, error.what ())));
                  }
              },
              std::move (complete), !local_submission},
@@ -1568,8 +1571,8 @@ task_t<void> session_actor_t::relay_internal (
     try {
         payload = detail::message_to_raw (message, *_state->serializers);
     }
-    catch (const framework_exception_t &error) {
-        return task_t<void> (detail::result_access_t::failure<void> (error));
+    catch (const framework_exception_t &) {
+        return task_t<void> (detail::result_access_t::failure<void> (std::current_exception ()));
     }
 
     detail::actor_gateway_state_t::relay_dispatcher_t dispatcher;
@@ -1671,10 +1674,8 @@ task_t<void> session_actor_t::relay_internal (
                   dispatcher (actor, std::move (*actor_context), relay_header, payload,
                               std::move (relay_source), std::chrono::milliseconds::zero ()));
                 if (!dispatched) {
-                    co_return result_t<void>::failure (detail::failure_kind (dispatched),
-                                                       dispatched.error () != nullptr
-                                                         ? dispatched.error ()->what ()
-                                                         : "actor session relay failed");
+                    co_return detail::propagate_failure<void> (dispatched,
+                                                               "actor session relay failed");
                 }
                 co_return result_t<void>::success ();
             });
