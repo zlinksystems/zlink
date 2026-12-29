@@ -486,6 +486,53 @@ test('In-flight server disconnect finishes that request with Unavailable (not No
   }
 });
 
+test('PAUSED server is bypassed while both servers are ready', async (t) => {
+  const ctx = zlink.createContext();
+  const routerA = zlink.createRouterSocket(ctx);
+  t.after(() => {
+    routerA.close();
+    ctx.close();
+  });
+  routerA.setRoutingId(zlink.RoutingId.from('paused-A'));
+  routerA.bind('tcp://127.0.0.1:0');
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        client: { manualConnections: [routerA.options.lastEndpoint] },
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'healthy-B' },
+        requestHandlers: [{ packetName: 'Ping', handler: { handle: ({ n }) => ({ from: 'B', n }) } }]
+      }
+    }
+  });
+  let monitor;
+  const backendAdapterFactory = observeDealer((dealer) => {
+    // Read the DEALER's existing monitor without consuming its events.
+    const open = dealer.monitorOpen.bind(dealer);
+    dealer.monitorOpen = (...args) => {
+      monitor = open(...args);
+      return monitor;
+    };
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, { backendAdapterFactory });
+  await host.start();
+  t.after(() => host.stop());
+  const client = new framework.DefaultZLinkRouteClient(
+    registration, host.routeTransport, undefined, host.channelTransport
+  );
+  class Ping {
+    constructor(n) { this.n = n; }
+  }
+
+  await waitUntil(() => host.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+  routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
+  await waitUntil(() => monitor.status().flowPausedConnections === 1n);
+  for (let n = 1; n <= 10; n++) {
+    const reply = await client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+    assert.deepEqual(reply, { from: 'B', n });
+  }
+  assert.equal(host.clientServerRuntime.snapshot('orders').readyTargetCount, 2);
+});
+
 test('Blocked server is bypassed to healthy server and unsolicited server push logs protocol error without disconnecting', async () => {
   const ctx = zlink.createContext();
   const routerA = zlink.createRouterSocket(ctx);

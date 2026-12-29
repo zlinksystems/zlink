@@ -18,6 +18,7 @@ import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -442,6 +443,73 @@ final class ZLinkClientServerSingleDealerTest {
                 pendingSend.get(3, TimeUnit.SECONDS);
                 assertTrue(PingHandler.received.await(3, TimeUnit.SECONDS));
                 assertEquals("Z:wake", pendingReq.get(3, TimeUnit.SECONDS).text());
+            }
+        }
+    }
+
+    @Test
+    void pausedServerIsBypassedWhileBothServersAreReady() throws Exception {
+        try (Context ctx = Zlink.createContext();
+                RouterSocket routerA = ctx.createRouterSocket()) {
+            routerA.setRoutingId(RoutingId.from("paused-a"));
+            routerA.bind("tcp://127.0.0.1:*");
+            var options = new DefaultZLinkFrameworkOptions();
+            options.addClientServerChannel("pause")
+                    .client()
+                    .connect(routerA.options().lastEndpoint());
+            options.addClientServerChannel("pause")
+                    .server()
+                    .setBindHost("127.0.0.1")
+                    .listen()
+                    .setWeight(0)
+                    .addRequestHandler(TagBHandler.class, EchoReq.class, EchoRes.class);
+
+            try (var runtime = start(options)) {
+                awaitStatus(
+                        runtime,
+                        "pause",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.isReady()
+                                        && st.targets().stream().anyMatch(t -> t.weight() == 0));
+                var dealer =
+                        ZLinkFrameworkRuntimeTestAccess.channels(runtime)
+                                .clientServerClientRuntime("pause")
+                                .dealer();
+                routerA.options().receiveFlowState(ReceiveFlowState.PAUSED);
+                // Only A is eligible. A small probe waits once the DEALER sees PAUSED.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    assertTrue(System.nanoTime() < deadline, "DEALER did not observe PAUSED");
+                    try (Message probe = Message.from("probe")) {
+                        var admission = dealer.sendDirect(probe);
+                        if (!ZLinkOneWayCalls.isImmediateAdmission(admission)) {
+                            assertTrue(admission.toCompletableFuture().cancel(false));
+                            break;
+                        }
+                    }
+                    Thread.sleep(10);
+                }
+                runtime.channelRuntimeOptions()
+                        .clientServerChannel("pause")
+                        .configureServerSocket()
+                        .weight(100);
+                awaitStatus(
+                        runtime,
+                        "pause",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.targets().stream().allMatch(t -> t.weight() == 100));
+                for (int i = 0; i < 10; i++) {
+                    EchoRes reply =
+                            runtime.client()
+                                    .requestToChannel("pause", new EchoReq("r" + i))
+                                    .timeout(Duration.ofSeconds(3))
+                                    .submit(EchoRes.class)
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+                    assertEquals("B:r" + i, reply.text());
+                }
             }
         }
     }
