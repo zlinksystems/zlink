@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -206,6 +208,42 @@ public sealed class ShutdownHeldHandlerTests
                     break;
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_after_route_mesh_listener_bind_failure_is_safe(bool asynchronous)
+    {
+        using var blocker = new TcpListener(IPAddress.Loopback, 0);
+        blocker.Server.ExclusiveAddressUse = true;
+        blocker.Start();
+        var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
+        var server = Build(
+            new ZLinkInMemoryProviderLocationStore(),
+            new Probe(),
+            Work.SpotLocal,
+            port
+        );
+
+        var startFailure = await Record.ExceptionAsync(() => server.StartAsync());
+        Assert.NotNull(startFailure);
+        IEnumerable<Exception> startFailures = startFailure is AggregateException aggregate
+            ? aggregate.Flatten().InnerExceptions
+            : [startFailure];
+        Assert.True(
+            startFailures.All(static failure => failure is not ObjectDisposedException),
+            startFailure.ToString()
+        );
+        Assert.Contains(
+            startFailures,
+            static failure => failure is Systems.Zlink.ZlinkBindException
+        );
+
+        if (asynchronous)
+            await ((IAsyncDisposable)server).DisposeAsync();
+        else
+            server.Dispose();
     }
 
     /// <summary>
