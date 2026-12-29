@@ -679,9 +679,11 @@ int session_relay_other_path_observation ()
             observation->first_ok.store (true, std::memory_order_release);
             host::pending_operation_t operation;
             const auto started_at = std::chrono::steady_clock::now ();
+            std::vector<zlink::message_t> second_parts;
+            second_parts.push_back (zlink::message_t::from (std::string ("boundary-second")));
             const auto submitted = co_await owner->request_to_actor (
-              local_actor_ref, {zlink::message_t::from (std::string ("boundary-second"))},
-              operation, std::chrono::milliseconds (1500));
+              local_actor_ref, std::move (second_parts), operation,
+              std::chrono::milliseconds (1500));
             observation->second_submitted.store (submitted == zlink::submit_result_t::ok,
                                                  std::memory_order_release);
             auto second_task =
