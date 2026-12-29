@@ -64,36 +64,59 @@ test('a failed cleanup with residual staging rejects Prepare and reports the att
   assert.equal(f.events.length, 0);
 });
 
-test('late target publication invalidates the waiting source before Restore', async (t) => {
-  const f = overlappingPrepare();
-  const commit = deferred();
-  const reading = deferred();
-  f.stage.offer = {
-    reservation: {
-      plan: { targetDescriptor: { meshName: 'mesh' } },
-      prepared: { actor: { expected: { objectGeneration: 5n } } }
-    }
-  };
-  f.runtime.options.locationStore = () => ({
-    async readAuthority() {
-      reading.resolve();
-      await commit.promise;
-      return { kind: 'snapshot', objectGeneration: 6n,
-        relocation: { relocationId: 'previous', phase: 'committed' } };
-    }
+for (const [name, relocation, outcome] of [
+  ['previous publication', { relocationId: 'previous', phase: 'committed' }, 'committed'],
+  ['next capture after publication', { relocationId: 'next', phase: 'captured' }, 'stale'],
+  ['different target attempt', { relocationId: 'previous', phase: 'committed', target: { attemptGeneration: 2n } }, 'stale']
+]) {
+  test(name + ' invalidates the waiting source before Restore', async (t) => {
+    const f = overlappingPrepare();
+    const commit = deferred();
+    const reading = deferred();
+    const allocation = { descriptor: { rid: 'source' }, objectKind: 'actor', stableType: 'Player' };
+    const expected = {
+      objectGeneration: 5n, authorityOwnerGeneration: 11n, ownerId: 'source',
+      ownerLeaseGeneration: 1n, allocation, storeVersion: { value: 'v1' },
+      relocation: { relocationId: 'previous', target: { attemptGeneration: 1n } }
+    };
+    const plan = {
+      targetDescriptor: { meshName: 'mesh', rid: 'target' },
+      targetOwner: { ownerId: 'target', leaseGeneration: 2n }
+    };
+    const prepared = { plan, actor: { key: { value: 'actor:a' }, expected, targetAuthorityPayload: Buffer.from('published') } };
+    f.stage.offer = { reservation: { plan, prepared } };
+    f.runtime.options.locationStore = () => ({
+      async readAuthority() {
+        reading.resolve();
+        await commit.promise;
+        return {
+          ...expected, kind: 'snapshot', authorityOwnerGeneration: 12n, ownerId: 'target',
+          ownerLeaseGeneration: 2n, storeVersion: { value: 'v2' },
+          allocation: { ...allocation, descriptor: plan.targetDescriptor },
+          payload: prepared.actor.targetAuthorityPayload,
+          relocation: { target: { attemptGeneration: 1n }, ...relocation }
+        };
+      }
+    });
+    let observed;
+    t.mock.method(f.runtime, 'finalizeTargetStage', async () => {
+      observed = await f.runtime.readAggregateForCommitRetry(prepared);
+      f.runtime.targetStages.delete('previous');
+    });
+    const inventory = f.runtime.resolveTargetParticipantInventory;
+    f.runtime.resolveTargetParticipantInventory = async (...args) => {
+      if (f.stage.staging) throw new Error('source inventory superseded');
+      return inventory(...args);
+    };
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const operation = assert.rejects(f.prepareTarget(), /source inventory superseded/);
+    await reading.promise;
+    assert.equal(f.events.length, 0);
+    commit.resolve();
+    await turn();
+    t.mock.timers.tick(Number(f.prepare.deadlineUnixMs) - Date.now());
+    await operation;
+    assert.equal(observed.kind, outcome);
+    assert.equal(f.events.length, 0);
   });
-  t.mock.method(f.runtime, 'finalizeTargetStage', async () => {
-    f.runtime.targetStages.delete('previous');
-  });
-  const inventory = f.runtime.resolveTargetParticipantInventory;
-  f.runtime.resolveTargetParticipantInventory = async (...args) => {
-    if (f.stage.staging) throw new Error('source inventory superseded');
-    return inventory(...args);
-  };
-  const operation = f.prepareTarget();
-  await reading.promise;
-  assert.equal(f.events.length, 0);
-  commit.resolve();
-  await assert.rejects(operation, /source inventory superseded/);
-  assert.equal(f.events.length, 0);
-});
+}

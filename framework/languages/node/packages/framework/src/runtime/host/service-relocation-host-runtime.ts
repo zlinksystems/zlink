@@ -4450,8 +4450,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.trackTargetFinalize(stage, this.discardTargetStage(stagingId, stage));
         break;
       }
-      // The representative row fences the whole inventory. Preserve can already
-      // have been followed by another capture under the same source tenure.
+      // Only the exact source tenure and StoreVersion keep the previous CAS viable.
+      // A later capture can replace either Preserve or the committed target record.
       const { prepared } = stage.offer.reservation;
       const primary = stage.staging.primaryAuthorityKey;
       const expected =
@@ -4466,13 +4466,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
       signal.throwIfAborted();
       if (stage.finalize !== undefined) break;
-      if (
-        current?.kind === 'snapshot' &&
-        ((isSourceOwner(current, expected) && !isExactSourceAuthority(current, expected)) ||
-          (current.relocation?.relocationId === stage.staging.envelope.aggregateId &&
-            hasReachedAuthorityRelocationPhase(current.relocation, 'committed')))
-      ) {
-        // Settlement belongs to the old attempt even if the new Prepare expires.
+      if (current?.kind === 'snapshot' && !isExactSourceAuthority(current, expected)) {
+        // The old attempt reconciles its own target generation and payload in
+        // readAggregateForCommitRetry. The waiting Prepare never decides publication.
         void this.beginTargetFinalize(
           stage.offer.reservation.plan.targetDescriptor.meshName,
           stagingId,
