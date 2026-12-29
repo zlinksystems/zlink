@@ -623,8 +623,9 @@ export class ZLinkChannelSocketRegistry {
         },
         disconnect: (endpoint) => {
           if (clientChannel.closing) return;
-          clientChannel.manualEndpoints.delete(normalizeEndpoint(endpoint));
-          this.reconcileClientServerEndpoints(clientChannel, false);
+          const removedEndpoint = normalizeEndpoint(endpoint);
+          clientChannel.manualEndpoints.delete(removedEndpoint);
+          this.reconcileClientServerEndpoints(clientChannel, false, undefined, removedEndpoint);
         }
       });
       if (endpoints.length > 0) {
@@ -685,26 +686,10 @@ export class ZLinkChannelSocketRegistry {
     if (channel?.client === undefined) return;
     const clientChannel = this.clientServerClientChannel(channelName);
     if (clientChannel.closing) return;
-    const nextDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
+    clientChannel.automaticDescriptors.clear();
     for (const descriptor of descriptors) {
       const normalized = normalizeEndpoint(descriptor.endpoint);
-      nextDescriptors.set(normalized, descriptor);
-    }
-    // Spec 03-client-server-channel.ko.md §7: keep a descriptorless connection
-    // only while Core has announced weight zero and that physical connection lives.
-    // Keeping the existing descriptor entry makes the same reconciliation remove it
-    // as soon as Core announces a nonzero weight or the connection closes.
-    for (const [endpoint, descriptor] of clientChannel.automaticDescriptors) {
-      if (nextDescriptors.has(endpoint) || !clientChannel.connectedEndpoints.has(endpoint))
-        continue;
-      const peer = clientChannel.peersByEndpoint.get(endpoint);
-      if (peer?.hasObservedWeight === true && peer.weight === 0) {
-        nextDescriptors.set(endpoint, descriptor);
-      }
-    }
-    clientChannel.automaticDescriptors.clear();
-    for (const [endpoint, descriptor] of nextDescriptors) {
-      clientChannel.automaticDescriptors.set(endpoint, descriptor);
+      clientChannel.automaticDescriptors.set(normalized, descriptor);
     }
     this.reconcileClientServerEndpoints(clientChannel, false, onError);
   }
@@ -714,7 +699,7 @@ export class ZLinkChannelSocketRegistry {
     if (clientChannel === undefined) return;
     clientChannel.automaticDescriptors.clear();
     if (!clientChannel.closing) {
-      this.reconcileClientServerEndpoints(clientChannel, false);
+      this.reconcileClientServerEndpoints(clientChannel, false, undefined, undefined, true);
     }
   }
 
@@ -729,7 +714,9 @@ export class ZLinkChannelSocketRegistry {
   private reconcileClientServerEndpoints(
     clientChannel: ClientServerClientChannel,
     throwOnConnectError: boolean,
-    onError?: (error: unknown) => void
+    onError?: (error: unknown) => void,
+    removedManualEndpoint?: string,
+    disconnectRemovedEndpoints = false
   ): void {
     const desired = new Set<string>();
     const localServer = clientChannel.localServer;
@@ -763,6 +750,15 @@ export class ZLinkChannelSocketRegistry {
     // manual alias for a same-process Server never creates two concurrent links.
     for (const endpoint of [...clientChannel.connectedEndpoints]) {
       if (desired.has(endpoint)) continue;
+      const peer = clientChannel.peersByEndpoint.get(endpoint);
+      if (
+        !disconnectRemovedEndpoints &&
+        endpoint !== removedManualEndpoint &&
+        peer?.hasObservedWeight === true &&
+        peer.weight === 0
+      ) {
+        continue;
+      }
       try {
         clientChannel.dealer.disconnect(endpoint);
       } catch {

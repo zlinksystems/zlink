@@ -34,8 +34,8 @@ export class ZLinkClientServerLocationRuntime {
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
-  private storeUnavailable = false;
-  private recoveryDeferUntilMs?: number;
+  private readonly storeUnavailable = new Map<string, true>();
+  private readonly recoveryDeferUntilMs = new Map<string, number>();
   private unsubscribeOwnerAdmission?: () => void;
   private draining = false;
   private serverWriteChain: Promise<void> = Promise.resolve();
@@ -82,21 +82,8 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async tickCore(signal?: AbortSignal): Promise<void> {
-    try {
-      await this.publishServers(signal);
-      await this.reconcileClients(signal);
-      this.storeUnavailable = false;
-      if (
-        this.recoveryDeferUntilMs !== undefined &&
-        this.monotonicNowMs() >= this.recoveryDeferUntilMs
-      ) {
-        this.recoveryDeferUntilMs = undefined;
-      }
-    } catch (error) {
-      this.storeUnavailable = true;
-      this.recoveryDeferUntilMs = undefined;
-      throw error;
-    }
+    await this.publishServers(signal);
+    await this.reconcileClients(signal);
   }
 
   async publishDrainingServers(signal?: AbortSignal): Promise<void> {
@@ -275,6 +262,8 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async reconcileClients(signal?: AbortSignal): Promise<void> {
+    let firstFailure: unknown;
+    let hasFailure = false;
     for (const [channelName, channel] of this.registration.channels) {
       if (channel.client === undefined) {
         continue;
@@ -282,13 +271,29 @@ export class ZLinkClientServerLocationRuntime {
       // Spec 03-client-server-channel.ko.md §3.1: Manual connections never skip
       // automatic Location Store discovery; both feed the same single DEALER.
       const scanStartedAt = this.monotonicNowMs();
-      const rows = await this.listLiveServers(channelName, signal);
-      const previous = this.sockets.clientServerAutomaticDescriptors(channelName);
-      if (this.storeUnavailable && this.recoveryDeferUntilMs === undefined) {
-        this.recoveryDeferUntilMs = this.monotonicNowMs() + this.options.ownerLeaseTtlMs;
+      let rows: ZLinkClientServerServerDescriptor[];
+      try {
+        rows = await this.listLiveServers(channelName, signal);
+      } catch (error) {
+        this.storeUnavailable.set(channelName, true);
+        this.recoveryDeferUntilMs.delete(channelName);
+        if (!hasFailure) {
+          firstFailure = error;
+          hasFailure = true;
+        }
+        continue;
       }
+      const previous = this.sockets.clientServerAutomaticDescriptors(channelName);
+      if (this.storeUnavailable.has(channelName)) {
+        this.storeUnavailable.delete(channelName);
+        this.recoveryDeferUntilMs.set(
+          channelName,
+          this.monotonicNowMs() + this.options.ownerLeaseTtlMs
+        );
+      }
+      const recoveryDeferUntilMs = this.recoveryDeferUntilMs.get(channelName);
       const reconciledRows =
-        this.recoveryDeferUntilMs !== undefined && scanStartedAt < this.recoveryDeferUntilMs
+        recoveryDeferUntilMs !== undefined && scanStartedAt < recoveryDeferUntilMs
           ? [
               ...rows,
               ...previous.filter(
@@ -304,7 +309,11 @@ export class ZLinkClientServerLocationRuntime {
       this.sockets.replaceAutomaticClientServerDescriptors(channelName, reconciledRows, (error) =>
         this.locationRuntime.reportDiscoveryFailure(error)
       );
+      if (recoveryDeferUntilMs !== undefined && scanStartedAt >= recoveryDeferUntilMs) {
+        this.recoveryDeferUntilMs.delete(channelName);
+      }
     }
+    if (hasFailure) throw firstFailure;
   }
 
   private async listLiveServers(

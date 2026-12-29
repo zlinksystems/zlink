@@ -200,6 +200,7 @@ test('ClientServer automatic descriptor removal follows Core weight and waits on
   assert.deepEqual(disconnects, [], 'a live descriptor for the same endpoint replaces the old descriptor');
   sockets.replaceAutomaticClientServerDescriptors('orders', []);
   assert.deepEqual(disconnects, [], 'Core weight zero keeps a live connection for final replies');
+  assert.equal(sockets.clientServerAutomaticDescriptors('orders').length, 0, 'the automatic descriptor map is the latest full list');
   emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
     routingId: 'server-1', localAddr: '', remoteAddr: endpoint, value: 100n, readyEdge: false, connectionId: 1n });
   sockets.replaceAutomaticClientServerDescriptors('orders', []);
@@ -207,6 +208,17 @@ test('ClientServer automatic descriptor removal follows Core weight and waits on
   sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
   sockets.replaceAutomaticClientServerDescriptors('orders', []);
   assert.deepEqual(disconnects, [endpoint, endpoint], 'an unobserved Core weight removes the endpoint immediately');
+
+  sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
+  emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+    routingId: 'server-1', localAddr: '', remoteAddr: endpoint, value: 0n, readyEdge: false, connectionId: 2n });
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  emitMonitor({ nativeEvent: internal.ZLinkSocketNativeEventType.Disconnected,
+    routingId: 'server-1', localAddr: '', remoteAddr: endpoint, value: 0n, readyEdge: false, connectionId: 2n });
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  assert.deepEqual(disconnects, [endpoint, endpoint, endpoint], 'connection end removes an already-confirmed descriptorless registration');
+  sockets.replaceAutomaticClientServerDescriptors('orders', []);
+  assert.deepEqual(disconnects, [endpoint, endpoint, endpoint], 'later empty scans do not restore a removed registration');
   await sockets.dispose();
 });
 

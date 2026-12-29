@@ -277,6 +277,91 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
   }
 });
 
+test('Automatic Client receives the accepted final reply after it reconciles a missing descriptor', async () => {
+  const started = deferred();
+  const release = deferred();
+  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const serverRegistration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-auto-final-reply', weight: 100 },
+        requestHandlers: [{
+          packetName: 'SlowOrder',
+          handler: { async handle(payload) { started.resolve(); await release.promise; return { echoed: payload.id }; } }
+        }]
+      }
+    },
+    locations: { storeInstance: providerStore }
+  });
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { storeInstance: providerStore }
+  });
+  const serverHost = new framework.ZLinkFrameworkRuntimeHost({ registration: serverRegistration });
+  const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
+  await serverHost.start();
+  await clientHost.start();
+  const client = new framework.DefaultZLinkRouteClient(
+    clientRegistration,
+    clientHost.routeTransport,
+    undefined,
+    clientHost.channelTransport
+  );
+  let shutdownPromise;
+  let replyPromise;
+  try {
+    const readyDeadline = Date.now() + 5_000;
+    while (!clientHost.clientServerRuntime.snapshot('orders').isReady && Date.now() < readyDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(clientHost.clientServerRuntime.snapshot('orders').isReady, true);
+    class SlowOrder {
+      constructor(id) { this.id = id; }
+    }
+    replyPromise = client.requestToChannel('orders', new SlowOrder(17)).timeout(5_000).submit();
+    replyPromise.catch(() => undefined);
+    await Promise.race([
+      started.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('automatic SlowOrder handler did not start')), 5_000))
+    ]);
+    shutdownPromise = serverHost.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
+    const router = serverHost.channelRuntime.clientServerServerSocket('orders');
+    await waitUntil(() => router.peerWeight === 0);
+    await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').targets.some((target) => target.weight === 0));
+
+    const serverStores = serverHost.locationOwner.currentStores;
+    const row = (await serverStores.clientServerStore.listClientServers('orders')).items[0];
+    const owner = await serverStores.ownerLeaseStore.readOwnerLease(row.ownerId);
+    assert.equal(owner.kind, 'found');
+    const clientStore = clientHost.locationOwner.currentStores.clientServerStore;
+    const clientList = clientStore.listClientServers.bind(clientStore);
+    let completedScans = 0;
+    clientStore.listClientServers = async (...args) => {
+      const result = await clientList(...args);
+      if (args[0] === 'orders') completedScans += 1;
+      return result;
+    };
+    const scansBeforeRemoval = completedScans;
+    await serverStores.clientServerStore.removeClientServer(
+      { channelName: 'orders', serverRid: row.serverRid },
+      owner.token
+    );
+    await waitUntil(() => completedScans > scansBeforeRemoval);
+    assert.equal(clientHost.clientServerRuntime.snapshot('orders').targets[0].weight, 0);
+
+    release.resolve();
+    assert.deepEqual(await replyPromise, { echoed: 17 });
+    const termination = await shutdownPromise;
+    assert.equal(termination.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+  } finally {
+    release.resolve();
+    await replyPromise?.catch(() => undefined);
+    await shutdownPromise?.catch(() => undefined);
+    await clientHost.stop();
+    await serverHost.stop();
+  }
+});
+
 test('Drain deadline expiration aborts in-flight handler AbortSignal only after deadline passes', async () => {
   const started = deferred();
   let capturedSignal;

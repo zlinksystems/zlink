@@ -868,6 +868,59 @@ test('ClientServer removes a nonzero-weight target when only its owner lease exp
   await localRuntime.stop();
 });
 
+test('ClientServer recovery grace starts independently for each channel', async () => {
+  let nowMs = 0;
+  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 23) + nowMs));
+  const localRuntime = new internal.ZLinkLocationRuntime({ stores: stores(store), ownerId: 'client-owner' });
+  await localRuntime.start('client-host');
+  const remoteOwner = await store.claimOwnerLease('remote-owner', 90_000);
+  assert.equal(remoteOwner.kind, 'claimed');
+  const rowA = descriptor(remoteOwner, { channelName: 'orders-a', serverRid: 'server-a', endpoint: 'tcp://10.0.0.1:9401' });
+  const rowB = descriptor(remoteOwner, { channelName: 'orders-b', serverRid: 'server-b', endpoint: 'tcp://10.0.0.2:9401' });
+  await store.updateClientServer(rowA, internal.ZLinkLocationWriteIntent.NewClaim);
+  await store.updateClientServer(rowB, internal.ZLinkLocationWriteIntent.NewClaim);
+  const registration = internal.createFrameworkRegistration({
+    channels: {
+      'orders-a': { client: { manualConnections: [] } },
+      'orders-b': { client: { manualConnections: [] } }
+    },
+    locations: { useInMemoryStores: true }
+  });
+  const sockets = automaticClientServerSockets();
+  const discovery = new internal.ZLinkClientServerLocationRuntime(
+    registration,
+    sockets,
+    localRuntime,
+    stores(store),
+    { pollingIntervalMs: 60_000, ownerLeaseTtlMs: 30_000 },
+    () => nowMs
+  );
+  await discovery.start();
+  await store.removeClientServer({ channelName: 'orders-a', serverRid: 'server-a' }, remoteOwner.token);
+  await store.removeClientServer({ channelName: 'orders-b', serverRid: 'server-b' }, remoteOwner.token);
+  const originalList = store.listClientServers.bind(store);
+  store.listClientServers = async () => { throw new Error('both-channels-offline'); };
+  await assert.rejects(() => discovery.tick(), /both-channels-offline/);
+
+  store.listClientServers = async (channelName, page, signal) => {
+    if (channelName === 'orders-b') throw new Error('channel-b-still-offline');
+    return originalList(channelName, page, signal);
+  };
+  await assert.rejects(() => discovery.tick(), /channel-b-still-offline/);
+  nowMs = 25_000;
+  store.listClientServers = originalList;
+  await discovery.tick();
+  nowMs = 31_000;
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders-a').length, 0, 'channel A expires from its own recovery time');
+  assert.equal(discovery.activeTargets('orders-b').length, 1, 'channel B retains its target through its later recovery TTL');
+  nowMs = 55_000;
+  await discovery.tick();
+  assert.equal(discovery.activeTargets('orders-b').length, 0, 'channel B removes after its own TTL and a later scan');
+  await discovery.stop();
+  await localRuntime.stop();
+});
+
 test('periodic ClientServer discovery failures remain observable on location runtime status', async () => {
   const store = new internal.ZLinkInMemoryLocationStore();
   const runtime = new internal.ZLinkLocationRuntime({
