@@ -9,6 +9,7 @@
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <limits>
 #include <tuple>
@@ -297,7 +298,9 @@ void mesh_node_runtime_t::application_work_started () noexcept
 
 void mesh_node_runtime_t::application_work_finished () noexcept
 {
-    _active_application_callbacks.fetch_sub (1, std::memory_order_relaxed);
+    [[maybe_unused]] const auto previous =
+      _active_application_callbacks.fetch_sub (1, std::memory_order_relaxed);
+    assert (previous != 0);
 }
 
 void mesh_node_runtime_t::note_local_node_submit_attempt ()

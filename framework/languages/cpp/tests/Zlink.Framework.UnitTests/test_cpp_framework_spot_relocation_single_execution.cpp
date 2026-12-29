@@ -787,6 +787,13 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
                              << (answer.error () ? answer.error ()->what () : "");
         EXPECT_EQ (answer.value ().item, item) << "each sender must receive its own reply";
     }
+
+    for (auto *host : {&hosts.target, &hosts.source}) {
+        SCOPED_TRACE (host == &hosts.target ? "target" : "source");
+        const auto stopped = host->app.shutdown ().result ();
+        ASSERT_TRUE (stopped);
+        EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+    }
 }
 
 std::string case_name (const testing::TestParamInfo<std::tuple<coordination_t, kind_t>> &info)

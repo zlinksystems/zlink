@@ -12,6 +12,8 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/mesh/application_dispatch_terminal_owner.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -54,13 +56,20 @@ namespace protocol = zlink::framework::runtime::protocol;
 
 namespace stateful = zlink::framework::runtime::stateful;
 
+enum class restore_dispatch_t
+{
+    standalone,
+    on_abort,
+    on_ingress
+};
+
 // Relocation flow §4.2 step 10: when the second saved record fails its conversion, the attempt
 // aborts and every original returns to the same source FIFO in order, with no reply and with
 // its own mailbox credit still outstanding.
 void verify_native_spot_seal (bool fail_second,
                               bool per_actor = false,
                               bool detached = false,
-                              bool without_ingress = false)
+                              restore_dispatch_t restore = restore_dispatch_t::standalone)
 {
     using namespace zlink::framework::runtime;
     using access_t = host::public_host_runtime_test_access_t;
@@ -122,18 +131,22 @@ void verify_native_spot_seal (bool fail_second,
             },
             std::move (options)));
       };
-    host->configure_relocation_gate (
-      [located_gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
-          co_return *located_gate;
-      },
-      [located_gate] (std::string, std::optional<protocol::spot_route_fence_t>)
-        -> task_t<std::shared_ptr<serial_application_target_t>> {
-          if (!*located_gate)
-              throw detail::make_framework_origin_exception (framework_error_kind_t::not_found,
-                                                             "source activation was retired");
-          co_return nullptr;
-      },
-      without_ingress ? publish : mesh::service_mailbox_t::application_dispatch_t{});
+    const bool without_ingress = restore == restore_dispatch_t::on_abort;
+    const auto configure_gate = [&] (mesh::service_mailbox_t::application_dispatch_t resume) {
+        host->configure_relocation_gate (
+          [located_gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
+              co_return *located_gate;
+          },
+          [located_gate] (std::string, std::optional<protocol::spot_route_fence_t>)
+            -> task_t<std::shared_ptr<serial_application_target_t>> {
+              if (!*located_gate)
+                  throw detail::make_framework_origin_exception (framework_error_kind_t::not_found,
+                                                                 "source activation was retired");
+              co_return nullptr;
+          },
+          std::move (resume));
+    };
+    configure_gate (without_ingress ? publish : mesh::service_mailbox_t::application_dispatch_t{});
     for (std::uint64_t operation : {1u, 2u}) {
         const auto claim = zlink::framework::test::publish_stateful_claim (
           host->transport (), spot,
@@ -202,6 +215,47 @@ void verify_native_spot_seal (bool fail_second,
         host->transport ().mailbox ().bind_application_dispatch ([] (auto &) {},
                                                                  [] (const auto &) {});
         (void) host->dispatch_ready (publish).result ().value ();
+    } else if (restore == restore_dispatch_t::on_ingress) {
+        // The restored prefix is ready before a new claim arrives. Keep an unrelated
+        // handler active until all of the Spot callbacks have settled.
+        auto node = std::make_shared<mesh_node_runtime_t> (
+          test::runtime_failure_fixture<mesh_node_builder_state_t> ("restore"));
+        const auto start = [&] {
+            node->application_work_enqueued ();
+            node->application_work_started ();
+        };
+        start ();
+        application_dispatch_terminal_owner_t other (node);
+        std::vector<application_dispatch_terminal_owner_t> terminals;
+        std::vector<std::uint64_t> current_claim;
+        const auto handoff = [&] (const auto &owner, auto &record, auto parts, auto permit) {
+            terminals.emplace_back (node);
+            publish (owner, record, std::move (parts), std::move (permit));
+        };
+        configure_gate ([&] (const auto &owner, auto &record, auto parts, auto permit) {
+            start ();
+            handoff (owner, record, std::move (parts), std::move (permit));
+        });
+        const auto fresh = zlink::framework::test::publish_stateful_claim (
+          host->transport (), spot, native_wire (4, std::nullopt));
+        start ();
+        const mesh::service_mailbox_t::application_dispatch_t dispatch =
+          [&] (const auto &owner, auto &record, auto parts, auto permit) {
+              current_claim.push_back (record.operation_id.low);
+              handoff (owner, record, std::move (parts), std::move (permit));
+          };
+        ASSERT_EQ (access_t::dispatch_claim (*host, fresh.claim, dispatch).result ().value (), 1u);
+        EXPECT_EQ (current_claim, (std::vector<std::uint64_t>{4}));
+        configure_gate ({});
+        ASSERT_EQ (terminals.size (), 4u);
+        EXPECT_EQ (node->active_application_callbacks (), 5u);
+        terminals[0].settle ();
+        terminals[1].settle ();
+        EXPECT_EQ (node->active_application_callbacks (), 3u);
+        terminals.clear ();
+        EXPECT_EQ (node->active_application_callbacks (), 1u);
+        other.settle ();
+        EXPECT_EQ (node->active_application_callbacks (), 0u);
     } else {
         // Fresh native ingress may not pass the originals restored by this abort.
         const auto fresh = zlink::framework::test::publish_stateful_claim (
@@ -225,7 +279,12 @@ void verify_native_spot_seal (bool fail_second,
 
 TEST (FrameworkRelocationSealContract, native_spot_abort_executes_prefix_without_new_ingress)
 {
-    verify_native_spot_seal (false, false, false, true);
+    verify_native_spot_seal (false, false, false, restore_dispatch_t::on_abort);
+}
+
+TEST (FrameworkRelocationSealContract, restored_prefix_does_not_consume_the_new_mailbox_claim)
+{
+    verify_native_spot_seal (false, false, false, restore_dispatch_t::on_ingress);
 }
 
 TEST (FrameworkRelocationSealContract,
