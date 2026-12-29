@@ -358,6 +358,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             (RoutingId ServerRid, ulong LifecycleGeneration),
             ulong
         > _observedRevisions = [];
+        private bool _storeReadFailed;
+        private long? _storeRecoveredAt;
         private CancellationTokenSource? _stop;
         private Task? _loop;
 
@@ -383,6 +385,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 catch (Exception exception)
                 {
                     // Fail-static: retain the last successful connection set.
+                    _storeReadFailed = true;
+                    _storeRecoveredAt = null;
                     errorSink.ReportRuntimeTaskException(
                         $"client-server-discovery:{channelName}",
                         exception
@@ -425,7 +429,21 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 desired.Add(row);
             }
 
-            await runtime.ReplaceAutomaticAsync(desired).ConfigureAwait(false);
+            var now = timeProvider.GetTimestamp();
+            if (_storeReadFailed)
+            {
+                _storeReadFailed = false;
+                _storeRecoveredAt = now;
+            }
+            var retainMissingEndpoints =
+                _storeRecoveredAt is { } recoveredAt
+                && timeProvider.GetElapsedTime(recoveredAt, now) < options.OwnerLeaseTtl;
+            if (!retainMissingEndpoints)
+                _storeRecoveredAt = null;
+
+            await runtime
+                .ReplaceAutomaticAsync(desired, retainMissingEndpoints)
+                .ConfigureAwait(false);
         }
 
         private async ValueTask<IReadOnlyList<ZLinkClientServerServerDescriptor>> ListAllAsync(
