@@ -286,6 +286,15 @@ const FIRST_TARGET_ATTEMPT_GENERATION = 1n;
 const RELOCATION_AUTHORITY_POLL_INTERVAL_MS = 10;
 
 const REPLY_RELAY_RESEND_DELAY_MS = 250;
+const TRANSIENT_RELOCATION_REPLY_IO_ERROR_CODES = new Set([
+  'EIO',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE'
+]);
 
 const RELOCATION_ABORTABLE_OPERATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
@@ -5607,6 +5616,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       throw new Error(`Relocation reply relay ACK '${key}' is already pending.`);
     }
     return await new Promise<RelocationReplyDelivery | undefined>((resolve, reject) => {
+      let warnedTransientFailure = false;
       const finish = (action: () => void) => {
         const pending = this.pendingReplyRelays.get(key);
         if (pending?.timer !== undefined) clearTimeout(pending.timer);
@@ -5644,17 +5654,25 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (
             signal?.aborted === true ||
             this.disposed ||
-            error instanceof TypeError ||
-            error instanceof RangeError ||
-            (error instanceof ZLinkFrameworkException &&
-              error.kind !== ZLinkFrameworkErrorKind.Unavailable)
+            !isTransientReplyRelayDeliveryFailure(error)
           ) {
-            pending.reject(error);
+            if (signal?.aborted === true || this.disposed) {
+              pending.reject(error);
+            } else {
+              this.diagnostic('error', '[zlink.runtime.relocation.delivery_failed]', {
+                detail: { key },
+                error
+              });
+              pending.resolve('alreadyTerminal');
+            }
           } else if (this.pendingReplyRelays.get(key) === pending) {
-            this.diagnostic('warn', '[zlink.runtime.relocation.delivery_retry]', {
-              detail: { key },
-              error
-            });
+            if (!warnedTransientFailure) {
+              warnedTransientFailure = true;
+              this.diagnostic('warn', '[zlink.runtime.relocation.delivery_retry]', {
+                detail: { key },
+                error
+              });
+            }
             pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
           }
         }
@@ -8908,6 +8926,26 @@ export function relocationFailedFailureCode(error: unknown): number {
     return frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.InternalFailure);
   }
   return frameworkRelocationFailureCode(error);
+}
+
+function isTransientReplyRelayDeliveryFailure(error: unknown): boolean {
+  if (error instanceof ZLinkFrameworkException) {
+    return error.kind === ZLinkFrameworkErrorKind.Unavailable;
+  }
+  if (error instanceof ZLinkBackendResultError) {
+    return error.operation === 'request'
+      ? error.result === RequestResult.TimedOut ||
+          error.result === RequestResult.NotConnected ||
+          error.result === RequestResult.NotFound
+      : error.result === SubmitResult.Backpressured ||
+          error.result === SubmitResult.NotConnected ||
+          error.result === SubmitResult.NotFound;
+  }
+  if (error instanceof Error && error.name === 'TimeoutError') return true;
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
+  return (
+    typeof error.code === 'string' && TRANSIENT_RELOCATION_REPLY_IO_ERROR_CODES.has(error.code)
+  );
 }
 
 function relocationStagingId(value: {
