@@ -1238,6 +1238,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                  operation_kind_t kind,
                                  foundation::operation_terminal_t terminal,
                                  foundation::completion_payload_t payload);
+    task_t<void>
+    dispatch_user_spot_create_operation (std::shared_ptr<location_repository_t> store,
+                                         user_spot_materializer_t materializer,
+                                         mesh::service_mailbox_record_t mailbox_record);
     task_t<std::pair<std::size_t, receive_batch_budget_t>> dispatch_user_spot_batch (
       std::shared_ptr<location_repository_t> store,
       user_spot_materializer_t materializer,

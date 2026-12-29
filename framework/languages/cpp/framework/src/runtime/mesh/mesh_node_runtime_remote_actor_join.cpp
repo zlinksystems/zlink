@@ -1031,12 +1031,16 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                            unsettled_error};
                       auto delivery = spot.deliver_actor_join_completion (source->actor, completion,
                                                                           unsettled_message);
-                      detail::observe_task_terminal (
-                        delivery, [failures] (const result_t<result_t<void>> &result) {
-                            if (auto failure =
-                                  result ? result.value ().exception () : result.exception ())
-                                failures->report (std::move (failure));
-                        });
+                      const auto delivered = co_await runtime::await_result (std::move (delivery));
+                      auto delivery_failure =
+                        delivered ? delivered.value ().exception () : delivered.exception ();
+                      if (delivery_failure) {
+                          const auto error = detail::framework_error (delivery_failure);
+                          const auto expected_shutdown =
+                            error && error->kind () == framework_error_kind_t::shutting_down;
+                          if (!expected_shutdown)
+                              failures->report (std::move (delivery_failure));
+                      }
                   }
               }
               catch (...) {
