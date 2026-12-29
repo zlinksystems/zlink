@@ -710,8 +710,8 @@ defines when a disappearance is confirmed during a Store failure and right after
 
 - **If the weight is `0`, the connection isn't closed.** New calls already don't go to that Server,
   and the last replies that a stopping Server sends in the order of [§6](#6-drain) arrive over this
-  connection. The weight `0` arrives on the same connection before those replies. There is no upper
-  limit on how long the connection is kept. The first time the Client aligns its connections after
+  connection. This applies when the Client received the weight `0` on that connection before making
+  this decision. There is no upper limit on how long the connection is kept. The first time the Client aligns its connections after
   the connection has ended, it removes the endpoint's registration, and from then on it doesn't
   connect to that endpoint again.
 - **If the weight isn't `0`, or Core hasn't reported it yet, the connection is closed right away.**

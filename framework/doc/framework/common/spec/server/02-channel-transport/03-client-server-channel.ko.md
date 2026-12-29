@@ -610,7 +610,7 @@ Client는 descriptor의 endpoint를 기준으로 연결을 맞춘다.
 [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)이 정한다.
 
 - **Weight가 `0`이면 끊지 않는다.** 새 호출은 이미 그 Server로 가지 않고, 종료하는 Server가 [§6](#6-drain)의 순서로 내보내는
-  마지막 reply가 이 연결로 온다. Weight `0`은 같은 연결에서 그 reply보다 먼저 온다. 유지하는 시간에 상한을 두지 않는다. 그 연결이 끝난
+  마지막 reply가 이 연결로 온다. Client가 이 판정을 하기 전에 그 연결에서 weight `0`을 받은 때에 해당한다. 유지하는 시간에 상한을 두지 않는다. 그 연결이 끝난
   뒤 처음 목록을 맞출 때 endpoint의 등록을 지우며, 그 뒤로는 그 endpoint에 다시 연결하지 않는다.
 - **Weight가 `0`이 아니거나 Core가 아직 알려 주지 않았으면 바로 끊는다.** Core가 그 Server를 계속 고를 수 있기 때문이다.
   Process가 멈춰 owner lease만 만료된 Server가 그렇다. `0`이던 weight가 다시 양수가 된 때도 같다.
