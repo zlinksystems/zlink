@@ -1020,6 +1020,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         var monitor = Monitor!;
         await using var poller = monitor.CreateReceivePoller();
         _sessions.AttachMonitor(poller);
+        var readFailed = false;
         async ValueTask CheckAdmissions(bool empty)
         {
             if (await _sessions.ExpireAsync(empty).ConfigureAwait(false) is { } expired)
@@ -1051,9 +1052,28 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     if (expiring)
                         await CheckAdmissions(empty: false).ConfigureAwait(false);
                     await poller.ResumeAsync().ConfigureAwait(false);
-                    if (!monitor.TryRecv(out var monitorEvent))
+                    ZLinkBackendSocketMonitorEvent monitorEvent;
+                    try
                     {
-                        empty = true;
+                        empty = !monitor.TryRecv(out monitorEvent);
+                        readFailed = false;
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Yield as for a full batch. Only a successful empty read
+                        // can end admission before the second deadline.
+                        if (!readFailed)
+                            _runtime.Flow.LogDiagnostic(
+                                LogLevel.Debug,
+                                ex,
+                                "STREAM monitor read failed for node {NodeName}.",
+                                NodeName
+                            );
+                        readFailed = true;
+                        break;
+                    }
+                    if (empty)
+                    {
                         if (expiring)
                             await CheckAdmissions(empty: true).ConfigureAwait(false);
                         break;

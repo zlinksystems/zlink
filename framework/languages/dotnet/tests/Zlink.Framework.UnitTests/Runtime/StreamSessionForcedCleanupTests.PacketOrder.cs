@@ -506,6 +506,22 @@ public sealed partial class StreamSessionForcedCleanupTests
         await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
     }
 
+    [Fact]
+    public async Task Stream_admission_continues_monitor_reading()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("monitor");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.WaitForMonitorAsync();
+        fixture.OnRead(() => throw new InvalidOperationException("monitor read"));
+        fixture.EmitDisconnected(RoutingId.From("unrelated"), wake: false);
+        fixture.EmitReady(peer, wake: false);
+        time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { "one" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(0, fixture.Socket.DisconnectCount);
+    }
+
     private sealed class PacketOrderFixture : IAsyncDisposable
     {
         private readonly PacketOrderSessions _sessions = new();
