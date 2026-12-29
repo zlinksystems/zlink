@@ -47,7 +47,7 @@ final class ZLinkSpotLeaveToEntryTest {
     private static volatile boolean destroyOnEntryJoin;
     private static volatile boolean leaveOnJoined;
     private static final Map<String, ZLinkSpotContext> ROOMS = new ConcurrentHashMap<>();
-    private static volatile CompletableFuture<Void> entryLeft;
+    private static volatile CountDownLatch entryLeft;
 
     private static final class Store implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
@@ -128,7 +128,7 @@ final class ZLinkSpotLeaveToEntryTest {
         EVENTS.clear();
         MEMBERS.clear();
         ROOMS.clear();
-        entryLeft = null;
+        entryLeft = lifecycle ? new CountDownLatch(2) : null;
         roomLeft = new CountDownLatch(PLAYERS.size());
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         Store store = new Store();
@@ -227,7 +227,6 @@ final class ZLinkSpotLeaveToEntryTest {
 
             assertEquals("left", left, EVENTS.toString());
             if (lifecycle) {
-                entryLeft = new CompletableFuture<>();
                 joined = new CompletableFuture<>();
                 String id = PLAYERS.getLast();
                 assertEquals(
@@ -239,9 +238,11 @@ final class ZLinkSpotLeaveToEntryTest {
                                 .toCompletableFuture()
                                 .get(3, TimeUnit.SECONDS));
                 joined.get(3, TimeUnit.SECONDS);
-                entryLeft.get(3, TimeUnit.SECONDS);
+                assertTrue(entryLeft.await(3, TimeUnit.SECONDS), EVENTS.toString());
+                int returned = EVENTS.lastIndexOf("entry-joined:" + id);
                 assertTrue(
-                        EVENTS.indexOf("entry-joined:" + id) < EVENTS.indexOf("entry-left:" + id));
+                        returned >= 0 && returned < EVENTS.lastIndexOf("entry-left:" + id),
+                        EVENTS.toString());
             }
             if (destroyOnEntry && !fromActorHandler) {
                 assertTrue(
@@ -250,8 +251,9 @@ final class ZLinkSpotLeaveToEntryTest {
                                 .toCompletableFuture()
                                 .get(3, TimeUnit.SECONDS));
                 for (var id : PLAYERS) {
+                    int departure = EVENTS.indexOf("room-left:" + id);
                     assertTrue(
-                            EVENTS.indexOf("room-left:" + id) < EVENTS.indexOf("room-closing"),
+                            departure >= 0 && departure < EVENTS.indexOf("room-closing"),
                             EVENTS.toString());
                 }
             }
@@ -372,7 +374,7 @@ final class ZLinkSpotLeaveToEntryTest {
         public CompletionStage<Void> onLeaveActor(Player actor) {
             if (entryLeft != null && actor.context().actorId().equals(PLAYERS.getLast())) {
                 EVENTS.add("entry-left:" + actor.context().actorId());
-                entryLeft.complete(null);
+                entryLeft.countDown();
             }
             return CompletableFuture.completedFuture(null);
         }
