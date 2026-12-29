@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
 
@@ -9,6 +10,73 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MeshNode_TerminalErrorReply_ReleasesPermitBeforeReply(bool malformedBody)
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
+        );
+        var admission = await queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        admission.MarkQueued();
+        ulong permitsAtReply = ulong.MaxValue;
+
+        var (submissions, _, error) = await DispatchNodeReplyAsync(
+            native: false,
+            submit: () => SubmitResult.Ok,
+            admission: admission,
+            missingHandler: !malformedBody,
+            malformedBody: malformedBody,
+            replyObserved: () => permitsAtReply = queue.GetStatus().PermitsInUse
+        );
+
+        Assert.Null(error);
+        Assert.Equal(1, submissions);
+        Assert.Equal(0UL, permitsAtReply);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().QueuedApplicationJobs);
+    }
+
+    [Fact]
+    public async Task MeshNode_NativeTerminalReply_ReleasesCapturedPermitBeforeSubmit()
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
+        );
+        var admission = await queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        admission.MarkQueued();
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "mesh");
+        ulong permitsAtReplySubmit = ulong.MaxValue;
+        node.NativeTerminalReplySubmitOverride = (reply, _) =>
+        {
+            permitsAtReplySubmit = queue.GetStatus().PermitsInUse;
+            reply.Submit();
+            return SubmitResult.Ok;
+        };
+        var pending = new ZLinkManagedMeshNode.PendingNativeTerminalReply(
+            RoutingId.From("native-permit-target"),
+            new NodeReply(static () => SubmitResult.Ok),
+            [Message.From([1])],
+            null
+        );
+
+        var result = node.SubmitPreparedNativeReply(pending, admission);
+
+        Assert.Equal(SubmitResult.Ok, result);
+        Assert.Equal(0UL, permitsAtReplySubmit);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -162,7 +230,11 @@ public sealed partial class EntrySpotActorDispatchTests
     )> DispatchNodeReplyAsync(
         bool native,
         Func<SubmitResult> submit,
-        IZLinkMessageSerializer? serializer = null
+        IZLinkMessageSerializer? serializer = null,
+        ZLinkApplicationJobQueueLease? admission = null,
+        bool missingHandler = false,
+        bool malformedBody = false,
+        Action? replyObserved = null
     )
     {
         var loggerFactory = new MeshFlowLoggerFactory();
@@ -228,7 +300,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkEnvelopeHeader(
                     ZLinkMessageKind.Request,
                     "mesh",
-                    "ExactRequest",
+                    missingHandler ? "UnregisteredRequest" : "ExactRequest",
                     ZLinkEnvelopeCodec.DefaultContentType,
                     MeshCorrelationId,
                     null,
@@ -237,17 +309,34 @@ public sealed partial class EntrySpotActorDispatchTests
                     null
                 )
             ),
-            Message.From("{\"value\":\"route\"}"),
+            Message.From(malformedBody ? "{" : "{\"value\":\"route\"}"),
         };
         var received = new ZLinkBackendRouteReceived(
             parts,
             sourceNodeRid: RoutingId.From("source-node"),
             spotId: null,
             requestSeq: 41,
-            reply: native ? null : _ => Submit(),
+            reply: native
+                ? null
+                : _ =>
+                {
+                    replyObserved?.Invoke();
+                    return Submit();
+                },
             nativeApplicationReply: native
-                ? new ZLinkManagedMeshNode.NativeApplicationReply(node, new NodeReply(Submit), 41)
-                : null
+                ? new ZLinkManagedMeshNode.NativeApplicationReply(
+                    node,
+                    new NodeReply(() =>
+                    {
+                        replyObserved?.Invoke();
+                        return Submit();
+                    }),
+                    41
+                )
+                : null,
+            payloadOwner: admission is null
+                ? null
+                : new ZLinkApplicationJobQueueRecordOwner(null, admission)
         );
 
         var error = await Record.ExceptionAsync(async () =>

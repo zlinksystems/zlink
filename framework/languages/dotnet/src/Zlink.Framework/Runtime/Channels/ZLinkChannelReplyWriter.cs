@@ -70,7 +70,7 @@ internal static class ZLinkChannelReplyWriter
             null,
             null,
             ZLinkErrorWireNames.NameOf(exception),
-            exception.Message
+            ZLinkErrorWireNames.MessageOf(exception)
         )
         {
             // zlink.origin=framework marker for framework-generated errors only

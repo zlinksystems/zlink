@@ -268,8 +268,8 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
         co_return result_t<bool>::failure (framework_error_kind_t::deadline_exceeded,
                                            "Actor destroy deadline elapsed");
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<bool> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<bool> (std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<bool>::failure (framework_error_kind_t::internal_failure, error.what ());

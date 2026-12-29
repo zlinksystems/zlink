@@ -188,9 +188,9 @@ request_spot_parts_async (runtime::host::spot_handle_t egress,
         }
         co_await detail::request_admitted_t{};
     }
-    catch (const framework_exception_t &error) {
-        source->complete (
-          detail::result_access_t::failure<runtime::messaging::message_parts_t> (error));
+    catch (const framework_exception_t &) {
+        source->complete (detail::result_access_t::failure<runtime::messaging::message_parts_t> (
+          std::current_exception ()));
     }
     catch (const zlink::request_error_t &error) {
         source->complete (detail::result_access_t::failure<runtime::messaging::message_parts_t> (
@@ -239,8 +239,9 @@ request_spot_mesh_parts (std::shared_ptr<detail::spot_context_state_t> state,
         co_return co_await detail::request_submission (request_spot_parts_async (
           *native, target_node_rid, spot_id, *target_generation, std::move (parts), timeout));
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<runtime::messaging::message_parts_t> (error);
+    catch (const framework_exception_t &) {
+        co_return detail::result_access_t::failure<runtime::messaging::message_parts_t> (
+          std::current_exception ());
     }
     catch (const std::exception &error) {
         co_return result_t<runtime::messaging::message_parts_t>::failure (
@@ -296,8 +297,9 @@ request_spot_mesh_message (const std::shared_ptr<detail::spot_context_state_t> &
               }
               source->complete (result_t<zlink::message_t>::success (body.value ()));
           }
-          catch (const framework_exception_t &error) {
-              source->complete (detail::result_access_t::failure<zlink::message_t> (error));
+          catch (const framework_exception_t &) {
+              source->complete (
+                detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
           }
           catch (const std::exception &error) {
               source->complete (result_t<zlink::message_t>::failure (
@@ -487,8 +489,8 @@ channel_client_t spot_context_t::outbound () const
             locked->ensure_relocation_turn_open ();
             return result_t<void>::success ();
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<void> (error);
+        catch (const framework_exception_t &) {
+            return detail::result_access_t::failure<void> (std::current_exception ());
         }
     }));
 }
@@ -515,8 +517,8 @@ std::function<result_t<void> ()> spot_context_t::submission_preflight () const
             locked->ensure_relocation_turn_open ();
             return result_t<void>::success ();
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<void> (error);
+        catch (const framework_exception_t &) {
+            return detail::result_access_t::failure<void> (std::current_exception ());
         }
     };
 }
@@ -585,8 +587,8 @@ send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
           try {
               state->ensure_relocation_turn_open ();
           }
-          catch (const framework_exception_t &error) {
-              throw error;
+          catch (const framework_exception_t &) {
+              throw;
           }
           if (auto route_channel_name = optional_spot_route_channel_name (state)) {
               detail::channel_runtime_manager_t manager (state->channel_runtime);
@@ -632,8 +634,8 @@ send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
               }
               co_return;
           }
-          catch (const framework_exception_t &error) {
-              throw error;
+          catch (const framework_exception_t &) {
+              throw;
           }
           catch (const std::exception &error) {
               throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
@@ -722,9 +724,9 @@ spot_context_t::erased_request_call_t spot_context_t::request_to_erased (node_ri
               return request_spot_mesh_message (state, std::move (node_rid), std::move (spot_id),
                                                 std::move (parts), effective_timeout);
           }
-          catch (const framework_exception_t &error) {
+          catch (const framework_exception_t &) {
               return request_task_t<zlink::message_t> (
-                detail::result_access_t::failure<zlink::message_t> (error));
+                detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
           }
       },
       [state, target_spot_id] (bool release_turn) {
@@ -732,8 +734,8 @@ spot_context_t::erased_request_call_t spot_context_t::request_to_erased (node_ri
               try {
                   state->ensure_relocation_turn_open ();
               }
-              catch (const framework_exception_t &error) {
-                  return detail::result_access_t::failure<void> (error);
+              catch (const framework_exception_t &) {
+                  return detail::result_access_t::failure<void> (std::current_exception ());
               }
           }
           if (!release_turn && state && state->spot_id == target_spot_id

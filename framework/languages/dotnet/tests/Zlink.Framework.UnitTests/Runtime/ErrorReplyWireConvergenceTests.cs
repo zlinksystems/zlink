@@ -273,6 +273,19 @@ public sealed class ErrorReplyWireConvergenceTests
     }
 
     [Fact]
+    public void Channel_error_header_hides_application_exception_message()
+    {
+        var replyHeader = ZLinkChannelReplyWriter.CreateErrorHeader(
+            "route",
+            RequestHeader("Lookup", "corr-1"),
+            new InvalidOperationException("private application detail")
+        );
+
+        Assert.Equal("internal_failure", replyHeader.ErrorCode);
+        Assert.Equal("The request failed.", replyHeader.ErrorMessage);
+    }
+
+    [Fact]
     public void All_13_error_kinds_roundtrip_through_the_error_envelope()
     {
         foreach (var (kind, name) in WireNameTable)
@@ -340,8 +353,11 @@ public sealed class ErrorReplyWireConvergenceTests
     [Fact]
     public void Stream_wire_error_maps_non_framework_exceptions_to_internal_failure()
     {
-        var wire = ZLinkStreamWireError.FromException(new InvalidOperationException("failed"));
+        var wire = ZLinkStreamWireError.FromException(
+            new InvalidOperationException("private application detail")
+        );
         Assert.Equal("internal_failure", wire.Code);
+        Assert.Equal("The request failed.", wire.Message);
         var parts = ActorErrorReplyParts(
             JsonSerializer.Serialize(wire, ZLinkJsonSerializerOptions.Default)
         );
@@ -351,7 +367,7 @@ public sealed class ErrorReplyWireConvergenceTests
                 ZLinkActorReplyDecoder.Decode<object>(parts)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, error.Kind);
-            Assert.Equal("failed", error.Message);
+            Assert.Equal("The request failed.", error.Message);
         }
         finally
         {

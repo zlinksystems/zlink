@@ -10,7 +10,10 @@ internal static class ZLinkSpotReplySubmitter
         try
         {
             if (received.CanReply)
+            {
+                ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                 EnsureSubmitted(received.Reply(replyParts));
+            }
         }
         finally
         {
