@@ -270,6 +270,12 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
       deadline.close();
       snapshot.close();
     };
+    let claimHeld = true;
+    const releaseClaim = () => {
+      if (!claimHeld) return;
+      claimHeld = false;
+      state.endDeferredJoin(operationId);
+    };
     const reportFailure = (error: unknown) =>
       traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop);
     deferActorJoin({
@@ -284,7 +290,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
         try {
           if (pending !== undefined) await coordinator.abortDeferredJoin?.(actor, state);
         } finally {
-          state.endDeferredJoin(operationId);
+          releaseClaim();
           closeRequest();
         }
       },
@@ -297,7 +303,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
             result = await (turn === undefined ? admission : turn.yieldFrameworkPromise(admission));
           } catch (error) {
             await coordinator.abortDeferredJoin?.(actor, state).catch(reportFailure);
-            await notifyJoinFailure(actor, operationId, error, coordinator);
+            await notifyJoinFailure(actor, operationId, error, coordinator, releaseClaim);
             return;
           } finally {
             closeRequest();
@@ -309,10 +315,11 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
             operationId,
             result,
             coordinator,
-            messageSerializers
+            messageSerializers,
+            releaseClaim
           );
         } finally {
-          state.endDeferredJoin(operationId);
+          releaseClaim();
         }
       }
     });
@@ -450,10 +457,22 @@ async function settleDeferredJoin(
   operationId: { readonly high: bigint; readonly low: bigint },
   result: ZLinkActorJoinRuntimeResult<Message>,
   coordinator: ZLinkActorJoinCoordinator,
-  messageSerializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  messageSerializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  releaseClaim: () => void
 ): Promise<void> {
   if (result.sourceCleanup !== undefined) {
-    await completeRelayedJoin(result.sourceCleanup, turn, actor, operationId, coordinator);
+    try {
+      await completeRelayedJoin(
+        result.sourceCleanup,
+        turn,
+        actor,
+        operationId,
+        coordinator,
+        releaseClaim
+      );
+    } finally {
+      releaseClaim();
+    }
     return;
   }
   try {
@@ -463,11 +482,20 @@ async function settleDeferredJoin(
       result.actor === undefined ||
       routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
     ) {
-      await notifyJoinCompletion(actor, operationId, result, coordinator, messageSerializers);
+      await notifyJoinCompletion(
+        actor,
+        operationId,
+        result,
+        coordinator,
+        messageSerializers,
+        releaseClaim
+      );
     } else {
       result.reply?.close();
+      releaseClaim();
     }
   } finally {
+    releaseClaim();
     const finalization = result.finalizeDeferredJoin?.();
     if (finalization !== undefined) {
       // Releasing a rejected provisional handoff can enqueue source
@@ -483,7 +511,8 @@ async function notifyJoinCompletion(
   operationId: { readonly high: bigint; readonly low: bigint },
   result: ZLinkActorJoinRuntimeResult<Message>,
   coordinator: ZLinkActorJoinCoordinator,
-  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  releaseClaim: () => void
 ): Promise<void> {
   const reply = result.reply === undefined ? undefined : joinReply(result.reply, serializers);
   result.reply?.close();
@@ -502,7 +531,8 @@ async function notifyJoinCompletion(
         ...replyField
       };
   try {
-    await actor.onJoinCompleted?.(completion);
+    const callback = actor.onJoinCompleted?.(completion);
+    if (callback !== undefined) await callback;
   } catch (error) {
     if (
       completion.status !== 'accepted' ||
@@ -510,6 +540,8 @@ async function notifyJoinCompletion(
     )
       throw error;
     coordinator.onAcceptedJoinCompletionFailure(actor, error);
+  } finally {
+    releaseClaim();
   }
 }
 
@@ -536,7 +568,8 @@ async function completeRelayedJoin(
   turn: ZLinkSpotSerialTurn | undefined,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
-  coordinator: ZLinkActorJoinCoordinator
+  coordinator: ZLinkActorJoinCoordinator,
+  releaseClaim: () => void
 ): Promise<void> {
   try {
     const cleanup = sourceCleanup();
@@ -546,7 +579,7 @@ async function completeRelayedJoin(
       return;
     }
     if (error instanceof ServiceRelocationAuthorityUnsettledAtStopError) {
-      await notifyJoinFailure(actor, operationId, error, coordinator);
+      await notifyJoinFailure(actor, operationId, error, coordinator, releaseClaim);
       return;
     }
     traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop);
@@ -558,7 +591,8 @@ async function notifyJoinFailure(
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
   error: unknown,
-  coordinator?: ZLinkActorJoinCoordinator
+  coordinator: ZLinkActorJoinCoordinator | undefined,
+  releaseClaim: () => void
 ): Promise<void> {
   const frameworkError =
     error instanceof ZLinkFrameworkException
@@ -570,11 +604,16 @@ async function notifyJoinFailure(
           error
         );
   traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.ReplyError);
-  await actor.onJoinCompleted?.({
-    status: 'failed',
-    operationId,
-    kind: frameworkError.kind
-  });
+  try {
+    const callback = actor.onJoinCompleted?.({
+      status: 'failed',
+      operationId,
+      kind: frameworkError.kind
+    });
+    if (callback !== undefined) await callback;
+  } finally {
+    releaseClaim();
+  }
 }
 
 function traceJoinError(

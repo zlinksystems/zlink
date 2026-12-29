@@ -75,6 +75,7 @@ function actorHarness(events, completionResult = { accepted: true }, options = {
     actorId,
     generation: 7n
   };
+  if (options.resultNodeRid !== undefined) actorRef.nodeRid = options.resultNodeRid;
   const coordinator = {
     async joinSpot(actor, runtimeState, spotId, request, timeoutMs, signal, operationId) {
       if (options.observeJoin === undefined) {
@@ -483,6 +484,78 @@ test('onJoinCompleted cannot defer or prevent the next Actor from completing', a
   assert.equal(events.at(-1), 'completion:accepted:7');
 });
 
+test('accepted local Join releases its claim before completion resumes the caller', async () => {
+  const events = [];
+  const { actor, context, state } = actorHarness(events);
+  let notifyCompletion;
+  const completionNotified = new Promise((resolve) => {
+    notifyCompletion = resolve;
+  });
+  actor.onJoinCompleted = () => notifyCompletion();
+
+  const first = runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer());
+  await completionNotified;
+  assert.equal(state.hasPendingMembershipTransition, false);
+
+  actor.onJoinCompleted = async (completion) => {
+    events.push(`completion:${completion.status}:${completion.actor?.generation ?? '-'}`);
+  };
+  await runActorHandlerWithDeferredJoins(() => context.joinSpot('room-b').defer());
+  await first;
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('accepted remote Join releases its claim before finalization yields the turn', async () => {
+  const events = [];
+  let state;
+  const { actor, context, state: runtimeState } = actorHarness(
+    events,
+    {
+      accepted: true,
+      async finalizeDeferredJoin() {
+        events.push(`finalize:${state.hasPendingMembershipTransition}`);
+      }
+    },
+    { resultNodeRid: 'node-b' }
+  );
+  state = runtimeState;
+  actor.onJoinCompleted = () => {
+    assert.fail('the remote target owns accepted completion');
+  };
+
+  await runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer());
+  assert.deepEqual(events, ['join:alice:alice:room-a::5000', 'finalize:false']);
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
+test('rejected Join releases its claim before queued work resumes', async () => {
+  const events = [];
+  const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
+  let state;
+  const { context, state: runtimeState } = actorHarness(events, {
+    accepted: false,
+    async finalizeDeferredJoin() {
+      events.push(`finalize:${state.hasPendingMembershipTransition}`);
+      await serial.post(() => {
+        events.push('backlog');
+      });
+    }
+  });
+  state = runtimeState;
+  const operation = serial.executeForMember(() =>
+    runActorHandlerWithDeferredJoins(() => context.joinSpot('room-a').defer())
+  );
+
+  await operation;
+  assert.deepEqual(events, [
+    'join:alice:alice:room-a::5000',
+    'completion:rejected:-',
+    'finalize:false',
+    'backlog'
+  ]);
+  assert.equal(state.hasPendingMembershipTransition, false);
+});
+
 for (const accepted of [true, false]) {
   test(`a second Spot Join is unavailable during completion (accepted=${accepted})`, async () => {
     const events = [];
@@ -501,6 +574,12 @@ for (const accepted of [true, false]) {
         }
       }
     );
+    let releaseCount = 0;
+    const endDeferredJoin = state.endDeferredJoin.bind(state);
+    state.endDeferredJoin = (operationId) => {
+      releaseCount += 1;
+      endDeferredJoin(operationId);
+    };
     const source = { context: { leaveActor() {} } };
     const entry = { context: { destroyActor() {} } };
     let entered;
@@ -533,11 +612,13 @@ for (const accepted of [true, false]) {
       release();
       await first;
     }
-    assert.equal(events.at(-1), true);
+    assert.equal(events.at(-1), false);
+    assert.equal(releaseCount, 1);
     assert.equal(state.hasPendingMembershipTransition, false);
     actor.onJoinCompleted = async () => events.push('completed');
     await next();
-    assert.deepEqual(events.slice(-2), ['completed', true]);
+    assert.deepEqual(events.slice(-2), ['completed', false]);
+    assert.equal(releaseCount, 2);
     assert.equal(state.hasPendingMembershipTransition, false);
   });
 }
