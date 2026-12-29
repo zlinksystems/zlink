@@ -136,6 +136,23 @@ stream_reply_submission_t::relay_guard_t::~relay_guard_t ()
         _owner->end_relay ();
 }
 
+namespace {
+
+void claim_pending_reply_delivery (
+  const std::shared_ptr<std::atomic_int> &admission_state,
+  const std::shared_ptr<std::function<void ()>> &admission_deliver)
+{
+    if (!admission_state)
+        return;
+    const int previous =
+      admission_state->exchange (4, std::memory_order_acq_rel);
+    if ((previous == 0 || previous == 1 || previous == 2) && admission_deliver
+        && *admission_deliver)
+        (*admission_deliver) ();
+}
+
+} // namespace
+
 void stream_reply_submission_t::complete ()
 {
     std::shared_ptr<void> reply_slot;
@@ -149,9 +166,7 @@ void stream_reply_submission_t::complete ()
         prior_admission_deliver = std::move (_reply_admission_deliver);
         reply_slot = std::move (_reply_slot);
     }
-    if (prior_admission_state && prior_admission_state->exchange (4, std::memory_order_acq_rel) == 2
-        && prior_admission_deliver && *prior_admission_deliver)
-        (*prior_admission_deliver) ();
+    claim_pending_reply_delivery (prior_admission_state, prior_admission_deliver);
     _terminal.complete (result_t<void>::success ());
     reply_slot.reset ();
 }
@@ -177,9 +192,7 @@ stream_reply_submission_t::relay_guard_t stream_reply_submission_t::begin_relay 
         prior_admission_state = std::move (_reply_admission_state);
         prior_admission_deliver = std::move (_reply_admission_deliver);
     }
-    if (prior_admission_state && prior_admission_state->exchange (4, std::memory_order_acq_rel) == 2
-        && prior_admission_deliver && *prior_admission_deliver)
-        (*prior_admission_deliver) ();
+    claim_pending_reply_delivery (prior_admission_state, prior_admission_deliver);
     prior_slot.reset ();
     return relay_guard_t (shared_from_this ());
 }
