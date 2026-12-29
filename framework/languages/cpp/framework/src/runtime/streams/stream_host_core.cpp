@@ -635,19 +635,28 @@ stream_host_service_t::listener_t::take_pending_locked (core_admission_t &admiss
     return packets;
 }
 
+std::chrono::steady_clock::time_point stream_host_service_t::listener_t::admission_now () const
+{
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (_shutdown_test_hooks.admission_now)
+        return _shutdown_test_hooks.admission_now ();
+#endif
+    return session_liveness_t::clock_t::now ();
+}
+
 void stream_host_service_t::listener_t::settle_pending_connections ()
 {
     // Unlike session heartbeat, admission time runs even with no reader supply.
-    auto cut = session_liveness_t::clock_t::now ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    if (_shutdown_test_hooks.admission_now)
-        cut = _shutdown_test_hooks.admission_now ();
-#endif
-    if (!draining ()) {
-        if (_core_waiting.front ().due > cut)
-            return;
-        drain_core_monitor_events ();
-    }
+    const auto cut = admission_now ();
+    if (draining ())
+        expire_pending_connections (cut);
+    else if (_core_waiting.front ().due <= cut)
+        drain_core_monitor_events (cut);
+}
+
+void stream_host_service_t::listener_t::expire_pending_connections (
+  session_liveness_t::clock_t::time_point cut)
+{
     while (!_core_waiting.empty ()) {
         const bool sealed = draining ();
         if (!sealed && _core_waiting.front ().due > cut)
@@ -660,7 +669,8 @@ void stream_host_service_t::listener_t::settle_pending_connections ()
     }
 }
 
-void stream_host_service_t::listener_t::drain_core_monitor_events ()
+void stream_host_service_t::listener_t::drain_core_monitor_events (
+  std::optional<session_liveness_t::clock_t::time_point> cut)
 {
     for (;;) {
         auto monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
@@ -668,7 +678,7 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
         if (!monitor_event && _shutdown_test_hooks.admission_monitor)
             monitor_event = _shutdown_test_hooks.admission_monitor ();
 #endif
-        if (!monitor_event)
+        if (!monitor_event || _stop->load (std::memory_order_acquire))
             break;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (stream_host_connection_ready (*monitor_event)
@@ -677,7 +687,26 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
             continue;
 #endif
         handle_core_monitor_event (*monitor_event);
+        // A normal monitor turn can cross the first deadline without an empty read.
+        // Each decision covers only the peers already due when that decision began.
+        if (_core_waiting.empty ()) {
+            cut.reset ();
+            continue;
+        }
+        const auto now = admission_now ();
+        if (!cut || _core_waiting.front ().due > *cut) {
+            if (_core_waiting.front ().due > now)
+                continue;
+            cut = now;
+        }
+        if (draining ()
+            || now >= session_liveness_t::due_at (*cut, _stream.liveness.heartbeat_timeout)) {
+            expire_pending_connections (*cut);
+            cut.reset ();
+        }
     }
+    if (cut)
+        expire_pending_connections (*cut);
     if (!_core_creation_failures.empty ())
         finish_creation_failures ();
 }

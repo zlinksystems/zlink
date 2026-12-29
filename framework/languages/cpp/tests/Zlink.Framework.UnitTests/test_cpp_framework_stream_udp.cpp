@@ -356,6 +356,8 @@ void reliable_send (std::string_view scheme,
         auto other = session.other_packet.get_future ();
         std::atomic_bool elapsed{false};
         bool checking = false;
+        int monitor_turns = 0;
+        bool exceeded = false;
         std::promise<void> disconnected;
         auto ended = disconnected.get_future ();
         std::optional<zlink::monitor_event_t> queued;
@@ -377,9 +379,21 @@ void reliable_send (std::string_view scheme,
                  .admission_now =
                    [&] {
                        checking = elapsed.load ();
-                       return std::chrono::steady_clock::now () + (checking ? 10s : 0s);
+                       return std::chrono::steady_clock::now () + (checking ? 10s : 0s)
+                              + monitor_turns * 5s;
                    },
                  .admission_monitor = [&] () -> std::optional<zlink::monitor_event_t> {
+                     if (checking && contract == "admission-expiry") {
+                         if (monitor_turns == 0) {
+                             ++monitor_turns;
+                             zlink::monitor_event_t unrelated{};
+                             unrelated.event = zlink::monitor_event::disconnected;
+                             unrelated.routing_id = zlink::routing_id_t::from ("other");
+                             return unrelated;
+                         }
+                         if (jobs->snapshot ().queued_application_jobs != 0)
+                             exceeded = true;
+                     }
                      if (queued && contract == "admission-ended" && creations != 0) {
                          disconnected.set_value ();
                          return std::exchange (queued, std::nullopt);
@@ -445,6 +459,8 @@ void reliable_send (std::string_view scheme,
                 access::deliver_core_monitor_event (host, event);
             }
             host.stop ();
+            if (contract == "admission-expiry")
+                require (monitor_turns == 1 && !exceeded, "admission monitor turn");
             require (creations == 0 && waiting == 2
                        && jobs->snapshot ().queued_application_jobs == 0,
                      "admission cleanup");

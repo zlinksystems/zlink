@@ -402,7 +402,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                               detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);
 
-    void drain_core_monitor_events ();
+    session_liveness_t::clock_t::time_point admission_now () const;
+    void expire_pending_connections (session_liveness_t::clock_t::time_point cut);
+    void
+    drain_core_monitor_events (std::optional<session_liveness_t::clock_t::time_point> cut = {});
 
     void handle_core_monitor_event (const zlink::monitor_event_t &monitor_event);
 
