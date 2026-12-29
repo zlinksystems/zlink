@@ -930,7 +930,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                        + " descriptor is not live"))));
+                                                                    + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -1764,10 +1764,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 removed.expectedRoutingId() == null
                         ? learnedRoutingId
                         : removed.expectedRoutingId();
-        if (target != null) {
-            notRequiredPeers.remove(target);
-            rejectedPeers.remove(target);
-        }
         if (router != null && disconnectEndpoint) {
             router.disconnect(removed.endpoint());
         }
@@ -1922,20 +1918,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private CompletionStage<Void> retireUnownedPeer(RoutingId target) {
-        if (target == null || hasPeerExpectation(target)) {
+        if (target == null || state == MeshNodeState.STOPPED || hasPeerExpectation(target)) {
             signalStateChanged(target);
             return CompletableFuture.completedStage(null);
         }
-        knownPeerChannels.remove(target);
         // Only requests already waiting at this removal end with it (submit-and-completion §5).
         // Retirement can finish after a later request has started to wait.
         var waiting = observersOf(target);
         return port.stateLane()
                 .runNowOrQueue(
                         () -> {
+                            if (selectedRoutes.containsKey(target)
+                                    && topology != null
+                                    && !rejectedPeers.contains(target)
+                                    && topology.peer(target)
+                                            .filter(this::isReadyPeer)
+                                            .isPresent()) {
+                                // MeshNode §7.1: removing our intent keeps admission state
+                                // while Core keeps the same selected route.
+                                return false;
+                            }
+                            notRequiredPeers.remove(target);
+                            rejectedPeers.remove(target);
+                            knownPeerChannels.remove(target);
                             endedAdmissions.remove(target);
-                            if (disconnectAdmitted(target, admittedConnectionId(target)))
-                                restartAdmission(target);
+                            boolean disconnected =
+                                    disconnectAdmitted(target, admittedConnectionId(target));
+                            publishPeerObservation();
+                            if (disconnected) restartAdmission(target);
                             return topology == null || topology.peer(target).isEmpty();
                         })
                 .thenCompose(
@@ -10297,6 +10307,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     (reply, failure) -> {
                         if (failure != null) requestAdmission.completeExceptionally(failure);
                     });
+        // A replacement route can precede its ROUTE_CHANGED notification. Retire the old
+        // admission before deciding whether this request can use the selected route.
+        finishSelectedRouteObservation(port.inStateLane(this::observeSelectedRoutesOnLane));
         return ZLinkJavaDurableRequest.attempt(
                 List::of,
                 (ignored, remaining, admission, completed) -> {

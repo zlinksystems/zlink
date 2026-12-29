@@ -195,15 +195,10 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
-    /**
-     * MeshNode §7.1: the peer's own connection keeps the route when this node removes its side. The
-     * peer stays Ready and does not send HELLO again, so this node has to. The removal can arrive
-     * after the ADMIT was claimed and before its exchange ended.
-     */
+    /** MeshNode §7.1: same-route intent removal preserves an in-progress admission exchange. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void removalThatLeavesTheRouteSendsHelloWithoutTheNextPeriod(boolean exchangeOpen)
-            throws Exception {
+    void removalThatKeepsTheRoutePreservesAdmissionProgress(boolean exchangeOpen) throws Exception {
         try (var fixture = new Fixture(true)) {
             ZLinkJavaRawMeshNodeTesting.submitHello(fixture.node, fixture.peerRid);
             fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
@@ -219,68 +214,64 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             }
             assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            assertEquals(fixture.localRoute, fixture.node.selectedRoutes.get(fixture.peerRid));
 
             fixture.node.removePeerConnection(fixture.intent);
             assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
-            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
             if (exchangeOpen) admit.afterCommit.run();
             admit.inbound.close();
 
             fixture.node.tickLiveness(System.nanoTime());
-            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
             fixture.node.publishLocalDescriptor(Fixture.descriptor(fixture.localRid, 2));
-            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
-            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
-            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
-            // The exchange ends, and the newer descriptor is sent, with this node's own ADMIT.
-            assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
-            if (exchangeOpen) {
-                // An UPDATE sent before this record would reach the peer first.
-                fixture.port
-                        .send(fixture.router, fixture.peerRid, List.of(fixture.hello()))
-                        .toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS);
-                fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
-            }
             admitToPeer.complete(null);
             fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
+            fixture.node
+                    .descriptorStateLaneForTest()
+                    .runAsync(() -> null)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertFalse(fixture.node.helloExchanges.containsKey(fixture.peerRid));
+            assertEquals(fixture.localRoute, fixture.node.selectedRoutes.get(fixture.peerRid));
         }
     }
 
-    /** The receive owner sleeps until a wake or its deadline, and a removal is neither in Core. */
+    /** MeshNode §7.1: removing an intent does not end the admitted peer's lifetime. */
     @Test
-    void removalThatLeavesTheRouteWakesTheReceiveOwner() throws Exception {
+    void removalThatKeepsTheRouteDoesNotEndPeerLifetime() throws Exception {
         try (var fixture = new Fixture(true)) {
             fixture.admitRoute();
-            // Without an own connection the removal below changes nothing that Core reports.
             fixture.expectPeer(1);
             fixture.node.removePeerConnection(fixture.intent);
             fixture.settle();
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
-
-            var wake =
-                    CompletableFuture.supplyAsync(
-                            () ->
-                                    fixture.port.waitForManagementReady(
-                                            fixture.router,
-                                            ZLinkServiceLivenessRegistry.NO_DEADLINE,
-                                            System.nanoTime()));
-            try {
-                fixture.forgetPeer();
-                assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
-                assertEquals(0, wake.get(5, TimeUnit.SECONDS));
-            } finally {
-                fixture.port.signalReceiveOwner(fixture.router);
-                wake.get(5, TimeUnit.SECONDS);
-            }
+            fixture.forgetPeer();
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
         }
     }
 
-    /**
-     * MeshNode §7.1: only the admission seal stops HELLO. The refusal ends with the expectation
-     * that caused it, so the peer is asked again like any other peer on a selected route.
-     */
+    /** MeshNode §7.1: an admitted route owned by the peer survives local intent removal. */
+    @Test
+    void intentRemovalFollowsMeshNodeRouteLifecycle() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.expectPeer(fixture.remote.lifecycleGeneration());
+            fixture.admitRoute();
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            fixture.assertAnswered(fixture.requestOnReadyRoute());
+            fixture.forgetPeer();
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            fixture.node.removePeerConnection(fixture.intent);
+            fixture.settle();
+
+            assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            assertEquals(fixture.localRoute, fixture.node.selectedRoutes.get(fixture.peerRid));
+            fixture.assertAnswered(fixture.requestOnReadyRoute());
+        }
+    }
+
+    /** MeshNode §7.1: after this node refuses the peer, intent removal starts admission again. */
     @Test
     void removalAfterThisNodeRefusedThePeerSendsHello() throws Exception {
         try (var fixture = new Fixture(true)) {
@@ -326,15 +317,16 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                 fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
             }
             fixture.node.removePeerConnection(fixture.intent);
-            assertEquals(List.of(), fixture.node.topology.peers());
 
             if (reason == NoHello.ROUTE_ENDED) {
                 Fixture.awaitRouteEnd(fixture.port, fixture.router);
                 fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+                assertTrue(fixture.node.topology.peers().isEmpty());
                 fixture.node.tickLiveness(System.nanoTime());
                 assertTrue(fixture.node.helloExchanges.isEmpty());
                 return;
             }
+            assertEquals(reason == NoHello.HOST_SEALED, !fixture.node.topology.peers().isEmpty());
             fixture.node.tickLiveness(System.nanoTime());
             // A HELLO would have been submitted before this turn and arrive before this record.
             fixture.node
@@ -440,6 +432,7 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
             send(ServiceRecord.ADMIT_FIELD_NUMBER);
             dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertEquals(localRoute, node.selectedRoutes.get(peerRid));
         }
 
         void assertPeerReceives(int command) {
@@ -522,6 +515,24 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                                 .toCompletableFuture();
                 // The request's turn precedes this one on the transport lane.
                 assertEquals(1, port.inStateLane(node.stateListeners::size));
+                assertFalse(result.isDone());
+                return result;
+            }
+        }
+
+        /** Starts a request on an already admitted route without waiting for a state transition. */
+        CompletableFuture<ZLinkBackendReceived> requestOnReadyRoute() {
+            try (var body = Message.from("question")) {
+                var result =
+                        node.requestNode(
+                                        peerRid,
+                                        MetadataFrame.getDefaultInstance(),
+                                        List.of(body),
+                                        WAIT,
+                                        null,
+                                        null,
+                                        null)
+                                .toCompletableFuture();
                 assertFalse(result.isDone());
                 return result;
             }
