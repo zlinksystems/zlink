@@ -413,10 +413,18 @@ and [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.
   that has no descriptor and removes its intent only if the peer isn't admitted. If the peer is
   admitted, the owner decides again at the next reconcile. The result is the same on the side that
   started the connect and on the side that didn't. No timer or state is added for this, and
-  outstanding requests aren't counted.
+  outstanding requests aren't counted. A peer has no descriptor when it is absent from the re-read
+  full list or its owner lease has expired
+  ([Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)).
+  [Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received)
+  defines when this is settled during a Store failure and right after recovery.
+- **Keeping the connection doesn't extend a peer's eligibility as a target of new work.** A peer with
+  no descriptor is left out of new target candidates even while its connection remains. Requests
+  already sent and messages to an owner already decided keep using that connection.
 - **In the following cases the intent is removed at once, whether or not the peer is admitted.**
   The same peer has a different endpoint, a new descriptor with a different RID uses the same
-  endpoint, the application removes the connection, or this host terminates.
+  endpoint, or the application removes the connection. Normal termination of this host follows the
+  socket close in [Transport liveness §7](../02-channel-transport/05-transport-liveness.en.md#mesh-close-linger).
 - **A removed intent is terminal.** A late READY for the same endpoint and RID is a
   leftover observation of an earlier attempt, not a new intention to connect, so it doesn't
   reactivate the removed intent; only a new intent is activated. No separate generation or
@@ -631,12 +639,19 @@ runtime snapshot and event).
 - In automatic RouteMesh, when the descriptor of an admitted peer disappears while the peer is
   still running, the connection stays and requests already sent get their replies. This is
   checked on the side that started the connect and on the side that didn't.
-- When that peer's connection ends, the next reconcile removes the intent and the binding's
-  connection registration together, and no further connect to that endpoint is attempted. This is
+- Meanwhile that peer isn't picked as the target of a new Channel select-one, Logical Multicast, or
+  object placement. When its descriptor appears again, it becomes a candidate again without a new
+  connection.
+- When that peer's connection ends while the descriptor is still absent, the next reconcile removes
+  the intent and the binding's connection registration together, and no further connect to that endpoint is attempted. This is
   checked for a peer that shut down normally and for a peer whose process ended abruptly.
 - When the descriptor of an admitted peer disappears and a new descriptor with a different RID is
   published for the same endpoint, the connection switches to the new peer without waiting for
-  the earlier peer's connection to end.
+  the earlier peer's connection to end. It doesn't wait either when the endpoint of the same RID
+  changes or when the application removes the connection.
+- When the descriptor of a peer that was never admitted disappears, that reconcile removes the
+  intent. If the peer is absent from the list read right after Store recovery, the intent is removed
+  only after a list re-read past the owner lease TTL settles the absence.
 - A late READY arriving for the endpoint and RID of a peer whose intent was removed
   doesn't report that peer as admitted again.
 - While the receiving node has admitted the peer's HELLO but hasn't yet received the peer's ADMIT for

@@ -2149,7 +2149,8 @@ connection 변경만 적용한다.
 복구 뒤 처음 다시 읽은 전체 목록에서 빠진 target의 connection intent는 곧바로 제거하지 않는다.
 Store가 비거나 lease가 만료된 동안에는 살아 있는 owner도 아직 descriptor를 다시 게시하지 않았을 수
 있기 때문이다. 제거는 복구 시점부터 owner lease TTL([§5](#5-store-장애-중-실행권과-새-작업-수용))이
-지난 뒤 다시 읽은 전체 목록에도 그 target이 없을 때 한다. 새로 보인 target의 connect는 복구 직후
+지난 뒤 다시 읽은 전체 목록에도 그 target이 없을 때부터 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md#71-peer-연결)의
+조건으로 한다. 그 조건은 admitted peer의 연결을 끊지 않는다. 새로 보인 target의 connect는 복구 직후
 적용한다.
 
 Provider 요청을 시작하기 전에 cancellation되면 Store를 호출하지 않을 수 있다. 요청을 시작한
