@@ -4289,7 +4289,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             sessionNode::bindingGenerationSeed,
                             null,
                             () -> true,
-                            Map.of("mesh", sessionNode.spotNode()));
+                            Map.of("mesh", sessionNode.spotNode()),
+                            ignored -> {});
             sessionNode.setBoundSessionSendHandler(
                     (sourceNodeRid, sourceNodeGeneration, command, payload, traceDrops) -> {
                         boolean accepted =
