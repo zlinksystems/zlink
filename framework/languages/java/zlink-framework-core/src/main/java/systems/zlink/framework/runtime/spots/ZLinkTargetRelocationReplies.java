@@ -60,7 +60,8 @@ final class ZLinkTargetRelocationReplies {
             Function<ZLinkRelocationReplyRow, CompletionStage<State>> send) {
         if (stored.terminal()) return CompletableFuture.completedFuture(null);
         var source = stored.source();
-        return locations
+        CompletionStage<State> delivery =
+                locations
                 .readOwnerLease(source.ownerId())
                 .thenCompose(
                         lease ->
@@ -69,14 +70,32 @@ final class ZLinkTargetRelocationReplies {
                                                         source.ownerId(), source.leaseGeneration())
                                         ? send.apply(stored)
                                         : CompletableFuture.completedFuture(
-                                                State.SOURCE_LEASE_EXPIRED))
-                .thenCompose(
-                        state ->
-                                retry(
-                                        () ->
-                                                locations.updateRelocationReply(
-                                                        stored.withState(state), OPEN)))
-                .thenAccept(ignored -> {});
+                                                State.SOURCE_LEASE_EXPIRED));
+        return delivery
+                .handle(
+                        (state, failure) -> {
+                            if (failure == null) {
+                                return retry(
+                                                () ->
+                                                        locations.updateRelocationReply(
+                                                                stored.withState(state), OPEN))
+                                        .thenApply(ignored -> (Void) null);
+                            }
+                            Throwable cause = unwrap(failure);
+                            if (isUnavailable(cause)) {
+                                return CompletableFuture.<Void>failedFuture(cause);
+                            }
+                            return retry(
+                                            () ->
+                                                    locations.updateRelocationReply(
+                                                            stored.withState(
+                                                                    State.ALREADY_TERMINAL),
+                                                            OPEN))
+                                    .thenCompose(
+                                            ignored ->
+                                                    CompletableFuture.<Void>failedFuture(cause));
+                        })
+                .thenCompose(Function.identity());
     }
 
     private <T> CompletionStage<T> retry(Supplier<CompletionStage<T>> operation) {
@@ -94,15 +113,9 @@ final class ZLinkTargetRelocationReplies {
                                 result.complete(value);
                                 return;
                             }
-                            Throwable cause = failure;
-                            while (cause instanceof CompletionException
-                                    && cause.getCause() != null) {
-                                cause = cause.getCause();
-                            }
-                            if (cause instanceof ZLinkFrameworkException framework
-                                    && (framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
-                                            || framework.kind()
-                                                    == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
+                            Throwable cause = unwrap(failure);
+                            if (isUnavailable(cause)) {
+                                var framework = (ZLinkFrameworkException) cause;
                                 resubmit.accept(
                                         () -> {
                                             if (coordinator.holdsOwnerLease(writer)) {
@@ -115,5 +128,19 @@ final class ZLinkTargetRelocationReplies {
                                 result.completeExceptionally(cause);
                             }
                         });
+    }
+
+    private static Throwable unwrap(Throwable failure) {
+        Throwable cause = failure;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    private static boolean isUnavailable(Throwable cause) {
+        return cause instanceof ZLinkFrameworkException framework
+                && (framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
+                        || framework.kind() == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
     }
 }
