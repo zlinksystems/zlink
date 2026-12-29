@@ -794,7 +794,8 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 이 seal로 끝난다.
 4. 새 object relocation은 시작하지 않는다. [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)을
    따른 뒤, Actor membership과 local instance가 유효한 상태에서 모든 Entry, User, Instance
-   Spot에 `HostShutdown` closing context를 전달한다.
+   Spot에 `HostShutdown` closing context를 전달한다. `Ready`로 확정되지 못한 User·Instance Spot에는 전달하지
+   않는다([Spot model §3.4](../03-spot-actor/01-spot-model.ko.md#34-spot-instance가-종료될-때-호출하는-callback)).
    Actor별 closing callback은 호출하지 않는다.
 5. Spot callback 뒤 local Actor와 Spot scope, owner record, descriptor, listener와
    transport를 순서대로 정리한다.

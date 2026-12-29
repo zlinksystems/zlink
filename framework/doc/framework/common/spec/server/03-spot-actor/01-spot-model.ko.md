@@ -200,6 +200,7 @@ User Spot에 Actor membership이 남아 있어 explicit close가 `false`로 끝�
 
 **`Ready`로 확정되지 못한 User·Instance Spot에는 `OnClosingAsync`를 호출하지 않는다.** 생성이나 활성화가
 실패·취소되거나 host 종료로 거절돼 instance를 버리는 경우이며, `OnInitializeAsync`가 이미 끝났어도 같다.
+이동이 확정되기 전에 폐기한 target instance에도 이 규칙을 적용한다.
 위 표의 종료 이유는 `Ready`였던 Spot을 닫는 경우만 나타낸다. Framework는 버리는 instance의 scope와
 local resource를 정리한다.
 

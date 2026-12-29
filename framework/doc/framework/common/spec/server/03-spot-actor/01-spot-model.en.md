@@ -228,9 +228,10 @@ and authority are cleaned up after the callback ends.
 **`OnClosingAsync` isn't called for a User/Instance Spot that never became
 `Ready`.** This covers an instance discarded because its creation or activation
 failed, was canceled, or was rejected by host shutdown, even when
-`OnInitializeAsync` has already completed. The termination reasons in the table
-only describe closing a Spot that was `Ready`. The framework cleans up the scope
-and local resources of the discarded instance.
+`OnInitializeAsync` has already completed. The same rule applies to a target
+instance discarded before its relocation commits. The termination reasons in the
+table only describe closing a Spot that was `Ready`. The framework cleans up the
+scope and local resources of the discarded instance.
 
 ## 4. Entry Spot
 
