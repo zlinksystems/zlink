@@ -4,6 +4,10 @@
 # the plain endpoint through test-etcd. Standalone runs own both containers.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
+if [[ -n ${ZLINK_LIVE_RESULTS:-} ]]; then
+  mkdir -p "$ZLINK_LIVE_RESULTS"
+  results=$(realpath "$ZLINK_LIVE_RESULTS")
+fi
 cd "$root"
 language=${1:?expected cpp, java, dotnet or node}
 tmp=$(mktemp -d)
@@ -13,22 +17,21 @@ mkdir -p "$logs"
 secure_container=
 cleanup() {
   local status=$?
+  set +e
   if [[ -n $secure_container ]]; then docker rm -f "$secure_container" >/dev/null || status=1; fi
   if [[ -f $tmp/env ]]; then
     source "$tmp/env"
     if [[ -n ${ZLINK_TEST_ETCD_CLOCK_PID:-} ]]; then kill "$ZLINK_TEST_ETCD_CLOCK_PID" || true; fi
     if [[ -n ${ZLINK_TEST_ETCD_CONTAINER:-} ]]; then docker rm -f "$ZLINK_TEST_ETCD_CONTAINER" >/dev/null || status=1; fi
   fi
-  if [[ -n ${ZLINK_LIVE_RESULTS:-} ]]; then
-    mkdir -p "$ZLINK_LIVE_RESULTS"
-    cp -R "$logs/." "$ZLINK_LIVE_RESULTS/"
-  fi
-  rm -rf "$tmp"
+  if [[ -n ${results:-} ]]; then cp -R "$logs/." "$results/" || status=1; fi
+  rm -rf "$tmp" || status=1
   exit "$status"
 }
 trap cleanup EXIT
 if [[ -z ${ZLINK_ETCD_ENDPOINTS:-} ]]; then
-  GITHUB_ENV="$tmp/env" RUNNER_TEMP="$tmp" GITHUB_RUN_ID=$$ GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=live \
+  unset ZLINK_TEST_ETCD_CLOCK_PID ZLINK_TEST_ETCD_CONTAINER
+  GITHUB_ENV="$tmp/env" RUNNER_TEMP="$tmp" \
     bash scripts/etcd/start-test-etcd.sh
   set -a
   source "$tmp/env"
@@ -46,11 +49,15 @@ case "$language" in
     ;;
   java)
     cd framework/languages/java
+    gradle_status=0
     bash gradlew --no-daemon --max-workers=2 --continue -Pzlink.includeSamples=false \
       :zlink-framework-locations-etcd:integrationTest --rerun \
-      :zlink-framework-core:test --rerun --tests '*.ZLinkAuthorityIsolationProviderTest.etcd'
-    cp zlink-framework-locations-etcd/build/test-results/integrationTest/TEST-*.xml "$logs/"
-    cp zlink-framework-core/build/test-results/test/TEST-*AuthorityIsolationProviderTest.xml "$logs/"
+      :zlink-framework-core:test --rerun --tests '*.ZLinkAuthorityIsolationProviderTest.etcd' || gradle_status=$?
+    shopt -s nullglob
+    reports=(zlink-framework-locations-etcd/build/test-results/integrationTest/TEST-*.xml
+      zlink-framework-core/build/test-results/test/TEST-*AuthorityIsolationProviderTest.xml)
+    if (( ${#reports[@]} )); then cp "${reports[@]}" "$logs/"; fi
+    if (( gradle_status )); then exit "$gradle_status"; fi
     ;;
   dotnet)
     cd framework/languages/dotnet

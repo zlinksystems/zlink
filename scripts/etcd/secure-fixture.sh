@@ -20,12 +20,17 @@ start_secure_etcd() {
     done
     rm ca.key wrong.key
   )
-  secure_container=$(docker run -d -p 127.0.0.1::2379 -v "$dir:/tls:ro" "$image" etcd \
+  secure_container=$(docker create -p 127.0.0.1::2379 -v "$dir:/tls:ro" "$image" etcd \
     --data-dir=/tmp/etcd-data --listen-client-urls=https://0.0.0.0:2379 \
     --advertise-client-urls=https://localhost:2379 --client-cert-auth \
     --trusted-ca-file=/tls/ca.pem --cert-file=/tls/server.pem --key-file=/tls/server.key)
+  docker start "$secure_container" >/dev/null
   local ctl=(docker exec -i "$secure_container" etcdctl --endpoints=https://localhost:2379
     --cacert=/tls/ca.pem --cert=/tls/client.pem --key=/tls/client.key)
+  for _ in $(seq 1 60); do
+    "${ctl[@]}" --dial-timeout=1s --command-timeout=1s endpoint health >/dev/null 2>&1 && break
+    sleep 0.5
+  done
   "${ctl[@]}" endpoint health
   ZLINK_ETCD_CLIENT_PASSWORD=$(openssl rand -hex 24)
   export ZLINK_ETCD_CLIENT_PASSWORD ZLINK_ETCD_CLIENT_USER=root

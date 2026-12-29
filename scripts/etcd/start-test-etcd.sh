@@ -2,17 +2,16 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 image="$(node -p "require('./scripts/etcd/etcd-version.json').image")"
-name="zlink-test-etcd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${RANDOM}"
-# Before docker run: a container that does not start is removed too.
-echo "ZLINK_TEST_ETCD_CONTAINER=${name}" >> "${GITHUB_ENV}"
 # The limits are those of the Location server.
-docker run -d --name "${name}" -p 127.0.0.1::2379 "${image}" etcd \
+container=$(docker create -p 127.0.0.1::2379 "${image}" etcd \
   --data-dir=/tmp/etcd-data \
   --listen-client-urls=http://0.0.0.0:2379 \
   --advertise-client-urls=http://127.0.0.1:2379 \
   --max-txn-ops=4096 \
-  --max-request-bytes=16777216
-endpoint="http://127.0.0.1:$(docker port "${name}" 2379/tcp | head -1 | sed 's/.*://')"
+  --max-request-bytes=16777216)
+echo "ZLINK_TEST_ETCD_CONTAINER=$container" >> "$GITHUB_ENV"
+docker start "$container" >/dev/null
+endpoint="http://127.0.0.1:$(docker port "$container" 2379/tcp | head -1 | sed 's/.*://')"
 for _ in $(seq 1 60); do
   curl -fsS "${endpoint}/health" >/dev/null 2>&1 && break
   sleep 0.5
@@ -32,5 +31,5 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 cat "${log}" >&2
-echo "The Store clock of ${name} did not start within 10 seconds" >&2
+echo "The Store clock of $container did not start within 10 seconds" >&2
 exit 1
