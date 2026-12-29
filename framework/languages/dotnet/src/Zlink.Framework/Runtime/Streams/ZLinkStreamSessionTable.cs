@@ -45,7 +45,7 @@ internal sealed class ZLinkStreamSessionTable(
     ) =>
         _lane.RunAsync(() =>
         {
-            var total = _sessions.Count + _admissions.Count;
+            var total = _sessions.Count + _admissions.Keys.Count(id => !_sessions.ContainsKey(id));
             if (total == 0)
                 return (0, Array.Empty<string>());
             var samples = new List<string>(Math.Min(total, maxSampleCount));
@@ -59,6 +59,8 @@ internal sealed class ZLinkStreamSessionTable(
             {
                 if (samples.Count >= maxSampleCount)
                     break;
+                if (_sessions.ContainsKey(routingId))
+                    continue;
                 samples.Add(routingId.ToHex());
             }
             return (total, samples.ToArray());

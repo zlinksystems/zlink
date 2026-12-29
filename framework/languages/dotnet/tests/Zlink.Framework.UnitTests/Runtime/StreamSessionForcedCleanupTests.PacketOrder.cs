@@ -57,6 +57,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.NotNull(session);
         Assert.NotNull(otherSession);
         Assert.Same(first, await table.TakeBatchAsync(peer, ready));
+        var snapshot = await table.SnapshotPendingSessionsAsync();
+        Assert.Equal(2, snapshot.TotalCount);
+        Assert.Equal(2, snapshot.SampleIds.Distinct().Count());
         Assert.True((await table.AdmitAsync(peer, next, 0)).Queued);
         Assert.Same(otherSession, (await table.AdmitAsync(other, first, 0)).Session);
         Assert.Same(next, await table.TakeBatchAsync(peer, ready));
