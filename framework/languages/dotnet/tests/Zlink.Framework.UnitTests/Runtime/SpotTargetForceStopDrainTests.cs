@@ -37,13 +37,11 @@ namespace Zlink.Framework.UnitTests.Runtime
             trace.ConfigureTarget = context =>
                 context.Handlers.AddPacket<ForceStopReplayHandler<BehaviorTargetSpot>>();
             var store = new CountingLocationStore();
-            var roots = new SynchronizedRelocationStore();
             var spotId = $"shutdown-force-stop-spot-{Guid.NewGuid():N}";
             await using var host = await RelocationBehaviorHost.StartAsync(
                 "shutdown-target",
                 trace,
                 store,
-                roots,
                 registerTargetSpot: true,
                 configureServices: services => services.AddSingleton(handler)
             );
@@ -199,13 +197,11 @@ namespace Zlink.Framework.UnitTests.Runtime
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
             var store = new CountingLocationStore();
-            var roots = new SynchronizedRelocationStore();
             var spotId = $"drain-cancel-spot-{Guid.NewGuid():N}";
             await using var host = await RelocationBehaviorHost.StartAsync(
                 "drain-target",
                 trace,
                 store,
-                roots,
                 registerTargetSpot: true,
                 configureServices: services => services.AddSingleton(handler)
             );
