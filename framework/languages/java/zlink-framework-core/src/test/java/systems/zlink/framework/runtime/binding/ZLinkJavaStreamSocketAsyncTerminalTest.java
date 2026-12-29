@@ -748,6 +748,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
 
     @Test
     void unexpectedMonitorReceiveFailureIsLogged() throws Exception {
+        var attempts = new AtomicInteger();
+        var reports = new AtomicInteger();
         var failure = new CompletableFuture<Throwable>();
         var logger = java.util.logging.Logger.getLogger(ZLinkJavaStreamSocket.class.getName());
         var logHandler =
@@ -755,6 +757,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                     @Override
                     public void publish(java.util.logging.LogRecord record) {
                         if (record.getThrown() != null) {
+                            reports.incrementAndGet();
                             failure.complete(record.getThrown());
                         }
                     }
@@ -779,8 +782,9 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     new Class<?>[] {monitorType},
                                     (proxy, method, args) -> {
                                         if (method.getName().equals("isClosed")) {
-                                            return false;
+                                            return attempts.get() == 3;
                                         }
+                                        attempts.incrementAndGet();
                                         throw injected;
                                     });
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamErrorHandler
@@ -789,6 +793,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             assertEquals(injected, failure.get(5, TimeUnit.SECONDS));
+            assertEquals(3, attempts.get());
+            assertEquals(1, reports.get());
         } finally {
             logger.removeHandler(logHandler);
         }

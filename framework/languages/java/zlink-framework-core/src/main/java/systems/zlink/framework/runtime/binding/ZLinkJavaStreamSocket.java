@@ -46,7 +46,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -586,6 +588,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private final class MonitorReader {
+        private final CountDownLatch stopped = new CountDownLatch(1);
         private final ZLinkBackendSocketMonitor eventMonitor;
         private final ZLinkBackendStreamErrorHandler handler;
         private final ConcurrentHashMap<RoutingId, CompletableFuture<Void>> deliveries =
@@ -599,25 +602,37 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
 
         CompletionStage<Void> run() {
+            boolean failed = false;
             while (!Thread.currentThread().isInterrupted()
+                    && stopped.getCount() != 0
                     && !closed.get()
                     && !eventMonitor.isClosed()) {
                 try {
-                    if (eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
+                    if (failed
+                            || eventMonitor.waitForReadable(
+                                    ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
                         synchronized (this) {
                             readOne();
                         }
+                        failed = false;
                     }
                 } catch (RuntimeException failure) {
-                    if (!closed.get() && !eventMonitor.isClosed()) {
+                    if (closed.get() || eventMonitor.isClosed()) break;
+                    if (!failed)
                         ZLinkTelemetryOwner.log(
                                 telemetryHost,
                                 LOGGER,
                                 Level.WARNING,
                                 () -> "STREAM monitor receive failed",
                                 failure);
+                    failed = true;
+                    // Keep the monitor lock free for pending admission decisions.
+                    try {
+                        if (stopped.await(100, TimeUnit.MILLISECONDS)) break;
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
-                    break;
                 }
             }
             return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
@@ -1411,8 +1426,10 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private void closeMonitor() {
+        var reader = monitorReader;
+        monitorReader = null;
+        if (reader != null) reader.stopped.countDown();
         if (monitor != null) {
-            monitorReader = null;
             monitor.close();
             monitor = null;
         }
