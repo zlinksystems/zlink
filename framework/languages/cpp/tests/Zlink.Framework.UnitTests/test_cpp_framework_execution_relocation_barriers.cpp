@@ -16,6 +16,7 @@
 #include <zlink/framework/contracts/spots/spot.hpp>
 #include <zlink/framework/contracts/actors/actor.hpp>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -886,13 +887,16 @@ class completion_callback_owner_probe_t final : public zlink::framework::actor_t
         ++entered;
         callback_turn = fw::detail::capture_current_serial_turn ();
         if (yield_callback) {
-            fw::request_call_t<int> call (
-              "CompletionOwnerProbe", [source = reply] (const auto &, auto, const auto &) {
-                  return fw::test::accepted_request_task (source->task ());
-              });
-            const auto value = co_await call.yield ();
-            if (value != 7)
-                throw std::runtime_error ("completion Yield reply mismatch");
+            for (auto &reply : replies) {
+                fw::request_call_t<int> call (
+                  "CompletionOwnerProbe", [&reply] (const auto &, auto, const auto &) {
+                      return fw::test::accepted_request_task (reply.task ());
+                  });
+                ++submitted;
+                const auto value = co_await call.yield ();
+                if (value != 7)
+                    throw std::runtime_error ("completion Yield reply mismatch");
+            }
         } else {
             co_await ordinary.task ();
         }
@@ -903,8 +907,8 @@ class completion_callback_owner_probe_t final : public zlink::framework::actor_t
     int entered = 0, returned = 0;
     std::shared_ptr<zlink::framework::detail::serial_turn_t> callback_turn;
     zlink::framework::task_completion_source_t<void> ordinary;
-    std::shared_ptr<zlink::framework::task_completion_source_t<int>> reply =
-      std::make_shared<zlink::framework::task_completion_source_t<int>> ();
+    std::size_t submitted = 0;
+    std::array<zlink::framework::task_completion_source_t<int>, 3> replies;
 
   private:
     zlink::framework::actor_context_t _context;
@@ -1000,16 +1004,33 @@ bool verify_real_join_completion_callback_owner (int policy,
         passed = passed && other_payload == expected_progress && spot_payload == expected_progress
                  && same_actor_suffix == 0;
         actor->ordinary.complete (fw::result_t<void>::success ());
-        actor->reply->complete (fw::result_t<int>::success (7));
+        if (yield_callback) {
+            for (std::size_t i = 0; i < actor->replies.size (); ++i) {
+                const auto submitted = scheduler->run_until ([&] { return actor->submitted > i; },
+                                                             std::chrono::seconds (5));
+                passed = passed && submitted && !terminal.await_ready () && same_actor_suffix == 0;
+                if (i > 0) {
+                    other_queue->post ("other-actor-between-yields", [&] { ++other_payload; });
+                    root->post ("spot-between-yields", [&] { ++spot_payload; });
+                    scheduler->run_all ();
+                    const auto expected = static_cast<int> (i + 1);
+                    passed = passed && other_payload == expected && spot_payload == expected
+                             && same_actor_suffix == 0;
+                }
+                actor->replies[i].complete (fw::result_t<int>::success (7));
+            }
+        }
         scheduler->run_until (terminal);
         scheduler->run_all ();
         passed = passed && terminal.await_ready ();
         if (terminal.await_ready ())
             passed = passed && static_cast<bool> (terminal.result ());
-        const int expected_payload = close_before_callback ? 0 : 1;
+        const int expected_payload = close_before_callback ? 0
+                                     : yield_callback ? static_cast<int> (actor->replies.size ())
+                                                      : 1;
         passed = passed && actor->entered == 1 && actor->returned == 1
                  && other_payload == expected_payload && spot_payload == expected_payload
-                 && same_actor_suffix == expected_payload;
+                 && same_actor_suffix == (close_before_callback ? 0 : 1);
     }
     const auto root_pending = root->pending_count ();
     const auto actor_pending = actor_queue->pending_count ();
