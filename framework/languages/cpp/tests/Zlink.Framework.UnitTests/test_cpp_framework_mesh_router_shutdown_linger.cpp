@@ -256,8 +256,11 @@ make_auto_connect_target (const fw::mesh_node_descriptor_t &descriptor)
     return target;
 }
 
-reconcile_probe_result_t run_auto_connect_reconcile (
-  std::optional<std::chrono::steady_clock::time_point> deadline, bool force, bool replace)
+reconcile_probe_result_t
+run_auto_connect_reconcile (std::optional<std::chrono::steady_clock::time_point> deadline,
+                            bool force,
+                            bool replace,
+                            bool retry = false)
 {
     auto builder = fw::test::runtime_failure_builder ();
     fw::handler_registry_t handlers;
@@ -268,7 +271,11 @@ reconcile_probe_result_t run_auto_connect_reconcile (
       serializers, [] { return fw::framework_runtime_state_t::serving; });
     std::size_t disconnects = 0;
     rt::location_auto_connect_test_access_t::add_test_loop (
-      service, [] (std::string) {}, [&disconnects] { ++disconnects; });
+      service, [] (std::string) {},
+      [&disconnects, retry] {
+          if (++disconnects == 1 && retry)
+              throw std::runtime_error ("disconnect");
+      });
     auto &loop = rt::location_auto_connect_test_access_t::first_loop (service);
     const auto initial = make_auto_connect_descriptor ("remote", 1);
     loop.active.emplace (initial.rid.to_hex (), make_auto_connect_target (initial));
@@ -280,6 +287,13 @@ reconcile_probe_result_t run_auto_connect_reconcile (
     if (replace)
         sources->push_back (
           {make_auto_connect_descriptor ("remote", 2), std::chrono::steady_clock::now () + 60s});
+    if (retry) {
+        rt::location_auto_connect_test_access_t::reconcile (service, loop, sources)
+          .result ()
+          .value ();
+        EXPECT_EQ (1u, loop.active.size ());
+        EXPECT_FALSE (loop.recovering_from_store_failure);
+    }
     rt::location_auto_connect_test_access_t::reconcile (service, loop, sources).result ().value ();
     return {disconnects, loop.active.size ()};
 }
@@ -575,6 +589,10 @@ TEST (MeshRouterShutdownLinger, GracefulAutoConnectStopSkipsPerPeerDisconnect)
         const auto running = run_auto_connect_reconcile (std::nullopt, false, replace);
         EXPECT_EQ (1u, running.disconnects);
         EXPECT_EQ (0u, running.active_count);
+
+        const auto retried = run_auto_connect_reconcile (std::nullopt, false, replace, true);
+        EXPECT_EQ (2u, retried.disconnects);
+        EXPECT_EQ (0u, retried.active_count);
 
         const auto draining =
           run_auto_connect_reconcile (std::chrono::steady_clock::now () + 60s, false, replace);

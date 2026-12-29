@@ -522,9 +522,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     // their owner turns and do not depend on the task completion dispatcher.
     static void disconnect_mesh_target (detail::mesh_node_runtime_t &node, const target_t &target)
     {
-        node.forget_peer (target.node_rid, target.endpoint);
         if (target.initiates_connection)
             node.disconnect_peer (target.node_rid, target.endpoint, true);
+        node.forget_peer (target.node_rid, target.endpoint);
     }
 
     static bool automatic_route_target (const std::vector<std::string> &manual,
@@ -543,9 +543,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         for (const auto &node : service->_mesh_nodes) {
             if (!node || node->mesh_name () != route.router_channel_id ())
                 continue;
-            node->forget_peer (target.node_rid, target.endpoint);
             if (automatic && !service->is_graceful_host_shutdown ())
                 node->disconnect_peer (target.node_rid, target.endpoint, true);
+            node->forget_peer (target.node_rid, target.endpoint);
         }
         if (automatic && !service->is_graceful_host_shutdown ())
             (void) route.disconnect (target.node_rid, target.endpoint);
@@ -556,9 +556,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                                             bool remove)
     {
         if (remove) {
-            co_await node->forget_peer_async (target.node_rid, target.endpoint);
             if (target.initiates_connection)
                 co_await node->disconnect_peer_async (target.node_rid, target.endpoint, true);
+            co_await node->forget_peer_async (target.node_rid, target.endpoint);
         } else {
             co_await node->expect_peer_async (target.node_rid, target.endpoint,
                                               target.lifecycle_generation,
@@ -584,9 +584,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             if (identity.first != route->router_channel_id ())
                 continue;
             if (remove) {
-                co_await node->forget_peer_async (target.node_rid, target.endpoint);
                 if (automatic && !service->is_graceful_host_shutdown ())
                     co_await node->disconnect_peer_async (target.node_rid, target.endpoint, true);
+                co_await node->forget_peer_async (target.node_rid, target.endpoint);
             } else {
                 // Manual routes still refresh admission, but retain their pipe.
                 co_await node->expect_peer_async (target.node_rid, target.endpoint,
@@ -934,8 +934,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     continue;
                 }
                 released_endpoints.insert (it->second.endpoint);
-                co_await disconnect (state, it->second);
-                it = loop.active.erase (it);
+                if (co_await disconnect (state, it->second))
+                    it = loop.active.erase (it);
+                else
+                    ++it;
                 if (_stop_requested.stop_requested ())
                     co_return;
             } else {
@@ -969,8 +971,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             } else if (current->second.endpoint != target.endpoint
                        || current->second.original->owner_id != target.original->owner_id
                        || current->second.lifecycle_generation != target.lifecycle_generation) {
-                co_await disconnect (state, current->second);
-                loop.active.erase (current);
+                if (co_await disconnect (state, current->second))
+                    loop.active.erase (current);
                 /* A descriptor replacement is a two-phase lifecycle change.
                  * The disconnect command only schedules physical pipe
                  * teardown in the binding runtime. Connecting the new
@@ -1101,11 +1103,19 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return task_t<void> (result_t<void>::success ());
     }
 
-    task_t<void> disconnect (loop_t *loop, target_t target) const
+    task_t<bool> disconnect (loop_t *loop, target_t target) const
     {
-        if (loop->disconnect_target && !is_graceful_host_shutdown ())
-            return loop->disconnect_target (std::move (target));
-        return task_t<void> (result_t<void>::success ());
+        try {
+            if (loop->disconnect_target && !is_graceful_host_shutdown ())
+                co_await loop->disconnect_target (std::move (target));
+            co_return true;
+        }
+        catch (...) {
+            // This is a transport failure, not a Store outage. The same active
+            // target participates in the next normal reconciliation.
+            _runtime_failures->report_diagnostic (std::current_exception ());
+            co_return false;
+        }
     }
 
     message_bus_t _bus;
