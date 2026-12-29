@@ -684,15 +684,24 @@ int session_relay_other_path_observation ()
               operation, std::chrono::milliseconds (1500));
             observation->second_submitted.store (submitted == zlink::submit_result_t::ok,
                                                  std::memory_order_release);
-            try {
-                (void) co_await operation.completion->task ();
-                observation->second_completed.store (true, std::memory_order_release);
-            } catch (const framework_exception_t &ex) {
-                observation->second_completed.store (false, std::memory_order_release);
-                observation->second_error_kind.store (static_cast<int> (ex.kind ()),
-                                                      std::memory_order_release);
-                observation->second_error_message = ex.what ();
-            }
+            auto second_task =
+              std::make_shared<task_t<host::operation_completion_t>> (operation.completion->task ());
+            auto second_done = std::make_shared<task_completion_source_t<void>> ();
+            detail::observe_task_completion (
+              *second_task,
+              [second_task, second_done, observation = observation] (
+                const result_t<host::operation_completion_t> &completed) {
+                  (void) second_task;
+                  observation->second_completed.store (static_cast<bool> (completed),
+                                                       std::memory_order_release);
+                  if (!completed && completed.error ()) {
+                      observation->second_error_kind.store (
+                        static_cast<int> (completed.error ()->kind ()), std::memory_order_release);
+                      observation->second_error_message = completed.error ()->what ();
+                  }
+                  second_done->complete (result_t<void>::success ());
+              });
+            co_await second_done->task ();
             const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
                                       std::chrono::steady_clock::now () - started_at)
                                       .count ();
