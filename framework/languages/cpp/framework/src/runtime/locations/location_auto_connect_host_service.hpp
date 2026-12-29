@@ -919,7 +919,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         std::set<std::string> claimed;
         for (const auto &[_, target] : desired)
             claimed.insert (target.endpoint);
-        std::set<std::string> released_endpoints;
+        // A replacement cannot use the previous registration until a later
+        // reconciliation, including when its owner moves to a new endpoint.
+        const auto reserved = active_endpoints (loop);
         for (auto it = loop.active.begin (); it != loop.active.end ();) {
             if (_stop_requested.stop_requested ())
                 co_return;
@@ -933,7 +935,6 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     ++it;
                     continue;
                 }
-                released_endpoints.insert (it->second.endpoint);
                 if (co_await disconnect (state, it->second))
                     it = loop.active.erase (it);
                 else
@@ -959,7 +960,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                  * endpoint. Disconnect and replacement are separate
                  * reconciliation phases; let the binding observe teardown
                  * before submitting the replacement on a later tick. */
-                if (released_endpoints.contains (target.endpoint))
+                if (reserved.contains (target.endpoint))
                     continue;
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
@@ -1074,6 +1075,14 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return winners;
     }
 
+    static std::set<std::string> active_endpoints (const loop_t &loop)
+    {
+        std::set<std::string> endpoints;
+        for (const auto &[_, target] : loop.active)
+            endpoints.insert (target.endpoint);
+        return endpoints;
+    }
+
     task_t<void> retry_pending_targets (loop_t *state)
     {
         auto &loop = *state;
@@ -1081,10 +1090,13 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             || std::chrono::steady_clock::now () - *loop.failure_started_at
                  > _runtime->options ().store_failure_grace)
             co_return;
+        // A failed release leaves the old RID active even though the most
+        // recent descriptor list names a different RID for its endpoint.
+        const auto reserved = active_endpoints (loop);
         for (const auto &[key, target] : loop.last_desired) {
             if (_stop_requested.stop_requested ())
                 co_return;
-            if (!loop.active.contains (key)) {
+            if (!loop.active.contains (key) && !reserved.contains (target.endpoint)) {
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
                     if (!is_graceful_host_shutdown ())

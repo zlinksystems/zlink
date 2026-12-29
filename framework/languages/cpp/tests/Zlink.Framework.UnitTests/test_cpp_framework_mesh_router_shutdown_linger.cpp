@@ -4,6 +4,7 @@
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -574,6 +575,48 @@ TEST (MeshRouterShutdownLinger, ApplyShutdownLingerFloorsSubMillisecondAndCapsAt
 
     rt::apply_shutdown_linger (router, std::nullopt, 1s);
     EXPECT_EQ (0ms, router.options ().linger ());
+}
+
+TEST (MeshRouterShutdownLinger, AutomaticEndpointOwnershipAcrossReconciliation)
+{
+    using access = rt::location_auto_connect_test_access_t;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::handler_registry_t handlers;
+    fw::serializer_registry_t serializers;
+    rt::in_memory_location_repository_t store;
+    rt::location_runtime_t runtime (store, {}, "local");
+    auto failures = std::make_shared<rt::runtime_failure_collector_t> ();
+    rt::location_auto_connect_host_service_t service (
+      failures, builder.message_bus (), {}, handlers, serializers,
+      [] { return fw::framework_runtime_state_t::serving; });
+    access::bind_runtime (service, runtime);
+    int connects = 0;
+    int disconnects = 0;
+    access::add_test_loop (
+      service, [&] (std::string) { ++connects; },
+      [&] {
+          if (++disconnects == 1)
+              throw std::runtime_error ("disconnect");
+      });
+    auto &loop = access::first_loop (service);
+    const auto first = make_auto_connect_descriptor ("first", 1);
+    const auto next = make_auto_connect_descriptor ("next", 2);
+    loop.active.emplace (first.rid.to_hex (), make_auto_connect_target (first));
+    auto rows = std::make_shared<access::mesh_sources_t> ();
+    rows->push_back ({next, std::chrono::steady_clock::now () + 60s});
+    access::reconcile (service, loop, rows).result ().value ();
+    ASSERT_EQ (1, disconnects);
+    ASSERT_TRUE (loop.active.contains (first.rid.to_hex ()));
+    loop.failure_started_at = std::chrono::steady_clock::now ();
+    access::reconcile (service, loop, rows, false).result ().value ();
+    EXPECT_EQ (0, connects);
+    EXPECT_EQ (1u, loop.active.size ());
+    access::reconcile (service, loop, rows).result ().value ();
+    EXPECT_EQ (2, disconnects);
+    EXPECT_TRUE (loop.active.empty ());
+    access::reconcile (service, loop, rows).result ().value ();
+    EXPECT_EQ (1, connects);
+    EXPECT_TRUE (loop.active.contains (next.rid.to_hex ()));
 }
 
 TEST (MeshRouterShutdownLinger, GracefulAutoConnectStopSkipsPerPeerDisconnect)
