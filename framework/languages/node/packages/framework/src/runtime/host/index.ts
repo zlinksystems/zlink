@@ -1630,15 +1630,15 @@ export class ZLinkFrameworkRuntimeHost
   private workerPools() {
     const pools = new Set<import('../workers').ZLinkWorkerRuntime>();
     if (this.spotManager?.workerRuntime !== undefined) pools.add(this.spotManager.workerRuntime);
-    for (const entry of this.spotNodeRuntime?.entryActivations?.values() ?? [])
-      if (entry.workerRuntime !== undefined) pools.add(entry.workerRuntime);
+    for (const entry of this.spotNodeRuntime?.entryActivations.values() ?? [])
+      pools.add(entry.workerRuntime);
     return [...pools];
   }
 
   private runningApplication(): RunningApplication[] {
     const items: RunningApplication[] = [];
-    this.channelRuntime?.collectRunning?.(items);
-    this.streamRuntime?.collectRunning?.(items);
+    this.channelRuntime?.collectRunning(items);
+    this.streamRuntime?.collectRunning(items);
     for (const pool of this.workerPools()) pool.collectRunning(items);
     for (const meshName of this.options.registration.spotNodes.keys()) {
       for (const activation of this.spotManager?.relocationActivations(meshName) ?? [])
@@ -1676,7 +1676,7 @@ export class ZLinkFrameworkRuntimeHost
       const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
       this.locationOwner.currentRuntime?.limitToRenewal();
       for (const store of this.ownedStores.values()) store.expire(reason);
-      this.channelRuntime?.expireApplication?.();
+      this.channelRuntime?.expireApplication();
       deadline.abort(reason);
       const shutdownError = new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ShuttingDown,

@@ -537,7 +537,7 @@ export class ZLinkStreamRuntimeManager {
   }
 
   collectRunning(items: RunningApplication[]): void {
-    for (const node of this.nodes.values()) node.runtime?.collectRunning?.(items);
+    for (const node of this.nodes.values()) node.runtime?.collectRunning(items);
   }
 
   shutdownSnapshot() {
