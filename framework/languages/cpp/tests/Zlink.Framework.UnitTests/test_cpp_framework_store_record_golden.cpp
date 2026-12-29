@@ -576,12 +576,12 @@ int main (int, char **)
                 .result ()
                 .value ();
             assert (std::holds_alternative<owner_lease_renewed_t> (renewed));
+            provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
             const store_key_t ack_key{key_preimage ("authority-isolation-ack")};
             const auto ack = store.read (ack_key).result ().value ();
             const auto *found = std::get_if<store_found_t> (&ack);
             assert (found != nullptr);
             assert (found->value.bytes == fixture_bytes (ack_vector));
-            provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
         }
     }
 

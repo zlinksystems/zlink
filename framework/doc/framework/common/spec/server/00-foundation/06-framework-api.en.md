@@ -764,7 +764,7 @@ Stream Connector. All four languages write and read the same format.
 
 | Value | MessagePack format |
 |---|---|
-| DTO | A `map` whose keys are field names. A key is a `str`, and the name is the DTO's [framework-json-v1](05-message-model.en.md#5-framework-json-v1-typed-payload-profile) name |
+| DTO | A `map` whose keys are field names. A key is a `str`, and the name is the DTO's [framework-json-v1](05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile) name |
 | String | `str` |
 | Byte sequence | `bin` |
 | Integer, including 64-bit | The shortest integer format that holds the value. A value of 0 or more uses an unsigned format (positive fixint included) |

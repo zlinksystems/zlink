@@ -34,13 +34,23 @@ foreach(_target tutorial_server tutorial_client tutorial_stream_client tutorial_
     # as the system code page without /utf-8.
     target_compile_options(${_target} PRIVATE /bigobj /utf-8)
   endif()
-  if(WIN32)
-    # Windows has no RPATH: the loader looks next to the executable. Core is a
-    # DLL (zlink.dll) that no package manager deploys for us, so copy every
-    # runtime DLL this target links, Core included, beside it.
-    add_custom_command(TARGET ${_target} POST_BUILD
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        $<TARGET_RUNTIME_DLLS:${_target}> $<TARGET_FILE_DIR:${_target}>
-      COMMAND_EXPAND_LISTS)
-  endif()
 endforeach()
+if(WIN32)
+  # Windows has no RPATH: the loader looks next to the executable. Core is a
+  # DLL (zlink.dll) that no package manager deploys for us, so copy every
+  # runtime DLL this target links, Core included, beside it.
+  add_custom_target(tutorial_runtime_dlls
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+      "$<TARGET_FILE_DIR:tutorial_server>"
+    COMMAND "${CMAKE_COMMAND}" -E
+      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:tutorial_server>$<TARGET_RUNTIME_DLLS:tutorial_client>$<TARGET_RUNTIME_DLLS:tutorial_stream_client>$<TARGET_RUNTIME_DLLS:tutorial_http_client>>,copy_if_different,true>"
+      $<TARGET_RUNTIME_DLLS:tutorial_server>
+      $<TARGET_RUNTIME_DLLS:tutorial_client>
+      $<TARGET_RUNTIME_DLLS:tutorial_stream_client>
+      $<TARGET_RUNTIME_DLLS:tutorial_http_client> "$<TARGET_FILE_DIR:tutorial_server>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+  add_dependencies(tutorial_server tutorial_runtime_dlls)
+  add_dependencies(tutorial_client tutorial_runtime_dlls)
+  add_dependencies(tutorial_stream_client tutorial_runtime_dlls)
+  add_dependencies(tutorial_http_client tutorial_runtime_dlls)
+endif()

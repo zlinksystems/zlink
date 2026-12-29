@@ -63,6 +63,7 @@
         <Compile Include="Typed/CodecAndCallbackTests.cs"/>
         <Compile Include="Typed/CustomPayloadCodecTests.cs"/>
         <Compile Include="Typed/ProtobufInJsonTests.cs"/>
+        <Compile Include="Typed/ProtobufValidationTests.cs"/>
         <Compile Include="Typed/TypedConnectorExtensionTests.cs"/>
         <Compile Include="Typed/TypedHandlerRegistryTests.cs"/>
         <Compile Include="Typed/TypedRequestTests.cs"/>
