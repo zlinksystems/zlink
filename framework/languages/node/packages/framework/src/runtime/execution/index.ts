@@ -56,6 +56,9 @@ export function requireZLinkInfrastructureExecutionArea(): void {
 }
 
 export class ZLinkSpotSerialTurn {
+  previousRunning?: ZLinkSpotSerialTurn;
+  nextRunning?: ZLinkSpotSerialTurn;
+  started = 0;
   private suspendedResolve: (() => void) | undefined;
   private suspendedPromise: Promise<void> | undefined;
   private suspendSignaled = false;
@@ -693,11 +696,9 @@ export class ZLinkFrameworkExecutionState {
     if (this.listenerTasks.length === 0) {
       return;
     }
-    try {
-      await Promise.all(this.listenerTasks);
-    } catch (error) {
-      if (!isCancellationError(error, this.abortController.signal)) {
-        this.errorSink.reportRuntimeTaskException('listener', error);
+    for (const result of await Promise.allSettled(this.listenerTasks)) {
+      if (result.status === 'rejected' && !isCancellationError(result.reason, this.abortController.signal)) {
+        this.errorSink.reportRuntimeTaskException('listener', result.reason);
       }
     }
   }

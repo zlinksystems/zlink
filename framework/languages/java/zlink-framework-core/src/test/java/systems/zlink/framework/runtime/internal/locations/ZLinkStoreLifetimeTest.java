@@ -49,6 +49,19 @@ class ZLinkStoreLifetimeTest {
         assertTrue(store.close().toCompletableFuture().isDone());
     }
 
+    @Test
+    void hostRelocationSection14Renewal() {
+        store.expire();
+        var renewal = store.submit(ZLinkStoreLifetime.RENEWAL, signal -> {
+            assertTrue(!signal.isCancellationRequested());
+            return CompletableFuture.completedFuture(this);
+        });
+        assertSame(this, renewal.toCompletableFuture().join());
+        store.stopRenewals();
+        assertSame(failure, failureOf(store.submit(ZLinkStoreLifetime.RENEWAL,
+                ignored -> CompletableFuture.completedFuture(null))));
+    }
+
     private Throwable failureOf(CompletionStage<?> call) {
         var observed = ZLinkStoreLifetime.afterFailure(failure, call).toCompletableFuture();
         return assertThrows(CompletionException.class, observed::join).getCause();

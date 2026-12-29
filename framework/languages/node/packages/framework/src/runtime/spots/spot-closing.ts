@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 import { scheduleDeadline } from '../execution/deadline-timer';
-import type { ZLinkSpotClosingContext } from '../../contracts';
+import { ZLinkSpotCloseReason, type ZLinkSpotClosingContext } from '../../contracts';
 
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
 
@@ -31,6 +31,10 @@ export async function invokeSpotClosing(
   reason: ZLinkSpotClosingContext['reason'],
   { wallTime, signal }: SpotClosingDeadline
 ): Promise<void> {
+  if (reason === ZLinkSpotCloseReason.HostShutdown) {
+    await callback?.({ reason, deadline: new Date(wallTime.getTime()) }, signal);
+    return;
+  }
   const cleanup = new AbortController();
   const closing = callback?.({ reason, deadline: new Date(wallTime.getTime()) }, cleanup.signal);
   let resolveExpiry!: () => void;

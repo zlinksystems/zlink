@@ -3165,6 +3165,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         return endSessions(true);
     }
 
+    public void collectRunning(List<String> items) {
+        for (var state : inStateLane(this::registeredSessions)) {
+            state.serials().collectRunning(items, "session " + state.routingId());
+        }
+    }
+
     private List<SessionState> registeredSessions() {
         return sessions.values().stream()
                 .flatMap(streamSessions -> streamSessions.values().stream())

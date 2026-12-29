@@ -192,7 +192,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
-    public async Task Dispose_returns_when_host_deadline_expires_while_handler_ignores_cancellation()
+    public async Task Host_relocation_section_14_dispatch_order()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -219,13 +219,18 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var dispose = queue.DisposeAsync().AsTask();
         Assert.False(queue.TryEnqueue(2, CancellationToken.None));
-        await Task.Delay(100);
-        Assert.False(dispose.IsCompleted);
         deadline.Cancel();
+        try
+        {
+            Assert.False(dispose.IsCompleted);
+            Assert.True(replyGate.TryInvoke(static () => { }));
+        }
+        finally
+        {
+            release.SetResult();
+        }
         await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        // The handler still runs. Its reply must not use the router that closes next.
         Assert.False(replyGate.TryInvoke(static () => Assert.Fail("Reply gate stayed open")));
-        release.SetResult();
         await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }

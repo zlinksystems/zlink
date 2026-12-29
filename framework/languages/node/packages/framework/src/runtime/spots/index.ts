@@ -1335,13 +1335,11 @@ export class DefaultZLinkSpotManager {
 
   async drainForShutdown(
     meshName: string,
-    signal?: AbortSignal,
+    _signal?: AbortSignal,
     deadline?: SpotClosingDeadline
   ): Promise<void> {
-    // The host bounds observation of the whole Close, including lifecycle admission.
-    // The owned operation keeps the gate and scopes until its running turns settle.
-    const results = await awaitWithAbort(
-      Promise.allSettled([
+    // A deadline requests cancellation. The lifecycle turn still owns the scope.
+    const results = await Promise.allSettled([
         ...this.activations
           .activeActivations()
           .filter((activation) => activation.meshName === meshName)
@@ -1364,9 +1362,7 @@ export class DefaultZLinkSpotManager {
             () => undefined
           )
         )
-      ]),
-      signal
-    );
+    ]);
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
       .map((result) => result.reason);

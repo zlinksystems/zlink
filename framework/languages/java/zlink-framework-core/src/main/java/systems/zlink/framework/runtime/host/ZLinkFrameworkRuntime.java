@@ -2782,32 +2782,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         // Close completion admission after accepted runtime components have
         // finished their teardown, so graceful drain can still publish the
         // replies it already accepted.
-        shutdown.deferCloseStage(
-                "executor_close",
-                () -> {
-                    CompletionStage<Void> applicationCleanup =
-                            spots() == null
-                                    ? CompletableFuture.completedFuture(null)
-                                    : spots().applicationCleanup();
-                    CompletionStage<Void> executorClose =
-                            applicationCleanup
-                                    .handle((ignored, failure) -> null)
-                                    .thenRunAsync(
-                                            this::closeHandlerExecutor,
-                                            ZLinkTeardownExecutor::execute);
-                    executorClose.whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null)
-                                    Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
-                                            .log(
-                                                    java.util.logging.Level.SEVERE,
-                                                    "Framework executor cleanup failed",
-                                                    failure);
-                            });
-                    return CompletableFuture.anyOf(
-                                    executorClose.toCompletableFuture(), hostStop.forced())
-                            .thenApply(ignored -> null);
-                });
+        shutdown.defer("executor_close", this::closeHandlerExecutor);
         if (backendContext != null) {
             shutdown.defer("context_close", this::closeBackendContext);
         }
@@ -2849,7 +2824,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     "spot_close",
                     () -> {
                         if (spotRuntimeStopped.compareAndSet(false, true)) {
-                            return spots().closeAsync(hostStop.forced());
+                            return spots().closeAsync();
                         }
                         return CompletableFuture.completedFuture(null);
                     });
@@ -2891,6 +2866,37 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             // An accepted target can still own sealed ingress after its authority CAS.
             shutdown.deferCloseStage(
                     "relocation_targets_close", spotRetire::sealAcceptedTargetRelocations);
+        }
+        if (hostStop.forced().isDone()) {
+            shutdown.deferCloseStage(
+                    "application_drain",
+                    () -> {
+                        var pending = new ArrayList<CompletableFuture<?>>();
+                        var observation = new ZLinkShutdownObservation(
+                                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                                        Thread.ofPlatform().daemon().name("zlink-shutdown-observer").factory()),
+                                items -> {
+                                    if (spots() != null) spots().collectRunning(items);
+                                    if (streams != null) streams.collectRunning(items);
+                                },
+                                running -> Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                        .warning("Shutdown pending " + running));
+                        if (streams != null)
+                            pending.add(streams.notifyServerDrain().toCompletableFuture());
+                        if (spots() != null && !spotRuntimeStopped.get()) {
+                            pending.add(spots().stopWorkers().toCompletableFuture());
+                            pending.add(spots().notifyClosing(closeDeadline.wallTime()).toCompletableFuture());
+                        }
+                        if (channels() != null) {
+                            pending.add(channels().awaitClientServerQuiescence(closeDeadline.monotonicTime()).toCompletableFuture());
+                        }
+                        pending.add(meshDrains.awaitAllZero().toCompletableFuture());
+                        return CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new))
+                                .whenComplete((ignored, failure) -> {
+                                    observation.close();
+                                    registration.locations().storeLifetime().stopRenewals();
+                                });
+                    });
         }
         return shutdown.closeAsync()
                 .handle(

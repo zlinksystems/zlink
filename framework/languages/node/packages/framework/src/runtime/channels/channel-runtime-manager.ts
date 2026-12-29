@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
@@ -53,6 +54,14 @@ export class ZLinkChannelRuntimeManager {
   private readonly spotRoutes: ZLinkSpotRouteDispatchStrategy;
   private readonly outbound: ZLinkChannelOutboundOperations;
   private readonly lifecycle: ZLinkChannelRuntimeLifecycle;
+
+  waitForHandlers(): Promise<void> {
+    return this.lifecycle.waitForHandlers();
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    this.lifecycle.collectRunning(items);
+  }
 
   closeClientServerReplies(): void {
     this.lifecycle.closeClientServerReplies();

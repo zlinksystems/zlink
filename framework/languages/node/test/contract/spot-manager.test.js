@@ -5026,3 +5026,44 @@ test('HostShutdown observes callback errors only after all Spot cleanup terminal
 // Provider bootstrap is test setup; message handling itself never waits for it.
 test.beforeEach(async () => telemetry.observed());
 test.after(() => telemetry.close());
+
+test('Host relocation section 14 closing order', { timeout: 10000 }, async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const other = Promise.withResolvers();
+  const deadline = new AbortController();
+  let calls = 0;
+  class First {
+    async onClosing() {
+      calls++;
+      entered.resolve();
+      await release.promise;
+    }
+  }
+  class Second {
+    async onClosing() {
+      other.resolve();
+    }
+  }
+  const manager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner,
+    spotFactories: [First, Second]
+  });
+  await manager.create('test.mesh', First);
+  await manager.create('test.mesh', Second);
+  const drain = manager.drainForShutdown('test.mesh', deadline.signal, {
+    signal: deadline.signal,
+    wallTime: new Date(Date.now() + 60000)
+  });
+  const settled = drain.then(() => true, () => true);
+  try {
+    await Promise.all([entered.promise, other.promise]);
+    deadline.abort();
+    assert.equal(await Promise.race([settled, new Promise(resolve => setImmediate(resolve, false))]), false);
+  } finally {
+    release.resolve();
+  }
+  await drain;
+  assert.equal(calls, 1);
+  assert.deepEqual(await manager.list('test.mesh'), []);
+});

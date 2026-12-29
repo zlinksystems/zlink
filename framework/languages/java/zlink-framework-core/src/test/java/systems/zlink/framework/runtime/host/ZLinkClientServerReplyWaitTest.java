@@ -529,7 +529,7 @@ final class ZLinkClientServerReplyWaitTest {
     }
 
     @Test
-    void aHandlerThatEndsAfterTheStopDeadlineDoesNotSubmitItsReply() throws Exception {
+    void hostRelocationSection14Reply() throws Exception {
         try (var server = new Server(0, 0, 0, true);
                 var client = new Client(server.endpoint(), "client")) {
             client.read();
@@ -540,11 +540,10 @@ final class ZLinkClientServerReplyWaitTest {
                     .markClientServerDraining(System.nanoTime());
             server.held.complete(null);
 
-            await(() -> dropped.size() == 1, "the reply after the deadline was not dropped");
-            assertTrue(recorded().getFirst().contains("reason=shutdown"), recorded().toString());
-            assertTrue(recorded().getFirst().contains("action=drop"), recorded().toString());
+            client.awaitReplies(1);
+            assertEquals(List.of("held"), client.replies);
+            assertEquals(List.of(), recorded());
             assertEquals(0L, server.jobs().jobMemoryBytes());
-            assertEquals(List.of(), client.replies);
         }
     }
 

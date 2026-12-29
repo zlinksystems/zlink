@@ -1,5 +1,7 @@
 package systems.zlink.framework.execution;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
+
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -137,7 +139,8 @@ public final class ZLinkWorkerPool implements AutoCloseable {
             return () -> {};
         }
         shutdownListeners.add(listener);
-        if (shutdownRequested.get() && shutdownListeners.remove(listener)) {
+        if (shutdownRequested.get()) {
+            shutdownListeners.remove(listener);
             listener.run();
         }
         return () -> shutdownListeners.remove(listener);
@@ -147,9 +150,20 @@ public final class ZLinkWorkerPool implements AutoCloseable {
     public void close() {
         if (shutdownRequested.compareAndSet(false, true)) {
             shutdownListeners.forEach(Runnable::run);
-            shutdownListeners.clear();
         }
-        executor.shutdownNow();
+        executor.shutdown();
+        boolean interrupted = false;
+        while (!executor.isTerminated()) {
+            try {
+                executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        for (Runnable listener : shutdownListeners) {
+            if (listener instanceof ZLinkWorkerShutdown worker) worker.awaitReturn();
+        }
+        if (interrupted) Thread.currentThread().interrupt();
         ScheduledExecutorService scheduler = timeoutScheduler;
         if (scheduler != null) {
             scheduler.shutdownNow();

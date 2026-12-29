@@ -1,3 +1,5 @@
+import { ShutdownObservation, type RunningApplication } from './shutdown-observation';
+import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { creationPreparationError } from '../creation-preparation-error';
 import { scheduleDeadline, scheduleDeadlineAt } from '../execution/deadline-timer';
@@ -250,7 +252,6 @@ import {
 import { AdmissionTickets } from '../streams/admission-tickets';
 import { admissionQueueInstanceFactory } from '../streams/admission-queue-spot';
 
-const HOST_SHUTDOWN_POLL_INTERVAL_MS = 100;
 
 interface ActiveRelocationOperation {
   readonly mode: ZLinkFrameworkRelocationOptions['mode'];
@@ -1561,7 +1562,17 @@ export class ZLinkFrameworkRuntimeHost
               }
             }
           } finally {
-            if (shutdownSignal.aborted) this.channelRuntime?.closeClientServerReplies();
+            if (shutdownSignal.aborted) {
+              await Promise.all([
+                this.channelRuntime?.waitForHandlers(),
+                ...[...this.options.registration.spotNodes.keys()].map((meshName) =>
+                  this.admission.awaitZero(meshName)
+                )
+              ]);
+              this.locationOwner.currentRuntime?.stopRenewal();
+              for (const store of this.ownedStores.values()) store.stopRenewals();
+              this.channelRuntime?.closeClientServerReplies();
+            }
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             await pollingQuiesced;
             await step('host.teardown', () =>
@@ -1614,6 +1625,20 @@ export class ZLinkFrameworkRuntimeHost
     );
   }
 
+  private runningApplication(): RunningApplication[] {
+    const items: RunningApplication[] = [];
+    this.channelRuntime?.collectRunning?.(items);
+    this.streamRuntime?.collectRunning?.(items);
+    for (const meshName of this.options.registration.spotNodes.keys()) {
+      for (const activation of this.spotManager?.relocationActivations(meshName) ?? [])
+        activation.serialExecutor.collectRunning(items, activation.spot.constructor.name);
+      const entry = this.spotNodeRuntime?.entryActivations.get(meshName);
+      if (entry !== undefined)
+        entry.spotSerialExecutor.collectRunning(items, entry.entrySpot.constructor.name);
+    }
+    return items;
+  }
+
   private async runWithShutdownDeadline<T>(
     deadlineMs: number,
     operation: (deadline: HostShutdownDeadline) => Promise<T>,
@@ -1629,16 +1654,37 @@ export class ZLinkFrameworkRuntimeHost
     current?.timer.cancel();
     const at = (shutdownStartedAt ?? performance.now()) + deadlineMs;
     const wallTime = new Date(Date.now() + Math.max(0, Math.ceil(at - performance.now())));
+    const observation = new ShutdownObservation(
+      () => this.runningApplication(),
+      running => logDiagnostic(this.telemetryLease, 'warn', 'host', 'shutdown_pending', {
+        detail: { running }
+      })
+    );
     const timer = scheduleDeadlineAt(() => {
       const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
+      this.locationOwner.currentRuntime?.limitToRenewal();
       for (const store of this.ownedStores.values()) store.expire(reason);
       deadline.abort(reason);
+      const shutdownError = new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.ShuttingDown, 'Host is shutting down.'
+      );
+      for (const meshName of this.options.registration.spotNodes.keys()) {
+        for (const activation of this.spotManager?.relocationActivations(meshName) ?? [])
+          activation.serialExecutor.discardPendingApplication(shutdownError);
+        this.spotNodeRuntime?.entryActivations.get(meshName)?.spotSerialExecutor
+          .discardPendingApplication(shutdownError);
+      }
+      observation.start();
+      this.requests.close(
+        new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')
+      );
     }, at);
     const owned: HostShutdownDeadline = { controller: deadline, at, wallTime, timer };
     this.shutdownDeadline = owned;
     try {
       return await operation(owned);
     } finally {
+      observation.stop();
       timer.cancel();
       if (this.shutdownDeadline === owned) {
         this.shutdownDeadline = undefined;
@@ -2556,7 +2602,6 @@ export class ZLinkFrameworkRuntimeHost
     forceReason?: ZLinkDrainForceReason
   ): Promise<void> {
     if (forceReason !== undefined) {
-      this.channelRuntime?.closeClientServerReplies();
       this.spotNodeRuntime
         ?.meshNode(meshName)
         ?.cancelPendingOperations?.(
@@ -2566,11 +2611,6 @@ export class ZLinkFrameworkRuntimeHost
           )
         );
       this.streamRuntime?.clearMeshLinger(meshName);
-      await traceShutdownStep(
-        'session_barrier.force_notify',
-        () => waitForForcedSessionNotification(this.streamRuntime?.notifyServerDrain(meshName)),
-        meshName
-      );
     } else {
       await traceShutdownStep(
         'accepted_work.actor_join_sources',
@@ -2586,23 +2626,29 @@ export class ZLinkFrameworkRuntimeHost
             wallTime: shutdownDeadline.wallTime,
             signal: shutdownDeadline.controller.signal
           };
-    await traceShutdownStep(
+    const closeSpots = () => traceShutdownStep(
       'owner_cleanup.spots',
-      () => this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
+      async () => {
+        const closed = await Promise.allSettled([
+          this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
+          this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(closingDeadline)
+        ]);
+        for (const result of closed) if (result.status === 'rejected') throw result.reason;
+      },
       meshName
     );
-    await traceShutdownStep(
+    const notify = () => traceShutdownStep(
       'session_barrier.notify',
-      () =>
-        awaitWithDrainSignal(
-          this.streamRuntime?.notifyServerDrain(
-            meshName,
-            this.streamLingerDeadline(shutdownDeadline)
-          ),
-          signal
-        ),
+      async () => this.streamRuntime?.notifyServerDrain(meshName, closingDeadline),
       meshName
     );
+    if (forceReason !== undefined) {
+      const stopped = await Promise.allSettled([closeSpots(), notify()]);
+      for (const result of stopped) if (result.status === 'rejected') throw result.reason;
+    } else {
+      await closeSpots();
+      await notify();
+    }
   }
 
   private async publishMeshRetiring(meshName: string, signal?: AbortSignal): Promise<void> {
@@ -4606,21 +4652,6 @@ async function waitForPreflightPoll(delayMs: number, signal?: AbortSignal): Prom
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
-}
-
-async function waitForForcedSessionNotification(
-  operation: Promise<void> | undefined
-): Promise<void> {
-  if (operation === undefined) return;
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<void>((resolve) => {
-    timeoutHandle = setTimeout(resolve, HOST_SHUTDOWN_POLL_INTERVAL_MS);
-  });
-  try {
-    await Promise.race([operation.catch(() => undefined), timeout]);
-  } finally {
-    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-  }
 }
 
 async function awaitWithDrainSignal(

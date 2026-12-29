@@ -21,6 +21,8 @@ public final class ZLinkStoreLifetime {
 
     private final Object provider;
     private final Set<Call<?>> active = new HashSet<>();
+    static final ZLinkStoreCancellation RENEWAL = () -> false;
+    private boolean renewalStopped;
     private boolean expired;
     private boolean handedOff;
     private CompletableFuture<Void> closeObserver;
@@ -35,7 +37,7 @@ public final class ZLinkStoreLifetime {
         var result = new CompletableFuture<T>();
         Call<T> call;
         synchronized (this) {
-            if (expired || closeObserver != null) {
+            if ((cancellation == RENEWAL ? renewalStopped : expired) || closeObserver != null) {
                 return CompletableFuture.failedFuture(new Handoff());
             }
             call = new Call<>(cancellation, result, operation);
@@ -45,14 +47,25 @@ public final class ZLinkStoreLifetime {
         return result;
     }
 
+    public void stopRenewals() {
+        expire(true);
+    }
+
     public void expire() {
+        expire(false);
+    }
+
+    private void expire(boolean stopRenewals) {
         ArrayList<CompletableFuture<?>> observers = new ArrayList<>();
         CompletableFuture<Void> closing;
         synchronized (this) {
-            if (expired) return;
+            if (stopRenewals) renewalStopped = true;
+            else if (expired) return;
+            if (!expired && stopRenewals) return;
             expired = true;
-            handedOff = !active.isEmpty();
+            handedOff |= !active.isEmpty();
             for (Call<?> call : active) {
+                if (call.observer == null) continue;
                 call.cancellation = null;
                 observers.add(call.observer);
                 call.observer = null;
@@ -136,9 +149,8 @@ public final class ZLinkStoreLifetime {
         }
 
         private boolean cancelled() {
-            if (handedOff()) return true;
             var current = cancellation;
-            return current != null && current.isCancellationRequested();
+            return current == null || current.isCancellationRequested();
         }
 
         private void complete(T value, Throwable failure) {

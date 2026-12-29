@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import type { RoutingId, ZLinkFrameworkErrorKind } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import {
@@ -494,12 +495,23 @@ export class ZLinkChannelReceiveLoop {
     await this.dispatcher.replies?.whenEmpty(signal);
   }
 
+  collectRunning(items: RunningApplication[]): void {
+    this.applicationDispatchQueue.visitRunning(started =>
+      items.push({ owner: 'host', kind: 'handler', name: this.channelName, started })
+    );
+  }
+
+  waitForHandlers(): Promise<void> {
+    return this.pending.waitForZero();
+  }
+
   async stop(signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.waitForAcceptedWork(signal);
+      await this.waitForHandlers();
+      await this.dispatcher.replies?.whenEmpty(signal);
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -682,12 +694,22 @@ export class ZLinkSubscriberReceiveLoop {
     }
   }
 
-  async stop(signal?: AbortSignal): Promise<void> {
+  collectRunning(items: RunningApplication[]): void {
+    this.applicationDispatchQueue.visitRunning(started =>
+      items.push({ owner: 'host', kind: 'handler', name: 'fanout', started })
+    );
+  }
+
+  waitForHandlers(): Promise<void> {
+    return this.pending.waitForZero();
+  }
+
+  async stop(_signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero(signal);
+      await this.waitForHandlers();
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();
@@ -904,12 +926,22 @@ export class ZLinkRouteReceiveLoop {
     }
   }
 
-  async stop(signal?: AbortSignal): Promise<void> {
+  collectRunning(items: RunningApplication[]): void {
+    this.applicationDispatchQueue.visitRunning(started =>
+      items.push({ owner: 'host', kind: 'handler', name: 'route', started })
+    );
+  }
+
+  waitForHandlers(): Promise<void> {
+    return this.pending.waitForZero();
+  }
+
+  async stop(_signal?: AbortSignal): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
     try {
       await this.running;
-      await this.pending.waitForZero(signal);
+      await this.waitForHandlers();
     } finally {
       this.roundRobin?.unregister(this.receiveOwner);
       this.poller.dispose();

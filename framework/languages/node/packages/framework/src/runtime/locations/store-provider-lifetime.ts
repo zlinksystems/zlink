@@ -20,6 +20,18 @@ interface CloseObserver {
 }
 
 export class StoreProviderLifetime {
+  private static readonly renewals = new WeakSet<AbortSignal>();
+  private renewalStopped = false;
+
+  static markRenewal(signal: AbortSignal): void {
+    this.renewals.add(signal);
+  }
+
+  stopRenewals(): void {
+    this.renewalStopped = true;
+    if (this.deadline !== undefined) this.expire(new StoreHandoffError());
+  }
+
   private readonly pending = new Set<PendingProviderCall>();
   private readonly disposal = new RuntimeDisposal();
   private deadline?: { readonly handedOff: boolean };
@@ -36,7 +48,9 @@ export class StoreProviderLifetime {
     args: Args,
     signal?: AbortSignal
   ): Promise<Result> {
-    if (this.deadline !== undefined) return Promise.reject(new StoreHandoffError());
+    const renewal = signal !== undefined && StoreProviderLifetime.renewals.has(signal);
+    if ((this.deadline !== undefined && !renewal) || (this.renewalStopped && renewal))
+      return Promise.reject(new StoreHandoffError());
     if (signal?.aborted === true) return Promise.reject(createAbortError());
     const call = new ProviderCall<Result>(this.provider, this, args);
     this.pending.add(call);
@@ -44,7 +58,7 @@ export class StoreProviderLifetime {
   }
 
   expire(reason: unknown): void {
-    this.deadline = { handedOff: this.pending.size !== 0 };
+    this.deadline = { handedOff: this.handedOff || this.pending.size !== 0 };
     for (const call of this.pending) call.detach(reason);
     const close = this.closeRequest;
     if (close !== undefined && this.handedOff) {

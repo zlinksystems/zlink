@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import { awaitWithAbort } from '../abort';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
 import { RuntimeDisposal } from '../disposal';
@@ -109,7 +110,7 @@ export class ZLinkChannelRuntimeLifecycle {
   private readonly subscriberReceiveLoops: ZLinkSubscriberReceiveLoop[] = [];
   readonly manualFanoutSubscribers = new Map<string, ManualFanoutSubscriberState>();
   private readonly manualFanoutSubscriberOwners = new Set<object>();
-  private readonly routeReceiveLoops: Array<{ stop(signal?: AbortSignal): Promise<void> }> = [];
+  private readonly routeReceiveLoops: ZLinkRouteReceiveLoop[] = [];
   private readonly meshChannelDispatchers = new Map<string, ZLinkChannelRequestDispatcher>();
   private readonly meshRouteDispatchers = new Map<string, ZLinkRoutePacketDispatcher>();
   private nextManualFanoutIndex = 0;
@@ -434,6 +435,21 @@ export class ZLinkChannelRuntimeLifecycle {
     if (clientServerLocation !== undefined) {
       await startOutsideStateLane(() => clientServerLocation.removeDrainedServers(signal));
     }
+  }
+
+  async waitForHandlers(): Promise<void> {
+    const loops = await this.lane.run(() => [
+      ...this.channelReceiveLoops,
+      ...this.subscriberReceiveLoops,
+      ...this.routeReceiveLoops
+    ]);
+    await Promise.all(loops.map((loop) => loop.waitForHandlers()));
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    for (const loop of this.channelReceiveLoops) loop.collectRunning(items);
+    for (const loop of this.routeReceiveLoops) loop.collectRunning(items);
+    for (const loop of this.subscriberReceiveLoops) loop.collectRunning(items);
   }
 
   closeClientServerReplies(): void {

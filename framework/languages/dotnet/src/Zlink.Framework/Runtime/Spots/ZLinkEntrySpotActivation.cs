@@ -384,9 +384,6 @@ internal sealed partial class ZLinkEntrySpotActivation
         await ExecuteLifecycleAsync(
                 async (activation, ct) =>
                 {
-                    // The force-stop signal can expire while this lifecycle turn is queued.
-                    if (forceStopToken.IsCancellationRequested)
-                        return;
                     using var flow = ZLinkFlowContext.Enter(
                         null,
                         null,

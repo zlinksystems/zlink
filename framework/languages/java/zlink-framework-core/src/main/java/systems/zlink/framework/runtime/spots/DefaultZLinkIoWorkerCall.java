@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.spots.ZLinkIoWorkerTask;
 import systems.zlink.framework.spots.ZLinkWorkerCall;
 
@@ -15,7 +16,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
     private final ZLinkWorkerPool pool;
@@ -60,7 +60,7 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                                     }
                                 },
                                 timeout);
-        AtomicReference<Runnable> unregisterShutdown = new AtomicReference<>(() -> {});
+
         result.whenComplete(
                 (ignored, error) -> {
                     if (result.isCancelled() && settled.compareAndSet(false, true)) {
@@ -69,22 +69,44 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                             timeoutFuture.cancel(false);
                         }
                     }
-                    unregisterShutdown.get().run();
                 });
-        unregisterShutdown.set(
-                pool.registerShutdownListener(
-                        () -> {
-                            result.cancel(false);
-                            cancellation.cancel();
-                        }));
+        var worker = new ZLinkWorkerShutdown() {
+            private volatile boolean returned;
+            private volatile CompletableFuture<Void> waiter;
+
+            @Override
+            public void run() {
+                result.cancel(false);
+                cancellation.cancel();
+            }
+
+            void finish() {
+                returned = true;
+                var waiting = waiter;
+                if (waiting != null) waiting.complete(null);
+            }
+
+            @Override
+            public synchronized void awaitReturn() {
+                if (returned) return;
+                var waiting = new CompletableFuture<Void>();
+                waiter = waiting;
+                if (!returned) waiting.join();
+            }
+        };
+        Runnable unregister = pool.registerShutdownListener(worker);
         if (result.isDone()) {
-            unregisterShutdown.get().run();
+            worker.finish();
+            unregister.run();
+            return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
         try {
             CompletionStage<T> stage =
                     Objects.requireNonNull(work.run(cancellation), "I/O worker result");
             stage.whenComplete(
                     (value, error) -> {
+                        worker.finish();
+                        unregister.run();
                         if (!settled.compareAndSet(false, true)) {
                             return;
                         }
@@ -103,6 +125,8 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     });
         } catch (CancellationException error) {
+            worker.finish();
+            unregister.run();
             if (settled.compareAndSet(false, true)) {
                 if (timeoutFuture != null) {
                     timeoutFuture.cancel(false);
@@ -110,6 +134,8 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                 result.cancel(false);
             }
         } catch (Exception error) {
+            worker.finish();
+            unregister.run();
             if (settled.compareAndSet(false, true)) {
                 if (timeoutFuture != null) {
                     timeoutFuture.cancel(false);

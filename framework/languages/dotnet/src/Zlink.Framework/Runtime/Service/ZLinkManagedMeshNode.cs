@@ -4515,7 +4515,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         CloseOperations();
     }
 
-    private void CloseOperations()
+    internal void CloseOperations()
     {
         var pendingOperations = RunOperation(() =>
         {

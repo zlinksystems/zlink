@@ -27,6 +27,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private readonly ZLinkLocationLifecycle? _locationLifecycle;
     private readonly ZLinkStateLane _lane = new();
     private Task? _disposeTask;
+    private Task? _shutdownClosing;
     private IDisposable? _manualConnectionAttachment;
     private bool _stopSourceDisposed;
     private ZLinkPeerOwnerValues? _peerOwnerValues;
@@ -962,21 +963,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         }
     }
 
-    private async ValueTask CloseLifecycleAsync(
-        ZLinkSpotClosingDeadline deadline,
-        CancellationToken forceStopToken
-    )
-    {
-        var failures = new ZLinkFailureCollector();
-        await failures
-            .CaptureAsync(() => _spots.CloseLifecycleAsync(deadline, forceStopToken))
-            .ConfigureAwait(false);
-        if (_entrySpotActivation is { } activation)
-            await failures
-                .CaptureAsync(() => activation.CloseAsync(deadline, forceStopToken))
-                .ConfigureAwait(false);
-        failures.ThrowIfAny();
-    }
+    internal Task CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline) =>
+        _shutdownClosing ??= Task.WhenAll(
+                _spots.CloseLifecycleAsync(deadline).AsTask(),
+                _entrySpotActivation?.CloseAsync(deadline).AsTask() ?? Task.CompletedTask
+        );
 
     internal void DisableShutdownLinger() => Node.DisableShutdownLinger();
 
@@ -1011,8 +1002,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     )
     {
         var failures = new ZLinkFailureCollector();
-        var reportTaskFailure = _runtime.ErrorSink.CaptureRuntimeTaskReporter();
-        var deferSpotCleanup = false;
         if (_peerOwnerValues is { } peerOwnerValues && _peerOwnerPlanRefresh is { } refreshPlans)
         {
             peerOwnerValues.TargetEligibilityChanged -= refreshPlans;
@@ -1029,7 +1018,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         {
             try
             {
-                await CloseLifecycleAsync(deadline, forceStopToken).ConfigureAwait(false);
+                await CloseLifecycleAsync(deadline).ConfigureAwait(false);
             }
             finally
             {
@@ -1044,43 +1033,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             }
         }
 
-        var lifecycleTask = CloseAndStopAsync();
-        await failures
-            .CaptureAsync(async () =>
-            {
-                try
-                {
-                    await lifecycleTask.WaitAsync(forceStopToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
-                {
-                    deferSpotCleanup = true;
-                    await _spots.CloseCreationAdmissionAsync().ConfigureAwait(false);
-                    _ = CompleteDeferredSpotCleanupAsync(
-                        lifecycleTask,
-                        deadline,
-                        forceStopToken,
-                        reportTaskFailure
-                    );
-                    throw;
-                }
-                finally
-                {
-                    RequestStop();
-                    if (deferSpotCleanup)
-                        await CancelActiveOperationsAsync().ConfigureAwait(false);
-                }
-            })
-            .ConfigureAwait(false);
+        await failures.CaptureAsync(() => new ValueTask(CloseAndStopAsync())).ConfigureAwait(false);
+        RequestStop();
         if (_entryDispatchPump is { } entryDispatchPump)
             await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
-        if (!deferSpotCleanup)
-            await CaptureAsync(() => _spots.DisposeAsync(deadline, forceStopToken))
+        await CaptureAsync(() => _spots.DisposeAsync(deadline))
                 .ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);
-        if (!deferSpotCleanup)
-            await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
+        await CaptureAsync(DisposeEntrySpotAsync).ConfigureAwait(false);
         // The node owns terminal completion drain. An expired host deadline
         // must not detach that infrastructure cleanup with application work.
         await failures
@@ -1101,65 +1062,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         AwaitStateLane(_lane.RunAsync(DisposeStopSourceOnLane));
         return;
 
-        async Task CompleteDeferredSpotCleanupAsync(
-            Task closeTask,
-            ZLinkSpotClosingDeadline closeDeadline,
-            CancellationToken cancellationToken,
-            Action<string, Exception> reportFailure
-        )
-        {
-            try
-            {
-                await closeTask.ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                reportFailure("spot-node-dispose", exception);
-            }
-
-            try
-            {
-                await _spots.DisposeAsync(closeDeadline, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                reportFailure("spot-node-dispose", exception);
-            }
-
-            try
-            {
-                await DisposeEntrySpotAsync().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                reportFailure("spot-node-dispose", exception);
-            }
-        }
-
-        ValueTask CaptureAsync(Func<ValueTask> cleanup) =>
-            failures.CaptureAsync(async () =>
-            {
-                var task = cleanup().AsTask();
-                try
-                {
-                    await task.WaitAsync(forceStopToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (forceStopToken.IsCancellationRequested)
-                {
-                    _ = task.ContinueWith(
-                        completed =>
-                        {
-                            if (completed.Exception is { } exception)
-                                reportTaskFailure("spot-node-dispose", exception);
-                        },
-                        CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted
-                            | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    );
-                    throw;
-                }
-            });
+        ValueTask CaptureAsync(Func<ValueTask> cleanup) => failures.CaptureAsync(cleanup);
     }
 
     internal void OwnManualConnectionAttachment(IDisposable attachment)

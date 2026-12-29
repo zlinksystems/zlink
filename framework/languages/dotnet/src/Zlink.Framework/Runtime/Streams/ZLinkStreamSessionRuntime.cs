@@ -27,6 +27,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly AsyncServiceScope _scope;
     private readonly ZLinkSessionSerialExecutor _serial;
+    internal void CollectRunning(List<string> items) => _serial.CollectRunning(items, Stream.SessionId.ToString());
     private readonly IZLinkBackendStreamSocket _socket;
     private readonly string _transport;
     private readonly TimeProvider _timeProvider;

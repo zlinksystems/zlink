@@ -253,6 +253,10 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         actorTimers.values().forEach(ZLinkSpotTimerRegistry::freeze);
     }
 
+    void collectRunning(java.util.List<String> items) {
+        serials.collectRunning(items, spotId());
+    }
+
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {
         return serials.awaitAllLanes(spotScope);
     }
@@ -1036,6 +1040,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     @Override
     public boolean usesSharedExecutionGate() {
         return serials.usesSharedExecutionGate();
+    }
+
+    void collectRunning(java.util.List<String> items) {
+        serials.collectRunning(items, spotId());
     }
 
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {

@@ -1573,6 +1573,13 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             )
         );
 
+    public void CancelApplicationWork()
+    {
+        _node.CloseOperations();
+        _completions.FailAll(RequestResult.Terminated);
+        _pump.CancelApplicationWork();
+    }
+
     public void DisableShutdownLinger() => _node.DisableShutdownLinger();
 
     public ValueTask ForceStopAsync(CancellationToken cancellationToken) =>

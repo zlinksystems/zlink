@@ -92,6 +92,7 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
         }
         pool.execute(
                 () -> {
+                    if (settled.get()) return;
                     T value;
                     try {
                         value = work.run(cancellation);

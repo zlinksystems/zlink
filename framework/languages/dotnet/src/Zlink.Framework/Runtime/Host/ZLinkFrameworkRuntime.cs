@@ -1974,8 +1974,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
-        if (_clientServerRuntime is { } clientServerRuntime)
-            await clientServerRuntime.StopAsync().ConfigureAwait(false);
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -1994,14 +1992,57 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
                 ClearMeshLinger(stateToDispose);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
-                stateToDispose?.FenceOperations();
-                stateToDispose?.CancelActiveSpotOperations();
+                var applicationFailures = new ZLinkFailureCollector();
                 if (stateToDispose is not null)
                 {
-                    await stateToDispose
-                        .ForceStopStreamSessionsAsync(cancellationToken)
+                    var closingDeadline = new ZLinkSpotClosingDeadline(
+                        Registration.TimeProvider.GetUtcNow(),
+                        MonotonicNow,
+                        cancellationToken
+                    );
+                    stateToDispose.FenceOperations();
+                    stateToDispose.ForceStopTokenSource.Cancel();
+                    stateToDispose.CancelActiveSpotOperations();
+                    if (_workerPool is { } pool)
+                        applicationFailures.Capture(pool.RequestStop);
+                    var workers = _workerPool?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+                    var nodes = await stateToDispose
+                        .RunStateAsync(() => stateToDispose.SpotNodes.Values.ToArray())
                         .ConfigureAwait(false);
+                    foreach (var node in nodes)
+                        applicationFailures.Capture(node.Node.CancelApplicationWork);
+
+                    var streams = await stateToDispose.RunStateAsync(() => stateToDispose.StreamNodes.Values.ToArray()).ConfigureAwait(false);
+                    var logger = Services.GetService<ILoggerFactory>()?.CreateLogger("Zlink.Framework.Shutdown");
+                    await using var observation = ZLinkShutdownObservation.Start(
+                        Registration.TimeProvider,
+                        items =>
+                        {
+                            _workerPool?.CollectRunning(items);
+                            foreach (var stream in streams)
+                                stream.CollectRunning(items);
+                            foreach (var node in nodes)
+                            {
+                                if (node.EntrySpotActivation is { } entry)
+                                    entry._serial.CollectRunning(items, entry.SpotId, "entry");
+                                foreach (var spot in node.Spots)
+                                    spot._serial.CollectRunning(items);
+                            }
+                        },
+                        running => logger?.LogWarning("Shutdown pending {Running}", running)
+                    );
+                    var closing = Task.WhenAll(nodes.Select(node => node.CloseLifecycleAsync(closingDeadline)));
+                    var sessions = stateToDispose.ForceStopStreamSessionsAsync(cancellationToken).AsTask();
+                    var operations = await StopAcceptingOperationsAsync().ConfigureAwait(false);
+                    var handlers = stateToDispose.ClientServerServerBundles.Values
+                        .Select(bundle => bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask);
+                    await applicationFailures.CaptureAsync(() =>
+                        new ValueTask(Task.WhenAll(handlers.Append(operations).Append(sessions).Append(closing).Append(workers)))
+                    ).ConfigureAwait(false);
                 }
+                Registration.Locations.StopRenewals();
+                if (_clientServerRuntime is { } clientServerRuntime)
+                    await clientServerRuntime.StopAsync().ConfigureAwait(false);
                 // ForceStop must remain forceful even when the caller does not
                 // supply an external cancellation deadline. The linked token
                 // selects the component state's non-graceful disposal path.
@@ -2016,6 +2057,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         forceStop.Token
                     )
                     .ConfigureAwait(false);
+                if (applicationFailures.BuildException() is { } applicationFailure)
+                    failures.Add(applicationFailure);
                 if (cancellationToken.IsCancellationRequested && failures.Count > 0)
                     throw new OperationCanceledException(
                         "Framework force-stop exceeded its cleanup deadline.",
@@ -2233,6 +2276,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
+        if (phase == ZLinkRuntimeLifecyclePhase.Stopping && _drainAdmission.IsTerminallySealed)
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, "Host is stopping.");
         if (phase is ZLinkRuntimeLifecyclePhase.Stopping or ZLinkRuntimeLifecyclePhase.Starting)
             throw new InvalidOperationException(
                 $"ZLink framework runtime is {phase.ToString().ToLowerInvariant()}."
@@ -2331,6 +2376,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private void EnsureAmbientOperationCurrent(ZLinkRuntimeOperationLease ownership)
     {
+        if (ownership.State is { IsOperationFenced: true } && ReferenceEquals(ownership.State, _state))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "The framework runtime is shutting down."
+            );
         if (!IsAmbientOperationCurrent(ownership))
             throw new InvalidOperationException(
                 "The framework runtime operation belongs to a stopped generation."

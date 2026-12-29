@@ -25,7 +25,13 @@ public final class ZLinkSpotCloseCallAccess {
     }
 
     /** Implemented by the execution queue, which owns the package-private controls. */
+    public static void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+        selectedAccess().collectRunning(queue, items, owner);
+    }
+
     public interface SpotCloseCallAccess {
+        void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner);
+
         CompletionStage<Void> enqueueMessage(
                 ZLinkSerialExecutionQueue queue,
                 Object message,

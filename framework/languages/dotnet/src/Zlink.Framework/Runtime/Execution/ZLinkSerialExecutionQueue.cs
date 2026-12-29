@@ -1953,9 +1953,31 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         }
     }
 
+    private long _startedAt;
+    private long _lifecycleStartedAt;
+
+    internal void CollectRunning(List<string> items, string owner, string kind)
+    {
+        var current = Volatile.Read(ref _active);
+        var lifecycle = Volatile.Read(ref _activeLifecycle);
+        if (lifecycle is not null)
+            Add(lifecycle, Volatile.Read(ref _lifecycleStartedAt), "lifecycle");
+        if (current is not null && current != lifecycle && current.Resume is null)
+            Add(current, Volatile.Read(ref _startedAt), kind);
+
+        void Add(ZLinkSerialWorkItem item, long started, string category)
+        {
+            if (started != 0 && !item.Completion.IsCompleted)
+                items.Add($"{owner} {category} {item.CallbackName} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms");
+        }
+    }
+
     private ulong ClaimUnderLock(ZLinkSerialWorkItem item)
     {
         ConsumerSelected?.Invoke();
+        _startedAt = Stopwatch.GetTimestamp();
+        if (item.Lane == ZLinkSerialWorkLane.Lifecycle && item.LifecycleOwner is null)
+            _lifecycleStartedAt = _startedAt;
         if (_sharedOwner is { } owner)
         {
             item.TerminalExecutionOwner = owner;

@@ -14,8 +14,7 @@ using Zlink.Framework.Runtime.Locations;
 namespace Zlink.Framework.UnitTests.Runtime;
 
 /// <summary>
-/// Host relocation flow §14: a handler that ignores its cancellation does not keep the host
-/// past its Shutdown deadline, and the next host can use the same address.
+/// Host relocation flow §14.
 /// </summary>
 public sealed class ShutdownHeldHandlerTests
 {
@@ -25,6 +24,24 @@ public sealed class ShutdownHeldHandlerTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan Deadline = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan AfterDeadline = TimeSpan.FromSeconds(8);
+
+    [Fact]
+    public async Task Host_relocation_section_14_renewal()
+    {
+        using var deadline = new CancellationTokenSource();
+        var lifetime = new ZLinkStoreLifetime(new object());
+        lifetime.BindDeadline(deadline.Token);
+        deadline.Cancel();
+        ValueTask<int> Read() => lifetime.Submit<object, int, int>(
+            42, static (_, value, _) => ValueTask.FromResult(value), CancellationToken.None);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Read().AsTask());
+        using (ZLinkStoreLifetime.EnterRenewal())
+            Assert.Equal(42, await Read());
+        lifetime.StopRenewals();
+        using (ZLinkStoreLifetime.EnterRenewal())
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Read().AsTask());
+        await lifetime.CloseAsync();
+    }
 
     public enum Work
     {
@@ -38,7 +55,7 @@ public sealed class ShutdownHeldHandlerTests
         ActorRemote,
     }
 
-    /// <summary>What the handler does when it ends after its host.</summary>
+    /// <summary>What the handler does when it ends after cancellation.</summary>
     public enum Late
     {
         Reply,
@@ -61,7 +78,7 @@ public sealed class ShutdownHeldHandlerTests
     [InlineData(Work.ClientServer, Late.UseClient)]
     [InlineData(Work.MeshNode, Late.UseClient)]
     [InlineData(Work.MeshChannel, Late.UseClient)]
-    public async Task Shutdown_returns_at_its_deadline_while_a_handler_ignores_cancellation(
+    public async Task Host_relocation_section_14_handler_order(
         Work work,
         Late late
     )
@@ -108,10 +125,12 @@ public sealed class ShutdownHeldHandlerTests
                 );
             var clock = Stopwatch.StartNew();
             string? lastError = null;
+            var calls = new List<Task>();
             while (!probe.Entered.Task.IsCompleted)
             {
                 Assert.True(clock.Elapsed < Limit, $"setup: no handler ran. {lastError}");
                 var call = SendAsync((caller ?? server).Services);
+                calls.Add(call);
                 _ = call.ContinueWith(
                     task => lastError = task.Exception!.InnerException!.Message,
                     TaskContinuationOptions.OnlyOnFaulted
@@ -121,21 +140,21 @@ public sealed class ShutdownHeldHandlerTests
 
             probe.UseClientAsync = () => SendAsync(server.Services);
             shutdown = runtime.ShutdownAsync(Deadline).AsTask();
-            var result = await shutdown.WaitAsync(Deadline + AfterDeadline);
-
+            await probe.Cancelled.Task.WaitAsync(Deadline + AfterDeadline);
+            Assert.False(shutdown.IsCompleted);
+            probe.Release.TrySetResult();
+            var result = await shutdown.WaitAsync(Limit);
             AssertForcedAtDeadline(server, result);
-            Assert.False(probe.Ended.Task.IsCompleted);
+            Assert.True(probe.Ended.Task.IsCompleted);
+            if (caller is not null && late == Late.Reply)
+                await calls.Last().WaitAsync(Limit);
             await AssertAddressIsFreeAsync();
 
-            // The handler ends after its host. What it submits then is refused, not sent.
-            probe.Release.TrySetResult();
             var refusal = await probe.Ended.Task.WaitAsync(Limit);
             if (late == Late.UseClient)
                 Assert.True(
                     refusal
-                        is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
-                            // The operation of a handler belongs to the generation that stopped.
-                            or InvalidOperationException,
+                        is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown },
                     refusal?.ToString()
                 );
             else
@@ -268,21 +287,21 @@ public sealed class ShutdownHeldHandlerTests
             var request = RequestAsync(peer, NodeRid(server));
             await peerProbe.Entered.Task.WaitAsync(Limit);
 
-            var result = await server
+            var shutdown = server
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(Deadline)
-                .AsTask()
-                .WaitAsync(Deadline + AfterDeadline);
-
-            AssertForcedAtDeadline(server, result);
+                .AsTask();
             Assert.False(probe.Release.Task.IsCompleted);
             var error = await probe.Waited.Task.WaitAsync(Limit);
             Assert.Contains(
                 Assert.IsType<ZLinkFrameworkException>(error).Kind,
                 new[] { ZLinkFrameworkErrorKind.ShuttingDown, ZLinkFrameworkErrorKind.Unavailable }
             );
+            Assert.False(shutdown.IsCompleted);
+            probe.Release.TrySetResult();
+            Assert.Equal(new Held("held"), await request.WaitAsync(Limit));
+            AssertForcedAtDeadline(server, await shutdown.WaitAsync(Limit));
             peerProbe.Release.TrySetResult();
-            await Assert.ThrowsAsync<ZLinkFrameworkException>(() => request.WaitAsync(Limit));
         }
         finally
         {
@@ -438,9 +457,12 @@ public sealed class ShutdownHeldHandlerTests
         internal TaskCompletionSource<Exception?> Ended { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // The token is ignored on purpose.
-        internal async ValueTask<Held> RunAsync()
+        internal TaskCompletionSource Cancelled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal async ValueTask<Held> RunAsync(CancellationToken cancellationToken)
         {
+            using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
             Entered.TrySetResult();
             if (WaitOnPeerAsync is { } waitOnPeer)
                 Waited.TrySetResult(await Record.ExceptionAsync(waitOnPeer));
@@ -465,19 +487,19 @@ public sealed class ShutdownHeldHandlerTests
             Hold request,
             IZLinkMessageContext context,
             CancellationToken cancellationToken
-        ) => probe.RunAsync();
+        ) => probe.RunAsync(cancellationToken);
 
         ValueTask<Held> IZLinkRouteRequestHandler<Hold, Held>.HandleAsync(
             Hold request,
             ZLinkRouteMessageContext context,
             CancellationToken cancellationToken
-        ) => probe.RunAsync();
+        ) => probe.RunAsync(cancellationToken);
 
         async ValueTask IZLinkFanoutHandler<Hold>.HandleAsync(
             Hold message,
             ZLinkPublishMessageContext context,
             CancellationToken cancellationToken
-        ) => await probe.RunAsync();
+        ) => await probe.RunAsync(cancellationToken);
     }
 
     public sealed class HoldSpot(IZLinkSpotContext context) : IZLinkSpot
@@ -498,7 +520,7 @@ public sealed class ShutdownHeldHandlerTests
             IZLinkMessageContext context,
             Hold request,
             CancellationToken cancellationToken
-        ) => probe.RunAsync();
+        ) => probe.RunAsync(cancellationToken);
     }
 
     public sealed class HoldActor(IZLinkActorContext context) : IZLinkActor
@@ -550,6 +572,6 @@ public sealed class ShutdownHeldHandlerTests
             IZLinkMessageContext context,
             Hold request,
             CancellationToken cancellationToken
-        ) => probe.RunAsync();
+        ) => probe.RunAsync(cancellationToken);
     }
 }

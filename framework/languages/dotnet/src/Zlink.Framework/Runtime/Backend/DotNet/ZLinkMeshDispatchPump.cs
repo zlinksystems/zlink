@@ -135,6 +135,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         return accepted;
     }
 
+    internal void CancelApplicationWork() => _stop?.Cancel();
+
     public void EnsureStarted()
     {
         AwaitStateLane(_lane.RunAsync(EnsureStartedOnLane));
@@ -154,7 +156,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 _applicationTaskRunner is { } runner
                     ? runner.RunSourceTurn(
                         _sourceExecution!,
-                        static (state, token) => state.Pump.RunTurn(state.Worker, token),
+                        static (state, _) => state.Pump.RunTurn(state.Worker, state.Pump._stop!.Token),
                         (Pump: this, Worker: worker)
                     )
                     : RunTurn(worker, _stop.Token),
@@ -1189,8 +1191,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     applicationSource,
                     deadline,
                     FailCompletionsAsync,
-                    CompleteAsync,
-                    ReportWorkerFailure
+                    CompleteAsync
                 )
                 .ConfigureAwait(false);
         return;

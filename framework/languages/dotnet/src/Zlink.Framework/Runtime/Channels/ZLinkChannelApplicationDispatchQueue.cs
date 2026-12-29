@@ -15,7 +15,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     private readonly ZLinkProcessExecutionPool.ApplicationSource _applicationSource;
     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
     private readonly Action<TWork> _reject;
-    private readonly CancellationToken _disposeDeadline;
     private readonly ZLinkChannelReplyGate? _replyGate;
     private int _stopped;
 
@@ -34,7 +33,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentTurns);
         _name = name;
-        _disposeDeadline = disposeDeadline;
         _replyGate = replyGate;
         _errorSink = errorSink;
         _dispatch = dispatch ?? throw new ArgumentNullException(nameof(dispatch));
@@ -47,7 +45,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 AllowSynchronousContinuations = false,
             }
         );
-        _stop = CancellationTokenSource.CreateLinkedTokenSource(laneCancellationToken);
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(laneCancellationToken, disposeDeadline);
         // The queue is built inside state-lane turns (fanout subscriber registration). Its worker
         // runs application handlers, so it must not inherit that turn's lane ownership
         // (06-state-ownership-and-lanes §6 type 2).
@@ -90,17 +88,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         _queue.Writer.TryComplete();
         await _stop.CancelAsync().ConfigureAwait(false);
 
-        // Accepted handlers deliver their replies until the host deadline; the reply path
-        // closes after them (client-server channel section 6, steps 3 and 4).
-        await ZLinkApplicationSourceStop
-            .StopAsync(
-                _applicationSource,
-                _disposeDeadline,
-                CloseReplyGateAsync,
-                CompleteStopAsync,
-                Report
-            )
-            .ConfigureAwait(false);
+        await CompleteStopAsync(_applicationSource.DisposeAsync().AsTask()).ConfigureAwait(false);
     }
 
     private ValueTask RunTurnAsync(CancellationToken cancellationToken)

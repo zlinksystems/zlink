@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -268,6 +269,64 @@ class DefaultZLinkWorkerCallTest {
 
         pending.complete(42);
         assertTrue(result.isCompletedExceptionally());
+    }
+
+    @Test
+    void hostRelocationSection14WorkerOrder() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var started = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var stopping = new CompletableFuture<Void>();
+        var returned = new CompletableFuture<Void>();
+        pool.registerShutdownListener(() -> stopping.complete(null));
+        pool.execute(
+                () -> {
+                    started.complete(null);
+                    release.join();
+                    returned.complete(null);
+                });
+        started.get(5, TimeUnit.SECONDS);
+        var closing = Thread.ofPlatform().daemon().start(pool::close);
+        try {
+            stopping.get(5, TimeUnit.SECONDS);
+            // Wait for the close owner to join the worker or to exit.
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (closing.isAlive()
+                    && closing.getState() != Thread.State.WAITING
+                    && closing.getState() != Thread.State.TIMED_WAITING
+                    && System.nanoTime() < limit) {
+                Thread.onSpinWait();
+            }
+            assertTrue(closing.isAlive());
+        } finally {
+            release.complete(null);
+        }
+        assertTrue(closing.join(Duration.ofSeconds(5)));
+        assertTrue(returned.isDone());
+    }
+
+    @Test
+    void hostRelocationSection14IoOrder() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var release = new CompletableFuture<Integer>();
+        var signal = new AtomicReference<ZLinkWorkerCancellation>();
+        var result = new DefaultZLinkIoWorkerCall<>(pool, cancellation -> {
+            signal.set(cancellation);
+            return release;
+        }).submit().toCompletableFuture();
+        var closing = CompletableFuture.supplyAsync(() -> {
+            pool.close();
+            return release.isDone();
+        });
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            awaitCondition(() -> signal.get().isCancellationRequested());
+            assertFalse(closing.isDone());
+        } finally {
+            release.complete(1);
+        }
+        assertTrue(closing.get(5, TimeUnit.SECONDS));
     }
 
     @Test
