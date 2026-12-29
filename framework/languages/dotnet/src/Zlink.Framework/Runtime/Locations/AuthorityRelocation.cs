@@ -477,7 +477,37 @@ internal readonly record struct ZLinkCreationSettlement(
     ZLinkCreationTerminalRecord? Terminal,
     ZLinkAuthoritySnapshot? Committed,
     bool ReservationStands
-);
+)
+{
+    internal static async ValueTask AbortBeforeCommitAsync(
+        IZLinkLocationRepository store,
+        ZLinkObjectReservation reservation,
+        Func<ValueTask> discard,
+        Action release
+    )
+    {
+        try
+        {
+            try
+            {
+                await discard().ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("Creation discard failed: {0}", error);
+            }
+            await store.AbortAsync(reservation, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            System.Diagnostics.Trace.TraceError("Creation abort failed: {0}", error);
+        }
+        finally
+        {
+            release();
+        }
+    }
+}
 
 internal readonly record struct ZLinkCreationOperationId(
     RoutingId SourceNodeRid,

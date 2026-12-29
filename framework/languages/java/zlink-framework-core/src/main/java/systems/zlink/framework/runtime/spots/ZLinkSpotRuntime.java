@@ -6183,6 +6183,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorReceived headerPart,
             String actorId,
             Supplier<Message> reply) {
+        ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
         byte[] frameBytes;
         try (Message frame = reply.get()) {
             frameBytes = frame.toByteArray();
@@ -8285,6 +8286,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         errorText(reason, packetName, cause),
                         frameworkOrigin ? ZLinkFrameworkErrorOrigin.frameworkMetadata() : Map.of());
         try {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             received.reply(reply);
         } finally {
             reportDispatchError(

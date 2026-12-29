@@ -564,19 +564,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             IReadOnlyList<ZLinkUnfinishedOperation> unfinished;
             try
             {
-                var snapshot = _snapshotUnfinished();
-                if (snapshot.IsCompletedSuccessfully)
-                    unfinished = snapshot.Result;
-                else
-                {
-                    _ = snapshot
-                        .AsTask()
-                        .ContinueWith(
-                            static task => _ = task.Exception,
-                            TaskContinuationOptions.OnlyOnFaulted
-                        );
-                    unfinished = [new("owner snapshot pending", "framework-runtime")];
-                }
+                unfinished = await _snapshotUnfinished().ConfigureAwait(false);
             }
             catch (Exception error)
             {
