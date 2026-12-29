@@ -6558,11 +6558,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.diagnostic('warn', '[zlink.runtime.relocation.target_staging_discarded]', {
       detail: { stagingId }
     });
+    let discarded = false;
     try {
       await this.abortTargetStage(stage, signal, disposition);
-      this.targetStages.delete(stagingId);
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      discarded = true;
     } finally {
+      // A failed replacement must retain its hidden participants. An ordinary
+      // abort may report a Store conflict after local disposal succeeded.
+      if (discarded || disposition === 'abort') {
+        this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+        this.targetStages.delete(stagingId);
+      }
       this.targetAssemblies.delete(stagingId);
     }
   }
