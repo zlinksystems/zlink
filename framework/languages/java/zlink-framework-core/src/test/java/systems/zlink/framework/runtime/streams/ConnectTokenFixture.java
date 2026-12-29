@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistr
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -37,6 +38,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +46,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class ConnectTokenFixture {
@@ -53,6 +56,17 @@ final class ConnectTokenFixture {
     static final ActorRef ACTOR = new ActorRef("actor", 1, "mesh", RoutingId.from("node"));
     static final ZLinkStreamHeader LOGIN =
             new ZLinkStreamHeader("Login", Map.of(), Optional.of(1L));
+    private static final ZLinkInternalSpotNode ACTOR_SPOT_NODE =
+            (ZLinkInternalSpotNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalSpotNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalSpotNode.class},
+                            (proxy, method, args) ->
+                                    switch (method.getName()) {
+                                        case "routingId" -> ACTOR.nodeRid();
+                                        case "localNodeGeneration" -> 1L;
+                                        default -> null;
+                                    });
 
     private ConnectTokenFixture() {}
 
@@ -178,7 +192,24 @@ final class ConnectTokenFixture {
                                                     throw new UnsupportedOperationException(
                                                             method.getName());
                                         });
-        var actors = new ZLinkSessionActorsRuntime(stream, routingId, null, serializer);
+        var bindingGenerations = new AtomicLong();
+        var actors =
+                new ZLinkSessionActorsRuntime(
+                        ACTOR_SPOT_NODE,
+                        stream,
+                        routingId,
+                        null,
+                        serializer,
+                        null,
+                        true,
+                        ZLinkStreamCodec.JSON,
+                        flow,
+                        Duration.ofSeconds(5),
+                        bindingGenerations::incrementAndGet,
+                        null,
+                        () -> true,
+                        Map.of(ACTOR.meshName(), ACTOR_SPOT_NODE),
+                        ignored -> {});
         return new ZLinkStreamSessionContextState(
                 "test-stream",
                 stream,

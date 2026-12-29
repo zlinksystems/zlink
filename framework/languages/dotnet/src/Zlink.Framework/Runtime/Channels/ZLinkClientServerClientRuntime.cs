@@ -319,7 +319,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (index < 0)
                 return false;
             _manualEndpoints.RemoveAt(index);
-            return ReconcileEndpointsOnLane(manualEndpointToPropagate: null);
+            return ReconcileEndpointsOnLane(
+                manualEndpointToPropagate: null,
+                removedManualEndpoint: normalized
+            );
         });
         if (changed)
             NotifyStateChanged();
@@ -351,7 +354,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     }
 
     internal async ValueTask ReplaceAutomaticAsync(
-        IReadOnlyList<ZLinkClientServerServerDescriptor> descriptors
+        IReadOnlyList<ZLinkClientServerServerDescriptor> descriptors,
+        bool retainMissingEndpoints = false
     )
     {
         var changed = await _lane
@@ -373,6 +377,21 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     )
                         next[normalized] = descriptor with { Endpoint = normalized };
                 }
+                if (retainMissingEndpoints)
+                    foreach (var (endpoint, descriptor) in _automaticByEndpoint)
+                        next.TryAdd(endpoint, descriptor);
+
+                HashSet<string>? removedAutomaticEndpoints = null;
+                foreach (var endpoint in _automaticByEndpoint.Keys)
+                    if (!next.ContainsKey(endpoint))
+                        (
+                            removedAutomaticEndpoints ??= new HashSet<string>(
+                                StringComparer.Ordinal
+                            )
+                        ).Add(endpoint);
+                foreach (var endpoint in next.Keys)
+                    if (_monitorByEndpoint.TryGetValue(endpoint, out var monitor))
+                        monitor.RetainAfterAutomaticRemoval = false;
 
                 var descriptorsChanged = next.Count != _automaticByEndpoint.Count;
                 if (!descriptorsChanged)
@@ -398,7 +417,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 foreach (var (endpoint, desc) in next)
                     _automaticByEndpoint[endpoint] = desc;
 
-                var reconciled = ReconcileEndpointsOnLane(manualEndpointToPropagate: null);
+                var reconciled = ReconcileEndpointsOnLane(
+                    manualEndpointToPropagate: null,
+                    removedAutomaticEndpoints: removedAutomaticEndpoints
+                );
                 return descriptorsChanged || reconciled;
             })
             .ConfigureAwait(false);
@@ -1345,7 +1367,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
     }
 
-    private bool ReconcileEndpointsOnLane(string? manualEndpointToPropagate)
+    private bool ReconcileEndpointsOnLane(
+        string? manualEndpointToPropagate,
+        string? removedManualEndpoint = null,
+        IReadOnlySet<string>? removedAutomaticEndpoints = null
+    )
     {
         var desired = new HashSet<string>(StringComparer.Ordinal);
         string? mergedManual = null;
@@ -1390,6 +1416,24 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var toDisconnect = _connectedEndpoints.Where(ep => !desired.Contains(ep)).ToArray();
         foreach (var ep in toDisconnect)
         {
+            if (
+                !StringComparer.Ordinal.Equals(ep, removedManualEndpoint)
+                && _monitorByEndpoint.TryGetValue(ep, out var peer)
+                && peer.Weight == 0
+            )
+            {
+                if (removedAutomaticEndpoints?.Contains(ep) == true)
+                    peer.RetainAfterAutomaticRemoval = true;
+                if (
+                    peer.RetainAfterAutomaticRemoval
+                    && !(
+                        mergedManual is not null
+                        && local is { } localInfo
+                        && IsSameProcessLoopbackMatch(ep, localInfo.BoundEndpoint)
+                    )
+                )
+                    continue;
+            }
             try
             {
                 _dealer.Disconnect(ep);
@@ -1489,6 +1533,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 {
                     state.ConnectionId = evt.ConnectionId;
                     state.Weight = DefaultPeerWeight;
+                    state.RetainAfterAutomaticRemoval = false;
                     changed = true;
                 }
                 if (evt.RoutingId is { Size: > 0 } rid && state.ServerRid != rid)
@@ -1510,6 +1555,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 if (state.ConnectionId != evt.ConnectionId)
                 {
                     state.ConnectionId = evt.ConnectionId;
+                    state.RetainAfterAutomaticRemoval = false;
                     changed = true;
                 }
                 if (evt.RoutingId is { Size: > 0 } rid && state.ServerRid != rid)
@@ -1540,6 +1586,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         // reconnect (spec 01-runtime-monitoring §5).
                         state.ConnectionId = 0;
                         state.Weight = DefaultPeerWeight;
+                        state.RetainAfterAutomaticRemoval = false;
                         changed = true;
                     }
                 }
@@ -1918,6 +1965,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         internal ulong ConnectionId;
         internal ulong ClosedConnectionId;
         internal int Weight = DefaultPeerWeight;
+        internal bool RetainAfterAutomaticRemoval;
     }
 
     private readonly record struct LocalServerInfo(

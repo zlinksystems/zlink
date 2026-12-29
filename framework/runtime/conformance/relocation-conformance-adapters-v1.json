@@ -247,7 +247,7 @@
           "behaviorGroups": ["actorJoinMilestones", "actorBoundSession", "failureAndIdempotency"],
           "tests": [
             "relocation target binding republish delivers the post-Join bound-session push exactly once",
-            "M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact terminal",
+            "M2 actorJoin A-to-B-to-A successor command 42 proceeds after command 44 applies before target terminal",
             "concurrent identical ownership terminals commit once while push submits during seal",
             "concurrent identical abort terminals reopen once after push submits during seal"
           ]
@@ -255,7 +255,7 @@
       ],
       "focusedCommands": [
         ["node", "--test", "--test-name-pattern=canonical source leave submission failure is reported without blocking Accepted completion", "test/contract/canonical-actor-join-completion.test.js"],
-        ["node", "--test", "--test-name-pattern=relocation target binding republish delivers the post-Join bound-session push exactly once|M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact terminal|concurrent identical ownership terminals commit once while push submits during seal|concurrent identical abort terminals reopen once after push submits during seal", "test/contract/stream-runtime.test.js"]
+        ["node", "--test", "--test-name-pattern=relocation target binding republish delivers the post-Join bound-session push exactly once|M2 actorJoin A-to-B-to-A successor command 42 proceeds after command 44 applies before target terminal|concurrent identical ownership terminals commit once while push submits during seal|concurrent identical abort terminals reopen once after push submits during seal", "test/contract/stream-runtime.test.js"]
       ]
     }
   ]

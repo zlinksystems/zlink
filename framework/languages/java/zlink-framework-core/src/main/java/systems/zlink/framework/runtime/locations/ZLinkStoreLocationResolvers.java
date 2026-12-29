@@ -86,6 +86,9 @@ public final class ZLinkStoreLocationResolvers
             return 0L;
         }
 
+        default void onFullScan(
+                String meshName, ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity) {}
+
         void onListed(
                 String meshName,
                 ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
@@ -295,6 +298,26 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             ZLinkLocationRole role,
             ZLinkStoreCancellation.Admission cancellation) {
+        // Placement and shutdown lookups do not establish discovery absence.
+        return readPeers(type, meshName, role, cancellation, DiscoveryScan::rows);
+    }
+
+    @Override
+    public CompletionStage<DiscoveryScan> scanPeers(
+            ZLinkAutoConnectType type,
+            String meshName,
+            ZLinkLocationRole role,
+            ZLinkStoreCancellation.Admission cancellation) {
+        return readPeers(type, meshName, role, cancellation, Function.identity());
+    }
+
+    // A closed resolver returns the original cancelled future to both callers.
+    private <T> CompletionStage<T> readPeers(
+            ZLinkAutoConnectType type,
+            String meshName,
+            ZLinkLocationRole role,
+            ZLinkStoreCancellation.Admission cancellation,
+            Function<DiscoveryScan, T> result) {
         long startedRevision;
         synchronized (placement) {
             if (closed) return stoppedPlacement();
@@ -376,7 +399,17 @@ public final class ZLinkStoreLocationResolvers
                                                                 node.updatedAt(),
                                                                 node.objectRole(),
                                                                 !node.channelWeights().isEmpty()))
-                                        .toList());
+                                        .toList())
+                .thenApply(
+                        rows ->
+                                result.apply(
+                                        new DiscoveryScan(
+                                                rows,
+                                                () -> {
+                                                    if (type == ZLinkAutoConnectType.ROUTE_MESH)
+                                                        meshNodesListed.onFullScan(
+                                                                meshName, listIdentity);
+                                                })));
     }
 
     private List<ZLinkMeshNodeDescriptor> publishPlacementScan(

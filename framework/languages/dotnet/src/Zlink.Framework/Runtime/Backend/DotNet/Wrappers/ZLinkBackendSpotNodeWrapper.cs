@@ -822,17 +822,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 || peer.State == MeshPeerState.Closed
             )
                 continue;
-            try
-            {
-                // Release the endpoint registration with its intent so the
-                // next connection cannot inherit a stale native transport.
-                _node.RemovePeerConnection(peer.ConnectionIntentId);
-            }
-            catch (ZlinkException)
-            {
-                // Core may have retired the lifetime while this snapshot was
-                // being walked.
-            }
+            _node.RemovePeerConnection(peer.ConnectionIntentId);
         }
     }
 
@@ -844,7 +834,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     {
         try
         {
-            var admittedPeerFound = false;
+            var disconnected = true;
             foreach (var peer in _node.Peers())
             {
                 if (
@@ -857,17 +847,13 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     )
                 )
                     continue;
-                if (peer.State is MeshPeerState.Admitted or MeshPeerState.Draining)
-                {
-                    admittedPeerFound = true;
-                    continue;
-                }
-                _node.RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId);
+                if (!_node.RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId))
+                    disconnected = false;
             }
             // Keep the reconciler target until an admitted peer loses liveness.
             // That transition can leave a Connecting intent behind, which the
             // next tick must still remove after the descriptor has disappeared.
-            return !admittedPeerFound;
+            return disconnected;
         }
         catch (ZlinkException)
         {
@@ -879,18 +865,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId peerRid,
         string endpoint,
         ulong lifecycleGeneration
-    )
-    {
-        try
-        {
-            _node.DisconnectPeer(peerRid, lifecycleGeneration, endpoint);
-        }
-        catch (ZlinkException)
-        {
-            // The lifetime may already be gone (never admitted, or Core
-            // retired it with the transport); retirement is idempotent.
-        }
-    }
+    ) => _node.DisconnectPeer(peerRid, lifecycleGeneration, endpoint);
 
     public IZLinkBackendSpot CreateSpot()
     {

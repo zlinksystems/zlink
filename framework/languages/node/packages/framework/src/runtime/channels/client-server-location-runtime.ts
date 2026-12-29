@@ -15,6 +15,7 @@ import {
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import { type ZLinkFrameworkRegistration, ZLinkConfigurationException } from '../configuration';
 import { ZLinkStateLane } from '../execution/state-lane';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import type { ZLinkLocationRuntime, ZLinkLocationRuntimeStores } from '../locations';
 import type { ZLinkClientServerLocationStore } from '../locations/internal-store-contracts';
 import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
@@ -33,6 +34,8 @@ export class ZLinkClientServerLocationRuntime {
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
+  private readonly storeUnavailable = new Map<string, true>();
+  private readonly recoveryDeferUntilMs = new Map<string, number>();
   private unsubscribeOwnerAdmission?: () => void;
   private draining = false;
   private serverWriteChain: Promise<void> = Promise.resolve();
@@ -42,7 +45,8 @@ export class ZLinkClientServerLocationRuntime {
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly locationRuntime: ZLinkLocationRuntime,
     private readonly stores: ZLinkLocationRuntimeStores,
-    options: ZLinkLocationOptionOverrides
+    options: ZLinkLocationOptionOverrides,
+    private readonly monotonicNowMs: () => number = () => performance.now()
   ) {
     if (stores.clientServerStore === undefined) {
       throw new ZLinkConfigurationException(
@@ -258,17 +262,58 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async reconcileClients(signal?: AbortSignal): Promise<void> {
+    let firstFailure: unknown;
+    let hasFailure = false;
     for (const [channelName, channel] of this.registration.channels) {
       if (channel.client === undefined) {
         continue;
       }
       // Spec 03-client-server-channel.ko.md §3.1: Manual connections never skip
       // automatic Location Store discovery; both feed the same single DEALER.
-      const rows = await this.listLiveServers(channelName, signal);
-      this.sockets.replaceAutomaticClientServerDescriptors(channelName, rows, (error) =>
+      const scanStartedAt = this.monotonicNowMs();
+      let rows: ZLinkClientServerServerDescriptor[];
+      try {
+        rows = await this.listLiveServers(channelName, signal);
+      } catch (error) {
+        this.storeUnavailable.set(channelName, true);
+        this.recoveryDeferUntilMs.delete(channelName);
+        if (!hasFailure) {
+          firstFailure = error;
+          hasFailure = true;
+        }
+        continue;
+      }
+      const previous = this.sockets.clientServerAutomaticDescriptors(channelName);
+      if (this.storeUnavailable.has(channelName)) {
+        this.storeUnavailable.delete(channelName);
+        this.recoveryDeferUntilMs.set(
+          channelName,
+          this.monotonicNowMs() + this.options.ownerLeaseTtlMs
+        );
+      }
+      const recoveryDeferUntilMs = this.recoveryDeferUntilMs.get(channelName);
+      const reconciledRows =
+        recoveryDeferUntilMs !== undefined && scanStartedAt < recoveryDeferUntilMs
+          ? [
+              ...rows,
+              ...previous.filter(
+                (previousDescriptor) =>
+                  !rows.some(
+                    (descriptor) =>
+                      normalizeEndpoint(descriptor.endpoint) ===
+                      normalizeEndpoint(previousDescriptor.endpoint)
+                  )
+              )
+            ]
+          : rows;
+      this.sockets.replaceAutomaticClientServerDescriptors(channelName, reconciledRows, (error) =>
         this.locationRuntime.reportDiscoveryFailure(error)
       );
+      if (recoveryDeferUntilMs !== undefined && scanStartedAt >= recoveryDeferUntilMs) {
+        this.recoveryDeferUntilMs.delete(channelName);
+      }
     }
+    if (hasFailure) throw firstFailure;
   }
 
   private async listLiveServers(

@@ -47,24 +47,20 @@ void expect_monitor_event_v2 (void *monitor_,
                               const char *expected_local_address_ = NULL,
                               const char *expected_remote_address_ = NULL);
 
+struct test_monitor_probe_state_t;
+
 struct test_monitor_probe_t
 {
-    test_monitor_probe_t () : monitor (NULL), stop (false) {}
+    test_monitor_probe_t () : state (NULL) {}
 
-    std::mutex sync;
-    std::vector<uint64_t> events;
-    //  Full records, parallel to events, so a test can assert the payload an
-    //  operator actually receives and not only the event id.
-    std::vector<zlink_monitor_event_t> records;
-    void *monitor;
-    std::atomic<bool> stop;
-    std::thread receiver;
+    test_monitor_probe_state_t *state;
 };
 
 void *open_test_monitor_probe (void *socket_,
                                zlink_socket_monitor_event_mask_t events_,
                                test_monitor_probe_t *probe_);
 void close_test_monitor_probe (void **monitor_p_, test_monitor_probe_t *probe_);
+void teardown_test_monitor_probes ();
 
 int test_monitor_probe_count (test_monitor_probe_t *probe_);
 uint64_t test_monitor_probe_event_at (test_monitor_probe_t *probe_, int index_);

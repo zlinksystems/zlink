@@ -135,6 +135,7 @@ export function committedActorOwnerFence(
     );
   }
   return ownerFence({
+    meshName: authority.allocation.descriptor.meshName,
     ownerId: authority.ownerId,
     ownerLeaseGeneration: authority.ownerLeaseGeneration,
     nodeRid: String(authority.allocation.descriptor.rid),

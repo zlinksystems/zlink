@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -215,9 +216,41 @@ enum class raw_reply_outcome_t
     failed
 };
 
+// A binding completion can outlive both the selected route and the port.
+// Only the first accepted send matters, even when the exchange is retried.
+class raw_send_receipt_t
+{
+  public:
+    explicit raw_send_receipt_t (std::shared_ptr<std::atomic_uint64_t> reads) :
+        _reads (std::move (reads))
+    {
+    }
+
+    void accept () noexcept
+    {
+        std::uint64_t unset = 0;
+        _first_read.compare_exchange_strong (unset, _reads->load () + 1);
+    }
+
+    bool accepted_before (std::uint64_t read) const noexcept
+    {
+        const auto first = _first_read.load ();
+        return first != 0 && first <= read;
+    }
+
+  private:
+    std::shared_ptr<std::atomic_uint64_t> _reads;
+    std::atomic_uint64_t _first_read{0};
+};
+
 class raw_route_port_t
 {
   public:
+    std::shared_ptr<raw_send_receipt_t> track_send () const
+    {
+        return std::make_shared<raw_send_receipt_t> (_reads);
+    }
+
     explicit raw_route_port_t (
       zlink::router_socket_t &socket,
       std::shared_ptr<std::mutex> shared_socket_mutex = {},
@@ -233,7 +266,8 @@ class raw_route_port_t
                                        raw_send_stage_trace_t trace = {});
     raw_send_submission_t submit_send (std::span<const std::uint8_t> target_routing_id,
                                        std::span<zlink::message_t> parts,
-                                       raw_send_stage_trace_t trace = {});
+                                       raw_send_stage_trace_t trace = {},
+                                       std::shared_ptr<raw_send_receipt_t> receipt = {});
     task_t<zlink::submit_result_t> send_result (const raw_bytes_t &target_routing_id,
                                                 raw_message_t parts,
                                                 raw_send_stage_trace_t trace = {});
@@ -278,7 +312,9 @@ class raw_route_port_t
     // False when the poller did not take the change; the earlier setting stays.
     bool set_pollout_enabled (bool enabled) noexcept;
     void signal_activity () noexcept;
-    bool receive_if_ready (zlink::received_t &record, zlink::poll_event_flag_t revents);
+    bool receive_if_ready (zlink::received_t &record,
+                           zlink::poll_event_flag_t revents,
+                           std::uint64_t *read = nullptr);
     std::optional<raw_received_t> receive_if_ready (zlink::poll_event_flag_t revents);
     std::optional<raw_received_t> try_receive ();
     bool reply (const raw_received_t &request, raw_message_t parts);
@@ -307,7 +343,8 @@ class raw_route_port_t
     template <typename Parts>
     raw_send_submission_t submit_send_impl (std::span<const std::uint8_t> target_routing_id,
                                             Parts parts,
-                                            raw_send_stage_trace_t trace);
+                                            raw_send_stage_trace_t trace,
+                                            std::shared_ptr<raw_send_receipt_t> receipt = {});
     template <typename Parts>
     waiting_request_t
     request_impl (std::span<const std::uint8_t> target_routing_id,
@@ -327,6 +364,7 @@ class raw_route_port_t
     zlink::router_socket_t *_socket;
     // Poller registration/wait/close have their own resource lifetime. A
     // blocking wait must not hold the independent socket submission gate.
+    std::shared_ptr<std::atomic_uint64_t> _reads = std::make_shared<std::atomic_uint64_t> (0);
     std::mutex _poller_mutex;
     std::shared_ptr<std::mutex> _socket_mutex;
     zlink::poll_event_flag_t _receive_events;

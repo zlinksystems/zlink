@@ -680,7 +680,14 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 new RawSerializer(),
                 null,
                 true,
-                ZLinkStreamCodec.RAW);
+                ZLinkStreamCodec.RAW,
+                null,
+                Duration.ofSeconds(30),
+                () -> 1L,
+                null,
+                () -> true,
+                Map.of("game", owner),
+                ignored -> {});
     }
 
     private static ZLinkBackendStreamSocket relocationStream(

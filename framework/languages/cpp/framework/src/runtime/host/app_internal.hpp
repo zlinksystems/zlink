@@ -12,6 +12,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <future>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -131,7 +133,11 @@ class app_state_t
         std::chrono::milliseconds deadline{30000};
         std::optional<std::chrono::system_clock::time_point> deadline_at;
         std::vector<std::shared_ptr<relocation_waiter_t>> waiters;
-        std::thread worker;
+        // A completion may synchronously request and await another relocation.
+        // Only workers that have already returned can be reaped during service.
+        std::list<std::future<void>> workers;
+        void start_worker_locked (std::function<void ()> run);
+        void join_workers ();
 
         // Caller holds mutex. Cancellation belongs to the returned waiter;
         // the source operation still owns its accepted terminal result.
@@ -145,12 +151,6 @@ class app_state_t
             auto task = waiter->task ();
             waiters.push_back (waiter);
             return task;
-        }
-
-        ~relocation_operation_t ()
-        {
-            if (worker.joinable ())
-                worker.join ();
         }
     };
 

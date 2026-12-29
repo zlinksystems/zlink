@@ -189,6 +189,8 @@ class raw_client_server_server_t
     // Drops the waiting replies and every later one.
     void finish_replies ();
 
+    friend struct client_server_location_runtime_test_access_t;
+
   private:
     struct validated_inbound_t
     {
@@ -322,7 +324,7 @@ class raw_client_server_client_t
     bool connect_endpoint (std::string endpoint);
     task_t<bool> connect_endpoint_task (std::string endpoint);
     bool disconnect_endpoint (std::string endpoint);
-    task_t<bool> disconnect_endpoint_task (std::string endpoint);
+    task_t<bool> disconnect_endpoint_task (std::string endpoint, bool automatic_removal = false);
     task_t<std::set<std::string>> connected_endpoints_task () const;
 
     // Monitoring-only projection from Core monitor events + connection attempts.

@@ -4,6 +4,8 @@
 #include <zlink/stream_connector/contracts/result.hpp>
 #include <zlink/stream_connector/contracts/zlink_stream_enums.hpp>
 #include <zlink/json_profile.hpp>
+#include <zlink/detail/messagepack_profile.hpp>
+#include <zlink/detail/protobuf_message.hpp>
 
 #include <concepts>
 #include <cstdint>
@@ -164,6 +166,25 @@ result_t<std::vector<std::uint8_t>> to_packet_payload (const TMessage &message, 
 }
 
 template <typename TMessage>
+result_t<std::vector<std::uint8_t>> encode_packet_payload (codec_t codec, const TMessage &message)
+{
+    using result = result_t<std::vector<std::uint8_t>>;
+    if (codec == codec_t::protobuf && !zlink::detail::protobuf_message<TMessage>)
+        return result::failure (error_code_t::validation_failed,
+                                "Protobuf requires a message payload");
+    if (codec != codec_t::message_pack)
+        return to_packet_payload (message, 0);
+
+    if constexpr (zlink::detail::messagepack_profile::supported<TMessage> ()) {
+        std::vector<std::uint8_t> bytes;
+        if (zlink::detail::messagepack_profile::try_encode (message, bytes))
+            return result::success (std::move (bytes));
+    }
+    return result::failure (error_code_t::validation_failed,
+                            "Invalid MessagePack payload for " + message_packet_name<TMessage> ());
+}
+
+template <typename TMessage>
 auto apply_packet_payload (TMessage &message,
                            const std::vector<std::uint8_t> &payload,
                            int) -> decltype (from_stream_payload (payload, message), bool ());
@@ -228,6 +249,14 @@ bool apply_packet_payload (TMessage &message, const std::vector<std::uint8_t> &p
     return true;
 }
 
+template <typename T>
+bool decode_message_pack_if_supported (const std::vector<std::uint8_t> &payload, T &message)
+{
+    if constexpr (zlink::detail::messagepack_profile::supported<T> ())
+        return zlink::detail::messagepack_profile::try_decode (payload, message);
+    return false;
+}
+
 /* Decodes a wire payload into TMessage and reports a failure by value. A
  * user-supplied from_stream_payload may still throw where exceptions are
  * enabled, so the throwing form is caught here and turned into
@@ -239,7 +268,12 @@ result_t<TMessage> decode_typed_message (codec_t codec, const std::vector<std::u
     try {
 #endif
         TMessage message{};
-        if (!apply_packet_payload (message, codec, payload, 0)) {
+        const bool decoded =
+          codec == codec_t::message_pack
+            ? decode_message_pack_if_supported (payload, message)
+            : (codec != codec_t::protobuf || zlink::detail::protobuf_message<TMessage>)
+                && apply_packet_payload (message, codec, payload, 0);
+        if (!decoded) {
             return result_t<TMessage>::failure (error_code_t::frame_decode_failed,
                                                 "stream connector payload decode failed");
         }

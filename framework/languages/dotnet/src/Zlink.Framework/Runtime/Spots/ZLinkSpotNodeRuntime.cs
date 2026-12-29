@@ -29,6 +29,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private Task? _disposeTask;
     private IDisposable? _manualConnectionAttachment;
     private bool _stopSourceDisposed;
+    private ZLinkPeerOwnerValues? _peerOwnerValues;
+    private Action? _peerOwnerPlanRefresh;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
     private ZLinkUserSpotOperationTarget? _userSpotOperationTarget;
@@ -164,7 +166,13 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     node
                     is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
                 )
+                {
+                    wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
+                    _peerOwnerValues = leases.PeerOwners;
+                    _peerOwnerPlanRefresh = wrapper.NativeNode.RefreshChannelSelectionPlans;
+                    _peerOwnerValues.TargetEligibilityChanged += _peerOwnerPlanRefresh;
+                }
             }
         }
         _leaseTracker = leaseTracker;
@@ -231,6 +239,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 node.RoutingId,
                 canonicalStartup.Descriptor.LifecycleGeneration,
                 runtime.DrainAdmission,
+                runtime.TargetPreparations,
                 targetRuntime: services.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
                 standaloneActorRuntime: runtime.StandaloneActorRelocationRuntime,
                 submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
@@ -394,6 +403,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         string stableType,
         ObjectReservationFence reservation,
         ulong deadlineUnixMs,
+        long acceptedCreationTerm,
         CancellationToken cancellationToken
     )
     {
@@ -424,7 +434,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     deadlineUnixMs
                 ),
                 stop.Token,
-                preserveApplicationException: true
+                preserveApplicationException: true,
+                acceptedCreationTerm: acceptedCreationTerm
             )
             .ConfigureAwait(false);
         if (
@@ -554,6 +565,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         ObjectReservationFence reservation,
         ZLinkCreationOperationId creationOperation,
         ulong deadlineUnixMs,
+        long acceptedCreationTerm,
         CancellationToken cancellationToken
     )
     {
@@ -580,7 +592,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             _stopSource.Token
         );
         var terminal = await target
-            .CreateAsync(
+            .CreateAcceptedAsync(
                 new ActorCreateOperation(
                     correlation,
                     new MeshOperationId(
@@ -594,6 +606,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
+                acceptedCreationTerm,
                 stop.Token
             )
             .ConfigureAwait(false);
@@ -1000,6 +1013,12 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         var failures = new ZLinkFailureCollector();
         var reportTaskFailure = _runtime.ErrorSink.CaptureRuntimeTaskReporter();
         var deferSpotCleanup = false;
+        if (_peerOwnerValues is { } peerOwnerValues && _peerOwnerPlanRefresh is { } refreshPlans)
+        {
+            peerOwnerValues.TargetEligibilityChanged -= refreshPlans;
+            _peerOwnerValues = null;
+            _peerOwnerPlanRefresh = null;
+        }
         failures.Capture(DetachManualConnections);
         if (
             _instanceSpotActivationTarget is not null
@@ -1521,6 +1540,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     target.LifecycleGeneration
                 )
             );
+    }
+
+    internal void PruneMissingOwners()
+    {
+        if (
+            Node
+            is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
+        )
+            wrapper.NativeNode.PruneMissingOwners();
     }
 
     private bool IsAuthenticatedRelocationReplyCoordinator(

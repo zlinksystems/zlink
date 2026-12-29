@@ -251,11 +251,18 @@ internal sealed class ZLinkFrameworkActorFacade(
         {
             if (absoluteDeadline is null)
                 return await _entrySpotJoin
-                    .JoinAsync(target.Rid, actor, request, cancellationToken)
+                    .JoinAsync(target.MeshName, target.Rid, actor, request, cancellationToken)
                     .ConfigureAwait(false);
             return await ZLinkActorRemoteJoiner
                 .ExecuteWithDeadlineAsync(
-                    token => _entrySpotJoin.JoinAsync(target.Rid, actor, request, token),
+                    token =>
+                        _entrySpotJoin.JoinAsync(
+                            target.MeshName,
+                            target.Rid,
+                            actor,
+                            request,
+                            token
+                        ),
                     _remoteJoiner.RemainingTimeout(deadline),
                     cancellationToken,
                     registration.TimeProvider
@@ -283,8 +290,15 @@ internal sealed class ZLinkFrameworkActorFacade(
         CancellationToken cancellationToken = default
     )
     {
+        var actorState = actorSessionManager.GetOrCreateState(actor.Context.ActorId);
+        var meshName =
+            actorState.Context?.MeshName
+            ?? throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"Actor '{actor.Context.ActorId}' does not have an owner Mesh."
+            );
         return await _entrySpotJoin
-            .JoinAsync(spotNodeRid, actor, request, cancellationToken)
+            .JoinAsync(meshName, spotNodeRid, actor, request, cancellationToken)
             .ConfigureAwait(false);
     }
 

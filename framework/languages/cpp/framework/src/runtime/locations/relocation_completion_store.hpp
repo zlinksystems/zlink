@@ -72,7 +72,7 @@ class repository_t final
     task_t<std::optional<row_t>>
     record_result (row_t identity, std::vector<std::byte> reply, std::vector<std::byte> failure);
     task_t<bool> confirm (row_t identity, delivery_t state);
-    task_t<bool> source_lease_live (const source_t &source);
+    task_t<bool> lease_live (location_owner_token_t owner);
     task_t<std::chrono::system_clock::time_point> renew_active (location_owner_token_t writer);
 
   private:

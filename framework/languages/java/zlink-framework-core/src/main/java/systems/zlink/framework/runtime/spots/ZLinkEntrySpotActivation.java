@@ -40,6 +40,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     private final ZLinkEntrySpot<?> entrySpot;
     String metricMeshName;
 
+    String meshName() {
+        return metricMeshName;
+    }
+
     EntrySpotActivation(
             ZLinkSpotRuntime host,
             ZLinkSpotHandlerInvoker spotHandlerInvoker,

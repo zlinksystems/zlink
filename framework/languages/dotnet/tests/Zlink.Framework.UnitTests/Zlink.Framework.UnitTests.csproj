@@ -262,6 +262,7 @@
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
         <Compile Include="Runtime/MessagePackCodecReentrancyTests.cs"/>
+        <Compile Include="Runtime/MessagePackPayloadContractTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/DrainCoordinatorTests.cs"/>
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
@@ -365,6 +366,7 @@
         <Compile Include="Runtime/FanoutNoDropTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitTests.cs"/>
         <Compile Include="Runtime/ExecutionRightTests.cs"/>
+        <Compile Include="Runtime/AcceptedCreationHoldTests.cs"/>
         <Compile Include="Runtime/ExecutionRightHostTests.cs"/>
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
@@ -400,6 +402,7 @@
         <Compile Include="Runtime/MeshNodeShutdownSealTests.cs"/>
         <Compile Include="Runtime/MeshNodeLifecycleStateTests.cs"/>
         <Compile Include="Runtime/MeshNodeHelloSubmissionTests.cs"/>
+        <Compile Include="Runtime/MeshChannelOwnerLeaseCandidateTests.cs"/>
         <Compile Include="Runtime/RawMeshPeerAdmission.cs"/>
         <Compile Include="Runtime/PublicContractSnapshotTests.cs"/>
         <Compile Include="Runtime/SerialExecutionQueueBenchmarkTests.cs"/>

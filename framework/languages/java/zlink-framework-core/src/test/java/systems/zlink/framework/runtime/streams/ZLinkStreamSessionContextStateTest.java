@@ -26,6 +26,8 @@ import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistr
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -226,7 +228,8 @@ final class ZLinkStreamSessionContextStateTest {
                         replyHeader,
                         replyPayload);
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, tracedFlow());
         AtomicInteger dispatches = new AtomicInteger();
@@ -272,7 +275,8 @@ final class ZLinkStreamSessionContextStateTest {
                         CompletableFuture.completedFuture(null),
                         new AtomicReference<>());
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, tracedFlow());
         ZLinkStreamHeader send =
@@ -310,7 +314,8 @@ final class ZLinkStreamSessionContextStateTest {
                         CompletableFuture.completedFuture(null),
                         new AtomicReference<>());
         ZLinkSessionActorsRuntime actors =
-                new ZLinkSessionActorsRuntime(stream, RoutingId.from("client-a"), null, null);
+                new ZLinkSessionActorsRuntime(
+                        stream, RoutingId.from("client-a"), null, null, ignored -> {});
         ZLinkStreamSessionContextState context =
                 context(new AtomicInteger(), stream, actors, flow());
         AtomicInteger dispatches = new AtomicInteger();
@@ -336,9 +341,35 @@ final class ZLinkStreamSessionContextStateTest {
                         new AtomicInteger(),
                         CompletableFuture.completedFuture(null),
                         new AtomicReference<>());
+        ZLinkInternalSpotNode spotNode =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) ->
+                                        switch (method.getName()) {
+                                            case "routingId" -> RoutingId.from("node-a");
+                                            case "localNodeGeneration" -> 3L;
+                                            case "localAuthorityLeaseGeneration" -> 5L;
+                                            default -> defaultValue(method.getReturnType());
+                                        });
         ZLinkSessionActorsRuntime actors =
                 new ZLinkSessionActorsRuntime(
-                        stream, RoutingId.from("client-a"), null, new ZLinkJsonMessageSerializer());
+                        spotNode,
+                        stream,
+                        RoutingId.from("client-a"),
+                        null,
+                        new ZLinkJsonMessageSerializer(),
+                        null,
+                        true,
+                        ZLinkStreamCodec.JSON,
+                        flow(),
+                        java.time.Duration.ofSeconds(30),
+                        new AtomicInteger()::incrementAndGet,
+                        new ZLinkStreamBindingIndex(new ZLinkStateLane(Runnable::run)),
+                        () -> true,
+                        Map.of("mesh", spotNode),
+                        ignored -> {});
         ZLinkSessionActor bound =
                 actors.bind(new ActorRef("actor-1", 1, "mesh", RoutingId.from("node-a")))
                         .toCompletableFuture()

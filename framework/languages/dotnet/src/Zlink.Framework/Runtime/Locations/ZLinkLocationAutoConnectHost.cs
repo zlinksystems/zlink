@@ -820,21 +820,29 @@ internal sealed class ZLinkLocationAutoConnectHost
             node.ObservePeerExpectation(target);
         }
 
+        public void PruneMissingOwners() => node.PruneMissingOwners();
+
         public void ForgetTarget(ZLinkAutoConnectTarget target) =>
             node.ForgetPeerExpectation(target);
 
         public bool Disconnect(ZLinkAutoConnectTarget target)
         {
-            // Row absence alone must not tear down a live admitted transport
-            // (store outages and lease expiry windows ride established
-            // connections, SF-B2). The non-initiating side has no auto-connect
-            // intent of its own, so it removes only an admission-pending peer.
-            node.ForgetPeerExpectation(target);
-            if (!target.InitiatesConnection)
-                return node.DisconnectPeerBeforeAdmission(target);
-            if (!connectRouter)
-                return true;
-            return node.DisconnectPeerAuto(target.NodeRid, target.Endpoint);
+            var disconnected = node.DisconnectPeerAuto(target.NodeRid, target.Endpoint);
+            if (disconnected)
+                node.ForgetPeerExpectation(target);
+            return disconnected;
+        }
+
+        public bool DisconnectBeforeAdmission(ZLinkAutoConnectTarget target)
+        {
+            bool disconnected;
+            if (target.InitiatesConnection && !connectRouter)
+                disconnected = true;
+            else
+                disconnected = node.DisconnectPeerBeforeAdmission(target);
+            if (disconnected)
+                node.ForgetPeerExpectation(target);
+            return disconnected;
         }
     }
 }

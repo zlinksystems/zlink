@@ -493,6 +493,7 @@ function ownerFence(name, authorityOwnerGeneration) {
 
 function sourceOwnerFence(authorityOwnerGeneration = 1n) {
   return messageFollow.ownerFence({
+    meshName: 'mesh',
     ownerId: 'source-owner',
     ownerLeaseGeneration: 1n,
     nodeRid: 'source-node',

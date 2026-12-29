@@ -672,6 +672,7 @@ export class ZLinkFrameworkRuntimeHost
             throw new Error(`Actor Message Follow changed object generation for '${actorId}'.`);
           }
           const sent = await this.spotNodeRuntime?.sendMessageFollowNotification(
+            context.sourceOwner.meshName ?? '',
             messageFollowOwnerNodeRid(context.sourceOwner),
             origin.sourceNodeRid,
             {
@@ -745,13 +746,13 @@ export class ZLinkFrameworkRuntimeHost
       currentOwnerFence: (actorId) => {
         const state = this.actorManager?.publishedState(actorId);
         const current = state?.nativeActorRef;
+        const meshName = state?.meshName;
         const owner = this.locationOwner.currentRuntime?.currentOwnerToken;
         const node =
-          state?.meshName === undefined
-            ? undefined
-            : this.spotNodeRuntime?.meshNode(state.meshName)?.status();
+          meshName === undefined ? undefined : this.spotNodeRuntime?.meshNode(meshName)?.status();
         if (
           state === undefined ||
+          meshName === undefined ||
           current === undefined ||
           owner === undefined ||
           node === undefined ||
@@ -761,6 +762,7 @@ export class ZLinkFrameworkRuntimeHost
           return undefined;
         }
         return ownerFence({
+          meshName,
           ownerId: owner.ownerId,
           ownerLeaseGeneration: owner.leaseGeneration,
           nodeRid: String(current.nodeRid),
@@ -3047,6 +3049,8 @@ export class ZLinkFrameworkRuntimeHost
     this.actorPlacement ??= new ZLinkActorPlacementCoordinator({
       store: locationStore,
       leaseTracker,
+      shutdownSignal: () => this.executionState?.abortController.signal,
+      admission: this.admission,
       remoteCreate: (meshName, targetNodeRid, request, timeoutMs) => {
         const node = this.spotNodeRuntime?.meshNode(meshName);
         if (node === undefined) {
@@ -3173,6 +3177,7 @@ export class ZLinkFrameworkRuntimeHost
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
       store: locationStore,
       leaseTracker,
+      shutdownSignal: () => this.executionState?.abortController.signal,
       admission: this.admission,
       joinPendingClose: (record, signal) =>
         this.spotManager?.joinCloseOperation(
@@ -3495,7 +3500,8 @@ export class ZLinkFrameworkRuntimeHost
                       entrySpotId,
                       entrySpotGeneration: entrySpot.lifecycleGeneration,
                       ...(reply === undefined ? {} : { reply }),
-                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready)
+                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready),
+                      onDiscarded: () => actors.rollbackTransferredActor(local.actor)
                     };
                   },
                   signal
@@ -3599,9 +3605,14 @@ export class ZLinkFrameworkRuntimeHost
       boundSessionRoute: (sessionNodeRid, previousRoute) =>
         this.meshRouters.remoteBoundSessionTargetForSource(sessionNodeRid, previousRoute),
       meshCompletions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
-      notifyEntrySpotActorCreated: (nodeRid, actor, createRequest, signal) =>
-        this.spotNodeRuntime?.notifyEntrySpotActorCreated(nodeRid, actor, createRequest, signal) ??
-        Promise.resolve(undefined),
+      notifyEntrySpotActorCreated: (meshName, nodeRid, actor, createRequest, signal) =>
+        this.spotNodeRuntime?.notifyEntrySpotActorCreated(
+          meshName,
+          nodeRid,
+          actor,
+          createRequest,
+          signal
+        ) ?? Promise.resolve(undefined),
       notifyEntrySpotActorJoined: (actor, signal) =>
         this.spotNodeRuntime?.notifyPrimaryEntrySpotActorJoined(actor, signal) ?? Promise.resolve(),
       notifyEntrySpotActorLeft: (actor, signal) =>

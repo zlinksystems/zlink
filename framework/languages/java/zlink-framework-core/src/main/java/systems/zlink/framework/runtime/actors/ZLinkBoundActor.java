@@ -11,6 +11,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -47,9 +48,10 @@ import java.util.function.Supplier;
 final class ZLinkBoundActor implements ZLinkSessionActor {
     static final int MAX_ACTOR_SLOT = 0xffff;
     private final ZLinkBackendStreamSocket stream;
+    private volatile ZLinkInternalSpotNode actorSpotNode;
     private final RoutingId sessionRid;
     private volatile ZLinkBackendActorRef ref;
-    private final String meshName;
+    private volatile String meshName;
     private final Optional<ZLinkActor> managedActor;
     private final ZLinkActorRuntime actors;
     private final ZLinkMessageSerializer serializer;
@@ -93,8 +95,51 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             BooleanSupplier currentBinding,
             ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission,
             ZLinkRelayMetadataPolicy metadataPolicy) {
+        this(
+                stream,
+                sessionRid,
+                ref,
+                meshName,
+                managedActor,
+                actors,
+                serializer,
+                bindingToken,
+                disconnectIdentity,
+                actorSlot,
+                localActorDispatcher,
+                nativeSessionRelayAttached,
+                defaultCodec,
+                relayHeaders,
+                flow,
+                currentBinding,
+                ingressAdmission,
+                metadataPolicy,
+                null);
+    }
+
+    ZLinkBoundActor(
+            ZLinkBackendStreamSocket stream,
+            RoutingId sessionRid,
+            ZLinkBackendActorRef ref,
+            String meshName,
+            Optional<ZLinkActor> managedActor,
+            ZLinkActorRuntime actors,
+            ZLinkMessageSerializer serializer,
+            long bindingToken,
+            ZLinkSessionDisconnected disconnectIdentity,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
+            ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
+            boolean nativeSessionRelayAttached,
+            ZLinkStreamCodec defaultCodec,
+            ZLinkSessionRelayHeaders relayHeaders,
+            ZLinkMessageFlowTracer flow,
+            BooleanSupplier currentBinding,
+            ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission,
+            ZLinkRelayMetadataPolicy metadataPolicy,
+            ZLinkInternalSpotNode actorSpotNode) {
         this.disconnectIdentity = disconnectIdentity;
         this.stream = stream;
+        this.actorSpotNode = actorSpotNode;
         this.sessionRid = sessionRid;
         this.ref = ref;
         this.meshName = Objects.requireNonNull(meshName, "meshName");
@@ -165,6 +210,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     }
 
     CompletionStage<Void> prepareNativeActorRoute(
+            String targetMeshName,
             ZLinkBackendActorRef targetActor,
             long targetNodeGeneration,
             long authorityOwnerGeneration,
@@ -179,16 +225,30 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         }
         if (actors != null) {
             actors.prepareRelocatedSessionBinding(
+                    targetMeshName,
                     targetActor,
                     authorityOwnerGeneration,
                     ownerLeaseGeneration,
                     targetNodeGeneration);
         }
         return stream.relocateBoundActor(
-                sessionRid, ref.actorId(), bindingGeneration(), targetActor, timeout);
+                sessionRid,
+                ref.actorId(),
+                bindingGeneration(),
+                targetActor,
+                actors == null ? null : actors.actorSpotNode(targetMeshName),
+                timeout);
     }
 
     void commitPreparedNativeActorRoute(ZLinkBackendActorRef targetActor) {
+        commitPreparedNativeActorRoute(targetActor, meshName);
+    }
+
+    void commitPreparedNativeActorRoute(ZLinkBackendActorRef targetActor, String targetMeshName) {
+        if (actors != null) {
+            actorSpotNode = actors.actorSpotNode(targetMeshName);
+            meshName = targetMeshName;
+        }
         rebindNativeActor(targetActor);
     }
 
@@ -668,6 +728,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             header,
                             List.of(payloadPart),
                             ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
+                            actorSpotNode,
                             accepted);
             return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, true)
                     .thenAccept(

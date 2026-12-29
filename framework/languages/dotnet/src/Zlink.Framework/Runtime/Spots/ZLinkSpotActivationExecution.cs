@@ -1551,8 +1551,13 @@ internal abstract partial class ZLinkSpotActivation
                 )
                 .ConfigureAwait(false);
         }
-        catch (ObjectDisposedException)
-            when (!entered && Volatile.Read(ref _finalization) is { } finalization)
+        catch (Exception error)
+            when (!entered
+                && error
+                    is ObjectDisposedException
+                        or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
+                && Volatile.Read(ref _finalization) is { } finalization
+            )
         {
             await finalization.ConfigureAwait(false);
             return true;

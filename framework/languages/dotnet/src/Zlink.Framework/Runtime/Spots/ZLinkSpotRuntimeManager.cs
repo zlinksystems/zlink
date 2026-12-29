@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -174,6 +175,9 @@ internal sealed class ZLinkSpotRuntimeManager(
             ?? throw new InvalidOperationException(
                 "Remote User Spot creation requires a Location Store."
             );
+        var acceptedCreationTerm = locationLifecycle is not null
+            ? locationLifecycle.CaptureOwnerExecutionTerm()
+            : runtime.CurrentLocationExecutionTerm;
         var deadlineUnixMs = checked(
             (ulong)DateTimeOffset.UtcNow.Add(timeout).ToUnixTimeMilliseconds()
         );
@@ -211,8 +215,18 @@ internal sealed class ZLinkSpotRuntimeManager(
             ZLinkMeshNodeDescriptor target;
             ZLinkLocationOwnerToken owner;
             ZLinkObjectReservation snapshot;
+            var reselect = false;
+            retryPlacement:
             while (true)
             {
+                if (reselect && locationLifecycle is not null)
+                {
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                        .ConfigureAwait(false);
+                    deadlineToken.Token.ThrowIfCancellationRequested();
+                    reselect = false;
+                }
                 ZLinkMeshNodeDescriptor? placementTarget = null;
                 async ValueTask<ZLinkMeshNodeDescriptor?> SelectTargetAsync() =>
                     placementTarget ??= await resolver
@@ -256,7 +270,10 @@ internal sealed class ZLinkSpotRuntimeManager(
                             .ReadAuthorityAsync(key, deadlineToken.Token)
                             .ConfigureAwait(false) is ZLinkAuthorityReadResult.Found
                     )
+                    {
+                        reselect = true;
                         continue;
+                    }
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
                         $"No compatible User Spot target with placement capacity is available for '{stableType}'.",
@@ -277,30 +294,51 @@ internal sealed class ZLinkSpotRuntimeManager(
                         target.LifecycleGeneration
                     )
                 );
-                var reserved = await locationStore
-                    .ReserveAsync(
-                        new ZLinkObjectReservationRequest(
-                            ZLinkPlacementObjectKind.UserSpot,
-                            key,
-                            stableType,
-                            applicationPayload,
-                            new ZLinkMeshNodeDescriptorKey(meshName, target.Rid),
-                            target.LifecycleGeneration,
-                            owner,
-                            creating,
-                            new ZLinkCapacityVector(
-                                0,
-                                1,
-                                new ZLinkSpotTypeCapacityDelta(
-                                    ZLinkPlacementObjectKind.UserSpot,
-                                    stableType,
-                                    1
+                if (locationLifecycle is not null)
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                        .ConfigureAwait(false);
+                deadlineToken.Token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                var reservationRemaining = deadlineAt - Stopwatch.GetElapsedTime(0);
+                if (reservationRemaining <= TimeSpan.Zero)
+                    throw CreateUserSpotCreationDeadlineException(requestedSpotId);
+                using var reservationDeadline = new CancellationTokenSource(reservationRemaining);
+                ZLinkObjectReserveResult reserved;
+                try
+                {
+                    reserved = await locationStore
+                        .ReserveAsync(
+                            new ZLinkObjectReservationRequest(
+                                ZLinkPlacementObjectKind.UserSpot,
+                                key,
+                                stableType,
+                                applicationPayload,
+                                new ZLinkMeshNodeDescriptorKey(meshName, target.Rid),
+                                target.LifecycleGeneration,
+                                owner,
+                                creating,
+                                new ZLinkCapacityVector(
+                                    0,
+                                    1,
+                                    new ZLinkSpotTypeCapacityDelta(
+                                        ZLinkPlacementObjectKind.UserSpot,
+                                        stableType,
+                                        1
+                                    )
                                 )
-                            )
-                        ),
-                        deadlineToken.Token
+                            ),
+                            reservationDeadline.Token
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException error)
+                    when (reservationDeadline.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
                     )
-                    .ConfigureAwait(false);
+                {
+                    throw CreateUserSpotCreationDeadlineException(requestedSpotId, error);
+                }
                 if (reserved is ZLinkObjectReserveResult.Reserved reservation)
                 {
                     snapshot = reservation.Reservation;
@@ -311,11 +349,13 @@ internal sealed class ZLinkSpotRuntimeManager(
                 if (reserved is ZLinkObjectReserveResult.PlacementCapacityExhausted)
                 {
                     excluded.ExcludeNode(target);
+                    reselect = true;
                     continue;
                 }
                 if (reserved is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
                 {
                     excluded.ExcludeRecord(target);
+                    reselect = true;
                     continue;
                 }
                 if (
@@ -323,7 +363,10 @@ internal sealed class ZLinkSpotRuntimeManager(
                     is ZLinkObjectReserveResult.AlreadyExists
                         or ZLinkObjectReserveResult.Conflict
                 )
+                {
+                    reselect = true;
                     continue;
+                }
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"User Spot '{requestedSpotId}' reservation changed.",
@@ -343,18 +386,28 @@ internal sealed class ZLinkSpotRuntimeManager(
                 1
             );
             (UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply) result;
+            var targetDispatched = false;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (target.Rid == source.Node.RoutingId)
                 {
-                    result = await source
-                        .CreateUserSpotLocalAsync(
-                            requestedSpotId,
-                            stableType,
-                            fence,
-                            deadline,
-                            deadlineToken.Token
-                        )
+                    if (locationLifecycle is not null)
+                        await locationLifecycle
+                            .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                            .ConfigureAwait(false);
+                    var localOperation = source.CreateUserSpotLocalAsync(
+                        requestedSpotId,
+                        stableType,
+                        fence,
+                        deadline,
+                        acceptedCreationTerm,
+                        deadlineToken.Token
+                    );
+                    targetDispatched = true;
+                    result = await localOperation
+                        .AsTask()
+                        .WaitAsync(deadlineToken.Token)
                         .ConfigureAwait(false);
                 }
                 else
@@ -362,24 +415,44 @@ internal sealed class ZLinkSpotRuntimeManager(
                     var remaining = deadlineAt - Stopwatch.GetElapsedTime(0);
                     if (remaining <= TimeSpan.Zero)
                         throw CreateUserSpotCreationDeadlineException(requestedSpotId);
-                    result = await source
-                        .Node.CreateUserSpotAsync(
-                            target.Rid,
-                            requestedSpotId,
-                            stableType,
-                            fence,
-                            deadline,
-                            remaining,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                    var remoteOperation = source.Node.CreateUserSpotAsync(
+                        target.Rid,
+                        requestedSpotId,
+                        stableType,
+                        fence,
+                        deadline,
+                        remaining,
+                        cancellationToken
+                    );
+                    targetDispatched = true;
+                    result = await remoteOperation.ConfigureAwait(false);
                 }
             }
-            catch
+            catch (Exception error)
             {
-                await locationStore
-                    .AbortAsync(snapshot, CancellationToken.None)
+                await ZLinkRequestSubmissionOutcome
+                    .AbortIfNotSubmittedAsync(
+                        targetDispatched,
+                        error,
+                        async () =>
+                        {
+                            await locationStore
+                                .AbortAsync(snapshot, CancellationToken.None)
+                                .ConfigureAwait(false);
+                        }
+                    )
                     .ConfigureAwait(false);
+                if (
+                    error is ZLinkFrameworkException
+                    {
+                        FrameworkFailureCode: (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                    }
+                )
+                {
+                    excluded.ExcludeNode(target);
+                    reselect = true;
+                    goto retryPlacement;
+                }
                 throw;
             }
             ZLinkMessage? reply = null;

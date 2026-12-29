@@ -225,7 +225,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                                             null));
             var join = new ZLinkActorJoinCanonicalAdapter(sourceActors, sourceSpots);
             join.register(
-                    SOURCE_RID,
+                    MESH,
                     node,
                     builder,
                     new HeldSettlement(
@@ -258,6 +258,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             UUID.randomUUID(),
                             new ZLinkActorJoinOperationId(0x1111L, 0x2222L),
                             sourceRef,
+                            MESH,
                             ACTOR_TYPE,
                             TARGET_SPOT_ID,
                             targetSpotAuthority.objectGeneration(),

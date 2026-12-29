@@ -392,7 +392,7 @@ public final class ZLinkUserSpotRetireRuntime {
                                 relocationClient,
                                 node));
                 actorJoin.register(
-                        node.status().routingId(),
+                        registration.meshName(),
                         node,
                         actorSource,
                         relocationClient,

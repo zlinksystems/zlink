@@ -100,7 +100,7 @@ int run (int argc, char **argv)
 
     if (argc == 1) {
         using zlink::framework::message_flow_log_mode_t;
-        for (const auto cause : {"stale_target", "no_handler"})
+        for (const auto cause : {"stale_target", "no_handler", "application_not_found"})
             for (const auto mode :
                  {message_flow_log_mode_t::off, message_flow_log_mode_t::errors,
                   message_flow_log_mode_t::normal, message_flow_log_mode_t::detailed})
@@ -109,19 +109,14 @@ int run (int argc, char **argv)
                         result != 0)
                         return result;
         for (const auto cause :
-             {"disconnect_stale_target", "disconnect_no_handler", "application_not_found",
-              "request_no_handler", "private_queue_stop", "follow", "park", "replay_stale_target",
-              "replay_no_handler", "replay_invalid_context", "replay_invalid_header"})
+             {"disconnect_stale_target", "disconnect_no_handler", "request_no_handler",
+              "private_queue_stop", "follow", "park", "replay_stale_target", "replay_no_handler",
+              "replay_invalid_context", "replay_invalid_header"})
             if (const auto result =
                   actor_native_terminal_cause (cause, message_flow_log_mode_t::normal, true);
                 result != 0)
                 return result;
     }
-    if (argc == 1)
-        if (const auto result = actor_native_terminal_cause (
-              "application_not_found", zlink::framework::message_flow_log_mode_t::detailed, true);
-            result != 0)
-            return result;
     if (argc >= 3 && std::string_view (argv[1]) == "--terminal-cause")
         return actor_native_terminal_cause (
           argv[2],
@@ -229,6 +224,11 @@ int run (int argc, char **argv)
             return local_relay_preserves_handoff_request_route (true, false, true);
         if (test == "--handoff-races")
             return native_handoff_terminal_races ();
+        if (test == "--reply-order") {
+            zlink::framework::completion_owner_t completion_owner;
+            const auto turn = local_turn_registers_reply_before_followup_push ();
+            return turn ? turn : session_actor_binding_section5_reply_slot_lifecycle ();
+        }
         if (test == "--handoff-alloc")
             return stable_actor_dispatch_skips_handoff_metadata_allocations ();
         if (test == "--native-relay-route")

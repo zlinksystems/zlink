@@ -10,6 +10,10 @@ interface ZLinkAutoConnectExecutor {
 
     boolean disconnect(ZLinkAutoConnectPlanner.Target target);
 
+    default boolean admitted(ZLinkAutoConnectPlanner.Target target) {
+        return false;
+    }
+
     /**
      * Cleans up peer tracking during host shutdown. Backends that close their socket immediately
      * afterward can skip per-peer disconnect.
