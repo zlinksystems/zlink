@@ -1780,18 +1780,17 @@ export class ZLinkStreamSessionNodeRuntime {
   // read covers all decisions that started before that read.
   private drainMonitorTurn(timer = false): number {
     const monitor = this.options.monitor;
-    let full = false;
     let count: number;
     try {
-      if (!this.deadlines.size && !this.confirming.size)
+      if (this.deadlines.size === 0 && this.confirming.size === 0)
         return monitor?.drain(withinMonitorBatch) ?? 0;
       this.observeDeadlines();
-      if (timer && !this.confirming.size) return 0;
+      if (timer && this.confirming.size === 0) return 0;
       count =
         monitor?.drain((read) => {
-          full = !withinMonitorBatch(read);
-          if (!full && (this.deadlines.size || this.confirming.size)) this.observeDeadlines();
-          return !full && (!timer || this.confirming.size > 0);
+          if (!withinMonitorBatch(read)) return false;
+          if (this.deadlines.size > 0 || this.confirming.size > 0) this.observeDeadlines();
+          return !timer || this.confirming.size > 0;
         }) ?? 0;
     } catch (error) {
       // Retry through the normal monitor loop. A failed read proves nothing
@@ -1799,7 +1798,7 @@ export class ZLinkStreamSessionNodeRuntime {
       this.options.onError?.(error);
       return 0;
     }
-    if (!full) this.finishDecisions(Infinity);
+    if (withinMonitorBatch(count)) this.finishDecisions(Infinity);
     return count;
   }
 
