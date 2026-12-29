@@ -1450,8 +1450,13 @@ int zlink::socket_base_t::term_endpoint_internal (
         if (!pipe)
             continue;
         if (pipe->get_endpoint_pair ().identifier () == resolved_endpoint_uri
-            && pipe->get_endpoint_pair ().local_type == endpoint_filter_)
+            && pipe->get_endpoint_pair ().local_type == endpoint_filter_) {
+            if (pipe->is_peer_close_draining ()) {
+                const socket_receive_entry_scope_t entry (receive_runtime ());
+                xpipe_terminated (pipe);
+            }
             pipe->terminate (false);
+        }
     }
     return 0;
 }

@@ -2204,6 +2204,135 @@ void send_raw_flow_control (fd_t fd_, unsigned char state_, uint64_t epoch_)
       body.size ()));
 }
 
+enum class record_action
+{
+    reconnect,
+    receive,
+    disconnect,
+    close,
+    replace
+};
+
+void receive_pending_records (bool reset_, record_action action_, int lane_count_ = 2)
+{
+    char endpoint[MAX_SOCKET_STRING];
+    fd_t listener = bind_socket_resolve_port ("127.0.0.1", "0", endpoint);
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    configure_socket (router);
+    set_routing_id (router, "R");
+    const int interval = action_ == record_action::reconnect ? 1000 : 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_RECONNECT_IVL,
+                                                              &interval, sizeof interval));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_router_option (
+                                              router, ZLINK_ROUTER_OPT_CONNECT_ROUTING_ID, "S", 1));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (router, endpoint));
+    const auto peer_type =
+      lane_count_ == 1 ? test_zmp_wire::socket_dealer : test_zmp_wire::socket_router;
+    fd_t lanes[2] = {retired_fd, retired_fd};
+    const auto accept_peer = [&] {
+        fd_t connection = accept_and_exchange_hello (listener, peer_type, "S");
+        wire_frame_t ready;
+        TEST_ASSERT_TRUE (
+          read_control_eventually (connection, test_zmp_wire::zmp_control_ready, &ready));
+        test_zmp_wire::zmp_metadata::properties_t properties;
+        TEST_ASSERT_TRUE (ready_properties (ready, &properties));
+        unsigned char lane = 0xff;
+        TEST_ASSERT_TRUE (property_byte (properties, "Zlink-Lane", &lane));
+        TEST_ASSERT_TRUE (lane < lane_count_);
+        TEST_ASSERT_EQUAL (retired_fd, lanes[lane]);
+        lanes[lane] = connection;
+        TEST_ASSERT_TRUE (send_valid_ready (connection, peer_type, "S", lane_count_, lane));
+    };
+    for (int i = 0; i != lane_count_; ++i)
+        accept_peer ();
+    if (action_ != record_action::reconnect)
+        close (listener);
+    const auto routes = [&] {
+        zlink_router_route_t row;
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_router_routes_snapshot (router, &row, 1, &count));
+        return count;
+    };
+    TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] { return routes () == 1; }));
+    TEST_ASSERT_TRUE (
+      send_wire_frame (lanes[0], 0, test_zmp_wire::zmp_kind_request, 77, "pending", 7));
+    zlink_pollitem_t item = {router, 0, ZLINK_POLLIN, 0};
+    zlink_config_result_t error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_EQUAL_INT (1, zlink_poll (&item, 1, contract_wait_ms, &error));
+    TEST_ASSERT_TRUE (send_wire_frame (lanes[0], test_zmp_wire::zmp_flag_more,
+                                       test_zmp_wire::zmp_kind_data, 0, "partial", 7));
+    if (reset_) {
+        struct linger immediate = {1, 0};
+        TEST_ASSERT_SUCCESS_RAW_ERRNO (setsockopt (lanes[0], SOL_SOCKET, SO_LINGER,
+                                                   reinterpret_cast<const char *> (&immediate),
+                                                   sizeof immediate));
+    } else {
+        const unsigned char invalid[test_zmp_wire::zmp_header_size] = {};
+        TEST_ASSERT_TRUE (send_all (lanes[0], invalid, sizeof invalid));
+        TEST_ASSERT_TRUE (wait_for_raw_close (lanes[0]));
+    }
+    close (lanes[0]);
+    zlink_pollitem_t route_event = {router, 0, ZLINK_POLLROUTE, 0};
+    zlink_config_result_t route_error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] {
+        TEST_ASSERT_TRUE (zlink_poll (&route_event, 1, 10, &route_error) >= 0);
+        return routes () == 0;
+    }));
+    if (lane_count_ == 2) {
+        TEST_ASSERT_TRUE (wait_for_raw_close (lanes[1]));
+        close (lanes[1]);
+    }
+    if (action_ == record_action::reconnect) {
+        lanes[0] = retired_fd;
+        accept_peer ();
+        close (listener);
+        TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] { return routes () == 1; }));
+        TEST_ASSERT_TRUE (
+          send_wire_frame (lanes[0], 0, test_zmp_wire::zmp_kind_data, 0, "fresh", 5));
+        const received_router_part_t fresh = receive_router_part (router);
+        TEST_ASSERT_EQUAL_STRING ("fresh", fresh.payload.c_str ());
+        close (lanes[0]);
+        assert_no_router_part (router);
+    } else if (action_ == record_action::receive) {
+        const received_router_part_t request = receive_router_part (router);
+        TEST_ASSERT_EQUAL_STRING ("pending", request.payload.c_str ());
+        TEST_ASSERT_NOT_EQUAL (0, request.reply_token);
+        zlink_msg_t reply;
+        init_part (&reply, "late");
+        const zlink_submit_result_t result =
+          zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
+        TEST_ASSERT_TRUE (result == ZLINK_SUBMIT_NOT_FOUND || result == ZLINK_SUBMIT_NOT_CONNECTED);
+        assert_consumed (&reply);
+        assert_no_router_part (router);
+    } else if (action_ == record_action::disconnect) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (router, endpoint));
+        assert_no_router_part (router);
+    } else if (action_ == record_action::replace) {
+        char address[MAX_SOCKET_STRING];
+        bind_loopback_ipv4 (router, address, sizeof address);
+        fd_t next = connect_raw_peer (address, test_zmp_wire::socket_dealer, "S", 1, 0);
+        TEST_ASSERT_TRUE (zlink_test_wait_until (contract_wait_ms, [&] { return routes () == 1; }));
+        TEST_ASSERT_TRUE (send_wire_frame (next, 0, test_zmp_wire::zmp_kind_data, 0, "fresh", 5));
+        const received_router_part_t fresh = receive_router_part (router);
+        TEST_ASSERT_EQUAL_STRING ("fresh", fresh.payload.c_str ());
+        close (next);
+    }
+    test_context_socket_close_zero_linger (router);
+}
+
+void test_router_receive_after_end ()
+{
+    for (bool reset : {false, true}) {
+        receive_pending_records (reset, record_action::reconnect, 1);
+        receive_pending_records (reset, record_action::receive, 1);
+        receive_pending_records (reset, record_action::receive);
+        receive_pending_records (reset, record_action::disconnect);
+        receive_pending_records (reset, record_action::replace);
+        receive_pending_records (reset, record_action::close);
+    }
+}
+
 void test_sl_flow_dr_application_control_is_not_public_data ()
 {
     dr_fixture_t fixture ("inproc://sl-flow-dr-application");
@@ -3655,6 +3784,7 @@ int main ()
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_request_reply_submit_obeys_dr_backpressure);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_request_rr_reply_isolated_from_application_pause);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_request_router_to_dealer_type_restriction);
+    RUN_SINGLE_LANE_CONTRACT_TEST (test_router_receive_after_end);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_flow_dr_application_control_is_not_public_data);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_flow_rr_completion_control_progresses_under_pause);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_flow_dr_normal_kinds_share_pause_and_hwm_gate);

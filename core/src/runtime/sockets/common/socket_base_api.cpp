@@ -2065,6 +2065,24 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
                                    endpoint_runtime ().inprocs.attempt_for_pipe (pipe_));
 }
 
+void zlink::socket_base_t::end_transport_pipe (pipe_t *pipe_, pipe_t *completion_)
+{
+    if (pipe_->is_peer_close_draining ())
+        return;
+    const bool clean_eof = completion_ && completion_->peer_eof_terminated ();
+    const bool end_of_intent = pipe_->is_locally_initiated () && options.reconnect_ivl <= 0;
+    const bool single_lane =
+      options.type == ZLINK_CORE_SOCKET_ROUTER && pipe_->get_transport_lane_count () == 1u;
+    if ((!completion_ && !single_lane) || close_requested () || (!clean_eof && !end_of_intent)) {
+        pipe_->terminate (false);
+        return;
+    }
+    if (pipe_->try_mark_route_retired ())
+        defer_socket_msg_pipe_termination (pipe_);
+    publish_send_recovery_ready (send_recovery_pair_ended);
+    pipe_->begin_peer_close_drain (clean_eof);
+}
+
 void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
 {
     const bool term_pipe_ack_expected = is_terminating () && _term_pipes.erase (pipe_) != 0;
@@ -2218,17 +2236,8 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
         get_ctx ()->schedule_auto_hwm_recalculate ();
 
     if (paired_pipe) {
-        const bool drain_application =
-          completion && application_attached && !is_terminating ()
-          && !close_requested () && pipe_->peer_eof_terminated ();
-        if (drain_application) {
-            if (paired_pipe->try_mark_route_retired ())
-                defer_socket_msg_pipe_termination (paired_pipe);
-            publish_send_recovery_ready (send_recovery_pair_ended);
-            paired_pipe->begin_peer_close_drain ();
-        } else if (!is_terminating ()) {
-            paired_pipe->terminate (false);
-        }
+        if (!is_terminating ())
+            end_transport_pipe (paired_pipe, completion && application_attached ? pipe_ : NULL);
         //  Releases the pin taken above; this is the last reference when the
         //  sibling already completed its own termination, so the deallocation
         //  happens here instead of racing us.

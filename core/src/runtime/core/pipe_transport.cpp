@@ -235,9 +235,11 @@ void zlink::pipe_t::acknowledge_peer_termination_unlocked (
     (void) send_pipe_term_ack (get_peer ());
 }
 
-void zlink::pipe_t::begin_peer_close_drain ()
+void zlink::pipe_t::begin_peer_close_drain (bool wait_for_eof_)
 {
     _peer_close_draining.store (true, std::memory_order_release);
+    if (!wait_for_eof_)
+        return;
     pipe_t *peer = NULL;
     {
         scoped_lock_t lock (_out_sync);
@@ -285,6 +287,7 @@ void zlink::pipe_t::process_pipe_term ()
     if (_sink && (_state == active || _state == delimiter_received
                   || _state == term_req_sent1))
         _sink->pipe_peer_terminating (this);
+    const bool prefetched = _sink && _sink->has_prefetched_record (this);
     bool drain_complete = false;
     {
         scoped_lock_t lock (_out_sync);
@@ -311,8 +314,8 @@ void zlink::pipe_t::process_pipe_term ()
         //  Otherwise we'll hang up in waiting_for_delimiter state till all
         //  pending messages are read.
         if (_state == active) {
-            bool pending_to_read = false;
-            if (_in_pipe) {
+            bool pending_to_read = prefetched;
+            if (!pending_to_read && _in_pipe) {
                 msg_t delimiter;
                 const ypipe_read_result_t delimiter_result =
                   _in_pipe->read_if (&delimiter, &consume_if_delimiter, NULL);

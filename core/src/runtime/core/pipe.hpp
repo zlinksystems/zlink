@@ -211,6 +211,7 @@ struct i_pipe_events
     {
         LIBZLINK_UNUSED (pipe_);
     }
+    virtual bool has_prefetched_record (const pipe_t *) const { return false; }
     virtual void pipe_peer_draining (zlink::pipe_t *pipe_)
     {
         LIBZLINK_UNUSED (pipe_);
@@ -663,7 +664,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     void set_nodelay ();
 
     //  Ask the peer session to keep receiving until its EOF or drain deadline.
-    void begin_peer_close_drain ();
+    void begin_peer_close_drain (bool wait_for_eof_);
     bool is_peer_close_draining () const;
     void mark_peer_eof_terminated ();
     bool peer_eof_terminated () const;
