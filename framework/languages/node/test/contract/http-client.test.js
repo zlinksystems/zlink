@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const tls = require('node:tls');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -153,6 +154,23 @@ function startTlsServer(handler, { requireClientCert = false } = {}) {
     (req, res) => {
       handler(req, res);
     },
+  );
+  return listen(server, true);
+}
+
+function startDelayedTlsServer(delayMs) {
+  const certificate = fs.readFileSync(tlsPath('server-cert.pem'));
+  const key = fs.readFileSync(tlsPath('server-key.pem'));
+  const context = tls.createSecureContext({ cert: certificate, key });
+  const server = https.createServer(
+    {
+      cert: certificate,
+      key,
+      SNICallback: (_serverName, callback) => {
+        setTimeout(() => callback(null, context), delayMs);
+      },
+    },
+    (_req, res) => res.end('ok'),
   );
   return listen(server, true);
 }
@@ -865,6 +883,38 @@ test('request timeout budget covers proxied connection setup', { timeout: 15000 
     await client.close();
     await proxy.close();
     await target.close();
+  }
+});
+
+test('request timeout overrides a shorter client default during TLS setup', { timeout: 15000 }, async () => {
+  const server = await startDelayedTlsServer(1200);
+  const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
+    .timeout(120)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    const response = await client.get('/delayed-tls').timeout(1500).submitRaw();
+    assert.equal(response.status, 200);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout overrides a longer client default during TLS setup', { timeout: 15000 }, async () => {
+  const server = await startDelayedTlsServer(300);
+  const client = ZLinkHttpClient.create(server.baseUrl.replace('127.0.0.1', 'localhost'))
+    .timeout(5000)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(
+      () => client.get('/delayed-tls').timeout(120).submitRaw(),
+      120,
+    );
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
 

@@ -18,16 +18,34 @@ export class HttpClientRuntime {
   private readonly performer: RequestPerformer;
   private readonly retryPolicy: RetryPolicy;
 
-  constructor(options: HttpClientOptions) {
+  constructor(private readonly options: HttpClientOptions) {
     this.dispatcher = createDispatcher(options);
     this.performer = new RequestPerformer(options, this.cookieJar, this.dispatcher);
     this.retryPolicy = new RetryPolicy(options);
   }
 
   async executeAsync(spec: HttpRequestSpec): Promise<RawResult> {
-    return this.retryPolicy.execute(spec, (request, controller) =>
-      this.performer.perform(request, controller.signal)
-    );
+    return this.retryPolicy.execute(spec, async (request, controller, timeoutMs) => {
+      if (timeoutMs === this.options.timeoutMs) {
+        return this.performer.perform(request, controller.signal);
+      }
+
+      const dispatcher = createDispatcher({ ...this.options, timeoutMs });
+      if (dispatcher === undefined) {
+        return this.performer.perform(request, controller.signal);
+      }
+
+      const destroyOnAbort = () => {
+        void dispatcher.destroy();
+      };
+      controller.signal.addEventListener('abort', destroyOnAbort, { once: true });
+      try {
+        return await this.performer.perform(request, controller.signal, dispatcher);
+      } finally {
+        controller.signal.removeEventListener('abort', destroyOnAbort);
+        await dispatcher.close();
+      }
+    });
   }
 
   async close(): Promise<void> {
