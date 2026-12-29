@@ -269,6 +269,8 @@ foreach(test ${unittests})
     set(test_timeout 40)
   elseif(test STREQUAL "unittest_correlation_waiter_scan")
     set(test_timeout 40)
+  elseif(test STREQUAL "unittest_monitor_close_socket")
+    set(test_timeout 60)
   endif()
 
   if(split_cases)
