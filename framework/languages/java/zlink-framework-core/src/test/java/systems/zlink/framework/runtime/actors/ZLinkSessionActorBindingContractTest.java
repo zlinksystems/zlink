@@ -168,7 +168,8 @@ final class ZLinkSessionActorBindingContractTest {
                         Duration.ofSeconds(30),
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
                         clock::get,
-                        Map.of(MESH, node));
+                        Map.of(MESH, node),
+                        ignored -> {});
         stream.runtime = runtime;
         try {
             var binding =
@@ -284,7 +285,8 @@ final class ZLinkSessionActorBindingContractTest {
                         Duration.ofSeconds(30),
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
                         System::nanoTime,
-                        Map.of(MESH, node));
+                        Map.of(MESH, node),
+                        ignored -> {});
         stream.runtime = runtime;
         try {
             var submitted =
@@ -737,7 +739,8 @@ final class ZLinkSessionActorBindingContractTest {
                             () -> binding,
                             null,
                             () -> true,
-                            Map.of(MESH, owner));
+                            Map.of(MESH, owner),
+                            ignored -> {});
             stream.runtime = runtime;
             stream.nativeBindingGeneration = binding;
             var actor =
@@ -788,7 +791,8 @@ final class ZLinkSessionActorBindingContractTest {
                         new AtomicLong()::incrementAndGet,
                         null,
                         () -> true,
-                        Map.of(MESH, spotNode));
+                        Map.of(MESH, spotNode),
+                        ignored -> {});
         stream.runtime = runtime;
         var actor =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
@@ -1156,7 +1160,8 @@ final class ZLinkSessionActorBindingContractTest {
                         new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
                         index,
                         () -> true,
-                        Map.of(MESH, spotNode));
+                        Map.of(MESH, spotNode),
+                        ignored -> {});
         stream.runtime = runtime;
         return runtime;
     }
@@ -1260,6 +1265,14 @@ final class ZLinkSessionActorBindingContractTest {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (runtime.hasBindingTransition("actor-1")) {
             if (System.nanoTime() > deadline) fail("binding transition did not finish");
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void awaitNoBindings(ZLinkSessionActorsRuntime runtime) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!runtime.bound().isEmpty()) {
+            if (System.nanoTime() > deadline) fail("Session binding cleanup did not finish");
             Thread.onSpinWait();
         }
     }
@@ -1895,6 +1908,70 @@ final class ZLinkSessionActorBindingContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void otherSealSurvivesRouteFailure(boolean alreadyApplying) throws Exception {
+        FakeStream stream = new FakeStream();
+        var runtime = runtime(stream, Duration.ofMinutes(1));
+        var other =
+                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_A)).toCompletableFuture().join();
+        var failed = new ZLinkServiceM6BWireCodec.RelocationIdentity(8, 11);
+        var first = seal(relocation(), 7, NODE_A, 9);
+        var second =
+                new ZLinkServiceM6BWireCodec.SessionRelocationSeal(
+                        failed,
+                        first.coordinator(),
+                        first.senderRole(),
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                new ZLinkBackendActorRef(NODE_A, "actor-2", 8), 3, 9, 4),
+                        new ZLinkServiceM6BWireCodec.SessionOwnerFence(
+                                NODE_A,
+                                3,
+                                "session-owner",
+                                4,
+                                SESSION,
+                                runtime.boundBindingGeneration("actor-2").orElseThrow()),
+                        first.targetNodeRid(),
+                        first.targetNodeGeneration());
+        assertTrue(runtime.applyRelocationSealCommand(first).toCompletableFuture().join().sealed());
+        assertTrue(
+                runtime.applyRelocationSealCommand(second).toCompletableFuture().join().sealed());
+        var held = relay(runtime, other, "held-other").toCompletableFuture();
+        assertFalse(held.isDone());
+        var release = new CompletableFuture<Void>();
+        stream.relocationPreparation = release;
+        var update = route(relocation());
+        var pending = alreadyApplying ? runtime.applyRelocationRouteCommand(update) : null;
+        var broken =
+                new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
+                        failed,
+                        update.coordinator(),
+                        update.senderRole(),
+                        new ZLinkServiceM6BWireCodec.ActorIdentity("actor-2", 8),
+                        second.session(),
+                        update.action(),
+                        9,
+                        10,
+                        NODE_B,
+                        4,
+                        5);
+        assertThrows(
+                CompletionException.class,
+                () -> runtime.applyRelocationRouteCommand(broken).toCompletableFuture().join());
+        runtime.applyRelocationRouteCommand(broken).toCompletableFuture().join();
+        if (!alreadyApplying) pending = runtime.applyRelocationRouteCommand(update);
+        release.complete(null);
+        pending.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        held.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
+        assertEquals(
+                List.of(
+                        NODE_B + ":held-other",
+                        NODE_B + ":" + ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME),
+                stream.otherEvents);
+    }
+
     @Test
     void nativePreparationFailureAfterCommand44CannotLeaveIngressPending() throws Exception {
         FakeStream stream = new FakeStream();
@@ -1920,6 +1997,10 @@ final class ZLinkSessionActorBindingContractTest {
             assertEquals(
                     failure, assertThrows(CompletionException.class, applied::join).getCause());
             assertEquals(1, stream.disconnectedPeers, "accepted commit failure closes its Session");
+            assertEquals(
+                    1,
+                    stream.disconnectNotifications,
+                    "accepted commit failure notifies the current binding before cleanup");
             assertTrue(runtime.bound().isEmpty());
             assertThrows(CompletionException.class, held::join);
             expireRelocationSeal(runtime, sealTerminal);
@@ -2247,6 +2328,9 @@ final class ZLinkSessionActorBindingContractTest {
         expireRelocationSeal(runtime);
 
         assertEquals(1, stream.disconnectedPeers);
+        assertEquals(1, stream.disconnectNotifications);
+        stream.unbound.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
         assertTrue(runtime.bound().isEmpty());
         assertThrows(CompletionException.class, () -> held.toCompletableFuture().join());
         runtime.applyRelocationRouteCommand(route(relocation)).toCompletableFuture().join();
@@ -2267,6 +2351,8 @@ final class ZLinkSessionActorBindingContractTest {
                 .join();
 
         stream.peerDisconnected.get(2, TimeUnit.SECONDS);
+        stream.unbound.get(5, TimeUnit.SECONDS);
+        awaitNoBindings(runtime);
         assertTrue(
                 runtime.bound().isEmpty(), "the configured Session seal deadline did not expire");
         assertEquals(1, stream.disconnectedPeers);
@@ -2398,6 +2484,7 @@ final class ZLinkSessionActorBindingContractTest {
 
     private static ZLinkSessionActorsRuntime runtime(
             FakeStream stream, ZLinkInternalSpotNode spotNode) {
+        var owner = new java.util.concurrent.atomic.AtomicReference<ZLinkSessionActorsRuntime>();
         ZLinkSessionActorsRuntime runtime =
                 new ZLinkSessionActorsRuntime(
                         spotNode,
@@ -2413,7 +2500,12 @@ final class ZLinkSessionActorBindingContractTest {
                         new AtomicLong()::incrementAndGet,
                         null,
                         () -> true,
-                        Map.of(MESH, spotNode));
+                        Map.of(MESH, spotNode),
+                        failure -> {
+                            stream.disconnectPeer(SESSION);
+                            owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                        });
+        owner.set(runtime);
         stream.runtime = runtime;
         return runtime;
     }
@@ -2428,6 +2520,7 @@ final class ZLinkSessionActorBindingContractTest {
     private static ZLinkSessionActorsRuntime runtime(
             FakeStream stream, Duration sessionRelocationSealTimeout) {
         ZLinkInternalSpotNode spotNode = authoritySpotNode(Map.of());
+        var owner = new java.util.concurrent.atomic.AtomicReference<ZLinkSessionActorsRuntime>();
         ZLinkSessionActorsRuntime runtime =
                 new ZLinkSessionActorsRuntime(
                         spotNode,
@@ -2443,7 +2536,12 @@ final class ZLinkSessionActorBindingContractTest {
                         new AtomicLong()::incrementAndGet,
                         null,
                         () -> true,
-                        Map.of(MESH, spotNode));
+                        Map.of(MESH, spotNode),
+                        failure -> {
+                            stream.disconnectPeer(SESSION);
+                            owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                        });
+        owner.set(runtime);
         stream.runtime = runtime;
         return runtime;
     }
@@ -2679,6 +2777,7 @@ final class ZLinkSessionActorBindingContractTest {
         private boolean observeCommand36DuringBoundAdmission;
         private final Set<String> nativePublished = ConcurrentHashMap.newKeySet();
         private CompletableFuture<Command36Observation> command36Observation;
+        private final List<String> otherEvents = new java.util.concurrent.CopyOnWriteArrayList<>();
         private int disconnectNotifications;
         private RuntimeException disconnectSubmissionFailure;
         private RuntimeException unbindFailure;
@@ -2963,6 +3062,9 @@ final class ZLinkSessionActorBindingContractTest {
                 ZLinkBackendActorRef targetActor,
                 ZLinkInternalSpotNode targetSpotNode,
                 Duration timeout) {
+            if (actorId.equals("actor-2")) {
+                return CompletableFuture.failedFuture(new IllegalStateException("route failed"));
+            }
             preparedNodes.add(targetActor.nodeRid());
             if (relocationEntered != null) {
                 relocationEntered.run();
@@ -3022,6 +3124,12 @@ final class ZLinkSessionActorBindingContractTest {
                 List<Message> parts,
                 SendFlags flags) {
             relays.add(actorId + ":" + header.packetName());
+            if (actorId.equals("actor-1") && header.packetName().equals("held-other")) {
+                otherEvents.add(
+                        runtime.find(actorId).orElseThrow().ref().nodeRid()
+                                + ":"
+                                + header.packetName());
+            }
             relayHeaders.add(header);
             if (blockRelayEntered != null) {
                 blockRelayEntered.countDown();
@@ -3081,6 +3189,12 @@ final class ZLinkSessionActorBindingContractTest {
                 ZLinkStreamHeader header,
                 List<Message> parts,
                 Duration timeout) {
+            if (actorId.equals("actor-1") && header.packetName().equals("held-other")) {
+                otherEvents.add(
+                        runtime.find(actorId).orElseThrow().ref().nodeRid()
+                                + ":"
+                                + header.packetName());
+            }
             relayHeaders.add(header);
             if (ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
                     header.packetName())) {
@@ -3104,6 +3218,8 @@ final class ZLinkSessionActorBindingContractTest {
                 Duration timeout) {
             if (ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
                     header.packetName())) {
+                if (actor.actorId().equals("actor-1"))
+                    otherEvents.add(actor.nodeRid() + ":" + header.packetName());
                 disconnectPacketName = header.packetName();
                 disconnectCodec = header.codec();
                 disconnectBody = parts.getFirst().toByteArray();
