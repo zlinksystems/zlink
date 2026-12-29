@@ -453,24 +453,22 @@ int session_actor_relay_requests_complete_with_bound_push ()
             task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
             task_t<void> on_packet (stream_t &stream,
                                     const session_message_context_t &,
-                                    const zlink::message_t &) override
+                                    const message_t &) override
             {
                 if (concurrent) {
-                    auto first = actor
-                                   .relay_request ("FirstRelay",
-                                                   zlink::message_t::from (std::string ("first")))
-                                   .timeout (std::chrono::seconds (2))
-                                   .async ();
-                    auto second = actor
-                                    .relay_request ("SecondRelay",
-                                                    zlink::message_t::from (std::string ("second")))
-                                    .timeout (std::chrono::seconds (2))
-                                    .async ();
+                    auto first =
+                      actor.relay_request ("FirstRelay", message_t::from (std::string ("first")))
+                        .timeout (std::chrono::seconds (2))
+                        .async ();
+                    auto second =
+                      actor.relay_request ("SecondRelay", message_t::from (std::string ("second")))
+                        .timeout (std::chrono::seconds (2))
+                        .async ();
                     const auto first_reply = co_await first;
                     const auto second_reply = co_await second;
                     if (!first_reply || !second_reply
-                        || first_reply.value ().to_string () != "first"
-                        || second_reply.value ().to_string () != "second")
+                        || first_reply.value ().decode<std::string> () != "first"
+                        || second_reply.value ().decode<std::string> () != "second")
                         throw framework_exception_t (framework_error_kind_t::unavailable,
                                                      "concurrent relay replies did not complete");
                     co_await stream.reply_packet (second_reply.value ()).async ();
@@ -478,18 +476,18 @@ int session_actor_relay_requests_complete_with_bound_push ()
                 }
                 const auto first_reply =
                   co_await actor
-                    .relay_request ("FirstRelay", zlink::message_t::from (std::string ("first")))
+                    .relay_request ("FirstRelay", message_t::from (std::string ("first")))
                     .timeout (std::chrono::seconds (2))
                     .async ();
-                if (!first_reply || first_reply.value ().to_string () != "first")
+                if (!first_reply || first_reply.value ().decode<std::string> () != "first")
                     throw framework_exception_t (framework_error_kind_t::unavailable,
                                                  "first relay reply did not complete");
                 const auto second_reply =
                   co_await actor
-                    .relay_request ("SecondRelay", zlink::message_t::from (std::string ("second")))
+                    .relay_request ("SecondRelay", message_t::from (std::string ("second")))
                     .timeout (std::chrono::seconds (2))
                     .async ();
-                if (!second_reply || second_reply.value ().to_string () != "second")
+                if (!second_reply || second_reply.value ().decode<std::string> () != "second")
                     throw framework_exception_t (framework_error_kind_t::unavailable,
                                                  "second relay reply did not complete");
                 co_await stream.reply_packet (second_reply.value ()).async ();
@@ -506,15 +504,284 @@ int session_actor_relay_requests_complete_with_bound_push ()
           streams.dispatch_packet (session, stream, header, zlink::message_t::from ("request"));
         const auto replies = streams.written_payloads (stream);
         if (!dispatched || push_calls->load (std::memory_order_acquire) != 2 || replies.size () != 1
-            || replies.front ().to_string () != "second") {
+            || replies.front ().to_string () != "\"second\"") {
             std::cerr << "session relay push order concurrent=" << concurrent
                       << " dispatch=" << static_cast<bool> (dispatched)
                       << " pushes=" << push_calls->load (std::memory_order_acquire)
-                      << " replies=" << replies.size () << '\n';
+                      << " replies=" << replies.size () << " reply_payload="
+                      << (replies.empty () ? std::string{} : replies.front ().to_string ()) << '\n';
             return concurrent ? 4 : 3;
         }
     }
     return 0;
+}
+
+// Session–Actor binding §5
+int session_relay_other_path_observation ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    configure_stream_dispatch_executor ();
+    struct executor_guard_t
+    {
+        ~executor_guard_t () { shutdown_stream_dispatch_executor (); }
+    } executor_guard;
+
+    struct observation_t
+    {
+        std::atomic_bool first_ok{false};
+        std::atomic_bool second_submitted{false};
+        std::atomic_bool second_completed{false};
+        std::atomic_int second_error_kind{-1};
+        std::atomic<long long> second_elapsed_ms{-1};
+        std::atomic_bool push_first_ok{false};
+        std::atomic_bool push_second_settled{false};
+        std::atomic_bool push_second_ok{false};
+        std::atomic_bool push_second_before_reply{false};
+        std::string second_error_message;
+    };
+    auto observation = std::make_shared<observation_t> ();
+
+    serializer_registry_t serializers;
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("boundary-other-path").bind ("tcp://127.0.0.1:0");
+    bind_stream_serializers (builder, serializers);
+    serializer_registry_t actor_serializers;
+    bind_stream_serializers (builder, actor_serializers);
+    auto streams = stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("boundary-other-path");
+
+    const auto owner_rid = zlink::routing_id_t::from ("boundary-session-owner");
+    auto owner = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      .mesh = {.descriptor = {.mesh_name = "boundary-mesh",
+                              .node_routing_id = owner_rid.to_bytes (),
+                              .lifecycle_generation = 11,
+                              .descriptor_revision = 1,
+                              .advertised_endpoint = "tcp://127.0.0.1:0"},
+               .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()},
+      .object_stable_types = {"player"}});
+    auto actor_handle = owner->create_actor ("player", "boundary-actor");
+    const auto local_actor_ref = actor_handle.ref ();
+    owner->start ();
+    const runtime::stateful::object_ref_t actor_object{runtime::stateful::object_kind_t::actor,
+                                                       "boundary-actor",
+                                                       local_actor_ref.object_generation (),
+                                                       13,
+                                                       "boundary-mesh",
+                                                       owner_rid.to_string ()};
+    const auto client_rid = zlink::routing_id_t::from ("boundary-client");
+    const auto connection = owner->sessions ().open (client_rid.to_hex (), {}, owner_rid, 11,
+                                                     [] () -> task_t<void> { co_return; });
+    const auto [bind_error, binding] =
+      owner->sessions ().bind_remote (connection, actor_object, 11, 19);
+    if (bind_error != runtime::stateful::stateful_error_t::none)
+        return 1;
+    auto [admission, dispatch] = owner->sessions ().admit_inbound (binding);
+    if (admission != runtime::stateful::stateful_error_t::none || !dispatch)
+        return 2;
+    streams.set_session_identity (stream, client_rid);
+
+    actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (actor_serializers);
+    auto push_calls = std::make_shared<std::atomic_uint> (0);
+    if (!gateway.bind_session_sink (
+          local_actor_ref,
+          [push_calls] (std::string, stream_codec_t, const zlink::message_t &) {
+              push_calls->fetch_add (1, std::memory_order_relaxed);
+              return task_t<void> (result_t<void>::success ());
+          })
+        || !gateway.record_bound_session_route (local_actor_ref, owner_rid, client_rid, 11, 13, 19,
+                                                binding.binding_generation, 0, 0)
+        || !gateway.record_session_relay_source (local_actor_ref, client_rid,
+                                                 binding.binding_generation))
+        return 3;
+    gateway.on_relay ([owner, local_actor_ref] (const actor_ref_t &, actor_context_t,
+                                                const stream_header_t &, const zlink::message_t &,
+                                                std::optional<bound_session_relay_source_t> source,
+                                                std::chrono::milliseconds) {
+        return relay_through_local_actor (owner, local_actor_ref, std::move (source),
+                                          {zlink::message_t::from (std::string ("actor request"))});
+    });
+    auto actors = gateway.manager ();
+    session_actor_manager_access_t::attach (actors, stream);
+    auto actor_result = actors.bind (local_actor_ref).async ().result ();
+    if (!actor_result)
+        return 4;
+    auto bound_session = gateway.actor_context (local_actor_ref).bound_session ();
+
+    auto worker_stop = std::make_shared<std::atomic_bool> (false);
+    auto request_seen = std::make_shared<std::atomic_bool> (false);
+    auto second_seen = std::make_shared<std::atomic_bool> (false);
+    auto worker_body = [owner, bound_session, observation, worker_stop, request_seen,
+                        second_seen] () mutable {
+        while (!second_seen->load (std::memory_order_acquire)
+               && !worker_stop->load (std::memory_order_acquire)) {
+            const auto result =
+              owner
+                ->dispatch_ready (
+                  [&] (const auto &, const host::receive_record_t &record, auto, auto) {
+                      if (record.kind != host::record_kind_t::actor_request)
+                          return;
+                      if (!request_seen->exchange (true, std::memory_order_acq_rel)) {
+                          const auto pushed =
+                            bound_session.send (std::string ("push-first")).async ().result ();
+                          observation->push_first_ok->store (static_cast<bool> (pushed),
+                                                             std::memory_order_release);
+                          (void) host::reply (
+                            record.reply_token,
+                            {zlink::message_t::from (std::string ("boundary-first"))});
+                          return;
+                      }
+                      second_seen->store (true, std::memory_order_release);
+                      auto push_task = bound_session.send (std::string ("push-second")).async ();
+                      const auto pushed = push_task.result_for (std::chrono::seconds (6));
+                      observation->push_second_ok->store (pushed.has_value ()
+                                                            && static_cast<bool> (*pushed),
+                                                          std::memory_order_release);
+                      observation->push_second_settled->store (true, std::memory_order_release);
+                      (void) host::reply (record.reply_token, {zlink::message_t::from (
+                                                                std::string ("boundary-second"))});
+                  },
+                  true, [worker_stop] { return !worker_stop->load (std::memory_order_acquire); })
+                .result ();
+            if ((!result || result.value () == 0) && !worker_stop->load (std::memory_order_acquire))
+                std::this_thread::yield ();
+        }
+    };
+
+    class boundary_session_t final : public packet_stream_session_t
+    {
+      public:
+        boundary_session_t (runtime::stateful::stream_session_registry_t &sessions_in,
+                            runtime::stateful::stream_dispatch_t dispatch_in,
+                            session_actor_t session_actor_in,
+                            std::shared_ptr<host::public_host_runtime_t> owner_in,
+                            actor_ref_t local_actor_ref_in,
+                            std::shared_ptr<observation_t> observation_in) :
+            sessions (sessions_in),
+            dispatch (std::move (dispatch_in)),
+            session_actor (std::move (session_actor_in)),
+            owner (std::move (owner_in)),
+            local_actor_ref (std::move (local_actor_ref_in)),
+            observation (std::move (observation_in))
+        {
+        }
+        task_t<void> on_connected (stream_t &) override { co_return; }
+        task_t<void> on_disconnected (stream_t &) override { co_return; }
+        task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
+        task_t<void>
+        on_packet (stream_t &stream, const session_message_context_t &, const message_t &) override
+        {
+            auto first_reply =
+              co_await session_actor
+                .relay_request ("FirstBoundary", message_t::from (std::string ("first")))
+                .timeout (std::chrono::seconds (2))
+                .async ();
+            observation->first_ok->store (static_cast<bool> (first_reply),
+                                          std::memory_order_release);
+            host::pending_operation_t operation;
+            const auto started_at = std::chrono::steady_clock::now ();
+            const auto submitted = co_await owner->request_to_actor (
+              local_actor_ref, {zlink::message_t::from (std::string ("boundary-second"))},
+              operation, std::chrono::milliseconds (1500));
+            observation->second_submitted->store (submitted == zlink::submit_result_t::ok,
+                                                  std::memory_order_release);
+            const auto completed = co_await operation.completion->task ();
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                      std::chrono::steady_clock::now () - started_at)
+                                      .count ();
+            observation->second_completed->store (static_cast<bool> (completed),
+                                                  std::memory_order_release);
+            if (!completed && completed.error ()) {
+                observation->second_error_kind->store (
+                  static_cast<int> (completed.error ()->kind ()), std::memory_order_release);
+                observation->second_error_message = completed.error ()->what ();
+            }
+            observation->second_elapsed_ms->store (static_cast<long long> (elapsed_ms),
+                                                   std::memory_order_release);
+            observation->push_second_before_reply->store (
+              observation->push_second_settled->load (std::memory_order_acquire),
+              std::memory_order_release);
+            auto reply_submission = current_stream_reply_submission ();
+            if (!reply_submission) {
+                (void) sessions.complete_inbound (dispatch);
+                throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                             "STREAM reply submission token is missing");
+            }
+            auto terminal = std::make_shared<task_t<void>> (reply_submission->terminal ());
+            detail::observe_task_completion (*terminal, [this, terminal] (const result_t<void> &) {
+                (void) terminal;
+                (void) sessions.complete_inbound (dispatch);
+            });
+            if (first_reply)
+                co_await stream.reply_packet (first_reply.value ()).async ();
+            else
+                co_await stream.reply_packet (message_t::from (std::string ("none"))).async ();
+        }
+
+      private:
+        runtime::stateful::stream_session_registry_t &sessions;
+        runtime::stateful::stream_dispatch_t dispatch;
+        session_actor_t session_actor;
+        std::shared_ptr<host::public_host_runtime_t> owner;
+        actor_ref_t local_actor_ref;
+        std::shared_ptr<observation_t> observation;
+    } session (owner->sessions (), *dispatch, std::move (actor_result).value (), owner,
+               local_actor_ref, observation);
+
+    std::thread worker (worker_body);
+    auto dispatch_done = std::make_shared<task_completion_source_t<void>> ();
+    const stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
+                                  stream_header_flags_t::has_request_seq, 7, "BoundaryRequest");
+    const auto raw_request =
+      message_to_raw (message_t::from (std::string ("request")), serializers);
+    const auto dispatched = streams.dispatch_packet_async (
+      session, stream, header, raw_request,
+      [dispatch_done] (const result_t<void> &result) { dispatch_done->complete (result); });
+    if (!dispatched) {
+        worker_stop->store (true, std::memory_order_release);
+        owner->close ();
+        worker.join ();
+        return 5;
+    }
+    const auto dispatch_result = dispatch_done->task ().result_for (std::chrono::seconds (8));
+    const auto settle_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (7);
+    while (!observation->push_second_settled->load (std::memory_order_acquire)
+           && std::chrono::steady_clock::now () < settle_deadline)
+        std::this_thread::yield ();
+    worker_stop->store (true, std::memory_order_release);
+    owner->close ();
+    worker.join ();
+    const auto replies = streams.written_payloads (stream);
+    std::cerr
+      << "session relay other-path observation"
+      << " first_ok=" << observation->first_ok->load (std::memory_order_acquire)
+      << " second_submitted=" << observation->second_submitted->load (std::memory_order_acquire)
+      << " second_completed=" << observation->second_completed->load (std::memory_order_acquire)
+      << " second_error_kind=" << observation->second_error_kind->load (std::memory_order_acquire)
+      << " second_error_message=" << observation->second_error_message
+      << " second_elapsed_ms=" << observation->second_elapsed_ms->load (std::memory_order_acquire)
+      << " push_first_ok=" << observation->push_first_ok->load (std::memory_order_acquire)
+      << " push_second_settled="
+      << observation->push_second_settled->load (std::memory_order_acquire)
+      << " push_second_ok=" << observation->push_second_ok->load (std::memory_order_acquire)
+      << " push_second_before_reply="
+      << observation->push_second_before_reply->load (std::memory_order_acquire)
+      << " pushes=" << push_calls->load (std::memory_order_acquire)
+      << " replies=" << replies.size ()
+      << " reply_payload=" << (replies.empty () ? std::string{} : replies.front ().to_string ())
+      << " dispatch_ok=" << (dispatch_result.has_value () && static_cast<bool> (*dispatch_result))
+      << '\n';
+    if (!dispatch_result || !static_cast<bool> (*dispatch_result)
+        || !observation->first_ok->load (std::memory_order_acquire)
+        || !observation->push_first_ok->load (std::memory_order_acquire) || replies.size () != 1)
+        return 6;
+    const bool waited = !observation->second_completed->load (std::memory_order_acquire)
+                        && observation->second_error_kind->load (std::memory_order_acquire)
+                             == static_cast<int> (framework_error_kind_t::deadline_exceeded)
+                        && observation->second_elapsed_ms->load (std::memory_order_acquire) >= 1000
+                        && !observation->push_second_before_reply->load (std::memory_order_acquire);
+    return waited ? 0 : 7;
 }
 
 int reliable_bound_session_push_failure_rows ()
@@ -1418,6 +1685,8 @@ int main (int argc, char **argv)
             return captured_delivery_owns_pending_sink ();
         if (test == "--session-relay-push-order")
             return session_actor_relay_requests_complete_with_bound_push ();
+        if (test == "--session-relay-other-path")
+            return session_relay_other_path_observation ();
         return 2;
     }
     const auto replay = relocation_reply_precedes_later_push ();
@@ -1426,6 +1695,9 @@ int main (int argc, char **argv)
     const auto relay_push = session_actor_relay_requests_complete_with_bound_push ();
     if (relay_push)
         return relay_push;
+    const auto other_path = session_relay_other_path_observation ();
+    if (other_path)
+        return other_path;
     const auto client = client_observes_push_before_eof ();
     if (client)
         return client;
