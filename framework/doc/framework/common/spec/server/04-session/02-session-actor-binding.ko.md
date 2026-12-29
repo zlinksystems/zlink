@@ -642,8 +642,9 @@ Actor queue에 들어간 relay는 정리 전에 처리되고, Actor가 옮겨 �
 
 통지가 Actor queue에 이르지 못하고 유실되면, Session owner process가 갑자기 종료된 때와 같이 옛 binding이
 Actor owner에 남을 수 있다. Session owner는 통지를 다시 제출하거나 다른 정리 요청을 보내지 않는다. 남은
-binding은 다음 bind가 §6대로 교체하거나 Actor가 destroy될 때 정리한다. 그때까지 이 binding으로 보낸 push와
-close는 이미 끝난 connection의 것이므로 새 connection에 적용되지 않는다.
+binding은 다음 bind가 §6대로 교체하거나 Actor가 destroy될 때 정리한다. 그때까지 이 binding으로 온 push와
+close는 Session owner에 그 identity의 current binding이 없으므로 적용하지 않는다. Connection이 유지되는 논리
+통지에서도 같다.
 
 한 Actor의 제출이나 callback이 실패해도 나머지 Actor 통지와 Session cleanup을 계속하는
 all-settled 규칙을 사용한다. Automatic 통지와 public `NotifyDisconnectedAsync(...)`
@@ -661,8 +662,8 @@ relay는 `Unavailable`로 끝나고 message-flow에 `outcome=dropped`로 기록�
 통지 제출만 미루며 다른 binding·다른 Session의 handler와 infrastructure task는 막지 않는다
 ([§10](#10-실행과-수명)).
 
-Public logical notification도 해당 callback terminal을 기다린 뒤 Session owner의 그 binding을
-tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
+Public logical notification도 해당 callback terminal을 deadline까지 기다린 뒤, 성공·실패·deadline 만료와
+관계없이 Session owner의 그 binding을 tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
 복원하지 않으며, 같은 identity에 callback을 다시 실행하지 않는다. Physical connection과
 Actor·Spot membership은 유지한다.
 

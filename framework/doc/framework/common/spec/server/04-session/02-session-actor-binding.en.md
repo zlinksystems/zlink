@@ -788,8 +788,9 @@ Actor owner but that the Session owner couldn't publish as its current binding.
 If the notification is lost before it reaches the Actor queue, the old binding can remain at the Actor
 owner, as it can when the Session owner process ends abruptly. The Session owner neither resubmits the
 notification nor sends another cleanup request. The remaining binding is cleaned up when the next bind
-replaces it under §6 or when the Actor is destroyed. Until then, a push or close sent through that
-binding belongs to a connection that has already ended and isn't applied to a new connection.
+replaces it under §6 or when the Actor is destroyed. Until then, a push or close that arrives with
+that binding isn't applied, because the Session owner has no current binding with that identity. The same holds
+for a logical notification, where the connection stays open.
 
 Even if one Actor's submission or callback fails, the framework uses an
 all-settled rule that continues notifying the remaining Actors and session
@@ -813,8 +814,9 @@ and is recorded in message-flow with `outcome=dropped`. The wait delays only
 that binding's notification submission and doesn't block other bindings,
 other sessions' handlers, or infrastructure tasks ([§10](#10-execution-and-lifetime)).
 
-A public logical notification also waits for that callback terminal, then
-removes the Session owner's binding with a tombstone. Callback failure is recorded in
+A public logical notification also waits for that callback terminal until its
+deadline, then removes the Session owner's binding with a tombstone whether the
+notification succeeded, failed, or reached the deadline. Callback failure is recorded in
 diagnostics but doesn't restore the binding, and the callback isn't run
 again for the same identity. The physical connection and Actor/Spot
 membership remain unchanged.
