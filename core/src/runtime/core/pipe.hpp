@@ -211,10 +211,8 @@ struct i_pipe_events
     {
         LIBZLINK_UNUSED (pipe_);
     }
-    virtual void pipe_peer_draining (zlink::pipe_t *pipe_)
-    {
-        LIBZLINK_UNUSED (pipe_);
-    }
+    virtual bool has_prefetched_record (const pipe_t *) const { return false; }
+    virtual void pipe_peer_draining (zlink::pipe_t *pipe_, bool) { LIBZLINK_UNUSED (pipe_); }
     virtual void pipe_peer_terminated (zlink::pipe_t *pipe_, bool drain_complete_) = 0;
     virtual void pipe_terminated (zlink::pipe_t *pipe_) = 0;
 
@@ -663,10 +661,16 @@ class pipe_t ZLINK_FINAL : public object_t,
     void set_nodelay ();
 
     //  Ask the peer session to keep receiving until its EOF or drain deadline.
-    void begin_peer_close_drain ();
+    void begin_peer_close_drain (bool wait_for_eof_);
     bool is_peer_close_draining () const;
-    void mark_peer_eof_terminated ();
-    bool peer_eof_terminated () const;
+    enum class peer_end_t
+    {
+        local,
+        eof,
+        failure
+    };
+    void set_peer_end (peer_end_t reason_);
+    peer_end_t peer_end () const;
     bool try_mark_route_retired ();
 
     //  Ask pipe to terminate. The termination will happen asynchronously
@@ -796,7 +800,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                                  uint64_t msgs_read_,
                                  uint64_t bytes_read_) ZLINK_OVERRIDE;
     void process_hiccup (void *pipe_, uint64_t generation_) ZLINK_OVERRIDE;
-    void process_pipe_drain () ZLINK_OVERRIDE;
+    void process_pipe_drain (bool wait_for_eof_) ZLINK_OVERRIDE;
     void process_pipe_term () ZLINK_OVERRIDE;
     void process_pipe_term_ack () ZLINK_OVERRIDE;
     void process_pipe_hwm (uint64_t inhwm_, uint64_t outhwm_) ZLINK_OVERRIDE;
@@ -1213,7 +1217,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     transport_lane_t _transport_lane;
     std::atomic<unsigned char> _transport_lane_count;
     std::atomic<bool> _transport_pair_application_ready;
-    std::atomic<bool> _peer_eof_terminated;
+    std::atomic<peer_end_t> _peer_end;
     std::atomic<bool> _peer_close_draining;
     std::atomic<bool> _route_retired;
     pipe_t *_transport_pair_completion_pipe;
