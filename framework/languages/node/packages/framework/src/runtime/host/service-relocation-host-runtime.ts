@@ -6564,17 +6564,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         })
       }
     };
-    while (!signal.aborted) {
+    const isAborted = (): boolean => signal.aborted;
+    while (!isAborted()) {
       const result = await this.requireLocationStore()
         .compareExchangeAuthority(key, expected.storeVersion, mutation, signal)
         .catch((error: unknown) => {
           if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
           return undefined;
         });
-      if (result?.kind === 'stored' || signal.aborted) return undefined;
+      if (result?.kind === 'stored' || isAborted()) return undefined;
       const observed = await this.readAggregateForCommitRetry(publication, signal);
       if (observed.kind === 'committed') return observed.authorities.get(key.value);
-      if (observed.kind === 'stale' || signal.aborted) return undefined;
+      if (observed.kind === 'stale' || isAborted()) return undefined;
       if (
         await this.exactSourceLeaseExpired(plan.targetOwner, signal).catch((error: unknown) => {
           if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
@@ -6601,14 +6602,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (standalone && stage.cutoverReceived) {
       const publication = this.targetPublicationStop.signal;
       let committed: ZLinkAuthoritySnapshot | undefined;
-      if (!publication.aborted) {
+      const isAborted = (): boolean => publication.aborted;
+      if (!isAborted()) {
         try {
           committed = await raceAbort(
             this.abortTargetReservation(reservation, publication),
             publication
           );
         } catch (error) {
-          if (!publication.aborted) failures.push(error);
+          if (!isAborted()) failures.push(error);
         }
       }
       if (committed !== undefined) {
