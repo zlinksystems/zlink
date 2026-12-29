@@ -1069,7 +1069,8 @@ public sealed partial class HostRelocationSealStageTests
         RelocationBehaviorTrace trace,
         Func<BoundMemberRelocationContext, Task> scenario,
         Func<IZLinkLocationStore, string, RoutingId, IZLinkLocationStore>? targetStore = null,
-        TimeSpan? sealTimeout = null
+        TimeSpan? sealTimeout = null,
+        CanonicalRelocationTransportProbe? canonicalTransportProbe = null
     )
     {
         using var debug = new SealStageDebugCapture();
@@ -1113,7 +1114,10 @@ public sealed partial class HostRelocationSealStageTests
             targetStore?.Invoke(store, actorId, source.LocalNodeRid) ?? store,
             roots,
             true,
-            relocateSpots: true
+            relocateSpots: true,
+            canonicalTransportProbe: canonicalTransportProbe,
+            configureServices: services =>
+                services.AddLogging(logging => logging.AddProvider(backlog))
         );
         var builder = Host.CreateApplicationBuilder();
         var handler = new SealStageHandler();
