@@ -187,6 +187,7 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
     sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
     await waitUntil(connected, 2_000, () => JSON.stringify(sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()));
     const clientChannel = sockets.clientServerClientChannel('orders');
+    await waitUntil(() => clientChannel.peersByEndpoint.has(endpoint), 2_000);
     sockets.handleClientDealerMonitorEvent(clientChannel, {
       nativeEvent: framework.ZLinkSocketNativeEventType.PeerAdmissionChanged,
       readyEdge: false,
