@@ -7,9 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkStreamNodeBuilder;
-import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -32,19 +30,33 @@ final class ZLinkSessionRelocationSealTimeoutWiringTest {
                 new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
         options.addRouteMesh("game").listen("tcp://127.0.0.1:0").objects().client();
         options.addStreamNode("gateway")
-                .bind("inproc://session-seal-timeout-owner")
+                .bind("tcp://127.0.0.1:0")
                 .enableActorDispatch()
                 .registerSession(TestSession.class);
 
+        TestSession.connected.clear();
         try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
+                ZLinkFrameworkRuntimeTestAccess.startHost(
                         options, new ZLinkJavaBackendAdapterFactory())) {
             options.configureLocations().setSessionRelocationSealTimeout(Duration.ofMillis(29));
-            ZLinkSessionActorsRuntime sessionOwner =
-                    runtime.sessionActors("gateway", RoutingId.from("session-timeout"));
-            assertEquals(
-                    Duration.ofMillis(17),
-                    ZLinkSessionActorsRuntimeTestAccess.sessionRelocationSealTimeout(sessionOwner));
+            var endpoint =
+                    java.net.URI.create(
+                            runtime.listenerStatus(
+                                            systems.zlink.framework.monitoring.ZLinkListenerKind
+                                                    .STREAM,
+                                            "gateway")
+                                    .endpoint());
+            try (var firstClient = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
+                var firstContext =
+                        TestSession.connected.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                org.junit.jupiter.api.Assertions.assertNotNull(firstContext);
+                var sessionOwner =
+                        runtime.sessionActors("gateway", firstContext.routingId().orElseThrow());
+                assertEquals(
+                        Duration.ofMillis(17),
+                        ZLinkSessionActorsRuntimeTestAccess.sessionRelocationSealTimeout(
+                                sessionOwner));
+            }
         }
     }
 

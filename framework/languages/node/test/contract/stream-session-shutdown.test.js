@@ -101,15 +101,7 @@ test(
         monitorCount++;
         t.mock.method(monitor, 'recv', function (...recvArgs) {
           if (monitorPaused) return null;
-          const event = recv.apply(this, recvArgs);
-          if (
-            event?.event === binding.MonitorEventType.ConnectionReady &&
-            (event.flags & binding.MonitorEventFlag.ConnectionReadyEdge) !== 0 &&
-            event.routingId?.toHex() === factoryAttempts[1]
-          ) {
-            telemetry.emit('failedPeerReady');
-          }
-          return event;
+          return recv.apply(this, recvArgs);
         });
         return monitor;
       });
@@ -183,6 +175,12 @@ test(
           error.error.cause?.code === 'internal_failure'
       )
     ]);
+    while (host.status.capacity.applicationJobQueue.queuedApplicationJobs === 0n) {
+      deadline.throwIfAborted();
+      await nextTurn();
+    }
+    assert.equal(factoryAttempts.length, 1);
+    monitorPaused = false;
     const outcomes = await observedFailure;
     const failures = [];
     for (const [index, step] of ['disconnect', 'flow outcome', 'InternalFailure reply'].entries()) {
@@ -192,9 +190,6 @@ test(
     assert.deepEqual(failures, [], JSON.stringify(flowEvents));
     assert.equal(failing.closeReason, 'TransportError');
     assert.equal(failing.isConnected, false);
-    const lateReady = once(telemetry, 'failedPeerReady', { signal: deadline });
-    monitorPaused = false;
-    await lateReady;
     assert.deepEqual(
       flowEvents
         .filter((event) => event.outcome === 'failed')

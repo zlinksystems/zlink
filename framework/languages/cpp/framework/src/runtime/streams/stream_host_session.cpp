@@ -371,9 +371,8 @@ void stream_host_service_t::listener_t::report_packet_dispatch_error (
     });
 }
 
-packet_stream_session_t *
-stream_host_service_t::listener_t::create_session (service_provider_t &services,
-                                                   const stream_header_t *first_packet)
+packet_stream_session_t *stream_host_service_t::listener_t::create_session (
+  service_provider_t &services, const zlink::routing_id_t &rid, const stream_header_t *first_packet)
 {
     try {
         return &_session_factory (services);
@@ -390,12 +389,42 @@ stream_host_service_t::listener_t::create_session (service_provider_t &services,
                {"error_type", std::move (summary.type)},
                {"error_message", std::move (summary.message)}});
         }
-        if (first_packet) {
-            report_packet_failure (*first_packet, [&] {
-                return std::pair{dispatch_error_reason_t::session_creation_failed, exception};
-            });
+        const auto key = stateful::stream_session_registry_t::connection_key (rid);
+        const std::lock_guard lock (_core_sessions_mutex);
+        auto &admission = _core_sessions[key];
+        if (!admission.rejection_retirement) {
+            retire_core_rejection_locked (admission);
+            _core_creation_failures.emplace (
+              key, creation_failure_t{
+                     rid, first_packet ? std::optional (*first_packet) : std::nullopt, exception});
         }
         return nullptr;
+    }
+}
+
+void stream_host_service_t::listener_t::finish_creation_failures ()
+{
+    // A disconnect in this monitor turn cancels any pending reply and closing frame.
+    decltype (_core_creation_failures) failures;
+    {
+        const std::lock_guard lock (_core_sessions_mutex);
+        failures.swap (_core_creation_failures);
+    }
+    for (auto &[_, failed] : failures) {
+        try {
+            if (failed.first) {
+                const auto flow = _runtime.receive_packet (*failed.first, failed.rid);
+                report_packet_failure (*failed.first, [&] {
+                    return std::pair{dispatch_error_reason_t::session_creation_failed,
+                                     failed.exception};
+                });
+            }
+            reject_core_session (failed.rid, failed.first ? &*failed.first : nullptr);
+        }
+        catch (const std::exception &) {
+            report_control_failure ([] { return std::current_exception (); });
+            disconnect_core_peer (failed.rid, "transport_error");
+        }
     }
 }
 

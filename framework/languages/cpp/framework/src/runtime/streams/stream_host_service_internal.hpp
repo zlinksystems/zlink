@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -252,7 +253,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                        const result_t<void> &dispatched) const;
 
     packet_stream_session_t *create_session (service_provider_t &services,
-                                             const stream_header_t *first_packet = nullptr);
+                                             const zlink::routing_id_t &rid,
+                                             const stream_header_t *first_packet);
+    void finish_creation_failures ();
 
     template <typename ExceptionFactory>
     void report_control_failure (const ExceptionFactory &exception_factory) const
@@ -276,7 +279,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     const std::string &name () const noexcept;
 
-    void request_stop () noexcept;
+    void wake_reader () noexcept;
 
   private:
     struct core_session_t;
@@ -297,11 +300,31 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     const core_transport_t *find_core_transport (const zlink::routing_id_t &rid);
 
+    struct pending_packet_t
+    {
+        stream_header_t header;
+        zlink::message_t payload;
+        application_job_queue_t::permit_t permit;
+        session_liveness_t::clock_t::time_point received_at;
+        bool unreliable_kind;
+    };
+
+    struct pending_connection_t
+    {
+        zlink::routing_id_t rid;
+        session_liveness_t::clock_t::time_point due;
+        std::vector<pending_packet_t> packets;
+        bool confirming = false;
+    };
+
+    using waiting_t = std::list<pending_connection_t>;
+
     struct core_admission_t
     {
         std::shared_ptr<core_session_t> session;
         std::optional<std::uint64_t> rejection_retirement;
         const core_transport_t *transport = nullptr;
+        std::optional<waiting_t::iterator> waiting;
     };
 
     struct core_close_intent_t
@@ -383,14 +406,24 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                               detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);
 
+    session_liveness_t::clock_t::time_point admission_now () const;
+    void expire_pending_connections (session_liveness_t::clock_t::time_point cut);
     void drain_core_monitor_events ();
 
     void handle_core_monitor_event (const zlink::monitor_event_t &monitor_event);
 
-    std::shared_ptr<core_session_t> get_or_create_core_session (
-      const zlink::routing_id_t &rid,
-      session_liveness_t::clock_t::time_point established = session_liveness_t::clock_t::now (),
-      const stream_header_t *first_packet = nullptr);
+    std::vector<pending_packet_t> take_pending_locked (core_admission_t &admission);
+    std::shared_ptr<core_session_t>
+    create_core_session (const zlink::routing_id_t &rid,
+                         const zlink::monitor_event_t *ready = nullptr,
+                         const stream_header_t *first_packet = nullptr);
+    bool submit_core_packet (const zlink::routing_id_t &rid,
+                             const std::shared_ptr<core_session_t> &current,
+                             stream_header_t &&header,
+                             zlink::message_t &&payload,
+                             application_job_queue_t::permit_t &&permit,
+                             session_liveness_t::clock_t::time_point received_at,
+                             bool unreliable_kind);
 
     void retire_core_rejection_locked (core_admission_t &admission);
 
@@ -506,6 +539,18 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::vector<core_work_t> _core_pending_work;
     std::mutex _core_sessions_mutex;
     std::map<std::string, core_admission_t> _core_sessions;
+    // One reader and one node timeout keep arrival order equal to deadline order.
+    waiting_t _core_waiting;
+    waiting_t _core_confirming;
+    bool _monitor_more = false;
+    struct creation_failure_t
+    {
+        zlink::routing_id_t rid;
+        std::optional<stream_header_t> first;
+        std::exception_ptr exception;
+    };
+    // Only until the reader has observed disconnects that arrived during the factory call.
+    std::map<std::string, creation_failure_t> _core_creation_failures;
     std::uint64_t _core_rejection_retirement = 0;
     /* stop () waits until Session retirement and callbacks complete. */
     struct retiring_session_t

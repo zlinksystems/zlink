@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -12,7 +13,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 {
     private readonly ZLinkStreamSessionTable _sessions;
     private readonly ZLinkStreamSessionLiveness.Reader _readerLiveness;
-    private readonly ZLinkSessionSerialExecutor _sessionIngress;
     private readonly ZLinkSessionSerialExecutor _controlIngress;
     private readonly CancellationTokenSource _stopSource = new();
     private readonly ZLinkRuntimeTaskRunner _taskRunner;
@@ -90,7 +90,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             authenticationAdmission
             ?? new ZLinkAuthenticationAdmission(_livenessOptions.AuthenticationAdmission);
         _admissionQueue = admissionQueue;
-        _sessionIngress = new ZLinkSessionSerialExecutor(runtime.ExecutionOwner, runtime.ErrorSink);
         _controlIngress = new ZLinkSessionSerialExecutor(runtime.ExecutionOwner, runtime.ErrorSink);
         _sessions = new ZLinkStreamSessionTable(
             services,
@@ -148,7 +147,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         lock (_startLock)
             _stopRequested = true;
         _stopSource.Cancel();
-        _sessionIngress.RequestStop();
         _controlIngress.RequestStop();
         await _sessions.RequestStopAsync().ConfigureAwait(false);
     }
@@ -192,7 +190,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         var failures = new List<Exception>();
         await CaptureAsync(RequestStopAsync).ConfigureAwait(false);
         await CaptureAsync(() => DisposeSessionsAsync(sessions, deadline)).ConfigureAwait(false);
-        await CaptureAsync(_sessionIngress.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_controlIngress.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_monitorOwner.CloseAsync).ConfigureAwait(false);
 
@@ -537,7 +534,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         var packet = received.TakePacket();
                         received.Dispose();
                         received = null;
-                        using var frame = new ZLinkStreamInboundFrame(
+                        var frame = new ZLinkStreamInboundFrame(
                             packet.Header,
                             packet.Payload,
                             unreliable
@@ -546,10 +543,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             ApplicationJobAdmission = admission,
                         };
                         admission = null;
-                        if (!await TryAdmitFrameAsync(sourceRoutingId, frame).ConfigureAwait(false))
-                            throw new ZLinkStreamPeerAdmissionException(
-                                "STREAM packet could not enter the session queue."
-                            );
+                        await AdmitFrameAsync(sourceRoutingId, frame, receiveStartedAt)
+                            .ConfigureAwait(false);
                         batchBytes = checked(batchBytes + receivedBytes);
                     }
                     catch (Exception exception)
@@ -621,26 +616,30 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         _runtime.ErrorSink.ReportRuntimeTaskException($"stream-recv-peer:{NodeName}", exception);
     }
 
-    private async Task<bool> TryAdmitFrameAsync(RoutingId routingId, ZLinkStreamInboundFrame frame)
+    private async ValueTask AdmitFrameAsync(
+        RoutingId routingId,
+        ZLinkStreamInboundFrame frame,
+        long receivedAt
+    )
     {
-        var header =
-            frame.Header
-            ?? throw new InvalidOperationException("STREAM frame header ownership was lost.");
-        var payload =
-            frame.Payload
-            ?? throw new InvalidOperationException("STREAM frame payload ownership was lost.");
-
-        if (
-            _stopSource.IsCancellationRequested
-            || await _sessions.IsStoppingAsync().ConfigureAwait(false)
-        )
-        {
-            frame.Dispose();
-            return true;
-        }
-
+        var queued = false;
         try
         {
+            var header =
+                frame.Header
+                ?? throw new InvalidOperationException("STREAM frame header ownership was lost.");
+            var payload =
+                frame.Payload
+                ?? throw new InvalidOperationException("STREAM frame payload ownership was lost.");
+
+            if (
+                _stopSource.IsCancellationRequested
+                || await _sessions.IsStoppingAsync().ConfigureAwait(false)
+            )
+            {
+                return;
+            }
+
             ZlinkStreamHeader decoded;
             try
             {
@@ -657,7 +656,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 if (await _sessions.TryGetAsync(routingId).ConfigureAwait(false) is not { } session)
                     throw;
                 await session.CloseForProtocolErrorAsync(protocolError).ConfigureAwait(false);
-                return true;
+                return;
             }
 
             var unreliable = frame.Unreliable;
@@ -681,7 +680,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             else if (unreliable is not null && decoded.Kind != ZlinkStreamMessageKind.Send)
             {
                 ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("invalid_kind");
-                return true;
+                return;
             }
 
             if ((decoded.Flags & ZlinkStreamHeaderFlags.PayloadCompressed) != 0)
@@ -727,81 +726,96 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         }
                     }
                 }
-                return true;
+                return;
             }
 
-            ZLinkAuthenticationAdmission.Lease? authentication = null;
-            if (_authenticationAdmission.IsAuthentication(decoded))
-            {
-                var epoch = 0UL;
-                if (_admissionQueue is { } queue)
-                {
-                    epoch = queue.Verify(
-                        decoded.Metadata.Get(ZLinkAdmissionQueueNode.TicketKey),
-                        NodeName,
-                        routingId
-                    );
-                    if (epoch == 0)
-                    {
-                        frame.Dispose();
-                        await RejectAuthenticationAsync(
-                                routingId,
-                                decoded,
-                                ZLinkAdmissionQueueNode.QueueRequired,
-                                "Authentication requires an admission ticket."
-                            )
-                            .ConfigureAwait(false);
-                        return true;
-                    }
-                }
+            frame.Decoded = decoded;
+            frame.Unreliable = unreliable;
+            var admission = await _sessions
+                .AdmitAsync(routingId, frame, receivedAt)
+                .ConfigureAwait(false);
+            queued = admission.Queued;
+            if (admission.Session is { } existing)
+                await DeliverAsync(routingId, existing, frame).ConfigureAwait(false);
+            else if (admission.Reject)
+                await _sessions
+                    .RejectNewSessionAsync(routingId, _stopSource.Token)
+                    .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _runtime.ErrorSink.ReportHandlerException(exception);
+            throw;
+        }
+        finally
+        {
+            if (!queued)
+                frame.Dispose();
+        }
+    }
 
-                authentication = _authenticationAdmission.TryAcquire(epoch);
-                if (authentication is null)
+    private async ValueTask DeliverAsync(
+        RoutingId routingId,
+        ZLinkStreamSessionRuntime session,
+        ZLinkStreamInboundFrame frame
+    )
+    {
+        var decoded = frame.Decoded;
+        ZLinkAuthenticationAdmission.Lease? authentication = null;
+        if (_authenticationAdmission.IsAuthentication(decoded))
+        {
+            var epoch = 0UL;
+            if (_admissionQueue is { } queue)
+            {
+                epoch = queue.Verify(
+                    decoded.Metadata.Get(ZLinkAdmissionQueueNode.TicketKey),
+                    NodeName,
+                    routingId
+                );
+                if (epoch == 0)
                 {
                     frame.Dispose();
                     await RejectAuthenticationAsync(
                             routingId,
                             decoded,
-                            _authenticationAdmission.RetryMetadata,
-                            "Authentication admission is full."
+                            ZLinkAdmissionQueueNode.QueueRequired,
+                            "Authentication requires an admission ticket."
                         )
                         .ConfigureAwait(false);
-                    return true;
+                    return;
                 }
             }
 
-            var admitted = false;
-            try
+            authentication = _authenticationAdmission.TryAcquire(epoch);
+            if (authentication is null)
             {
-                admitted = await AdmitApplicationPacketAsync(
+                frame.Dispose();
+                await RejectAuthenticationAsync(
                         routingId,
-                        header,
-                        payload,
                         decoded,
-                        frame.ApplicationJobAdmission,
-                        authentication,
-                        unreliable
+                        _authenticationAdmission.RetryMetadata,
+                        "Authentication admission is full."
                     )
                     .ConfigureAwait(false);
-                if (admitted)
-                    frame.Detach();
-                return admitted;
-            }
-            finally
-            {
-                if (!admitted)
-                    authentication?.Release();
+                return;
             }
         }
-        catch (ZLinkStreamPeerAdmissionException)
+
+        try
         {
-            frame.Dispose();
-            throw;
+            session.EnqueuePacket(
+                frame.Header!,
+                frame.Payload!,
+                decoded,
+                frame.ApplicationJobAdmission,
+                authentication,
+                frame.Unreliable
+            );
+            frame.Detach();
         }
-        catch (Exception exception)
+        catch
         {
-            _runtime.ErrorSink.ReportHandlerException(exception);
-            frame.Dispose();
+            authentication?.Release();
             throw;
         }
     }
@@ -867,79 +881,29 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         );
     }
 
-    private async Task<bool> AdmitApplicationPacketAsync(
-        RoutingId routingId,
-        Message header,
-        Message payload,
-        ZlinkStreamHeader decoded,
-        ZLinkApplicationJobQueueLease? applicationJobAdmission,
-        ZLinkAuthenticationAdmission.Lease? authentication,
-        ZLinkStreamUnreliableMetadata? unreliable
+    private async ValueTask DeliverPendingAsync(
+        RoutingId id,
+        ZLinkStreamSessionTable.Admission admission,
+        ZLinkStreamSessionRuntime session
     )
     {
-        applicationJobAdmission?.MarkQueued();
-        var packetAdmission = await _sessions
-            .TryGetOrQueuePacketAsync(routingId)
-            .ConfigureAwait(false);
-        if (!packetAdmission.Accepted)
+        while (await _sessions.TakeBatchAsync(id, admission).ConfigureAwait(false) is { } batch)
         {
-            DisposeRejectedPacket(header, payload);
-            applicationJobAdmission?.Dispose();
-            authentication?.Release();
-            return false;
-        }
-        if (packetAdmission.Session is { } existing)
-        {
-            existing.EnqueuePacket(
-                header,
-                payload,
-                decoded,
-                applicationJobAdmission,
-                authentication,
-                unreliable
-            );
-            return true;
-        }
-
-        var ingressAdmission = _sessionIngress.ExecuteApplication(async cancellationToken =>
-        {
-            var ownershipTransferred = false;
-            try
+            for (var frame = batch; frame is not null; frame = frame.Next)
             {
-                var session = await _sessions
-                    .GetOrCreateAsync(routingId, cancellationToken, decoded)
-                    .ConfigureAwait(false);
-                if (session is not null)
+                using (frame)
                 {
-                    session.EnqueuePacket(
-                        header,
-                        payload,
-                        decoded,
-                        applicationJobAdmission,
-                        authentication,
-                        unreliable
-                    );
-                    ownershipTransferred = true;
+                    try
+                    {
+                        await DeliverAsync(id, session, frame).ConfigureAwait(false);
+                    }
+                    catch (Exception failure)
+                    {
+                        HandlePeerReceiveFailure(id, failure);
+                    }
                 }
             }
-            finally
-            {
-                await _sessions.CompleteQueuedPacketAsync(routingId).ConfigureAwait(false);
-                if (!ownershipTransferred)
-                {
-                    DisposeRejectedPacket(header, payload);
-                    applicationJobAdmission?.Dispose();
-                    authentication?.Release();
-                }
-            }
-        });
-        if (ingressAdmission == ZLinkSerialPostAdmission.Accepted)
-        {
-            return true;
         }
-
-        await _sessions.CompleteQueuedPacketAsync(routingId).ConfigureAwait(false);
-        throw new ZLinkStreamPeerAdmissionException("STREAM session ingress queue is closed.");
     }
 
     private async Task OnMonitorEventAsync(ZLinkBackendSocketMonitorEvent monitorEvent)
@@ -955,11 +919,16 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 if (monitorEvent.RoutingId is RoutingId readyRoutingId)
                 {
                     var connectedAt = _timeProvider.GetTimestamp();
+                    var admission = await _sessions
+                        .ReadyAsync(readyRoutingId)
+                        .ConfigureAwait(false);
+                    if (admission is null)
+                        break;
                     var connectedAdmission = _controlIngress.ExecuteControl(
                         async cancellationToken =>
                         {
                             var session = await _sessions
-                                .GetOrCreateAsync(readyRoutingId, cancellationToken)
+                                .CreateAsync(readyRoutingId, admission, cancellationToken)
                                 .ConfigureAwait(false);
                             if (session is not null)
                             {
@@ -973,8 +942,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                                         sessionAdmission
                                     )
                                     .ConfigureAwait(false);
+                                await DeliverPendingAsync(readyRoutingId, admission, session)
+                                    .ConfigureAwait(false);
                             }
-                            await ValueTask.CompletedTask;
                         }
                     );
                     await ReportControlAdmissionAsync(
@@ -987,29 +957,21 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             case ZLinkSocketNativeEventType.Accepted:
                 break;
             case ZLinkSocketNativeEventType.Disconnected:
-                var disconnectedAdmission = _controlIngress.ExecuteControl(async _ =>
+                if (
+                    await _sessions
+                        .RecordDisconnectAsync(monitorEvent.RoutingId)
+                        .ConfigureAwait(false) is
+                    { } disconnectedSession
+                )
                 {
-                    if (
-                        await _sessions
-                            .RecordDisconnectAsync(monitorEvent.RoutingId)
-                            .ConfigureAwait(false) is
-                        { } disconnectedSession
-                    )
-                    {
-                        disconnectedSession.EnqueueDisconnected(
-                            new ZLinkStreamError(
-                                ZLinkStreamSessionError.TransportError,
-                                monitorEvent.NativeEvent.ToString(),
-                                (ZLinkDisconnectReason)monitorEvent.Value
-                            )
-                        );
-                    }
-                });
-                await ReportControlAdmissionAsync(
-                        "stream-session-disconnected",
-                        disconnectedAdmission
-                    )
-                    .ConfigureAwait(false);
+                    disconnectedSession.EnqueueDisconnected(
+                        new ZLinkStreamError(
+                            ZLinkStreamSessionError.TransportError,
+                            monitorEvent.NativeEvent.ToString(),
+                            (ZLinkDisconnectReason)monitorEvent.Value
+                        )
+                    );
+                }
                 break;
         }
     }
@@ -1039,35 +1001,127 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         );
     }
 
-    private sealed class ZLinkStreamPeerAdmissionException(string message)
-        : InvalidOperationException(message);
+    private void ExpireConnection(RoutingId id)
+    {
+        Exception? failure = null;
+        try
+        {
+            Socket.DisconnectPeer(id);
+        }
+        catch (Exception disconnectFailure)
+        {
+            failure = disconnectFailure;
+        }
+        _runtime.Flow.LogDiagnostic(
+            LogLevel.Debug,
+            failure,
+            "STREAM handshake timed out for node {NodeName}, peer {PeerRoutingId}.",
+            NodeName,
+            id
+        );
+    }
 
     private async ValueTask RunMonitorLoop(CancellationToken cancellationToken)
     {
         var monitor = Monitor!;
         await using var poller = monitor.CreateReceivePoller();
+        _sessions.AttachMonitor(poller);
+        var readFailed = false;
+        async ValueTask CheckAdmissions(bool empty)
+        {
+            if (await _sessions.ExpireAsync(empty).ConfigureAwait(false) is { } expired)
+                foreach (var id in expired)
+                    ExpireConnection(id);
+        }
+
+        async ValueTask WaitForRetry()
+        {
+            var start = _timeProvider.GetTimestamp();
+            var interval = TimeSpan.FromMilliseconds(100);
+            while (true)
+            {
+                var retry = interval - _timeProvider.GetElapsedTime(start);
+                if (retry <= TimeSpan.Zero)
+                    return;
+                // A failed read cannot defer an earlier decision. Settle it
+                // without touching the socket until the retry interval passes.
+                var due = await _sessions.TimeUntilConfirmationAsync().ConfigureAwait(false);
+                var delay = due < retry ? due : retry;
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(
+                            TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds)),
+                            _timeProvider,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                if (due >= retry)
+                    return;
+                await CheckAdmissions(empty: false).ConfigureAwait(false);
+            }
+        }
+
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 if (
-                    await poller
+                    !readFailed
+                    && !_sessions.ExpiryDue
+                    && await poller
                         .WaitAsync(Timeout.InfiniteTimeSpan, cancellationToken)
                         .ConfigureAwait(false) == ZLinkBackendSocketReadiness.None
+                    && !_sessions.ExpiryDue
                 )
                     continue;
                 var startedAt = Stopwatch.GetTimestamp();
+                var empty = false;
                 for (
                     var count = 0;
                     !ZLinkReceiveBatchBudget.IsExhausted(count, 0, startedAt);
                     count++
                 )
                 {
+                    var expiring = _sessions.ExpiryDue;
+                    if (expiring)
+                        await CheckAdmissions(empty: false).ConfigureAwait(false);
                     await poller.ResumeAsync().ConfigureAwait(false);
-                    if (!monitor.TryRecv(out var monitorEvent))
+                    ZLinkBackendSocketMonitorEvent monitorEvent;
+                    try
+                    {
+                        empty = !monitor.TryRecv(out monitorEvent);
+                        readFailed = false;
+                    }
+                    catch (Exception ex)
+                        when (!cancellationToken.IsCancellationRequested
+                            && ex is not ObjectDisposedException
+                            && ex
+                                is not ZlinkRecvException
+                                {
+                                    Result: ZlinkRecvException.ErrorCode.InvalidHandle
+                                }
+                        )
+                    {
+                        if (!readFailed)
+                            _runtime.Flow.LogDiagnostic(
+                                LogLevel.Debug,
+                                ex,
+                                "STREAM monitor read failed for node {NodeName}.",
+                                NodeName
+                            );
+                        readFailed = true;
+                        await WaitForRetry().ConfigureAwait(false);
                         break;
+                    }
+                    if (empty)
+                    {
+                        if (expiring)
+                            await CheckAdmissions(empty: true).ConfigureAwait(false);
+                        break;
+                    }
                     await OnMonitorEventAsync(monitorEvent).ConfigureAwait(false);
                 }
+                if (!empty)
+                    await Task.Yield();
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -1086,11 +1140,5 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return;
             }
         }
-    }
-
-    private static void DisposeRejectedPacket(Message header, Message payload)
-    {
-        header.Dispose();
-        payload.Dispose();
     }
 }

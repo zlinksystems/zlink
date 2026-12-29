@@ -37,11 +37,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private readonly ZLinkStateLane _lane = new();
     private readonly HashSet<ActorBindingReplacementIdentity> _receivedBindingReplacements = [];
     private readonly bool _requireConnectionReady;
-    private readonly TaskCompletionSource<(
-        string LocalAddr,
-        string RemoteAddr,
-        long ConnectedAt
-    )> _connectionReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _connectedAt = long.MinValue;
     private int _connected;
     private readonly TaskCompletionSource<bool> _completion = new(
         TaskCreationOptions.RunContinuationsAsynchronously
@@ -319,9 +315,12 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     )
     {
         if (
-            _connectionReady.TrySetResult(
-                (localAddr, remoteAddr, connectedAt ?? _timeProvider.GetTimestamp())
-            ) && _markLivenessDue is not null
+            Interlocked.CompareExchange(
+                ref _connectedAt,
+                connectedAt ?? _timeProvider.GetTimestamp(),
+                long.MinValue
+            ) == long.MinValue
+            && _markLivenessDue is not null
         )
         {
             AwaitStateLane(
@@ -485,16 +484,17 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         var decision = await _lane
             .RunAsync(() =>
             {
+                var connectedAt = Volatile.Read(ref _connectedAt);
                 if (
                     IsClosing
-                    || !_connectionReady.Task.IsCompletedSuccessfully
-                    || _connectionReady.Task.Result.ConnectedAt > timestamp
+                    || connectedAt == long.MinValue
+                    || connectedAt > timestamp
                     || (dueTimer is not null && !ReferenceEquals(dueTimer, _livenessTimer))
                 )
                     return ZLinkStreamLivenessDecision.None;
 
                 var (next, delay) = _liveness.Evaluate(
-                    _connectionReady.Task.Result.ConnectedAt,
+                    connectedAt,
                     timestamp,
                     confirmExpiry,
                     dueTimer
@@ -752,7 +752,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         using (header)
         using (payload)
         {
-            if (!await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false))
+            if (
+                cancellationToken.IsCancellationRequested
+                || Volatile.Read(ref _suppressTerminalCallbacks) != 0
+                || !await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false)
+            )
                 return;
             // Kind 6 without the UDP prefix is caught here, once the connection's route is known.
             if (
@@ -1359,32 +1363,6 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async ValueTask<bool> EnsureConnectedAsync(CancellationToken cancellationToken)
     {
-        if (
-            _requireConnectionReady
-            && (
-                string.IsNullOrWhiteSpace(Stream.LocalAddr)
-                || string.IsNullOrWhiteSpace(Stream.RemoteAddr)
-            )
-        )
-        {
-            try
-            {
-                var metadata = await _connectionReady
-                    .Task.WaitAsync(_runtime.Registration.DefaultRequestTimeout, cancellationToken)
-                    .ConfigureAwait(false);
-                await MarkConnectedAsync(metadata.LocalAddr, metadata.RemoteAddr, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (TimeoutException timeout)
-            {
-                TryScheduleTerminal(
-                    ZlinkStreamCloseReason.TransportError,
-                    () => CloseForTransportErrorAsync(timeout)
-                );
-                return false;
-            }
-        }
-
         if (
             string.IsNullOrWhiteSpace(Stream.LocalAddr)
             || string.IsNullOrWhiteSpace(Stream.RemoteAddr)

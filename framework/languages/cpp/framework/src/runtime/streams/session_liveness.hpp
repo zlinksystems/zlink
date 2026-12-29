@@ -148,7 +148,6 @@ struct session_liveness_t
 
     std::optional<stream_close_reason_t> forced () { return forced_reason; }
 
-  private:
     static clock_t::time_point due_at (clock_t::time_point baseline,
                                        std::chrono::milliseconds timeout) noexcept
     {
