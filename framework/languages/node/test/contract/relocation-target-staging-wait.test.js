@@ -65,6 +65,7 @@ test('a failed cleanup with residual staging rejects Prepare and reports the att
 });
 
 for (const [name, relocation, outcome] of [
+  ['missing primary', undefined, 'stale'],
   ['previous publication', { relocationId: 'previous', phase: 'committed' }, 'committed'],
   ['next capture after publication', { relocationId: 'next', phase: 'captured' }, 'stale'],
   ['different target attempt', { relocationId: 'previous', phase: 'committed', target: { attemptGeneration: 2n } }, 'stale']
@@ -89,6 +90,7 @@ for (const [name, relocation, outcome] of [
       async readAuthority() {
         reading.resolve();
         await commit.promise;
+        if (relocation === undefined) return { kind: 'missing' };
         return {
           ...expected, kind: 'snapshot', authorityOwnerGeneration: 12n, ownerId: 'target',
           ownerLeaseGeneration: 2n, storeVersion: { value: 'v2' },
@@ -120,3 +122,76 @@ for (const [name, relocation, outcome] of [
     assert.equal(f.events.length, 0);
   });
 }
+
+test('an indeterminate read keeps the prior target intact until the new deadline', async (t) => {
+  const f = overlappingPrepare();
+  const reading = deferred();
+  f.stage.offer = { reservation: { prepared: { actor: { expected: {} } } } };
+  f.runtime.options.locationStore = () => ({
+    async readAuthority() {
+      reading.resolve();
+      throw new Error('Store unavailable');
+    }
+  });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const failed = assert.rejects(f.prepareTarget(),
+    error => error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded);
+  await reading.promise;
+  await turn();
+  assert.equal(f.stage.finalize, undefined);
+  t.mock.timers.tick(Number(f.prepare.deadlineUnixMs) - Date.now());
+  await failed;
+  assert.equal(f.stage.finalize, undefined);
+});
+
+test('overlapping Prepare waits for Actor Restore and holds no participants while waiting', async () => {
+  const f = fixture();
+  f.connect();
+  const entered = deferred();
+  const release = deferred();
+  const events = [];
+  class Adapter {
+    async restore() {
+      events.push('restore');
+      entered.resolve();
+      await release.promise;
+      throw new Error('first restore failed');
+    }
+  }
+  f.runtime.options.registration.spotNodes.get('mesh').actorFactoryRegistrations.Player.relocation =
+    { kind: 'snapshot', adapterType: Adapter };
+  const manager = f.runtime.options.actorManager();
+  const create = manager.prepareRelocationActor.bind(manager);
+  let staged = false;
+  manager.prepareRelocationActor = async (...args) => {
+    if (staged) throw new Error('Actor already exists on the relocation target.');
+    staged = true;
+    return create(...args);
+  };
+  manager.abortRelocationActor = () => {
+    events.push('discard');
+    staged = false;
+  };
+  f.runtime.options.actorManager = () => manager;
+  const assembly = f.runtime.targetAssemblies.get('attempt');
+  function prepare(id, generation) {
+    f.runtime.targetAssemblies.set(id, assembly);
+    const promise = f.runtime.handlePrepareControl('mesh', id,
+      { ...f.prepare, targetAttemptGeneration: generation }, 'source');
+    f.runtime.targetPrepareOperations.set(id, { promise });
+    return promise.finally(() => f.runtime.targetPrepareOperations.delete(id));
+  }
+  const first = assert.rejects(prepare('attempt', 1n), /first restore failed/);
+  await entered.promise;
+  const inventory = f.runtime.resolveTargetParticipantInventory;
+  f.runtime.resolveTargetParticipantInventory = async (...args) => {
+    if (!staged) throw new Error('authority changed after rollback');
+    return inventory(...args);
+  };
+  const second = assert.rejects(prepare('next', 2n), /authority changed after rollback/);
+  const third = assert.rejects(prepare('later', 3n), /authority changed after rollback/);
+  await turn();
+  release.resolve();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(events, ['restore', 'discard']);
+});

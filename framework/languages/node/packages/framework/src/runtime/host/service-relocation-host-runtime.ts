@@ -532,6 +532,7 @@ interface TargetRelocationOffer {
 }
 
 interface TargetPrepareOperation {
+  participants?: ServiceRelocationEnvelope['participants'];
   readonly fingerprint: string;
   readonly promise: Promise<ServiceMaintenanceRelocationReady>;
 }
@@ -4415,7 +4416,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private async awaitTargetCleanup(
     stagingId: string,
-    stage: LocalStage,
+    previous: LocalStage | TargetPrepareOperation,
     deadlineUnixMs: bigint,
     signal: AbortSignal
   ): Promise<void> {
@@ -4430,7 +4431,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const timer = scheduleDeadline(() => deadline.abort(timeout), remaining);
     const waiting = combineAbortSignals([signal, deadline.signal]);
     try {
-      await raceAbort(this.settlePreviousTarget(stagingId, stage, waiting.signal), waiting.signal);
+      // A failed Prepare rolls its hidden objects back before its promise rejects.
+      // The successor must validate its own inventory after either outcome.
+      const cleanup: Promise<unknown> =
+        'promise' in previous
+          ? Promise.allSettled([previous.promise])
+          : this.settlePreviousTarget(stagingId, previous, waiting.signal);
+      await raceAbort(cleanup, waiting.signal);
       throwIfOperationExpired(signal, deadlineUnixMs);
     } finally {
       timer.cancel();
@@ -4466,7 +4473,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         });
       signal.throwIfAborted();
       if (stage.finalize !== undefined) break;
-      if (current?.kind === 'snapshot' && !isExactSourceAuthority(current, expected)) {
+      if (
+        current !== undefined &&
+        (current.kind !== 'snapshot' || !isExactSourceAuthority(current, expected))
+      ) {
         // The old attempt reconciles its own target generation and payload in
         // readAggregateForCommitRetry. The waiting Prepare never decides publication.
         void this.beginTargetFinalize(
@@ -4628,12 +4638,27 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           envelope,
           signal
         );
-        const previous = [...this.targetStages].find(
-          ([id, stage]) =>
-            id !== stagingId &&
-            inventory.envelope.participants.some(({ key }) => stage.staging.hidden.has(key))
-        );
-        if (previous === undefined) break;
+        const { participants } = inventory.envelope;
+        const previous =
+          [...this.targetStages].find(
+            ([id, stage]) =>
+              id !== stagingId && participants.some(({ key }) => stage.staging.hidden.has(key))
+          ) ??
+          [...this.targetPrepareOperations].find(
+            ([id, operation]) =>
+              id !== stagingId &&
+              operation.participants !== undefined &&
+              operation.participants.some(({ key }) =>
+                participants.some((participant) => participant.key === key)
+              )
+          );
+        if (previous === undefined) {
+          // Claim all participants in this turn, before admission or Restore can yield.
+          // A waiting Prepare holds no claim, so overlapping aggregates cannot form a cycle.
+          const operation = this.targetPrepareOperations.get(stagingId);
+          if (operation !== undefined) operation.participants = participants;
+          break;
+        }
         await this.awaitTargetCleanup(previous[0], previous[1], request.deadlineUnixMs, signal);
       }
       const inventoryEnvelope = attachCanonicalBoundSessions(inventory.envelope, request, meshName);
