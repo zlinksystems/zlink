@@ -750,6 +750,38 @@ int local_turn_registers_reply_before_followup_push ()
     return 0;
 }
 
+int session_actor_binding_section5_reply_slot_lifecycle ()
+{
+    using namespace zlink::framework::detail;
+    for (const bool overlapping : {false, true}) {
+        auto submission = std::make_shared<stream_reply_submission_t> ();
+        bool prior_slot_released = false;
+        bool prior_delivery = false;
+        submission->reply_reservation ([&] (std::function<void ()>) {
+            return std::shared_ptr<void> (new int (0), [&] (void *value) {
+                prior_slot_released = true;
+                delete static_cast<int *> (value);
+            });
+        });
+        auto first_relay = submission->begin_relay ();
+        if (!first_relay || !submission->reserve_reply ([&] { prior_delivery = true; }))
+            return 1;
+        if (!overlapping)
+            first_relay = {};
+        auto second_relay = submission->begin_relay ();
+        if (!second_relay || !prior_slot_released || !prior_delivery)
+            return 2;
+        if (overlapping) {
+            if (submission->reserve_reply ([] {}))
+                return 3;
+            first_relay = {};
+        }
+        if (!submission->reserve_reply ([] {}))
+            return 4;
+    }
+    return 0;
+}
+
 namespace
 {
 bool expect_handoff_bytes (std::string_view boundary,
