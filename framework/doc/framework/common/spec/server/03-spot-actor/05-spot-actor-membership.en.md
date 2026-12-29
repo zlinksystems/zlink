@@ -845,7 +845,9 @@ callback completion at the deadline. The application doesn't keep the
 context or cancellation signal after the callback. `HostShutdown` doesn't
 start relocation or rollback due to callback failure. A callback exception
 ends as `ForceStopped/TeardownFailed`; deadline expiry ends as
-`ForceStopped/DeadlineExceeded`. Callback execution isn't guaranteed on
+`ForceStopped/DeadlineExceeded`. The
+[forced teardown limit](../05-location-relocation/05-host-relocation-flow.en.md#forced-teardown-limit)
+defines cleanup after the deadline and the case where the callback can't be called. Callback execution isn't guaranteed on
 process crash or `SIGKILL`. The enum, context, and standard
 cancellation expression are set by each language's interface document.
 

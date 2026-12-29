@@ -184,7 +184,7 @@ absolute deadline을 전달한다.
 | 값 | 종료 이유 | Entry Spot | User Spot | Instance Spot | 호출 조건 |
 |---:|---|---:|---:|---:|---|
 | 0 | `ExplicitClose` | X | O | O | Application이 User·Instance Spot close를 시작하고 해당 local instance를 정상적으로 정리할 때 호출한다. |
-| 1 | `HostShutdown` | O | O | O | Relocation 없이 host가 local Spot을 정리할 때 호출한다. |
+| 1 | `HostShutdown` | O | O | O | Relocation 없이 host가 local Spot을 정리할 때 호출한다. 종료 deadline이 만료돼 호출하지 못하는 경우는 [강제 정리 상한](../05-location-relocation/05-host-relocation-flow.ko.md#forced-teardown-limit)이 정한다. |
 | 2 | `RelocationOut` | X | O | O | User·Instance Spot owner를 target으로 commit한 뒤 source local instance를 정리할 때 호출한다. |
 | 3 | `IdleEvicted` | X | X | O | Instance Spot이 사용하지 않고 남아 있는 시간 기준을 넘겨 local instance를 내릴 때 호출한다. |
 

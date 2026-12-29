@@ -700,7 +700,8 @@ scope를 정리하고 Location authority와 resource를 정리한다.
 deadline만 전달하고 Framework가 deadline에 callback completion 대기를 끝낸다. Application은 callback 이후
 context와 cancellation signal을 보관하지 않는다. `HostShutdown`은 callback failure로 relocation나 rollback을
 시작하지 않는다. Callback exception은 `ForceStopped/TeardownFailed`, deadline 만료는
-`ForceStopped/DeadlineExceeded`로 끝난다. Process crash와 `SIGKILL`에서는 callback 실행을 보장하지 않는다.
+`ForceStopped/DeadlineExceeded`로 끝난다. Deadline 뒤의 정리와 callback을 호출하지 못하는 경우는
+[강제 정리 상한](../05-location-relocation/05-host-relocation-flow.ko.md#forced-teardown-limit)이 정한다. Process crash와 `SIGKILL`에서는 callback 실행을 보장하지 않는다.
 정확한 enum, context와 표준 cancellation 표현은 언어별 interface 문서가 정한다.
 
 ## 6. 모든 이동 경로가 공유하는 relocation policy
