@@ -13,6 +13,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.*;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
@@ -124,6 +125,12 @@ final class ZLinkMissingLocalActorTest {
                             null,
                             true,
                             ZLinkStreamCodec.JSON,
+                            null,
+                            new ZLinkLocationOptions().sessionRelocationSealTimeout(),
+                            new AtomicLong()::incrementAndGet,
+                            null,
+                            () -> true,
+                            Map.of(fixture.ref.meshName(), fixture.spots),
                             ignored -> {});
             // Queue a ping before binding to exercise the wire order deterministically.
             fixture.sendHeartbeatPing(connectedSession);

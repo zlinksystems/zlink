@@ -270,8 +270,9 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                                     systems.zlink.contracts.core.RoutingId.from(
                                                             "target-node");
                                             case "createActor" -> {
+                                                int requestIndex = arguments.length == 3 ? 2 : 1;
                                                 ((systems.zlink.contracts.messaging.Message)
-                                                                arguments[1])
+                                                                arguments[requestIndex])
                                                         .close();
                                                 yield new systems.zlink.framework.runtime.internal
                                                         .backend.ZLinkBackendActorRef(
@@ -332,6 +333,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                             ZLinkUserSpotAggregateStagingOwner.ActorParticipant participant,
                             ZLinkRelocationCancellation cancellation) {
                         return actors.prepareRelocatedActor(
+                                        participant.preparedActorRef().nodeRid().toString(),
                                         participant.actorId(),
                                         participant.actorType(),
                                         participant.state(),
@@ -461,9 +463,27 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                         base.timerEnvelope(),
                         List.of(
                                 new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
-                                        "actor-a", "player", new byte[] {4}, false, null),
+                                        "actor-a",
+                                        "player",
+                                        new byte[] {4},
+                                        false,
+                                        new systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkBackendActorRef(
+                                                systems.zlink.contracts.core.RoutingId.from(
+                                                        "target-node"),
+                                                "actor-a",
+                                                7)),
                                 new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
-                                        "actor-b", "player", new byte[] {4}, false, null)),
+                                        "actor-b",
+                                        "player",
+                                        new byte[] {4},
+                                        false,
+                                        new systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkBackendActorRef(
+                                                systems.zlink.contracts.core.RoutingId.from(
+                                                        "target-node"),
+                                                "actor-b",
+                                                7))),
                         base.acceptedJournal());
         try (var locationFixture =
                 new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest.Fixture(

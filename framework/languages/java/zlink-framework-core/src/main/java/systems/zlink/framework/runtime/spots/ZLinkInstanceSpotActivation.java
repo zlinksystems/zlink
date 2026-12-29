@@ -53,6 +53,11 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     @Override
+    String meshName() {
+        return context.meshName();
+    }
+
+    @Override
     public ZLinkUserSpotRelocationBarrier relocationBarrier(ZLinkActorSessionCoordinator actors) {
         return context.relocationBarrier();
     }

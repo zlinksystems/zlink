@@ -477,7 +477,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch,
   std::optional<handoff_identity_t> accepted_handoff,
-  bool allow_implicit_entry_creation)
+  bool allow_implicit_entry_creation,
+  std::shared_ptr<stream_reply_submission_t> reply_submission)
 {
     // This member coroutine can be entered through a short-lived runtime
     // wrapper. Keep the node state in the frame for the terminal path below:
@@ -1319,7 +1320,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                   final_admission.emplace ();
                   final_admission->append_result = detail::handoff_append_result_t::appended;
               },
-              actor_ref.actor_id ().value ()));
+              actor_ref.actor_id ().value (), std::move (reply_submission)));
     }
     catch (const framework_exception_t &) {
         invoked = detail::result_access_t::failure<zlink::message_t> (

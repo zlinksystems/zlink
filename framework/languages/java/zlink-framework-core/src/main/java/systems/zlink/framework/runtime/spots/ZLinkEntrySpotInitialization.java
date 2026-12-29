@@ -7,6 +7,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import java.util.List;
 
 record EntrySpotInitialization(
+        String meshName,
         RoutingId nodeRid,
         ZLinkBackendSpot backendSpot,
         List<Class<? extends ZLinkEntrySpot<?>>> entrySpots) {}

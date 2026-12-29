@@ -13,6 +13,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.StreamSocket;
 import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
@@ -47,6 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkSessionActorRebindStreamOrderTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
@@ -131,6 +133,12 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                     null,
                                     true,
                                     ZLinkStreamCodec.RAW,
+                                    null,
+                                    new ZLinkLocationOptions().sessionRelocationSealTimeout(),
+                                    new AtomicLong()::incrementAndGet,
+                                    null,
+                                    () -> true,
+                                    Map.of(MESH, spots),
                                     ignored -> {});
                     var original = await(session.bind(ref(old)));
                     var initial = readSkippingHeartbeatPings(upstream);

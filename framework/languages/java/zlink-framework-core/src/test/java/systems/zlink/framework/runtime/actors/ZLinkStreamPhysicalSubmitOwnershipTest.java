@@ -681,6 +681,12 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 null,
                 true,
                 ZLinkStreamCodec.RAW,
+                null,
+                Duration.ofSeconds(30),
+                () -> 1L,
+                null,
+                () -> true,
+                Map.of("game", owner),
                 ignored -> {});
     }
 

@@ -83,6 +83,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
                             topology,
                             java.util.Map.of(remote, 1L),
                             Runnable::run);
+            mesh.setRoutingId(local);
             var meshOperations = mesh.operationRegistry();
             try {
                 var reply = new CompletableFuture<List<Message>>();

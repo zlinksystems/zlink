@@ -3100,6 +3100,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_actor_gateway --handoff-bytes
     LABELS "framework-contract;framework-regression;framework-actor"
     TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_actor_gateway_reply_order
+    COMMAND test_cpp_framework_actor_gateway --reply-order
+    LABELS "framework-unit;framework-regression;framework-actor;stream"
+    TIMEOUT 30)
   add_zlink_framework_test(
     test_cpp_framework_stream_udp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_udp.cpp

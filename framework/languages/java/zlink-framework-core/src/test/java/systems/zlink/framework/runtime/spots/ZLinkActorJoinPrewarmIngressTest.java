@@ -1174,6 +1174,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 byte[] state,
                 systems.zlink.framework.actors.ZLinkRelocationCancellation cancellation) {
             return actors.prepareRelocatedActor(
+                            MESH,
                             request.actorId(),
                             request.stableType(),
                             state,

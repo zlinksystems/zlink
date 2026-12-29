@@ -818,6 +818,7 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 SpotNodeName = meshName,
                 RoutingId = rid,
+                EntrySpotType = typeof(ProbeEntrySpot),
                 Router = new ZLinkSpotRouterCapabilityRegistration
                 {
                     BindEndpoint = $"inproc://{meshName}",
@@ -864,6 +865,21 @@ public sealed partial class EntrySpotActorDispatchTests
         await runtime.StartAsync(CancellationToken.None);
         try
         {
+            var sharedRid = RoutingId.From("shared-fixed-mesh-node");
+            nodes["mesh-a"].Node.SetRoutingId(sharedRid);
+            nodes["mesh-b"].Node.SetRoutingId(sharedRid);
+            var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+            var firstMeshNode = state.FindSpotNodeByRoutingId("mesh-a", sharedRid);
+            var secondMeshNode = state.FindSpotNodeByRoutingId("mesh-b", sharedRid);
+            Assert.Same(runtime.GetSpotNodeRuntime("mesh-a"), firstMeshNode);
+            Assert.Same(runtime.GetSpotNodeRuntime("mesh-b"), secondMeshNode);
+            Assert.NotSame(firstMeshNode, secondMeshNode);
+            Assert.NotNull(firstMeshNode!.EntrySpotActivation);
+            Assert.NotNull(secondMeshNode!.EntrySpotActivation);
+            Assert.NotSame(firstMeshNode.EntrySpotActivation, secondMeshNode.EntrySpotActivation);
+            nodes["mesh-a"].Node.SetRoutingId(nodes["mesh-a"].Rid);
+            nodes["mesh-b"].Node.SetRoutingId(nodes["mesh-b"].Rid);
+
             foreach (var (meshName, entry) in nodes)
             {
                 var descriptor = (

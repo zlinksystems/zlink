@@ -1173,6 +1173,11 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             return ZLinkServiceRequestProgress.NONE;
         }
 
+        /** The registry that admitted this request, or null once it has ended. */
+        public ZLinkServiceOperationRegistry registeredOwner() {
+            return owner instanceof ZLinkServiceOperationRegistry registry ? registry : null;
+        }
+
         public UUID id() {
             return id;
         }

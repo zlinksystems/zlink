@@ -4206,6 +4206,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             sessionNode.setBind("inproc://jvm-m6b-bound-session-owner-" + System.nanoTime());
             actorNode.start();
             sessionNode.start();
+            actorNode.confirmLocalOwnerFence(
+                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                            actorNodeRid,
+                            actorNode.lifecycleGeneration(),
+                            "jvm-m6b-bound-actor-owner",
+                            1));
             acceptExactSource(actorNode, sessionNodeRid, sessionNode.lifecycleGeneration());
             sessionNode.connectPeer(endpoint, actorNodeRid);
 
@@ -4278,6 +4284,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             null,
                             true,
                             ZLinkStreamCodec.RAW,
+                            null,
+                            Duration.ofSeconds(30),
+                            sessionNode::bindingGenerationSeed,
+                            null,
+                            () -> true,
+                            Map.of("mesh", sessionNode.spotNode()),
                             ignored -> {});
             sessionNode.setBoundSessionSendHandler(
                     (sourceNodeRid, sourceNodeGeneration, command, payload, traceDrops) -> {

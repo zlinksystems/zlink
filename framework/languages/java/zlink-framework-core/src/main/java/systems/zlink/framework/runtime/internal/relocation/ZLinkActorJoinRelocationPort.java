@@ -20,7 +20,7 @@ public interface ZLinkActorJoinRelocationPort {
     CompletionStage<Submission> relocate(Goal goal, Duration timeout);
 
     default CompletionStage<Void> awaitTargetPublication(
-            ZLinkBackendActorRef actor, long deadlineNanos) {
+            String meshName, ZLinkBackendActorRef actor, long deadlineNanos) {
         return java.util.concurrent.CompletableFuture.completedFuture(null);
     }
 
@@ -46,6 +46,7 @@ public interface ZLinkActorJoinRelocationPort {
             UUID relocationId,
             ZLinkActorJoinOperationId operationId,
             ZLinkBackendActorRef sourceActor,
+            String sourceMeshName,
             String actorType,
             String targetSpotId,
             long targetSpotGeneration,
@@ -71,6 +72,7 @@ public interface ZLinkActorJoinRelocationPort {
             Objects.requireNonNull(relocationId, "relocationId");
             Objects.requireNonNull(operationId, "operationId");
             Objects.requireNonNull(sourceActor, "sourceActor");
+            Objects.requireNonNull(sourceMeshName, "sourceMeshName");
             Objects.requireNonNull(actorType, "actorType");
             Objects.requireNonNull(targetSpotId, "targetSpotId");
             Objects.requireNonNull(targetNodeRid, "targetNodeRid");

@@ -662,7 +662,7 @@ final class ZLinkBoundActorRouteContractTest {
                                 new Class<?>[] {ZLinkBackendStreamSocket.class},
                                 (proxy, method, arguments) -> {
                                     assertEquals("relocateBoundActor", method.getName());
-                                    assertEquals(Duration.ZERO, arguments[4]);
+                                    assertEquals(Duration.ZERO, arguments[5]);
                                     attempts.incrementAndGet();
                                     return CompletableFuture.failedFuture(bindingFailure);
                                 });
@@ -692,6 +692,7 @@ final class ZLinkBoundActorRouteContractTest {
                         CompletionException.class,
                         () ->
                                 actor.prepareNativeActorRoute(
+                                                "game",
                                                 new ZLinkBackendActorRef(
                                                         RoutingId.from("actor-node-b"),
                                                         "actor-1",
@@ -757,6 +758,7 @@ final class ZLinkBoundActorRouteContractTest {
 
         CompletionStage<Void> preparation =
                 actor.prepareNativeActorRoute(
+                        "game",
                         new ZLinkBackendActorRef(RoutingId.from("actor-node-b"), "actor-1", 7),
                         0L,
                         12,

@@ -18,13 +18,14 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 public final class ZLinkActorManagerCalls implements ZLinkActorManager {
-    private final Supplier<ZLinkActorRuntime> access;
+    private final Function<String, ZLinkActorRuntime> access;
     private final Duration defaultTimeout;
 
-    public ZLinkActorManagerCalls(Supplier<ZLinkActorRuntime> access, Duration defaultTimeout) {
+    public ZLinkActorManagerCalls(
+            Function<String, ZLinkActorRuntime> access, Duration defaultTimeout) {
         this.access = access;
         this.defaultTimeout = defaultTimeout;
     }
@@ -52,10 +53,10 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
     }
 
     private <T> CompletionStage<T> terminal(
-            java.util.function.Function<ZLinkActorRuntime, CompletionStage<T>> operation) {
+            Function<ZLinkActorRuntime, CompletionStage<T>> operation) {
         CompletionStage<T> result;
         try {
-            result = operation.apply(access.get());
+            result = operation.apply(access.apply(null));
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
@@ -81,7 +82,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
 
         @Override
         public void run() {
-            runtime = access.get();
+            runtime = access.apply(selectedMesh);
             runtime.requireCreationAdmissionOpen(actorId);
             runtime.locations.ensureOwnerAdmissionOpen();
         }

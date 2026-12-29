@@ -13,6 +13,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     RoutingId localNodeRid,
     ulong localNodeGeneration,
     ZLinkDrainAdmissionGate drainAdmission,
+    ZLinkTargetPreparationRegistry preparations,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
@@ -66,50 +67,67 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     )
     {
         ValidateAttempt(prepare, authenticatedSourceNodeRid);
-        // Host relocation §14: one new-owner lease covers Actor and SPOT
-        // staging. Shutdown waits for accepted admissions before closing targets.
-        if (!drainAdmission.TryEnterActorAdmission(out var ownerAdmission))
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ShuttingDown,
-                "Relocation target admission is sealed for drain."
-            );
-        using var ownerAdmissionLease = ownerAdmission;
-        if (targetOwnerAdmissionOpen?.Invoke() == false)
-            throw Unavailable("Relocation target owner admission is closed.");
-        await WaitForTargetReadinessAsync(prepare, envelope, cancellationToken)
+        var (context, claim) = await ClaimInventoryAsync(
+                prepare,
+                envelope,
+                lease.Clock,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-
-        switch (ObjectKind(prepare.Object.Kind))
+        try
         {
-            case ZLinkPlacementObjectKind.Actor:
-                if (standaloneActorRuntime is null)
-                    throw Unavailable("Standalone Actor target relocation is not configured.");
-                await standaloneActorRuntime
-                    .StageTargetAsync(
-                        prepare,
-                        envelope,
-                        authenticatedSourceNodeRid,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                break;
-            case ZLinkPlacementObjectKind.UserSpot:
-            case ZLinkPlacementObjectKind.InstanceSpot:
-                if (targetRuntime is null)
-                    throw Unavailable("SPOT target relocation is not configured.");
-                await targetRuntime
-                    .StageCanonicalInboundAsync(
-                        prepare,
-                        envelope,
-                        authenticatedSourceNodeRid,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                break;
-            default:
-                throw new InvalidDataException(
-                    $"Command {(byte)WireCommand.RelocationPrepare} object kind is invalid."
+            // Host relocation §14: one new-owner lease covers Actor and SPOT
+            // staging. Shutdown waits for accepted admissions before closing targets.
+            if (!drainAdmission.TryEnterActorAdmission(out var ownerAdmission))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "Relocation target admission is sealed for drain."
                 );
+            using var ownerAdmissionLease = ownerAdmission;
+            if (targetOwnerAdmissionOpen?.Invoke() == false)
+                throw Unavailable("Relocation target owner admission is closed.");
+            await WaitForTargetReadinessAsync(prepare, envelope, cancellationToken)
+                .ConfigureAwait(false);
+
+            switch (ObjectKind(prepare.Object.Kind))
+            {
+                case ZLinkPlacementObjectKind.Actor:
+                    if (standaloneActorRuntime is null)
+                        throw Unavailable("Standalone Actor target relocation is not configured.");
+                    await standaloneActorRuntime
+                        .StageTargetAsync(
+                            prepare,
+                            envelope,
+                            authenticatedSourceNodeRid,
+                            cancellationToken,
+                            claim
+                        )
+                        .ConfigureAwait(false);
+                    break;
+                case ZLinkPlacementObjectKind.UserSpot:
+                case ZLinkPlacementObjectKind.InstanceSpot:
+                    if (targetRuntime is null)
+                        throw Unavailable("SPOT target relocation is not configured.");
+                    await targetRuntime
+                        .StageCanonicalInboundAsync(
+                            context!,
+                            envelope,
+                            authenticatedSourceNodeRid,
+                            cancellationToken,
+                            claim
+                        )
+                        .ConfigureAwait(false);
+                    break;
+                default:
+                    throw new InvalidDataException(
+                        $"Command {(byte)WireCommand.RelocationPrepare} object kind is invalid."
+                    );
+            }
+        }
+        finally
+        {
+            if (claim is not null)
+                preparations.FinishPreparation(claim);
         }
 
         lease.MarkPrepared();
@@ -122,6 +140,84 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
             prepare.Object,
             ZLinkRelocationRole.Target
         );
+    }
+
+    private async ValueTask<(
+        ZLinkCanonicalSpotStageContext? Context,
+        ZLinkTargetPreparation? Claim
+    )> ClaimInventoryAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        ZLinkRelocationEnvelope envelope,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        var kind = ObjectKind(prepare.Object.Kind);
+        using var timeout = new CancellationTokenSource(Timeout.InfiniteTimeSpan, clock);
+        ZLinkCanonicalSpotStageContext? context = null;
+        ZLinkTargetPreparation? claim;
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            drainAdmission.ShutdownStartedToken,
+            timeout.Token
+        );
+        try
+        {
+            while (true)
+            {
+                waiting.Token.ThrowIfCancellationRequested();
+                if (kind != ZLinkPlacementObjectKind.Actor && targetRuntime is not null)
+                    context = await targetRuntime
+                        .ReadStageContextAsync(prepare, envelope, waiting.Token)
+                        .ConfigureAwait(false);
+                waiting.Token.ThrowIfCancellationRequested();
+                ZLinkAuthorityKey[] keys = context is null
+                    ? [ZLinkActorAuthorityPayloadCodec.AuthorityKey(prepare.Object.ObjectId)]
+                    : context
+                        .Actors.Select(actor =>
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
+                        )
+                        .Append(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(context.SpotId))
+                        .Distinct()
+                        .ToArray();
+                claim = new(prepare, keys);
+                var previous = preparations.ClaimPreparation(claim);
+                if (previous is null)
+                    return (context, claim);
+                if (previous.Prepare == prepare && previous.HasStage)
+                    return (context, null);
+                var remaining =
+                    DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs))
+                    - clock.GetUtcNow();
+                if (remaining <= TimeSpan.Zero)
+                    timeout.Cancel();
+                else
+                    timeout.CancelAfter(remaining);
+                if (
+                    previous.Prepare.RelocationId == prepare.RelocationId
+                    && !previous.Prepared.IsCompleted
+                )
+                    await previous.Prepared.WaitAsync(waiting.Token).ConfigureAwait(false);
+                else
+                    await previous.WaitAsync(claim, waiting.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+            when (drainAdmission.ShutdownStartedToken.IsCancellationRequested)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Relocation target is stopping."
+            );
+        }
+        catch (OperationCanceledException)
+            when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Relocation preparation deadline elapsed."
+            );
+        }
     }
 
     public void ReadySubmitted(

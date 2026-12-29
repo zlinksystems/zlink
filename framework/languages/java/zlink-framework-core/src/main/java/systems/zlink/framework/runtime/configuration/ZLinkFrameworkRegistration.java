@@ -309,7 +309,8 @@ public final class ZLinkFrameworkRegistration {
                         .filter(channel -> channel.kind() == ChannelKind.CLIENT_SERVER)
                         .map(ChannelRegistration::name)
                         .collect(Collectors.toSet());
-        int actorCapableNodes = 0;
+        int legacyActorNodes = 0;
+        boolean meshHasActorFactories = false;
         boolean objectRoleConfigured = false;
         for (MeshNodeRegistration meshNode : meshNodes) {
             meshNode.validate();
@@ -323,6 +324,7 @@ public final class ZLinkFrameworkRegistration {
                 }
             }
             objectRoleConfigured |= meshNode.objectRoleEnabled();
+            meshHasActorFactories |= !meshNode.actorFactories().isEmpty();
             if (meshNode.objectRoleEnabled()
                     && !meshNode.objectServer()
                     && !meshNode.nodeHandlers().isEmpty()) {
@@ -330,17 +332,14 @@ public final class ZLinkFrameworkRegistration {
                         "Object Client cannot register application Node direct handlers: "
                                 + meshNode.meshName());
             }
-            if (!meshNode.actorFactories().isEmpty()) {
-                actorCapableNodes++;
-            }
         }
         for (SpotNodeRegistration spotNode : spotNodes) {
             spotNode.validate();
             if (!spotNode.actorFactories().isEmpty()) {
-                actorCapableNodes++;
+                legacyActorNodes++;
             }
         }
-        if (actorCapableNodes > 1) {
+        if (legacyActorNodes > 1 || (legacyActorNodes == 1 && meshHasActorFactories)) {
             throw new ZLinkConfigurationException(
                     "actor factory registration is ambiguous because more than one mesh node owns"
                             + " actor factories");
