@@ -55,12 +55,18 @@ test('R4 request failure extraction preserves connector codes in reply hooks and
   await connector.close();
 });
 
-test('R4 uncoded custom payload codec failure propagates at public request construction', async () => {
+test('R4 custom payload codec failure is ValidationFailed at public request construction', async () => {
   const failure = new TypeError('custom payload encode failed');
   const connector = api.zlinkStreamConnectorFactory.create({
     endpoint: 'ws://node-r4.invalid',
     codec: { encode() { throw failure; }, decode() { throw failure; } }
   });
-  assert.throws(() => connector.request({ value: 1 }), (actual) => actual === failure);
+  assert.throws(
+    () => connector.request({ value: 1 }),
+    (actual) =>
+      actual instanceof api.ZlinkStreamException &&
+      actual.error.code === api.ZlinkStreamErrorCode.ValidationFailed &&
+      actual.error.cause === failure
+  );
   await connector.close();
 });
