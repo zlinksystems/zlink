@@ -69,6 +69,7 @@ export interface ZLinkActorPlacementTarget {
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
@@ -614,21 +615,39 @@ export class ZLinkActorPlacementCoordinator {
     }
     const pending = current.pendingCreation!;
     let local!: Awaited<ReturnType<typeof materialize>>;
+    let hasLocal = false;
+    let localDiscarded = false;
+    const discardLocal = async (
+      candidate?: Awaited<ReturnType<typeof materialize>>
+    ): Promise<void> => {
+      const target = candidate ?? (hasLocal ? local : undefined);
+      if (target === undefined || target.result === 'failed' || localDiscarded) return;
+      localDiscarded = true;
+      await target.onDiscarded?.();
+    };
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
     let readyCommitSubmitted = false;
     try {
       signal.throwIfAborted();
       const requestPayload = await readCreationRequest(this.options.store, pending, signal);
-      local =
-        requestPayload === undefined
-          ? {
-              result: 'failed',
-              error: createInternalFrameworkException(
-                ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-                'Actor creation request failed integrity validation.'
-              )
-            }
-          : await awaitWithAbort(materialize(requestPayload, current, signal), signal);
+      if (requestPayload === undefined) {
+        local = {
+          result: 'failed',
+          error: createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            'Actor creation request failed integrity validation.'
+          )
+        };
+        hasLocal = true;
+      } else {
+        const materializing = materialize(requestPayload, current, signal);
+        const observed = materializing.then(async (materialized) => {
+          if (signal.aborted && !readyCommitSubmitted) await discardLocal(materialized);
+          return materialized;
+        });
+        local = await awaitWithAbort(observed, signal);
+        hasLocal = true;
+      }
       signal.throwIfAborted();
       if (local.result === 'failed') {
         completion = await this.options.store.completeCreation(
@@ -691,9 +710,21 @@ export class ZLinkActorPlacementCoordinator {
           },
           undefined
         );
+        if (
+          local.result === 'created'
+            ? completion.kind !== 'created' && completion.kind !== 'alreadyCompleted'
+            : completion.kind !== 'rejected' && completion.kind !== 'alreadyCompleted'
+        ) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            `Actor '${record.actorId}' creation completion lost its reservation.`
+          );
+        }
       }
     } catch (error) {
+      if (!readyCommitSubmitted) await discardLocal();
       if (readyCommitSubmitted) {
+        const shutdownSignal = this.options.shutdownSignal?.();
         const settled = await settleCreationCommit<
           | {
               readonly kind: 'terminal';
@@ -704,10 +735,12 @@ export class ZLinkActorPlacementCoordinator {
         >(
           async () => {
             const retained = await this.options.store.readCreationTerminal(
-              terminalPublicationIdentity(record)
+              terminalPublicationIdentity(record),
+              shutdownSignal
             );
             const authority = await this.options.store.readAuthority(
-              encodeAuthorityKey(key.kind, key.globalId)
+              encodeAuthorityKey(key.kind, key.globalId),
+              shutdownSignal
             );
             if (retained.kind === 'found')
               return {
@@ -730,7 +763,8 @@ export class ZLinkActorPlacementCoordinator {
             )
               return { kind: 'reservation' as const };
             const confirmed = await this.options.store.readCreationTerminal(
-              terminalPublicationIdentity(record)
+              terminalPublicationIdentity(record),
+              shutdownSignal
             );
             return confirmed.kind === 'found'
               ? {
@@ -744,14 +778,18 @@ export class ZLinkActorPlacementCoordinator {
               : { kind: 'lost' as const };
           },
           async () => {
-            const aborted = await this.options.store.abort({
-              key,
-              reservationId: record.reservation.reservationId,
-              expectedStoreVersion: current.storeVersion.value,
-              target: creationTarget(current)
-            });
+            const aborted = await this.options.store.abort(
+              {
+                key,
+                reservationId: record.reservation.reservationId,
+                expectedStoreVersion: current.storeVersion.value,
+                target: creationTarget(current)
+              },
+              shutdownSignal
+            );
             return aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted';
-          }
+          },
+          shutdownSignal
         );
         if (settled.kind === 'settled' && settled.value.kind === 'terminal') {
           if (
@@ -761,7 +799,7 @@ export class ZLinkActorPlacementCoordinator {
             sameAuthorityIncarnation(settled.value.authority, current)
           )
             local.onPublished?.(settled.value.authority);
-          else if (local.result !== 'failed') await local.onDiscarded?.();
+          else if (local.result !== 'failed') await discardLocal();
           return remoteActorCreateResult(settled.value.terminal, record.reservation.targetNodeRid);
         }
         if (settled.kind === 'settled' && settled.value.kind === 'committed') {
@@ -769,10 +807,10 @@ export class ZLinkActorPlacementCoordinator {
             local.onPublished?.(settled.value.authority);
             return actorResult('created', local.actor, local.reply);
           }
-          if (local.result !== 'failed') await local.onDiscarded?.();
+          if (local.result !== 'failed') await discardLocal();
         }
         if (settled.kind === 'settled') throw error;
-        if (local.result !== 'failed') await local.onDiscarded?.();
+        if (local.result !== 'failed') await discardLocal();
         readyCommitSubmitted = false;
       }
       const cleanup = createObjectOperationDeadline(

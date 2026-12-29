@@ -71,6 +71,7 @@ const SPOT_CREATE_FAILED_TERMINAL = encodeCreationOperationTerminal({
 });
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly target: (
@@ -782,16 +783,27 @@ export class ZLinkUserSpotCreationCoordinator {
           },
           undefined
         );
+        if (committed.kind !== 'committed' && committed.kind !== 'alreadyCommitted') {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RequestFailed,
+            `Remote User Spot Ready commit failed: ${committed.kind}.`
+          );
+        }
       } catch (error) {
         if (readyCommitSubmitted) {
+          const shutdownSignal = this.options.shutdownSignal?.();
           const settled = await settleCreationCommit<
             | { readonly kind: 'terminal'; readonly terminal: Uint8Array }
             | { readonly kind: 'committed'; readonly authority: ZLinkAuthoritySnapshot }
           >(
             async () => {
-              const retained = await this.options.store.readCreationTerminal(operation);
+              const retained = await this.options.store.readCreationTerminal(
+                operation,
+                shutdownSignal
+              );
               const authority = await this.options.store.readAuthority(
-                encodeAuthorityKey('user_spot', record.spotId)
+                encodeAuthorityKey('user_spot', record.spotId),
+                shutdownSignal
               );
               if (retained.kind === 'found')
                 return {
@@ -814,7 +826,10 @@ export class ZLinkUserSpotCreationCoordinator {
                 authority.pendingCreation?.reservationId === reservation.reservationId
               )
                 return { kind: 'reservation' as const };
-              const confirmed = await this.options.store.readCreationTerminal(operation);
+              const confirmed = await this.options.store.readCreationTerminal(
+                operation,
+                shutdownSignal
+              );
               return confirmed.kind === 'found'
                 ? {
                     kind: 'settled' as const,
@@ -823,9 +838,10 @@ export class ZLinkUserSpotCreationCoordinator {
                 : { kind: 'lost' as const };
             },
             async () => {
-              const aborted = await this.options.store.abort(reservation);
+              const aborted = await this.options.store.abort(reservation, shutdownSignal);
               return aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted';
-            }
+            },
+            shutdownSignal
           );
           if (settled.kind === 'settled' && settled.value.kind === 'terminal') {
             await local.publication?.abort();
@@ -856,12 +872,6 @@ export class ZLinkUserSpotCreationCoordinator {
           'User Spot Ready commit Store operation failed.',
           false,
           error
-        );
-      }
-      if (committed.kind !== 'committed' && committed.kind !== 'alreadyCommitted') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          `Remote User Spot Ready commit failed: ${committed.kind}.`
         );
       }
       const readySpot: SpotRef = {
