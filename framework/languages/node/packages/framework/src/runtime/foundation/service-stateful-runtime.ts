@@ -605,6 +605,7 @@ export interface ServiceInstanceActivationAuthority {
  * Store operation completes; the binding callback itself never blocks.
  */
 export interface ServiceAsyncInstanceActivationAuthority {
+  readonly shutdownSignal?: AbortSignal | undefined;
   read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
@@ -4450,6 +4451,7 @@ export class ServiceStatefulRuntime {
       return;
     }
     if (!this.acceptsLocalMissingInstancePlacement()) {
+      if (current.kind !== 'ready') requireInstanceCreationOpen(authority);
       // A draining or retiring node must not create a successor generation
       // from a stale client route while relocation is publishing its target.
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
@@ -4513,6 +4515,7 @@ export class ServiceStatefulRuntime {
           throw new ServiceStaleGenerationError('spot', target.targetSpotId);
         }
       }
+      requireInstanceCreationOpen(authority);
       const { reservation } = await authority.reserve(target, record.deadlineUnixMs);
       if (this.closed || deadline.signal.aborted) {
         await authority.abort(target, reservation);
@@ -7889,6 +7892,15 @@ function requestSourceUnavailable(nodeRid: string): ZLinkFrameworkException {
     ZLinkFrameworkErrorKind.Unavailable,
     `Request source '${nodeRid}' has no live MeshNode descriptor.`
   );
+}
+
+function requireInstanceCreationOpen(authority: ServiceAsyncInstanceActivationAuthority): void {
+  if (authority.shutdownSignal?.aborted) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ShuttingDown,
+      'Runtime stopped during Instance activation.'
+    );
+  }
 }
 
 function activationRefused(): ZLinkFrameworkException {

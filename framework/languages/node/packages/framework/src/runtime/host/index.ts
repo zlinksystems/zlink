@@ -2482,6 +2482,7 @@ export class ZLinkFrameworkRuntimeHost
         this.registerInstanceApplicationLifecycle(meshName, activationNode, spotManager);
       }
       const authority = new ZLinkInstanceActivationAuthority({
+        shutdownSignal: this.shutdownRequested.signal,
         store: locationStore,
         meshName,
         owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,

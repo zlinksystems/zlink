@@ -3813,6 +3813,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         new ZLinkLocationOwnerToken(
                                                                 descriptor.ownerId(),
                                                                 descriptor.leaseGeneration());
+                                                // §7.1: relocation keeps the admission already
+                                                // held.
+                                                ZLinkActivationAdmission.requireOpen(
+                                                        activationAdmission(
+                                                                        envelope.targetMeshName())
+                                                                .isShuttingDown(),
+                                                        false,
+                                                        "Instance Spot activation");
                                                 return ZLinkTargetReservation.reserve(
                                                                 store,
                                                                 tracker,

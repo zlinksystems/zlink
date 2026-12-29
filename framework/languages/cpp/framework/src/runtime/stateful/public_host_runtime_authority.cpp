@@ -1083,10 +1083,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                   std::string_view (*envelope.value ().deadline), receipt);
         }
         previous = co_await _lifecycle_configuration_lane.run_task ([&] {
-            if (_closing || !_started
-                || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
-                throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                             "Instance Spot activation target stopped");
+            require_instance_activation_open (_started, _closing,
+                                              *_options.mesh.shutdown_admission_seal);
             const auto found = _instance_spot_activation_admissions.find (spot_id);
             std::shared_ptr<instance_activation_operation_t> tail;
             if (found != _instance_spot_activation_admissions.end ()) {

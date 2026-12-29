@@ -9,6 +9,15 @@ namespace zlink::framework::runtime::host
 using public_host_runtime_detail::trace_mesh_host_enabled;
 using ::zlink::framework::detail::mesh_trace_enabled;
 
+// Both checks run in the lifecycle lane. A relocation is not a shutdown.
+inline void
+require_instance_activation_open (bool started, bool closing, const std::atomic_bool &shutdown_seal)
+{
+    if (!started || closing || shutdown_seal.load (std::memory_order_acquire))
+        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                     "Instance Spot activation target stopped");
+}
+
 struct activation_terminal_t
 {
     std::function<task_t<void> (bool)> preparation;

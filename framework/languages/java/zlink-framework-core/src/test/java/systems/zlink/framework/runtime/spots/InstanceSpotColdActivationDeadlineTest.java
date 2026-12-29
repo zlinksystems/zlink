@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -14,6 +16,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -51,6 +54,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -131,6 +135,119 @@ final class InstanceSpotColdActivationDeadlineTest {
                             "Ready owner rejected one-way cold activation with expired deadline: "
                                     + secondFailure.join());
             assertEquals(2, pingCount.get());
+        }
+    }
+
+    @ParameterizedTest(name = "Location runtime §7.1 ({index})")
+    @ValueSource(booleans = {false, true})
+    void locationRuntimeSection71(boolean afterAdmission) throws Exception {
+        pingCount = new AtomicInteger();
+        echoCount = new AtomicInteger();
+        pingArrived = new CompletableFuture<>();
+        var clock = new MutableClock(INITIAL_MS);
+        var provider = new ZLinkInMemoryLocationStore();
+        var options = options(provider);
+        String spotId = "section-71-" + UUID.randomUUID();
+        var key = ZLinkAuthorityKeyCodec.spot(spotId);
+        var entered = new CompletableFuture<Void>();
+        var reading = new AtomicBoolean();
+        var release = new CompletableFuture<Void>();
+        var reserves = new AtomicInteger();
+        var delegate = new ZLinkProviderLocationRepository(provider);
+        var repository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("reserve"))
+                                        reserves.incrementAndGet();
+                                    try {
+                                        var answer = method.invoke(delegate, args);
+                                        boolean authority =
+                                                method.getName().equals("read")
+                                                        && key.equals(args[0]);
+                                        if (authority) reading.set(true);
+                                        if (afterAdmission
+                                                ? method.getName().equals("listMeshNodes")
+                                                        && reading.get()
+                                                : authority) {
+                                            entered.complete(null);
+                                            return release.thenCompose(
+                                                    ignored -> (CompletionStage<?>) answer);
+                                        }
+                                        return answer;
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .spotActivationClock(clock)
+                        .hostLocationStore(repository);
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, java.time.Duration.ofSeconds(5));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var meshNode = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(MESH);
+            var descriptor =
+                    repository
+                            .listMeshNodes(MESH, new ZLinkPageRequest(10, null))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .get(0);
+
+            var first = new CompletableFuture<Throwable>();
+            var second = new CompletableFuture<Throwable>();
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    true,
+                    EXPIRED_DEADLINE_MS,
+                    new Echo("a"),
+                    first);
+            entered.get(5, TimeUnit.SECONDS);
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    true,
+                    EXPIRED_DEADLINE_MS,
+                    new Echo("b"),
+                    second);
+            spots.sealAdmissionsForShutdown();
+            release.complete(null);
+            meshNode.spotNode()
+                    .instanceActivationTerminals()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(0, reserves.get());
+            for (var reply : List.of(first, second)) {
+                var cause = unwrap(reply.get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+            }
+            assertEquals(0, echoCount.get());
+            assertFalse(ZLinkSpotRuntimeTestAccess.hasLocalSpot(spots, spotId));
+            assertEquals(0, spots.activationAdmission(MESH).snapshot().active());
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    repository
+                            .read(key, () -> false)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+        } finally {
+            release.complete(null);
         }
     }
 

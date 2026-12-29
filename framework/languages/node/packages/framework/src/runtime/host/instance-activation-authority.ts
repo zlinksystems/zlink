@@ -47,6 +47,7 @@ export interface ZLinkInstanceActivationAuthorityOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly meshName: string;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
+  readonly shutdownSignal?: AbortSignal;
   readonly tracker?: ZLinkUnconfirmedReservationTracker;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
@@ -62,6 +63,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
 
   constructor(private readonly options: ZLinkInstanceActivationAuthorityOptions) {
     this.tracker = options.tracker ?? new ZLinkUnconfirmedReservationTracker();
+  }
+
+  get shutdownSignal(): AbortSignal | undefined {
+    return this.options.shutdownSignal;
   }
 
   async read(
@@ -112,7 +117,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
       return refreshed.kind === 'snapshot'
-        ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
+        ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed), true)
         : { kind: 'missing' };
     }
     return resolved;
@@ -390,7 +395,8 @@ function readInstanceAuthorityPayload(
 function readyRead(
   snapshot: ZLinkAuthoritySnapshot,
   target: ServiceInstanceActivationTarget,
-  decoded: ReturnType<typeof decodeServiceInstanceAuthorityPayload>
+  decoded: ReturnType<typeof decodeServiceInstanceAuthorityPayload>,
+  includeRemoteReady = false
 ): ServiceInstanceAuthorityRead {
   if (
     decoded?.state === 'coldActivating' &&
@@ -424,8 +430,9 @@ function readyRead(
     decoded.ownerMeshName !== snapshot.allocation.descriptor.meshName ||
     decoded.ownerNodeGeneration !== snapshot.allocation.descriptorLifecycleGeneration ||
     !routingIdsEqual(decoded.ownerNodeRid, snapshot.allocation.descriptor.rid) ||
-    !routingIdsEqual(target.targetNodeRid, snapshot.allocation.descriptor.rid) ||
-    target.targetNodeGeneration !== snapshot.allocation.descriptorLifecycleGeneration
+    (routingIdsEqual(target.targetNodeRid, snapshot.allocation.descriptor.rid)
+      ? target.targetNodeGeneration !== snapshot.allocation.descriptorLifecycleGeneration
+      : !includeRemoteReady)
   ) {
     return { kind: 'missing' };
   }

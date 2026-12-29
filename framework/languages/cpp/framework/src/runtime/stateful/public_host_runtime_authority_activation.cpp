@@ -691,6 +691,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     co_await _lifecycle_configuration_lane.run_task ([&] {
         const auto tail = _instance_spot_activation_admissions.find (request.target.spot_id);
         if (tail != _instance_spot_activation_admissions.end () && !settled ()) {
+            require_instance_activation_open (_started, _closing,
+                                              *_options.mesh.shutdown_admission_seal);
             auto &received = *operation->received;
             if (!operation_key.empty ())
                 received.insert_or_assign (operation_key, operation);

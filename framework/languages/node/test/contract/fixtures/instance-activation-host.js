@@ -140,12 +140,15 @@ async function fixture(
       }
     };
     const runtime = new internal.ServiceStatefulRuntime(
-      { setServiceIngress() {}, topology: { localDescriptor: () => undefined } },
+      { setServiceIngress() {}, topology: { localDescriptor: () => host.descriptor } },
       rid,
       lifecycleGeneration
     );
     runtimes.push(runtime);
+    host.runtime = runtime;
+    host.shutdown = new AbortController();
     host.authority = new ZLinkInstanceActivationAuthority({
+      shutdownSignal: host.shutdown.signal,
       store,
       meshName,
       owner: () => host.owner

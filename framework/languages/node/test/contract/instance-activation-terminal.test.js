@@ -371,3 +371,79 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
     });
   }
 }
+
+test('Location runtime §7.1 (1)', { timeout: 10000 }, async (t) => {
+  const { fixture, SPOT } = require('./fixtures/instance-activation-host');
+  const deferred = require('./helpers/deferred.cjs');
+  const f = await fixture(t, true);
+  const host = await f.start('target', 'owner');
+  const read = deferred();
+  const release = deferred();
+  f.holdReads((key) => {
+    if (!key.value.startsWith('authority\0')) return;
+    read.resolve();
+    return release.promise;
+  });
+  let admitted = 0;
+  const request = () => host.receive(host.record(SPOT, 'room', 'request'), () => admitted++);
+  const first = request();
+  await read.promise;
+  const second = request();
+  host.shutdown.abort();
+  release.resolve();
+  const results = await Promise.allSettled([first, second]);
+  assert.equal(f.authorityWrites.length, 0);
+  assert.equal(host.factories, 0);
+  assert.equal(admitted, 0);
+  assert.equal(host.runtime.pendingInstanceActivations.size, 0);
+  assert.equal((await f.read()).kind, 'missing');
+  for (const result of results) {
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.reason.kind, framework.ZLinkFrameworkErrorKind.ShuttingDown);
+  }
+});
+
+test('Location runtime §7.1 (2)', async (t) => {
+  const { fixture } = require('./fixtures/instance-activation-host');
+  const f = await fixture(t, true);
+  const owner = await f.start('first', 'owner');
+  const other = await f.start('second', 'other');
+  await owner.activate();
+  other.shutdown.abort();
+  await assert.rejects(other.activate(), { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
+  assert.equal(other.factories, 0);
+});
+
+test('Location runtime §7.1 (3)', async () => {
+  let closed = 0;
+  class Room {
+    onClosing() {
+      closed++;
+    }
+  }
+  const manager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    ),
+    spotFactories: [Room],
+    instanceSpotFactories: new Map([['mesh', new Map([['Room', Room]])]])
+  });
+  for (const ready of [false, true]) {
+    await manager.materializeInstance('mesh', 'Room', 'room', 1n, undefined, 'first-terminal');
+    if (ready) manager.publishInstance({ targetSpotId: 'room', objectGeneration: 1n }, 'mesh');
+    await manager.discardInstance('mesh', 'room');
+    assert.equal(closed, ready ? 1 : 0);
+  }
+});
+
+test('Location runtime §7.1 (4)', async (t) => {
+  const { fixture } = require('./fixtures/instance-activation-host');
+  const f = await fixture(t, true);
+  const host = await f.start('target', 'owner');
+  host.descriptor = { state: 'retiring', placementWeight: 0 };
+  await assert.rejects(host.activate(), { name: 'ServiceStaleGenerationError' });
+  host.shutdown.abort();
+  await assert.rejects(host.activate(), { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown });
+  assert.equal(f.authorityWrites.length, 0);
+});

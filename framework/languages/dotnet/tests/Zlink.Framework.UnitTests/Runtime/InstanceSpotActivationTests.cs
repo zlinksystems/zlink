@@ -20,6 +20,60 @@ public sealed class InstanceSpotActivationTests
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public async Task Location_runtime_section_7_1()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var submissions = 0;
+        host.Store.OnReserve = (apply, _) =>
+        {
+            Interlocked.Increment(ref submissions);
+            return apply();
+        };
+        var read = host.Hold();
+        host.Store.BeforeAuthorityRead = read.PassAsync;
+        var first = host.Arrive("a");
+        await read.Entered;
+        var second = host.Arrive("b");
+        var last = host.Entering;
+        host.BeginShutdown();
+        read.Release();
+
+        foreach (var request in new[] { first, second })
+        {
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                request.WaitAsync(TestTimeouts.Hang)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        }
+        await last!.WaitAsync(TestTimeouts.Hang);
+        Assert.Null(host.Entering);
+        Assert.Equal(0, submissions);
+        Assert.Empty(host.State.InitializedGenerations);
+        Assert.Empty(host.Handled);
+        Assert.Equal("Missing", await host.AuthorityAsync());
+    }
+
+    [Fact]
+    public async Task Location_runtime_section_7_1_case_2()
+    {
+        await using var owner = await ActivationHost.StartAsync();
+        await using var other = await owner.StartPeerAsync();
+        await AssertOkAsync(owner.Arrive("a"));
+        var before = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            other.Arrive("b").WaitAsync(TestTimeouts.Hang)
+        );
+        other.BeginShutdown();
+        var after = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            other.Arrive("c").WaitAsync(TestTimeouts.Hang)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, before.Kind);
+        Assert.Equal(before.Kind, after.Kind);
+        Assert.Empty(other.State.InitializedGenerations);
+        Assert.Empty(other.Handled);
+        Assert.Equal("Ready", await owner.AuthorityAsync());
+    }
+
+    [Fact]
     public async Task Messages_run_in_arrival_order_after_ready()
     {
         await using var host = await ActivationHost.StartAsync();
@@ -503,6 +557,9 @@ internal sealed class ActivationHost : IAsyncDisposable
         );
     }
 
+    internal async Task<ActivationHost> StartPeerAsync() =>
+        new(await SpotCloseHost.StartAsync(new SpotCloseFaultStore(Store)), Store, _records);
+
     internal IInstanceSpotTurn Enter() => _target.Enter(SpotId);
 
     internal Task<InstanceSpotActivationTerminal?> Arrive(
@@ -603,7 +660,11 @@ internal sealed class ActivationHost : IAsyncDisposable
         return held;
     }
 
-    private HeldStep Hold()
+    internal Task? Entering => _target.Entering(SpotId);
+
+    internal void BeginShutdown() => _host.Runtime.DrainAdmission.ClaimShutdown();
+
+    internal HeldStep Hold()
     {
         var held = new HeldStep();
         _held.Add(held);

@@ -634,6 +634,27 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
         arrival.StartDeadline();
         arrival.Ended.ThrowIfCancellationRequested();
+        if (catalog.Runtime.DrainAdmission.IsShuttingDown)
+        {
+            // Keep the answer for an existing owner without submitting a new reservation.
+            if (
+                snapshot is not null
+                && owned is null
+                && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+            )
+            {
+                if (
+                    snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
+                    || snapshot.Allocation.StableType != operation.Target.StableType
+                )
+                    throw TypeMismatch(operation);
+                throw ReserveFailure(operation, new ZLinkObjectReserveResult.Conflict(read));
+            }
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Instance Spot activation is closed on this host."
+            );
+        }
         var activation = new Activation(catalog, operation);
         var work = ActivateAsync(activation, arrival, key, requestSource);
         try

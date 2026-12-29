@@ -83,6 +83,7 @@ struct ordered_reads_t final : rt::in_memory_location_repository_t
     fw::task_t<fw::object_reserve_result_t>
     reserve_core (fw::object_reserve_request_t request, std::stop_token cancellation = {}) override
     {
+        ++reserves;
         if (pause_reserve) {
             reserve_started.complete (fw::result_t<void>::success ());
             co_await reserve_release.task ();
@@ -96,6 +97,7 @@ struct ordered_reads_t final : rt::in_memory_location_repository_t
     bool pause_reserve = false;
     bool pause_second_read = false;
     std::atomic_bool pause{false};
+    std::atomic_int reserves{0};
     std::atomic_int reads{0};
     fw::task_completion_source_t<void> started, release, second_started, second_release,
       reserve_started, reserve_release;
@@ -110,6 +112,7 @@ struct cold_route_deadline_harness_t
     std::vector<int> dispatch_started;
     zlink::framework::location_owner_token_t owner;
     std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t> target;
+    std::shared_ptr<std::atomic_bool> seal = std::make_shared<std::atomic_bool> (false);
     std::atomic_int prepares{0};
     std::atomic_int dispatches{0};
     bool pause_first_dispatch = false;
@@ -163,6 +166,7 @@ struct cold_route_deadline_harness_t
                                   .lifecycle_generation = 1,
                                   .descriptor_revision = 1,
                                   .advertised_endpoint = "tcp://127.0.0.1:0"},
+                   .shutdown_admission_seal = seal,
                    .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
         target->configure_instance_spot_operations (
           store, [this] { return owner; },
@@ -248,6 +252,25 @@ struct cold_route_deadline_harness_t
             command.activation.operation = {1, static_cast<std::uint64_t> (item)};
             command.activation.reply_route_id = 1;
         }
+        return command;
+    }
+
+    wire::instance_activation_message_t cold_request (std::uint64_t operation_id, int item)
+    {
+        auto command = make_cold_command (true);
+        const auto request_deadline = std::chrono::system_clock::now () + std::chrono::seconds (30);
+        command.activation.target.deadline_unix_ms =
+          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                        request_deadline.time_since_epoch ())
+                                        .count ());
+        command.activation.operation = {1, operation_id};
+        command.activation.reply_route_id = 1;
+        command.application_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::request,
+           .message_name = "probe",
+           .deadline = rt::messaging::format_utc_deadline (request_deadline)},
+          zlink::message_t::from (std::vector<std::uint8_t>{static_cast<std::uint8_t> (item)}));
+        command.metadata = std::map<std::string, std::string>{{"item", std::to_string (item)}};
         return command;
     }
 
@@ -469,6 +492,35 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ActivationAdmissionScope)
     EXPECT_EQ (host.items (), (std::vector<int>{2}));
 }
 
+TEST (ZLinkFrameworkInstanceSpotActivation, LocationRuntimeSection7_1)
+{
+    using namespace std::chrono_literals;
+    using access_t = rt::host::public_host_runtime_test_access_t;
+    using reply_t = rt::host::instance_spot_activation_result_t;
+    cold_route_deadline_harness_t host ("section-7-1", false);
+    host.store->pause = true;
+    std::optional<reply_t> first, second;
+    auto a = access_t::activate (*host.target, host.cold_request (71, 1),
+                                 [&] (auto result) { first = std::move (result); });
+    ASSERT_TRUE (host.store->started.task ().result_for (2s));
+    auto b = access_t::activate (*host.target, host.cold_request (72, 2),
+                                 [&] (auto result) { second = std::move (result); });
+    host.seal->store (true);
+    host.store->release.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (a.result_for (2s));
+    ASSERT_TRUE (b.result_for (2s));
+    EXPECT_EQ (0, host.store->reserves.load ());
+    EXPECT_EQ (0, host.prepares.load ());
+    EXPECT_EQ (0, host.dispatches.load ());
+    EXPECT_FALSE (access_t::latest_activation (*host.target, "room"));
+    for (const auto *reply : {&first, &second}) {
+        ASSERT_TRUE (*reply);
+        const auto error = rt::messaging::request_failure_mapper_t{}.reply_header_exception (
+          (*reply)->terminal_result, (*reply)->failure_code, "Instance Spot activation");
+        EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error.kind ());
+    }
+}
+
 TEST (ZLinkFrameworkInstanceSpotActivation, RepeatedOperationDuringActivationRunsOnce)
 {
     using namespace std::chrono_literals;
@@ -513,30 +565,13 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     host.store->pause = true;
     host.store->pause_second_read = true;
     host.pause_first_dispatch = true;
-    const auto make_cold_operation = [&] (std::uint64_t operation_id, int item) {
-        auto command = host.make_cold_command (true);
-        const auto request_deadline = std::chrono::system_clock::now () + 30s;
-        command.activation.target.deadline_unix_ms =
-          static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                        request_deadline.time_since_epoch ())
-                                        .count ());
-        command.activation.operation = {1, operation_id};
-        command.activation.reply_route_id = 1;
-        command.application_payload = rt::messaging::encode_instance_spot_application (
-          {.kind = rt::messaging::message_kind_t::request,
-           .message_name = "probe",
-           .deadline = rt::messaging::format_utc_deadline (request_deadline)},
-          zlink::message_t::from (std::vector<std::uint8_t>{static_cast<std::uint8_t> (item)}));
-        command.metadata = std::map<std::string, std::string>{{"item", std::to_string (item)}};
-        return command;
-    };
     const auto make_ready_operation = [&] (int item) {
         auto command = host.ready ("room", item, false);
         command.activation.message_follow_hop_count = 1;
         command.activation.operation = {1, 72};
         return command;
     };
-    auto first = access_t::activate (*host.target, make_cold_operation (71, 1), [] (auto) {});
+    auto first = access_t::activate (*host.target, host.cold_request (71, 1), [] (auto) {});
     ASSERT_TRUE (host.store->started.task ().result_for (2s));
     auto joined = access_t::activate (*host.target, make_ready_operation (2), [] (auto) {});
     host.store->release.complete (fw::result_t<void>::success ());

@@ -536,25 +536,27 @@ export class ZLinkSpotActivationLifecycle {
     }
   }
 
-  async discardInstance(activation: ZLinkSpotActivation): Promise<void> {
+  async discardInstance(activation: ZLinkSpotActivation, published: boolean): Promise<void> {
     const errors: unknown[] = [];
     try {
       await this.discardPreparation(activation);
     } catch (error) {
       errors.push(error);
     }
-    try {
-      await activation.serial.execute(() =>
-        withLocalSpotClosingDeadline((deadline) =>
-          invokeSpotClosing(
-            activation.spot.onClosing?.bind(activation.spot),
-            ZLinkSpotCloseReason.ExplicitClose,
-            deadline
+    if (published) {
+      try {
+        await activation.serial.execute(() =>
+          withLocalSpotClosingDeadline((deadline) =>
+            invokeSpotClosing(
+              activation.spot.onClosing?.bind(activation.spot),
+              ZLinkSpotCloseReason.ExplicitClose,
+              deadline
+            )
           )
-        )
-      );
-    } catch (error) {
-      errors.push(error);
+        );
+      } catch (error) {
+        errors.push(error);
+      }
     }
     try {
       await activation.timers.dispose();
