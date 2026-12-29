@@ -8899,7 +8899,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 prepare.PayloadChunkCount,
                 prepare.PayloadChecksumCrc32c
             );
-            var lease = new ZLinkCanonicalRelocationPreparationLease();
+            var lease = new ZLinkCanonicalRelocationPreparationLease(_deadlineTimeProvider);
             var candidate = new InboundRelocationPreparation(
                 sourceNodeRid,
                 prepare,

@@ -58,6 +58,10 @@ final class ZLinkSpotRetireControl {
             return null;
         }
 
+        default boolean hasHiddenStage(Fence fence) {
+            return false;
+        }
+
         default boolean isTargetClosing() {
             return false;
         }

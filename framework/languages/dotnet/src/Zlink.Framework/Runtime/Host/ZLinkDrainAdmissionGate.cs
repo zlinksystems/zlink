@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -55,6 +56,48 @@ internal sealed class ZLinkRelocationRollbackLease : IDisposable
 
 internal sealed class ZLinkDrainAdmissionGate
 {
+    private readonly Dictionary<ZLinkAuthorityKey, ZLinkTargetPreparation> _preparations = [];
+
+    internal ZLinkTargetPreparation? ClaimPreparation(ZLinkTargetPreparation candidate) =>
+        RunState(() =>
+        {
+            foreach (var key in candidate.Keys)
+                if (_preparations.TryGetValue(key, out var previous))
+                {
+                    if (
+                        candidate.Prepare == previous.Prepare
+                        || !candidate.IsReplacementFor(previous)
+                        || !previous.HasStage
+                    )
+                        return previous;
+                    // Transfer the entire inventory before the old attempt can release it.
+                    candidate.Replaces = previous;
+                    foreach (var participant in candidate.Keys)
+                        _preparations[participant] = candidate;
+                    return null;
+                }
+            foreach (var key in candidate.Keys)
+                _preparations.Add(key, candidate);
+            return null;
+        });
+
+    internal void FinishPreparation(ZLinkTargetPreparation claim) =>
+        _ = claim.FinishAsync(() =>
+            RunState(() =>
+            {
+                claim.Released = true;
+                foreach (var key in claim.Keys)
+                {
+                    if (_preparations.GetValueOrDefault(key) != claim)
+                        continue;
+                    if (claim.Replaces is { Released: false } previous)
+                        _preparations[key] = previous;
+                    else
+                        _preparations.Remove(key);
+                }
+            })
+        );
+
     private const int SealedBit = 8;
     private readonly ZLinkStateLane _lane = new();
     private int _acceptedActorAdmissions;
