@@ -221,12 +221,28 @@ test('automatic endpoint removal prevents Core reconnect after same-port listene
     await waitUntil(() => disconnected, 2_000);
     sockets.replaceAutomaticClientServerDescriptors('orders', []);
     assert.equal(connected(), false, 'the next reconciliation removes the registration after Core disconnects');
+    assert.equal(
+      sockets
+        .clientServerClientChannel('orders')
+        .dealer.connectionAttemptsSnapshot()
+        .some((attempt) => attempt.endpoint === endpoint),
+      false,
+      'the removed endpoint has no retry registration'
+    );
     router2 = zlink.createRouterSocket(context);
     router2.options.linger = 0;
     router2.setRoutingId(zlink.RoutingId.from('restart-server-2'));
     router2.bind(endpoint);
     await new Promise((resolve) => setTimeout(resolve, 450));
     assert.equal(connected(), false, 'same-port listener restart must not restore a removed endpoint');
+    assert.equal(
+      sockets
+        .clientServerClientChannel('orders')
+        .dealer.connectionAttemptsSnapshot()
+        .some((attempt) => attempt.endpoint === endpoint),
+      false,
+      'the removed endpoint remains absent from retry registration after the restart window'
+    );
   } finally {
     await monitor.dispose();
     await sockets.dispose();
@@ -294,8 +310,34 @@ test('owner lease release removes only that automatic Server and subsequent requ
     assert.ok(stillStored.some(row => row.serverRid === 'srv-lease-a'), 'lease release leaves its descriptor row in Store');
     await waitUntil(() => {
       const snapshot = clientHost.clientServerRuntime.snapshot('orders');
-      return snapshot.readyTargetCount === 1 && snapshot.targets.some(target => target.nodeRid === 'srv-lease-b');
+      const readyTargets = snapshot.targets.filter(
+        (target) => target.state === framework.ZLinkPeerState.Ready
+      );
+      return (
+        snapshot.readyTargetCount === 1 &&
+        readyTargets.length === 1 &&
+        readyTargets[0].nodeRid === 'srv-lease-b' &&
+        !snapshot.targets.some((target) => target.nodeRid === 'srv-lease-a')
+      );
     }, 5_000, () => JSON.stringify(clientHost.clientServerRuntime.snapshot('orders'), (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+    const converged = clientHost.clientServerRuntime.snapshot('orders');
+    assert.deepEqual(
+      converged.targets
+        .filter((target) => target.state === framework.ZLinkPeerState.Ready)
+        .map((target) => target.nodeRid),
+      ['srv-lease-b']
+    );
+    assert.equal(
+      converged.targets.some((target) => target.nodeRid === 'srv-lease-a'),
+      false,
+      'A is removed from the client registration'
+    );
+    assert.ok(
+      (await clientStore.listClientServers('orders')).items.some(
+        (row) => row.serverRid === 'srv-lease-a'
+      ),
+      'the original A row remains in Store after lease release'
+    );
     for (let id = 0; id < 4; id += 1) {
       assert.deepEqual(
         await client.requestToChannel('orders', new Ping(id)).timeout(2_000).submit(),
@@ -329,7 +371,7 @@ test('same-endpoint automatic descriptor replacement keeps the connection and th
   const port = Number(endpoint.slice(endpoint.lastIndexOf(':') + 1));
   const clientRegistration = framework.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { storeInstance: providerStore, options: { pollingIntervalMs: 10_000 } }
+    locations: { storeInstance: providerStore, options: { pollingIntervalMs: 10 } }
   });
   const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
   await clientHost.start();
@@ -340,19 +382,36 @@ test('same-endpoint automatic descriptor replacement keeps the connection and th
     clientHost.channelTransport
   );
   let serverB;
+  let disconnectCalls = 0;
   try {
     class Ping {
       constructor(id) { this.id = id; }
     }
     await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').isReady);
     assert.deepEqual(await client.requestToChannel('orders', new Ping(1)).timeout(2_000).submit(), { generation: 1, id: 1 });
+    const dealer = clientHost.channelRuntime.sockets.clientServerClientChannel('orders').dealer;
+    const originalDisconnect = dealer.disconnect.bind(dealer);
+    dealer.disconnect = (...args) => {
+      disconnectCalls += 1;
+      return originalDisconnect(...args);
+    };
     await serverA.stop();
     serverB = makeServer('srv-same-endpoint-b', 2);
     await serverB.start();
+    await waitUntil(async () => {
+      const stored = (
+        await clientHost.locationOwner.currentStores.clientServerStore.listClientServers('orders')
+      ).items;
+      return (
+        stored.some((row) => row.serverRid === 'srv-same-endpoint-b') &&
+        !stored.some((row) => row.serverRid === 'srv-same-endpoint-a')
+      );
+    }, 5_000);
     await waitUntil(() => {
       const snapshot = clientHost.clientServerRuntime.snapshot('orders');
       return snapshot.readyTargetCount === 1 && snapshot.targets.some(target => target.nodeRid === 'srv-same-endpoint-b');
     });
+    assert.equal(disconnectCalls, 0, 'same-endpoint Store replacement does not disconnect the dealer');
     assert.deepEqual(await client.requestToChannel('orders', new Ping(2)).timeout(2_000).submit(), { generation: 2, id: 2 });
   } finally {
     await clientHost.stop();

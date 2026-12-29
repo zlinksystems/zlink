@@ -342,12 +342,29 @@ test('Automatic Client receives the accepted final reply after it reconciles a m
       return result;
     };
     const scansBeforeRemoval = completedScans;
-    await serverStores.clientServerStore.removeClientServer(
-      { channelName: 'orders', serverRid: row.serverRid },
-      owner.token
+    assert.equal(
+      await serverStores.clientServerStore.removeClientServer(
+        { channelName: 'orders', serverRid: row.serverRid },
+        owner.token
+      ),
+      framework.ZLinkLocationWriteStatus.Stored
     );
-    await waitUntil(() => completedScans > scansBeforeRemoval);
-    assert.equal(clientHost.clientServerRuntime.snapshot('orders').targets[0].weight, 0);
+    await waitUntil(
+      () =>
+        completedScans > scansBeforeRemoval &&
+        clientHost.channelRuntime.sockets.clientServerAutomaticDescriptors('orders').length === 0 &&
+        clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight === 0
+    );
+    assert.equal(
+      clientHost.channelRuntime.sockets.clientServerAutomaticDescriptors('orders').length,
+      0,
+      'the automatic descriptor list is empty after Store deletion'
+    );
+    assert.equal(
+      clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight,
+      0,
+      'the live zero-weight connection remains for the final reply'
+    );
 
     release.resolve();
     assert.deepEqual(await replyPromise, { echoed: 17 });

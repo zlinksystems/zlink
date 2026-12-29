@@ -804,13 +804,27 @@ test('ClientServer discovery defers removals after Store recovery for one owner 
   const originalList = store.listClientServers.bind(store);
   store.listClientServers = async () => { throw new Error('store-offline'); };
   await assert.rejects(() => discovery.tick(), /store-offline/);
+  assert.equal(
+    await store.removeClientServer({ channelName: 'orders', serverRid: 'server-a' }, remoteOwner.token),
+    internal.ZLinkLocationWriteStatus.Stored
+  );
   const newDescriptor = descriptor(remoteOwner, {
     serverRid: 'server-b', endpoint: 'tcp://10.0.0.2:9401'
   });
   await store.updateClientServer(newDescriptor, internal.ZLinkLocationWriteIntent.NewClaim);
+  assert.deepEqual(
+    (await originalList('orders')).items.map((row) => row.serverRid),
+    ['server-b'],
+    'the Store has lost the prior row while recovery is deferred'
+  );
   store.listClientServers = originalList;
   await discovery.tick();
   assert.equal(discovery.activeTargets('orders').length, 2, 'a new target connects while the prior target is retained');
+  assert.deepEqual(
+    discovery.activeTargets('orders').map((target) => target.serverRid).sort(),
+    ['server-a', 'server-b'],
+    'recovery retains the missing prior row and adds the new row'
+  );
   assert.ok(sockets.calls.includes('connect:tcp://10.0.0.2:9401'));
 
   // Start a full-list scan before TTL and let it finish after TTL: its start time
