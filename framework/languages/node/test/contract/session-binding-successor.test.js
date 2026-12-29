@@ -26,7 +26,9 @@ for (const sameContext of [false, true]) {
     // immediately so retirement cannot become an unhandled rejection.
     let ingressSettled = false;
     const pendingIngress = registry.acceptWhenReady('actor', 'old-token');
-    const oldIngress = assert.rejects(pendingIngress).then(() => { ingressSettled = true; });
+    const oldIngress = assert.rejects(pendingIngress).then(() => {
+      ingressSettled = true;
+    });
     await new Promise(setImmediate);
     assert.equal(ingressSettled, false, 'sealed ingress must remain pending before replacement');
     const successor = sameContext ? oldContext : context('new-session');
@@ -77,4 +79,71 @@ test('a late predecessor seal release cannot release the successor seal', async 
   assert.equal((await registry.route('actor')).sealId, 'new-seal');
   assert.equal(await registry.abortSeal('actor', 'new-seal'), true);
   await registry.cleanup((await registry.route('actor')).context);
+});
+
+test('a replacement seal does not wait for a released predecessor to become terminal', async () => {
+  const registry = new ZLinkActorSessionBindingRegistry();
+  const session = context('session');
+  const fence = { objectGeneration: 1n, bindingGeneration: 1n };
+  await registry.bind(session, actor(1n), 'token', fence);
+  const claim = (sealId) => ({
+    actorId: 'actor',
+    actorGeneration: 1n,
+    bindingGeneration: 1n,
+    sessionIdentity: session.routingId,
+    actorNodeRid: 'actor-node',
+    actorNodeGeneration: 1n,
+    sealId
+  });
+  await registry.sealRelocation(claim('first'), fence);
+  assert.equal(await registry.abortSeal('actor', 'first'), true);
+
+  const successor = registry.sealRelocation(claim('second'), fence).then(
+    () => ({ kind: 'resolved' }),
+    (error) => ({ kind: 'rejected', error })
+  );
+  const state = await Promise.race([
+    successor,
+    new Promise((resolve) => setImmediate(() => resolve({ kind: 'pending' })))
+  ]);
+  assert.equal(state.kind, 'resolved', 'the Session owner must not wait for predecessor terminal');
+});
+
+test('an overlapping command 42 is rejected by the exact Session route fence', async () => {
+  const registry = new ZLinkActorSessionBindingRegistry();
+  const session = context('session');
+  const fence = { objectGeneration: 1n, bindingGeneration: 1n };
+  await registry.bind(session, actor(1n), 'token', fence);
+  const request = (low) => ({
+    targetNodeRid: 'target',
+    targetNodeGeneration: 4n,
+    relocation: { high: 1n, low: BigInt(low) },
+    coordinator: {
+      nodeRid: 'source',
+      nodeGeneration: 2n,
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      expectedAuthorityStoreVersion: 'v1'
+    },
+    senderRole: 'source',
+    actor: {
+      actor: { nodeRid: 'source', actorId: 'actor', generation: 1n },
+      targetNodeGeneration: 2n,
+      authorityOwnerGeneration: 4n,
+      ownerLeaseGeneration: 5n
+    },
+    session: {
+      sessionOwnerNodeRid: 'session-owner',
+      sessionOwnerNodeGeneration: 7n,
+      sessionOwnerId: 'session-owner-id',
+      sessionOwnerLeaseGeneration: 8n,
+      sessionRid: 'session',
+      bindingGeneration: 1n
+    }
+  });
+  await registry.prepareSessionRelocationSeal(request(2));
+  const { sealId } = await registry.route('actor');
+  assert.ok(sealId);
+  await assert.rejects(registry.prepareSessionRelocationSeal(request(3)));
+  assert.equal((await registry.route('actor')).sealId, sealId);
 });
