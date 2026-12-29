@@ -4227,12 +4227,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
             if (timeProvider is not null)
                 options.UseTestTimeProvider(timeProvider);
             options.AddLocationStore(store);
-            if (pollingInterval is not null)
-            {
-                var locations = options.ConfigureLocations();
-                if (pollingInterval is { } configuredInterval)
-                    locations.PollingInterval = configuredInterval;
-            }
+            if (pollingInterval is { } interval)
+                options.ConfigureLocations().PollingInterval = interval;
             options.AddClientServerChannel("work").Client();
         });
         return services.BuildServiceProvider();
