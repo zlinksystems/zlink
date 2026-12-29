@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Eventing/monitor.hpp>
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
@@ -59,9 +60,18 @@ struct raw_mesh_node_owner_test_access_t
     }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static task_t<bool> send_admit (raw_mesh_node_owner_t &owner,
+                                    const std::vector<std::uint8_t> &destination)
+    {
+        return owner.send_header_only (destination, protocol::encode_route_mesh_admission (
+                                                      protocol::service_command_t::kAdmit,
+                                                      owner.topology ().local_descriptor ()));
+    }
+
     static void set_hello_submit_probe (
       raw_mesh_node_owner_t &owner,
-      std::function<std::optional<zlink::submit_result_t> (std::span<const std::uint8_t>)> probe)
+      std::function<std::shared_ptr<task_t<zlink::submit_result_t>> (std::span<const std::uint8_t>)>
+        probe)
     {
         owner._lane.run_sync ([&owner, probe = std::move (probe)] () mutable {
             owner._hello_submit_probe = std::move (probe);

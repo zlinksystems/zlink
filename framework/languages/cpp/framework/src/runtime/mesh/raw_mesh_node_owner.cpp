@@ -481,6 +481,10 @@ raw_mesh_node_owner_t::raw_mesh_node_owner_t (raw_mesh_node_options_t options,
 
 raw_mesh_node_owner_t::~raw_mesh_node_owner_t () noexcept
 {
+    {
+        std::lock_guard lock (_hello_publisher->mutex);
+        _hello_publisher->owner = nullptr;
+    }
     for (auto &registration : _peer_metrics)
         if (registration.instrument)
             registration.instrument->RemoveCallback (&publish_peer_metrics, &registration);
@@ -3004,6 +3008,7 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
 raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
   const std::vector<std::uint8_t> &source_routing_id,
   std::uint64_t route_generation,
+  bool hello_accepted_at_receive,
   protocol::service_command_t kind,
   std::optional<service_node_descriptor_t> incoming,
   service_liveness_registry_t::clock_t::time_point now)
@@ -3018,10 +3023,9 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
                 return;
 
             auto route = _routes.find (source_routing_id);
-            if (kind == protocol::service_command_t::kAdmit
-                && (route == _routes.end () || route->second.generation != route_generation
-                    || !route->second.hello_accepted)) {
-                if (route != _routes.end () && route->second.generation == route_generation) {
+            if (kind == protocol::service_command_t::kAdmit && !hello_accepted_at_receive) {
+                if (route != _routes.end () && route->second.generation == route_generation
+                    && !route->second.hello_accepted) {
                     route->second.admit_ignored = true;
                     submit_pending_hellos_on_lane ();
                     refresh_admission_due_on_lane ();
@@ -3536,23 +3540,19 @@ void raw_mesh_node_owner_t::submit_pending_hellos_on_lane ()
             route.hello = _topology.local_descriptor ();
         if (route.hello_pending)
             continue;
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        if (_hello_submit_probe) {
-            const auto probed = _hello_submit_probe (rid);
-            if (probed) {
-                if (*probed == zlink::submit_result_t::ok) {
-                    route.hello_accepted = true;
-                    route.admit_ignored = false;
-                }
-                continue;
-            }
-        }
-#endif
         const auto header =
           protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, *route.hello);
         std::array parts{protocol::encode_record (protocol::record_kind_t::service,
                                                   std::as_bytes (std::span (header)))};
-        const auto started = start_send_on_lane (rid, parts, true, {});
+        auto started = [&] {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (_hello_submit_probe) {
+                if (auto task = _hello_submit_probe (rid))
+                    return send_start_result_t{send_start_state_t::started, {}, std::move (task)};
+            }
+#endif
+            return start_send_on_lane (rid, parts, true, {});
+        }();
         if (started.state != send_start_state_t::started)
             continue;
         if (started.immediate_result) {
@@ -3568,24 +3568,41 @@ void raw_mesh_node_owner_t::submit_pending_hellos_on_lane ()
         auto completion = std::make_shared<task_t<zlink::submit_result_t>> (
           std::move (*started.pending_completion));
         detail::observe_task_terminal (
-          *completion, [this, rid, generation = route.generation,
-                        completion] (const result_t<zlink::submit_result_t> &result) mutable {
-              (void) _lane.try_post (
-                [this, rid, generation,
-                 accepted = result && result.value () == zlink::submit_result_t::ok] {
-                    const auto current = _routes.find (rid);
-                    if (current == _routes.end () || current->second.generation != generation)
-                        return;
-                    current->second.hello_pending = false;
-                    current->second.hello_accepted |= accepted;
-                    if (accepted)
-                        current->second.admit_ignored = false;
-                    else if (current->second.admit_ignored) {
-                        current->second.admit_ignored = false;
-                        submit_pending_hellos_on_lane ();
-                    }
-                    signal_activity ();
-                });
+          *completion, [publisher = _hello_publisher, rid, generation = route.generation,
+                        completion] (const result_t<zlink::submit_result_t> &result) {
+              std::unique_lock lock (publisher->mutex);
+              auto *owner = publisher->owner;
+              if (!owner)
+                  return;
+              const bool inline_completion = owner->_lane.is_on_lane ();
+              auto finish = [rid, generation, inline_completion,
+                             accepted = result && result.value () == zlink::submit_result_t::ok] (
+                              raw_mesh_node_owner_t &node) {
+                  const auto current = node._routes.find (rid);
+                  if (current == node._routes.end () || current->second.generation != generation)
+                      return;
+                  auto &selected = current->second;
+                  selected.hello_pending = false;
+                  selected.hello_accepted |= accepted;
+                  const bool retry = std::exchange (selected.admit_ignored, false) && !accepted;
+                  // Inline failure leaves retry to the enclosing liveness pass.
+                  if (retry && !inline_completion)
+                      node.submit_pending_hellos_on_lane ();
+                  node.signal_activity ();
+              };
+              if (inline_completion) {
+                  lock.unlock ();
+                  finish (*owner);
+              } else {
+                  (void) owner->_lane.try_post ([publisher, finish = std::move (finish)] {
+                      // close() drains this turn before owner state is destroyed.
+                      std::unique_lock guard (publisher->mutex);
+                      auto *node = publisher->owner;
+                      guard.unlock ();
+                      if (node)
+                          finish (*node);
+                  });
+              }
           });
     }
     _liveness.set_admission_pending_owned (pending);

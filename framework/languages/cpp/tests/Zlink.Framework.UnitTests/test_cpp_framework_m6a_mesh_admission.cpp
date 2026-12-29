@@ -13,6 +13,7 @@
 
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/mesh/receive_path_probe.hpp"
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include <limits>
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
@@ -718,6 +719,128 @@ void verify_unadmitted_route (bool repeat_hello)
     target.close ();
 }
 
+namespace
+{
+using submit_t = zlink::submit_result_t;
+using hello_gate_t = task_completion_source_t<submit_t>;
+using access_t = mesh::raw_mesh_node_owner_test_access_t;
+
+void hold_hello (mesh::raw_mesh_node_owner_t &node, const std::shared_ptr<hello_gate_t> &gate)
+{
+    access_t::set_hello_submit_probe (
+      node, [gate] (auto) { return std::make_shared<task_t<submit_t>> (gate->task ()); });
+}
+
+void verify_admit_receive_order ()
+{
+    const auto exercise = [] (bool shutdown, const std::shared_ptr<hello_gate_t> &late) {
+        auto accepted = std::make_shared<hello_gate_t> ();
+        mesh::raw_mesh_node_owner_t local (
+          runtime_failure_options (mesh::raw_mesh_node_options_t{descriptor ("ordered-local")}));
+        mesh::raw_mesh_node_owner_t remote (
+          runtime_failure_options (mesh::raw_mesh_node_options_t{descriptor ("ordered-remote")}));
+        local.start ();
+        remote.start ();
+        const auto here = local.topology ().local_descriptor ();
+        const auto there = remote.topology ().local_descriptor ();
+        hold_hello (local, accepted);
+        hold_hello (remote, late);
+        local.expect_peer (there);
+        remote.expect_peer (here);
+        assert (local.connect_peer (remote.endpoint (), there));
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        bool selected = false;
+        bool connected = false;
+        while ((!selected || !connected) && std::chrono::steady_clock::now () < deadline) {
+            selected |= local.observe_routes () != 0;
+            connected |= remote.observe_routes () != 0;
+        }
+        assert (selected && connected);
+        if (shutdown) {
+            local.close ();
+            assert (accepted->complete (result_t<submit_t>::success (submit_t::not_connected)));
+            assert (!peer_ready (local, there.node_routing_id));
+            remote.close ();
+            return;
+        }
+
+        const auto admit = [&] (auto &sender, auto &receiver) {
+            assert (await_task (access_t::send_admit (
+              sender, receiver.topology ().local_descriptor ().node_routing_id)));
+            auto result = mesh::raw_mesh_pump_result_t::no_data;
+            while (result == mesh::raw_mesh_pump_result_t::no_data
+                   && std::chrono::steady_clock::now () < deadline)
+                result = await_task (receiver.pump_one (std::chrono::steady_clock::now ()));
+            assert (result == mesh::raw_mesh_pump_result_t::infrastructure);
+        };
+
+        // Complete after the read and before the admission turn. The completion
+        // is queued ahead of dispatch, so consulting only current state fails.
+        mesh::receive_path_probe_t probe;
+        probe.context = accepted.get ();
+        probe.received = [] (void *context, mesh::service_mailbox_record_t &,
+                             std::span<const std::byte>) {
+            assert (static_cast<hello_gate_t *> (context)->complete (
+              result_t<submit_t>::success (submit_t::ok)));
+        };
+        mesh::receive_path_probe = &probe;
+        admit (remote, local);
+        mesh::receive_path_probe = nullptr;
+        assert (probe.classifications == 1);
+        assert (!peer_ready (local, there.node_routing_id));
+
+        using reply_t =
+          std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
+        std::promise<reply_t> forward;
+        auto reply = forward.get_future ();
+        auto admitted = std::make_shared<task_completion_source_t<void>> ();
+        auto started = admitted->task ();
+        assert (await_task (local.request_bound_session_bind (
+          there.node_routing_id, bound_session_bind_request (there, "forward"), 2s,
+          foundation::completion_sink_t::with_reply ([&forward] (auto terminal, auto payload) {
+              forward.set_value ({terminal, std::move (payload)});
+          }),
+          admitted)));
+        assert (!started.await_ready ());
+        assert (await_task (remote.pump_one (std::chrono::steady_clock::now ()))
+                == mesh::raw_mesh_pump_result_t::no_data);
+
+        assert (late->complete (result_t<submit_t>::success (submit_t::ok)));
+        admit (local, remote);
+        assert (!started.await_ready ());
+        admit (remote, local);
+        assert (peer_ready (local, there.node_routing_id));
+        assert (peer_ready (remote, here.node_routing_id));
+        await_task (std::move (started));
+        complete_bound_session_bind (local, remote, reply, "forward");
+
+        std::promise<reply_t> reverse;
+        auto response = reverse.get_future ();
+        assert (await_task (remote.request_bound_session_bind (
+          here.node_routing_id, bound_session_bind_request (here, "reverse"), 2s,
+          foundation::completion_sink_t::with_reply ([&reverse] (auto terminal, auto payload) {
+              reverse.set_value ({terminal, std::move (payload)});
+          }))));
+        complete_bound_session_bind (remote, local, response, "reverse");
+        for (auto *node : {&local, &remote}) {
+            assert (await_task (node->pump_one (std::chrono::steady_clock::now ()))
+                    == mesh::raw_mesh_pump_result_t::no_data);
+            assert (
+              node->mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure)
+              == 0);
+        }
+        local.close ();
+        remote.close ();
+    };
+    exercise (false, std::make_shared<hello_gate_t> ());
+    auto late = std::make_shared<hello_gate_t> ();
+    exercise (true, late);
+    // The transport may have removed a completion before registry shutdown.
+    // Deliver it only once both owners and their lanes have been destroyed.
+    assert (late->complete (result_t<submit_t>::success (submit_t::ok)));
+}
+}
+
 void verify_route_replacement_requires_accepted_hello ()
 {
     mesh::raw_mesh_node_owner_t target (zlink::framework::test::runtime_failure_options (
@@ -736,6 +859,9 @@ void verify_route_replacement_requires_accepted_hello ()
     connect_source (first, "admit-hello-source");
     auto first_port = std::make_unique<zlink::framework::detail::backend::raw_route_port_t> (first);
     const auto deadline = std::chrono::steady_clock::now () + 2s;
+    auto inline_failure = std::make_shared<task_completion_source_t<submit_t>> ();
+    assert (inline_failure->complete (result_t<submit_t>::success (submit_t::not_connected)));
+    hold_hello (target, inline_failure);
     while (target.observe_routes () == 0 && std::chrono::steady_clock::now () < deadline)
         (void) first_port->poll (0ms);
     assert (!first.routes_snapshot ().empty ());
@@ -750,18 +876,17 @@ void verify_route_replacement_requires_accepted_hello ()
     assert (!replacement.routes_snapshot ().empty ());
 
     const auto source_rid = bytes ("admit-hello-source");
-    auto fail_first_hello = std::make_shared<std::atomic_bool> (true);
-    mesh::raw_mesh_node_owner_test_access_t::set_hello_submit_probe (
+    auto gate = std::make_shared<task_completion_source_t<submit_t>> ();
+    auto attempts = std::make_shared<std::atomic_int> (0);
+    access_t::set_hello_submit_probe (
       target,
-      [source_rid, fail_first_hello] (
-        std::span<const std::uint8_t> rid) -> std::optional<zlink::submit_result_t> {
-          if (std::ranges::equal (rid, source_rid)
-              && fail_first_hello->exchange (false, std::memory_order_acq_rel))
-              return zlink::submit_result_t::not_connected;
-          return std::nullopt;
+      [gate, attempts] (std::span<const std::uint8_t>) -> std::shared_ptr<task_t<submit_t>> {
+          if (++*attempts == 1)
+              return std::make_shared<task_t<submit_t>> (gate->task ());
+          return {};
       });
     assert (target.observe_routes () != 0);
-    assert (!fail_first_hello->load (std::memory_order_acquire));
+    assert (*attempts == 1);
 
     const auto remote = descriptor ("admit-hello-source");
     const auto send_admit = [&] {
@@ -794,6 +919,8 @@ void verify_route_replacement_requires_accepted_hello ()
     assert (premature_result != mesh::raw_mesh_pump_result_t::application);
     assert (target.mailbox ().pending_messages (application_domain) == 0);
 
+    assert (*attempts == 1);
+    assert (gate->complete (result_t<submit_t>::success (submit_t::not_connected)));
     const auto hello_deadline = std::chrono::steady_clock::now () + 2s;
     bool hello_received = false;
     while (!hello_received && std::chrono::steady_clock::now () < hello_deadline) {
@@ -840,5 +967,6 @@ void verify_route_replacement_requires_accepted_hello ()
     first_port.reset ();
     replacement_port.reset ();
     target.close ();
+    verify_admit_receive_order ();
 }
 }
