@@ -66,8 +66,13 @@ final class ZLinkApplicationExecutionScheduler {
         private final RunningCalls running = new RunningCalls();
 
         void expire() {
-            running.expired = true;
+            RunningCalls.Call[] active;
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                running.expired = true;
+                active = running.slots.toArray(RunningCalls.Call[]::new);
+            }
             sealClosingAdmission();
+            for (var call : active) call.cancelCoroutine();
         }
 
         void collectRunning(java.util.List<String> items, String name) {
@@ -277,6 +282,34 @@ final class ZLinkApplicationExecutionScheduler {
                 return true;
             }
 
+            // Only coroutine handlers install a cancellation action. The hook lives on the
+            // reusable slot, and is detached before the coroutine completes its stage.
+            private Runnable cancellation;
+
+            ZLinkSuspendInvocationContext.Scope onShutdown(ScheduledRecord owner, Runnable cancel) {
+                synchronized (this) {
+                    if (get() == owner && !expired) {
+                        cancellation = cancel;
+                        return () -> detach(cancel);
+                    }
+                }
+                cancel.run();
+                return () -> {};
+            }
+
+            private synchronized void detach(Runnable cancel) {
+                if (cancellation == cancel) cancellation = null;
+            }
+
+            void cancelCoroutine() {
+                Runnable cancel;
+                synchronized (this) {
+                    cancel = cancellation;
+                    cancellation = null;
+                }
+                if (cancel != null) Thread.startVirtualThread(cancel);
+            }
+
             final Executor executor;
             volatile long started;
 
@@ -336,6 +369,14 @@ final class ZLinkApplicationExecutionScheduler {
 
         ScheduledRecord(Executor executor) {
             execution = executor;
+        }
+
+        public final ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
+            return execution instanceof RunningCalls.Call call
+                    ? call.onShutdown(this, cancel)
+                    : () -> {};
         }
 
         final Executor executor() {

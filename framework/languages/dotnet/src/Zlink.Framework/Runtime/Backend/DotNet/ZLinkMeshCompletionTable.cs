@@ -223,12 +223,15 @@ internal sealed class ZLinkMeshCompletionTable
         ZLinkCompletionDispatcher.Post(pending);
     }
 
-    public void FailAll(RequestResult result)
+    public void FailAll(RequestResult result) => FailPending(result, close: true);
+
+    internal void FailPending(RequestResult result, bool close = false)
     {
         PendingCompletion[] entries;
         lock (_gate)
         {
-            _closed = true;
+            if (close)
+                _closed = true;
             entries = _pending.Values.ToArray();
             _pending.Clear();
         }

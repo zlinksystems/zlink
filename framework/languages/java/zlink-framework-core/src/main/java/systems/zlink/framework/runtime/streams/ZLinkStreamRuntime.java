@@ -41,6 +41,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -3747,12 +3748,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private CompletionStage<Void> executeHandler(Supplier<CompletionStage<Void>> operation) {
         if (forcedStop.isDone()) return forcedStop;
         CompletableFuture<CompletionStage<Void>> entered = new CompletableFuture<>();
+        var turn = ZLinkSuspendInvocationContext.currentSerialExecutionTurn();
         ZLinkFlowContext.State capturedFlow = ZLinkFlowContext.current();
         var applicationJob = ZLinkApplicationJobContext.transferToQueuedJob();
         try {
             handlerExecutor.execute(
                     () -> {
-                        try (ZLinkFlowContext.Scope ignored =
+                        try (var serial =
+                                        ZLinkSuspendInvocationContext.enterSerialExecutionTurn(
+                                                turn);
+                                ZLinkFlowContext.Scope ignored =
                                         capturedFlow == null
                                                 ? () -> {}
                                                 : ZLinkFlowContext.enter(capturedFlow);
@@ -3764,7 +3769,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                             ? forcedStop
                                             : Objects.requireNonNull(
                                                     operation.get(), "handler result"));
-                        } catch (RuntimeException ex) {
+                        } catch (RuntimeException | Error ex) {
                             entered.completeExceptionally(ex);
                         } finally {
                             if (applicationJob != null) {
@@ -3772,16 +3777,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             }
                         }
                     });
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | Error ex) {
             if (applicationJob != null) {
                 applicationJob.close();
             }
             entered.completeExceptionally(ex);
         }
-        // The session queue preserves callback order until the callback settles
-        // or the host ends the runtime-owned wait at its shutdown deadline.
-        return CompletableFuture.anyOf(entered.thenCompose(Function.identity()), forcedStop)
-                .thenApply(ignored -> null);
+        // Expiry refuses an unstarted callback. Once entered, its result owns the turn
+        // through application cleanup, even when the host has cancelled its own waits.
+        return entered.thenCompose(Function.identity());
     }
 
     private void disconnectSession(SessionState state, Supplier<CompletionStage<Void>> callback) {
@@ -3798,7 +3802,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 .thenCompose(
                         ignored ->
                                 forcedStop.isDone()
-                                        ? forcedStop
+                                        ? state.serials().awaitQuiescence()
                                         : state.serials()
                                                 .executeFinal(() -> executeHandler(callback)))
                 .whenComplete(

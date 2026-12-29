@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
@@ -3691,8 +3692,32 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class SerialTurnCarrier
             implements systems.zlink.framework.runtime.internal.handlers
-                    .ZLinkSuspendInvocationContext.YieldAdmission {
+                            .ZLinkSuspendInvocationContext.YieldAdmission,
+                    ZLinkSuspendInvocationContext.ShutdownSource {
         private volatile SerialTurn turn;
+
+        private ZLinkSuspendInvocationContext.ShutdownSource shutdownSource() {
+            var current = turn;
+            return current != null
+                            && current.queue.executor
+                                    instanceof ZLinkSuspendInvocationContext.ShutdownSource source
+                    ? source
+                    : null;
+        }
+
+        @Override
+        public boolean shutdownStarted() {
+            var source = shutdownSource();
+            return source != null && source.shutdownStarted();
+        }
+
+        @Override
+        public ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
+            var source = shutdownSource();
+            return source == null ? () -> {} : source.onShutdown(cancel, signal);
+        }
 
         @Override
         public void requireYieldAllowed(String operation) {

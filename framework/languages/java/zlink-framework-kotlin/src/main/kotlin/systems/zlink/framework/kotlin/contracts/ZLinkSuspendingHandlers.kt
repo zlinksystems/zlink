@@ -5,7 +5,6 @@ import java.util.concurrent.CompletionStage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.future.future
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.actors.ZLinkActor
 import systems.zlink.framework.actors.ZLinkActorCallbackCancellation
@@ -200,9 +199,7 @@ abstract class ZLinkSuspendingSpot<TActor : ZLinkActor> : ZLinkSpot<TActor> {
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage {
-            onClosingSuspending(context)
-        }
+        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
 
     final override fun onRelocationReadyCompleted(
         completion: ZLinkSpotRelocationReadyCompletion
@@ -263,9 +260,7 @@ abstract class ZLinkSuspendingEntrySpot<TActor : ZLinkActor> : ZLinkEntrySpot<TA
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage {
-            onClosingSuspending(context)
-        }
+        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
 
     final override fun onCreateActor(
         actor: TActor,
@@ -314,9 +309,7 @@ abstract class ZLinkSuspendingInstanceSpot : ZLinkInstanceSpot {
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage {
-            onClosingSuspending(context)
-        }
+        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
 
     protected open suspend fun onInitializeSuspending() {}
 
@@ -366,10 +359,15 @@ abstract class ZLinkSuspendingSession : ZLinkSession {
 private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
 private fun <T> coroutineStage(block: suspend () -> T): CompletionStage<T> =
-    bridgeScope.future(ZLinkCoroutineInvocationContext.capture(Dispatchers.Default)) { block() }
+    bridgeScope.applicationStage(Dispatchers.Default, block = block)
 
-private fun coroutineVoidStage(block: suspend () -> Unit): CompletionStage<Void> =
-    bridgeScope.future(ZLinkCoroutineInvocationContext.capture(Dispatchers.Default)) {
+// Keep the original future so explicit stage cancellation reaches the coroutine.
+@Suppress("UNCHECKED_CAST")
+private fun coroutineVoidStage(
+    closing: Boolean = false,
+    block: suspend () -> Unit,
+): CompletionStage<Void> =
+    bridgeScope.applicationStage<Void?>(Dispatchers.Default, closing) {
         block()
         null
-    }
+    } as CompletionStage<Void>

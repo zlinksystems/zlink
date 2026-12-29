@@ -477,7 +477,8 @@ class provider_location_repository_t final : public location_repository_t
                  std::chrono::steady_clock::time_point deadline =
                    std::chrono::steady_clock::time_point::max (),
                  location_store_cancellation_t cancellation = {},
-                 std::optional<isolation_attempt_t> attempt = std::nullopt);
+                 std::optional<isolation_attempt_t> attempt = std::nullopt,
+                 provider_boundary_t *boundary = nullptr);
 
     task_t<store_write_result_t>
     apply_write_async (provider_boundary_t &store,

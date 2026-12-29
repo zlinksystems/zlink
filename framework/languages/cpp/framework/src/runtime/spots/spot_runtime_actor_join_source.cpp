@@ -212,6 +212,7 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
         std::shared_ptr<detail::spot_serial_executor_t> coordinator;
         spot_serial_executor_t::actor_executor_ptr_t executor;
     };
+    std::shared_ptr<spot_context_state_t> source_context;
     const auto preflight =
       _state->lane
         .run ([&] () -> preflight_t {
@@ -234,6 +235,10 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
                 epoch != _state->actor_membership_epochs.end ())
                 work->source_membership_epoch = epoch->second;
             _state->pending_join_delivery_work.insert (work);
+            // The accepted Join owns a future application callback even while
+            // settlement has not decided which completion to deliver.
+            source_context = context->second._state;
+            source_context->enter_callback ();
             return {std::nullopt, std::move (coordinator), std::move (executor)};
         })
         .get ();
@@ -252,12 +257,14 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
           framework_error_kind_t::shutting_down, "Deferred Actor join mailbox is unavailable");
     }
 
-    auto retire_work = [state = _state, work,
+    auto retire_work = [state = _state, work, source_context,
                         retired_once = std::make_shared<std::atomic_bool> (false)] {
         if (retired_once->exchange (true, std::memory_order_acq_rel))
             return;
-        auto retired =
-          state->lane.run_task ([state, work] { state->pending_join_delivery_work.erase (work); });
+        auto retired = state->lane.run_task ([state, work, source_context] {
+            state->pending_join_delivery_work.erase (work);
+            source_context->leave_callback ();
+        });
         detail::observe_task_terminal (
           retired, [work] (const result_t<void> &terminal) { work->terminal.complete (terminal); });
     };

@@ -1995,7 +1995,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
-    public async Task CancellationIgnoringRequestHandler_DoesNotBlockHostDeadlineStopOrReplyLate()
+    public async Task CancellationIgnoringRequestHandler_RepliesBeforeForcedStopReturns()
     {
         await using var server = CreateBlockingServer(0);
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -2032,10 +2032,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var stop = serverRuntime.ForceStopAsync(deadline.Token).AsTask();
             await Task.Delay(200);
             deadline.Cancel();
-            await stop.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(stop.IsCompleted);
             blocking.Release.TrySetResult();
             await blocking.Completed.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            await Assert.ThrowsAnyAsync<Exception>(async () => await request);
+            Assert.Equal("late", (await request).Value);
+            await stop.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Null(runtimeFailure);
         }
         finally

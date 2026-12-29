@@ -5666,6 +5666,7 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource TargetAbortCallStarted { get; } = Signal();
     internal TaskCompletionSource DuplicateTargetPrepareRejected { get; } = Signal();
     internal TaskCompletionSource ReleaseTargetAbortRegistration { get; } = Signal();
+    internal Task? BeforeRollbackDestroy { get; set; }
     internal TaskCompletionSource TargetRollbackDestroyStarted { get; } = Signal();
     internal TaskCompletionSource ReleaseTargetRollbackDestroy { get; } = Signal();
     internal TaskCompletionSource TargetRollbackDestroyCompleted { get; } = Signal();
@@ -6147,6 +6148,8 @@ internal sealed class CanonicalRelocationTransportProbe
         {
             var attempt = Interlocked.Increment(ref _targetRollbackDestroyCount);
             TargetRollbackDestroyStarted.TrySetResult();
+            if (attempt == 1 && BeforeRollbackDestroy is { } held)
+                await held;
             if (attempt == 2)
                 RetriedTargetRollbackDestroyStarted.TrySetResult();
             await (

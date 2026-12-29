@@ -1109,19 +1109,23 @@ internal sealed class ZLinkProcessExecutionPool
     // reader traverses the links. Completion still belongs to the retained turn.
     internal sealed class RouteBatch(int capacity) : List<ZLinkBackendRouteReceived>(capacity)
     {
-        internal RouteBatch? Previous;
+        internal List<ZLinkBackendRouteReceived>? Previous;
     }
 
     internal sealed class MeshPending : List<Task>
     {
-        internal volatile RouteBatch? Routes;
+        internal volatile List<ZLinkBackendRouteReceived>? Routes;
         internal volatile MeshPending? NextClaim;
 
         internal bool Collect(List<string> items)
         {
             var count = items.Count;
             for (MeshPending? claim = this; claim is not null; claim = claim.NextClaim)
-            for (var batch = claim.Routes; batch is not null; batch = batch.Previous)
+            for (
+                var batch = claim.Routes;
+                batch is not null;
+                batch = (batch as RouteBatch)?.Previous
+            )
                 foreach (var record in batch)
                     record.CollectRunning(items);
             return count != items.Count;

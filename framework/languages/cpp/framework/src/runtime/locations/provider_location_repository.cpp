@@ -681,9 +681,9 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
         if (!scan || !attempt.active ())
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease renewal is no longer active");
-        auto result =
-          co_await apply_write_async (_renewal_store, request, "lease_renew",
-                                      std::chrono::steady_clock::time_point::max (), {}, attempt);
+        auto result = co_await write_async (std::move (request), nullptr, {}, "lease_renew",
+                                            std::chrono::steady_clock::time_point::max (), {},
+                                            attempt, &_renewal_store);
         // A revision race requires a fresh scan, not a new owner generation.
         if (std::holds_alternative<store_write_conflict_t> (result))
             continue;
@@ -2576,7 +2576,8 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
   const char *operation,
   std::chrono::steady_clock::time_point deadline,
   location_store_cancellation_t cancellation,
-  std::optional<isolation_attempt_t> attempt)
+  std::optional<isolation_attempt_t> attempt,
+  provider_boundary_t *boundary)
 {
     if (terminal) {
         const auto terminal_retention =
@@ -2593,8 +2594,8 @@ task_t<store_write_result_t> provider_location_repository_t::write_async (
                                      "owner lease isolation attempt is no longer active");
     if (!(co_await guard_authority_mutations (request)))
         co_return store_write_conflict_t{};
-    co_return co_await apply_write_async (_store, request, operation, deadline, cancellation,
-                                          std::move (attempt));
+    co_return co_await apply_write_async (boundary ? *boundary : _store, request, operation,
+                                          deadline, cancellation, std::move (attempt));
 }
 
 task_t<bool>
@@ -3035,10 +3036,10 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
                                                  "Authority isolation ACK batch is invalid");
                 if (!attempt.active ())
                     co_return std::nullopt;
-                auto written = co_await apply_write_async (
-                  store, acknowledgments,
+                auto written = co_await write_async (
+                  std::move (acknowledgments), nullptr, {},
                   &store == &_renewal_store ? "lease_renew" : "compare_exchange",
-                  std::chrono::steady_clock::time_point::max (), {}, attempt);
+                  std::chrono::steady_clock::time_point::max (), {}, attempt, &store);
                 if (!attempt.active ())
                     co_return std::nullopt;
                 if (std::holds_alternative<store_write_conflict_t> (written)) {

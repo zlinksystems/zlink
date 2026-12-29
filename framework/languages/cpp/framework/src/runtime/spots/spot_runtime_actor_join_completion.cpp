@@ -186,6 +186,9 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                       callback_cancellation = _state->worker_cancellation.get_token ();
                       _state->pending_join_delivery_work.insert (work);
                       _state->delivering_join_completions.insert (operation);
+                      // Delivery may outlive the source barrier, or run in the target Spot.
+                      if (callback_context && callback)
+                          callback_context->enter_callback ();
                   }
               }
           })
@@ -296,8 +299,11 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
             });
         });
     };
-    auto settle_after_delivery = [work, settle_result = std::move (settle_result),
+    auto settle_after_delivery = [work, context = callback ? callback_context : nullptr,
+                                  settle_result = std::move (settle_result),
                                   settle = std::move (settle)] (result_t<void> result) mutable {
+        if (context)
+            context->leave_callback ();
         work->waiting.store ("delivery_fence", std::memory_order_relaxed);
         settle_result (std::move (result), std::move (settle));
     };

@@ -1071,10 +1071,11 @@ class spot_context_t
                                     cancellation] (const result_t<result_type> &value) mutable {
                               if (completed->exchange (true))
                                   return;
-                              retained.reset ();
                               scheduler->finish_work ();
+                              // Host cancellation must not overtake publication of the worker result.
                               if (!cancellation.stop_requested ())
                                   completion->complete (value);
+                              retained.reset ();
                           });
                     }
                     catch (const framework_exception_t &) {

@@ -3537,6 +3537,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         }
         finally
         {
+            // A failed rollback cannot reacquire its slot after MarkClosing. The drain
+            // owns that slot once all leases have returned. Keep the original failure.
+            foreach (var (key, slot) in attempts)
+                if (
+                    slot.Abort is { Terminal.IsFaulted: true } failed
+                    && slot.TryRemoveAbort(failed)
+                )
+                    TryRemoveClosedTargetAttempt(key, slot);
+
             await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);

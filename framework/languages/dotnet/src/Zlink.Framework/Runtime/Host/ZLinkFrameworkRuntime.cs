@@ -108,6 +108,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private TaskCompletionSource? _operationsDrained;
     private TaskCompletionSource? _operationsAtZero;
     private int _inboundReservations;
+    private TaskCompletionSource? _inboundDrained;
     private int _activeOperations;
     private long _operationEpoch;
     private int _activeRequests;
@@ -1407,7 +1408,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkRuntime? runtime,
         ZLinkFrameworkComponentState? state,
         bool countsRequest,
-        bool refused = false
+        bool refused = false,
+        bool inbound = false
     )
     {
         internal static readonly ZLinkRuntimeOperationAdmission Refused = new(
@@ -1430,7 +1432,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 };
             return runtime is null ? ZLinkRuntimeOperationLease.None
                 : state is null ? new ZLinkRuntimeOperationLease(runtime, countsRequest)
-                : runtime.AttachOperation(state, countsRequest);
+                : runtime.AttachOperation(state, countsRequest, inbound);
         }
 
         internal ZLinkInboundOperationAdmission EnterInbound() =>
@@ -1538,6 +1540,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         // Dekker ordering: reserve with a full fence before reading the seal; shutdown
         // publishes its seal with a full fence before reading reservations and active.
+        var transferred = false;
         Interlocked.Increment(ref _inboundReservations);
         try
         {
@@ -1554,13 +1557,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Debug.Assert(state is not null, "A running runtime must publish its component state.");
             CountOperation(countAsRequest);
             ZLinkStateLane.ObserveWork("inbound-operation-counted");
-            return new ZLinkRuntimeOperationAdmission(this, state, countAsRequest);
+            // The inbound lease owns the reservation through reply submission.
+            // An external API call only owns an operation, never this reservation.
+            transferred = true;
+            return new ZLinkRuntimeOperationAdmission(this, state, countAsRequest, inbound: true);
         }
         finally
         {
-            // Publish the accepted count before dropping its reservation. Rejected and
-            // neutral arrivals release only the reservation, leaving the epoch unchanged.
-            if (Interlocked.Decrement(ref _inboundReservations) == 0 && OperationsAreQuiescent)
+            if (
+                !transferred
+                && Interlocked.Decrement(ref _inboundReservations) == 0
+                && (Volatile.Read(ref _inboundDrained) is not null || OperationsAreQuiescent)
+            )
                 _stateLane.TryPost(
                     static runtime => runtime.SignalOperationQuiescenceOnLane(),
                     this
@@ -1704,6 +1712,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
         return token;
     }
+
+    internal CancellationToken OutboundStopToken =>
+        _state?.OutboundStop ?? new CancellationToken(canceled: true);
 
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
@@ -1984,11 +1995,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal ZLinkListenerRecords ListenerRecords => Volatile.Read(ref _listenerRecords);
 
     /// <summary>
-    /// Stops a runtime whose drain expired or failed; a failed drain may leave
-    /// deadline time. Unlike the normal stop path, this does not wait for
-    /// active operations before disposing their owners: stream-session and
-    /// worker disposal cancel the corresponding execution tokens and bound
-    /// their cleanup. ClientServer replies not submitted yet are dropped.
+    /// Cancels application waits and observes inbound work through reply submission.
+    /// Transport teardown releases external API callers blocked inside Core.
     /// </summary>
     internal async ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
@@ -2069,7 +2077,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     var sessions = stateToDispose
                         .ForceStopStreamSessionsAsync(cancellationToken)
                         .AsTask();
-                    var operations = await StopAcceptingOperationsAsync().ConfigureAwait(false);
+                    // Outbound calls made outside the host are fenced above. Their sockets
+                    // release blocked callers during teardown, after the last handler returns.
+                    var dispatch = await _stateLane
+                        .RunAsync(WaitForInboundOnLane)
+                        .ConfigureAwait(false);
                     var handlers = stateToDispose.ClientServerServerBundles.Values.Select(bundle =>
                         bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask
                     );
@@ -2078,7 +2090,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                             new ValueTask(
                                 Task.WhenAll(
                                     handlers
-                                        .Append(operations)
+                                        .Append(dispatch)
                                         .Append(sessions)
                                         .Append(closing)
                                         .Append(workers)
@@ -2411,11 +2423,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     // completing before the lease is attached.
     private ZLinkRuntimeOperationLease AttachOperation(
         ZLinkFrameworkComponentState state,
-        bool countAsRequest
+        bool countAsRequest,
+        bool inbound = false
     )
     {
         var previous = AmbientOperation.Value;
-        var lease = new ZLinkRuntimeOperationLease(this, state, previous, countAsRequest);
+        var lease = new ZLinkRuntimeOperationLease(this, state, previous, countAsRequest, inbound);
         AmbientOperation.Value = lease;
         return lease;
     }
@@ -2474,13 +2487,29 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         SignalOperationQuiescenceOnLane();
     }
 
-    // Read reservations first: an admission transfers to active before releasing its
-    // reservation. Reading active first could miss both sides of that transfer.
+    // Inbound reservations cover admission and remain held until the lease exits.
     private bool OperationsAreQuiescent =>
         Volatile.Read(ref _inboundReservations) == 0 && Volatile.Read(ref _activeOperations) == 0;
 
+    private Task WaitForInboundOnLane()
+    {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Publish before reading the count. A rejected admission can then skip the lane
+        // if it sees neither this waiter nor a quiescent runtime.
+        Interlocked.Exchange(ref _inboundDrained, drained);
+        if (Volatile.Read(ref _inboundReservations) != 0)
+            return drained.Task;
+        _inboundDrained = null;
+        return Task.CompletedTask;
+    }
+
     private void SignalOperationQuiescenceOnLane()
     {
+        if (_inboundDrained is not null && Volatile.Read(ref _inboundReservations) == 0)
+        {
+            _inboundDrained.TrySetResult();
+            _inboundDrained = null;
+        }
         if (!OperationsAreQuiescent)
             return;
         // Both signals run their continuations asynchronously (spec 06 §5).
@@ -2498,6 +2527,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         private readonly ZLinkFrameworkRuntime? _runtime;
         private readonly ZLinkRuntimeOperationLease? _previous;
+        private readonly bool _inbound;
         private readonly bool _countsOperation;
         private readonly bool _countsRequest;
         private int _active;
@@ -2523,9 +2553,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             ZLinkFrameworkRuntime runtime,
             ZLinkFrameworkComponentState state,
             ZLinkRuntimeOperationLease? previous,
-            bool countsRequest
+            bool countsRequest,
+            bool inbound = false
         )
         {
+            _inbound = inbound;
             _runtime = runtime;
             State = state;
             _previous = previous;
@@ -2550,6 +2582,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Deactivate();
             if (ReferenceEquals(AmbientOperation.Value, this))
                 AmbientOperation.Value = _previous;
+            if (_inbound)
+                Interlocked.Decrement(ref _runtime!._inboundReservations);
             _runtime?.ExitOperation(_countsOperation, _countsRequest);
         }
     }
