@@ -2104,18 +2104,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 new AuthorityFence(authorityOwnerGeneration, ownerLeaseGeneration));
     }
 
-    long spotAuthorityOwnerGeneration(
-            RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.authorityOwnerGeneration();
+    AuthorityFence spotAuthority(RoutingId targetNodeRid, String spotId, long objectGeneration) {
+        return spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
     }
 
-    long spotAuthorityOwnerLeaseGeneration(
+    private long spotAuthorityOwnerGeneration(
             RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.ownerLeaseGeneration();
+        AuthorityFence fence = spotAuthority(targetNodeRid, spotId, objectGeneration);
+        return fence == null ? 0L : fence.authorityOwnerGeneration();
     }
 
     void forgetSpotAuthority(
@@ -5359,7 +5355,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
+    record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
             implements ActorAuthority {}
 
     private record RemoteActorAuthority(

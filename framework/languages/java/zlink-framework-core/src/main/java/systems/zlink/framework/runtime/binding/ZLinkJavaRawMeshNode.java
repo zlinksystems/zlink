@@ -1003,15 +1003,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             UUID operation) {
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long ownerGeneration =
-                spots.spotAuthorityOwnerGeneration(routingId, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        routingId, targetSpotId, targetSpotGeneration);
-        if (localAuthorityFence == null
-                || descriptor == null
-                || ownerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(routingId, targetSpotId, targetSpotGeneration);
+        if (localAuthorityFence == null || descriptor == null || authority == null) {
             return null;
         }
         return new ZLinkServiceM6BWireCodec.SpotMessage(
@@ -1026,8 +1019,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         targetSpotGeneration,
                         routingId,
                         descriptor.lifecycleGeneration(),
-                        ownerGeneration,
-                        ownerLeaseGeneration));
+                        authority.authorityOwnerGeneration(),
+                        authority.ownerLeaseGeneration()));
     }
 
     ZLinkServiceM6BWireCodec.ActorMessage localActorMessage(
@@ -3247,15 +3240,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             MetadataFrame metadata,
             List<Message> parts) {
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long authorityOwnerGeneration =
-                spots.spotAuthorityOwnerGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        if (targetSpotGeneration <= 0
-                || authorityOwnerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(targetNodeRid, targetSpotId, targetSpotGeneration);
+        if (targetSpotGeneration <= 0 || authority == null) {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
         if (!readyTargetPeer(targetNodeRid, targetNodeGeneration)) {
@@ -3276,8 +3262,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 targetSpotGeneration,
                                 targetNodeRid,
                                 targetNodeGeneration,
-                                authorityOwnerGeneration,
-                                ownerLeaseGeneration));
+                                authority.authorityOwnerGeneration(),
+                                authority.ownerLeaseGeneration()));
         return port.sendMessages(
                 requireStarted(),
                 targetNodeRid,
@@ -3299,16 +3285,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> requestAdmission) {
         UUID operationId = operation.id();
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long authorityOwnerGeneration =
-                spots.spotAuthorityOwnerGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        if (targetNodeGeneration == 0
-                || targetSpotGeneration <= 0
-                || authorityOwnerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(targetNodeRid, targetSpotId, targetSpotGeneration);
+        if (targetNodeGeneration == 0 || targetSpotGeneration <= 0 || authority == null) {
             return CompletableFuture.failedFuture(
                     new ZlinkRequestException(RequestResult.NOT_CONNECTED));
         }
@@ -3326,8 +3304,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 targetSpotGeneration,
                                 targetNodeRid,
                                 targetNodeGeneration,
-                                authorityOwnerGeneration,
-                                ownerLeaseGeneration));
+                                authority.authorityOwnerGeneration(),
+                                authority.ownerLeaseGeneration()));
         List<Message> frames =
                 ZLinkRouteMeshApplicationWire.channelMessages(
                         ZLinkRouteMeshApplicationWire.spot(header), metadata, parts);
