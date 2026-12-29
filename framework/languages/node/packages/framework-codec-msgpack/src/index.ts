@@ -78,7 +78,7 @@ function decodeMsgPack<T>(payload: ZlinkStreamEncodedPayload, messageType?: Func
 export function encodeMessagePack(value: unknown): Uint8Array {
   const positions: IntegerPositions = [];
   const bytes = msgpack.encode(value, { extensionCodec, context: positions });
-  if (!positions.length) return bytes;
+  if (positions.length === 0) return bytes;
 
   // A position callback uses ext32 (tag, four length bytes and type). Remove
   // those headers in one pass. No other extension or binary data is scanned.
@@ -110,13 +110,21 @@ export function decodeMessagePack(value: Uint8Array): unknown {
 
   const pending: Record<string, unknown>[] = [];
   function visit(item: unknown) {
-    if (item && typeof item === 'object' && !(item instanceof Uint8Array)) {
+    if (item !== null && typeof item === 'object' && !(item instanceof Uint8Array)) {
       pending.push(item as Record<string, unknown>);
     }
   }
   visit(decoded);
-  while (pending.length) {
+  while (pending.length > 0) {
     const container = pending.pop()!;
+    if (Array.isArray(container)) {
+      for (let i = 0; i < container.length; i++) {
+        const item: unknown = container[i];
+        if (typeof item === 'bigint') container[i] = narrowInteger(item);
+        else visit(item);
+      }
+      continue;
+    }
     for (const key of Object.keys(container)) {
       const item = container[key];
       if (typeof item === 'bigint') container[key] = narrowInteger(item);
