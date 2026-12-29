@@ -1638,8 +1638,8 @@ interface StreamConnectionMetadata {
 export class ZLinkStreamSessionNodeRuntime {
   // PACKET readiness identifies the listener. recvPacket identifies the peer.
   private readonly readerLiveness = new ZLinkStreamReaderLiveness();
-  // A rejected routing ID occupies its admission slot until bounded retirement.
-  private readonly sessions = new Map<string, ZLinkStreamSessionRuntime | null>();
+  // Rejected and retired routing IDs occupy bounded admission slots.
+  private readonly sessions = new Map<string, ZLinkStreamSessionRuntime | null | true>();
   private readonly availablePackets: ZLinkBackendStreamPacket[] = [];
   private readonly pendingConnectionMetadata: Array<StreamConnectionMetadata | undefined> = [];
   private pendingConnectionMetadataHead = 0;
@@ -1689,17 +1689,22 @@ export class ZLinkStreamSessionNodeRuntime {
   }
 
   markConnected(routingId: unknown, localAddr?: string, remoteAddr?: string): void {
+    this.reopenAdmission(routingId);
     const session = this.getOrCreateSession(routingId);
     session?.enqueueConnected(localAddr, remoteAddr);
   }
 
   markDisconnected(routingId: unknown, error?: unknown): void {
     const sessionId = streamSessionIdFromRoutingId(routingId);
-    this.sessions.get(sessionId)?.enqueueDisconnected(error);
+    const session = this.sessions.get(sessionId);
+    if (session !== undefined && session !== null && session !== true) {
+      session.enqueueDisconnected(error);
+    }
   }
 
   findSession(routingId: unknown): ZLinkStreamSessionRuntime | undefined {
-    return this.sessions.get(streamSessionIdFromRoutingId(routingId)) ?? undefined;
+    const session = this.sessions.get(streamSessionIdFromRoutingId(routingId));
+    return session === null || session === true ? undefined : session;
   }
 
   async dispose(shutdownSignal?: AbortSignal): Promise<void> {
@@ -1804,7 +1809,8 @@ export class ZLinkStreamSessionNodeRuntime {
     header: ZLinkStreamFrameHeader,
     payload: Message
   ): Promise<void> {
-    const session = this.sessions.get(streamSessionIdFromRoutingId(routingId));
+    const admission = this.sessions.get(streamSessionIdFromRoutingId(routingId));
+    const session = admission === true ? undefined : admission;
     if (session === null || session?.isCreationRejected === true) return;
     session?.recordInbound();
     const stream =
@@ -2245,6 +2251,7 @@ export class ZLinkStreamSessionNodeRuntime {
           this.pendingConnectionMetadataCount += 1;
           return;
         }
+        this.reopenAdmission(event.routingId);
         this.getOrCreateSession(event.routingId)?.enqueueConnected(
           event.localAddr,
           event.remoteAddr,
@@ -2263,7 +2270,11 @@ export class ZLinkStreamSessionNodeRuntime {
             session.enqueueDisconnected(error, undefined, disconnectReason);
             return;
           }
-          if (event.routingId === undefined && !streamMonitorHasEndpoint(event)) {
+          if (event.routingId !== undefined) {
+            this.retireAdmission(streamSessionIdFromRoutingId(event.routingId));
+            return;
+          }
+          if (!streamMonitorHasEndpoint(event)) {
             this.enqueueEndpointlessDisconnect(error, disconnectReason);
           }
         }
@@ -2385,7 +2396,7 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private getActiveSession(sessionId: string): ZLinkStreamSessionRuntime | undefined {
     const session = this.sessions.get(sessionId);
-    if (session == null || session.isDisconnected) {
+    if (session == null || session === true || session.isDisconnected) {
       return undefined;
     }
     return session;
@@ -2393,7 +2404,7 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private *liveSessions(): Iterable<ZLinkStreamSessionRuntime> {
     for (const session of this.sessions.values()) {
-      if (session !== null) yield session;
+      if (session !== null && session !== true) yield session;
     }
   }
 
@@ -2506,7 +2517,7 @@ export class ZLinkStreamSessionNodeRuntime {
     const sessionId = streamSessionIdFromRoutingId(routingId);
     const existing = this.sessions.get(sessionId);
     if (existing !== undefined) {
-      return existing ?? undefined;
+      return existing === null || existing === true ? undefined : existing;
     }
     if (this.options.acceptNewSession?.() === false) {
       const rejected = new ZLinkManagedStream(
@@ -2542,31 +2553,40 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private retireAdmission(
     sessionId: string,
-    session: ZLinkStreamSessionRuntime,
-    creationFailed: boolean
+    session?: ZLinkStreamSessionRuntime,
+    creationFailed = false
   ): void {
-    if (this.sessions.get(sessionId) !== session) return;
-    this.sessions.delete(sessionId);
-    if (session.admissionQueueConnection !== undefined) {
-      this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
+    const current = this.sessions.get(sessionId);
+    if (session !== undefined) {
+      if (current !== session) return;
+      this.sessions.delete(sessionId);
+      if (session.admissionQueueConnection !== undefined) {
+        this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
+      }
+    } else if (current !== undefined && current !== null && current !== true) {
+      return;
     }
-    if (!creationFailed) return;
 
-    // Keep failed attempts after close because ready events and packets can
-    // already have arrived at their separate Core observation boundaries.
-    this.sessions.set(sessionId, null);
+    // Rejected creation and retired transport share the admission bound. Only
+    // a transport retirement can be reopened by a later ConnectionReady edge.
+    this.sessions.set(sessionId, creationFailed ? null : true);
     if (this.sessions.size <= ZLINK_REJECTED_STREAM_ADMISSION_LIMIT) return;
 
     let oldestRejection: string | undefined;
     let rejections = 0;
     for (const [id, entry] of this.sessions) {
-      if (entry !== null) continue;
+      if (entry !== null && entry !== true) continue;
       oldestRejection ??= id;
       if (++rejections > ZLINK_REJECTED_STREAM_ADMISSION_LIMIT) {
         this.sessions.delete(oldestRejection);
         return;
       }
     }
+  }
+
+  private reopenAdmission(routingId: unknown): void {
+    const sessionId = streamSessionIdFromRoutingId(routingId);
+    if (this.sessions.get(sessionId) === true) this.sessions.delete(sessionId);
   }
 }
 

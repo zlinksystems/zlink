@@ -779,6 +779,67 @@ test('ConnectionReady-first STREAM lifecycle retains the packet permit', async (
   }
 });
 
+test('STREAM admission lifecycle handles routing ids', async (t) => {
+  const socket = new FakeStreamSocket();
+  const events = [];
+  let monitorHandler;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) {
+        monitorHandler = handler;
+      }
+    },
+    sessionFactory(context) {
+      events.push(['factory', context.sessionId]);
+      return {
+        context,
+        async onConnected() {
+          events.push(['connected', context.sessionId]);
+        },
+        async onDispatch() {
+          events.push(['packet', context.sessionId]);
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId: 'reused-routing-id',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('reused-routing-id', fakeHeader({ name: 'Late' }), fakeJsonMessage('late'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  assert.equal(runtime.findSession('reused-routing-id'), undefined);
+
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'reused-routing-id',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('reused-routing-id', fakeHeader({ name: 'New' }), fakeJsonMessage('new'));
+  await waitForCondition(
+    () => events.some(([kind]) => kind === 'packet'),
+    'packet after new ConnectionReady'
+  );
+  assert.deepEqual(events, [
+    ['factory', 'reused-routing-id'],
+    ['connected', 'reused-routing-id'],
+    ['packet', 'reused-routing-id']
+  ]);
+});
+
+
 test('reserved STREAM metadata reaches the handler only as an application snapshot', async (t) => {
   const socket = new FakeStreamSocket();
   let resolveDispatch;
