@@ -1383,9 +1383,6 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         if (Volatile.Read(ref stage.AdmissionOpened) == 0)
             await FinalizeStageCoreAsync(stage, cancellationToken).ConfigureAwait(false);
         stage.PendingNormalization ??= PendingParticipants(stage);
-        await runtime
-            .SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
-            .ConfigureAwait(false);
         if (stage.Envelope.IsCanonicalStream)
         {
             foreach (var actor in stage.ActorStates)
@@ -1394,6 +1391,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 );
         }
         dispatchOpened?.Invoke();
+        runtime.ScheduleRelocationSessionRouteConvergence(stage);
         if (ShouldStopNormalization(stage))
             StopNormalization(stage);
         else
@@ -2719,9 +2717,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 }
                 if (stage.Terminal.Task.IsCompletedSuccessfully)
                 {
-                    await runtime
-                        .SendRelocationSessionRoutesBeforeCallbacksAsync(stage, cancellationToken)
-                        .ConfigureAwait(false);
+                    runtime.ScheduleRelocationSessionRouteConvergence(stage);
                     CompleteStage(stage, TargetStageTerminalOutcome.Completed);
                 }
                 else if (await NormalizeAuthorityAsync(stage).ConfigureAwait(false))
@@ -2861,6 +2857,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private static bool IsCleanupCandidate(TargetStage stage, TimeSpan now) =>
         stage.ExpiresAt <= now
         && stage.Terminal.Task.IsCompletedSuccessfully
+        // Session route convergence runs detached after admission
+        // opens; an expired but unconverged stage must survive so the
+        // reconciliation poller can keep re-driving the route commit.
         && Volatile.Read(ref stage.SessionRoutesConverged) != 0;
 
     internal void CompleteStage(TargetStage stage, TargetStageTerminalOutcome outcome)

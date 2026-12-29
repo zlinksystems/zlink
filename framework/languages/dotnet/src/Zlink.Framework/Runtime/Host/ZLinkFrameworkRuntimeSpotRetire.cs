@@ -539,6 +539,30 @@ internal sealed partial class ZLinkFrameworkRuntime
         await ConvergeRelocationSessionRoutesAsync(stage, cancellationToken).ConfigureAwait(false);
     }
 
+    internal void ScheduleRelocationSessionRouteConvergence(TargetStage stage)
+    {
+        if (
+            Volatile.Read(ref stage.AuthorityPublished) == 0
+            || Volatile.Read(ref stage.Published) == 0
+            || Volatile.Read(ref stage.SessionRoutesConverged) != 0
+        )
+            return;
+        if (stage.ActorStates.Count == 0)
+        {
+            Volatile.Write(ref stage.SessionRoutesConverged, 1);
+            return;
+        }
+        if (!stage.TryBeginSessionRouteConvergence())
+            return;
+        if (
+            !TryRunDetached(
+                $"spot-relocation-session-route:{stage.Envelope.AggregateId:N}",
+                cancellationToken => ConvergeRelocationSessionRoutesAsync(stage, cancellationToken)
+            )
+        )
+            stage.EndSessionRouteConvergence();
+    }
+
     internal async ValueTask ConvergeRelocationSessionRoutesAsync(
         TargetStage stage,
         CancellationToken cancellationToken
