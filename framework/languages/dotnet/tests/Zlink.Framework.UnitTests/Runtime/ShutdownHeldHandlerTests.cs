@@ -108,6 +108,7 @@ public sealed class ShutdownHeldHandlerTests
     public enum Late
     {
         Reply,
+        FilterReply,
         Throw,
         UseClient,
         CpuWorker,
@@ -116,6 +117,7 @@ public sealed class ShutdownHeldHandlerTests
 
     [Theory]
     [InlineData(Work.ClientServer, Late.Reply)]
+    [InlineData(Work.ClientServer, Late.FilterReply)]
     [InlineData(Work.Fanout, Late.Reply)]
     [InlineData(Work.MeshNode, Late.Reply)]
     [InlineData(Work.MeshChannel, Late.Reply)]
@@ -207,6 +209,8 @@ public sealed class ShutdownHeldHandlerTests
                 Assert.Equal(1, probe.OtherClosing);
             }
             Assert.False(shutdown.IsCompleted);
+            if (late == Late.FilterReply)
+                Assert.False(probe.Ended.Task.IsCompleted);
             probe.Release.TrySetResult();
             var result = await shutdown.WaitAsync(Limit);
             AssertForcedAtDeadline(server, result);
@@ -216,7 +220,7 @@ public sealed class ShutdownHeldHandlerTests
                 Assert.Equal(1, probe.OtherClosing);
             }
             Assert.True(probe.Ended.Task.IsCompleted);
-            if (caller is not null && late == Late.Reply)
+            if (caller is not null && late is Late.Reply or Late.FilterReply)
                 await calls.Last().WaitAsync(Limit);
             await AssertAddressIsFreeAsync();
 
@@ -558,6 +562,8 @@ public sealed class ShutdownHeldHandlerTests
             options.AddLocationStore(store);
             if (work == Work.ClientServer)
             {
+                if (probe.Late == Late.FilterReply)
+                    options.UseFilter<HeldFilter>();
                 options
                     .AddClientServerChannel(Channel)
                     .Server()
@@ -698,6 +704,24 @@ public sealed class ShutdownHeldHandlerTests
             if (Late == Late.Throw)
                 throw new InvalidOperationException("The late handler failed.");
             return new Held("held");
+        }
+    }
+
+    public sealed class HeldFilter(Probe probe) : IZLinkHandlerFilter
+    {
+        public async ValueTask InvokeAsync(
+            IZLinkHandlerFilterContext context,
+            ZLinkHandlerFilterNext next,
+            CancellationToken cancellationToken
+        )
+        {
+            using var registration = cancellationToken.Register(() =>
+                probe.Cancelled.TrySetResult()
+            );
+            probe.Entered.TrySetResult();
+            await probe.Release.Task;
+            Assert.True(cancellationToken.IsCancellationRequested);
+            await next();
         }
     }
 

@@ -149,7 +149,7 @@ public sealed class RouteMeshSentRequestShutdownTests(ITestOutputHelper output)
             shutdownExpiresFirst ? TimeSpan.FromSeconds(2) : LongDeadline
         );
         if (peer == "disconnected")
-            await hosts.StopServerAsync();
+            hosts.DisconnectServer();
         var reason = await shutdown.WaitAsync(Guard);
         Report($"{route} {peer} peer", started, reason);
 
@@ -384,16 +384,8 @@ public sealed class RouteMeshSentRequestShutdownTests(ITestOutputHelper output)
             CancellationToken cancellationToken = default
         ) => Send(Client, route, step, timeout ?? LongDeadline, cancellationToken);
 
-        /// <summary>Stops the server. The deadline ends its wait for the held handler.</summary>
-        internal async Task StopServerAsync()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-            var stop = _server
-                .GetRequiredService<ZLinkFrameworkRuntime>()
-                .ForceStopAsync(deadline.Token)
-                .AsTask();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => stop.WaitAsync(Guard));
-        }
+        // Keep the handler pending while its peer observes route loss.
+        internal void DisconnectServer() => NodeOf(_server).DisconnectPeer(ClientRid);
 
         public async ValueTask DisposeAsync()
         {
