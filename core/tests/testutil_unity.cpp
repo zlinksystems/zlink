@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "testutil_unity.hpp"
+#include "testutil_monitoring.hpp"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -255,6 +256,7 @@ void *get_test_context ()
 
 void teardown_test_context ()
 {
+    teardown_test_monitor_probes ();
     if (get_test_context ()) {
         internal_manage_test_sockets (NULL, false);
         internal_manage_test_context (false, true);
