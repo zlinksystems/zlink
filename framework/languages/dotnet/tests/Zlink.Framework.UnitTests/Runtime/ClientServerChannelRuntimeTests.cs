@@ -3134,6 +3134,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             Assert.Equal(2, transport.ReadyCount);
 
+            time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(20));
             store.FailScans = true;
             time.Advance(TimeSpan.FromMilliseconds(10));
             await WaitUntilAsync(transport, () => store.FailureCount >= 2, TimeSpan.FromSeconds(5));
@@ -3146,9 +3147,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await WaitUntilAsync(transport, () => store.SuccessCount >= 2, TimeSpan.FromSeconds(5));
             await WaitForSnapshotRevisionAsync(secondRecoveryDescriptor);
 
-            // Recovery 1's TTL ends at fake t=50s. Recovery 2 started at t=40s,
-            // so this scan starts and completes after the first deadline but before
-            // recovery 2's t=70s deadline; the old endpoint must remain.
+            // Recovery 1's TTL ends around fake t=30s. Recovery 2 started around
+            // t=20s, so this scan starts and completes after the first deadline but
+            // before recovery 2's t=50s deadline; the old endpoint must remain.
             time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(10));
             store.BlockNextSuccessfulScan();
             time.Advance(TimeSpan.FromMilliseconds(10));
@@ -3210,10 +3211,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(locationStore);
-        await using var removed = CreateAutomaticServer(
-            new ExpiringOwnerLeaseLocationStore(locationStore),
-            "removed"
-        );
+        await using var removed = CreateAutomaticServer(locationStore, "removed");
         await using var remaining = CreateAutomaticServer(locationStore, "remaining");
         await using var client = CreateAutomaticClient(
             locationStore,
@@ -3267,6 +3265,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 transport,
                 () => transport.ReadyCount == 2,
                 TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(
+                ZLinkOwnerLeaseReleaseResult.Released,
+                await repository.ReleaseOwnerLeaseAsync(
+                    removed.GetRequiredService<ZLinkLocationRuntime>().OwnerToken
+                )
             );
             await WaitUntilAsync(
                 transport,
@@ -4391,42 +4395,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
             }
             return await inner.ScanAsync(request, cancellationToken).ConfigureAwait(false);
         }
-    }
-
-    private sealed class ExpiringOwnerLeaseLocationStore(IZLinkLocationStore inner)
-        : IZLinkLocationStore
-    {
-        public ValueTask<ZLinkStoreReadResult> ReadAsync(
-            ZLinkStoreKey key,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadAsync(key, cancellationToken);
-
-        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
-            ZLinkStoreWriteRequest request,
-            CancellationToken cancellationToken = default
-        ) =>
-            inner.WriteAsync(
-                request with
-                {
-                    Mutations = request
-                        .Mutations.Select(mutation =>
-                            mutation is ZLinkStoreMutation.Put put
-                            && put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal)
-                                ? put with
-                                {
-                                    Retention = TimeSpan.FromSeconds(2),
-                                }
-                                : mutation
-                        )
-                        .ToArray(),
-                },
-                cancellationToken
-            );
-
-        public ValueTask<ZLinkStoreScanResult> ScanAsync(
-            ZLinkStoreScanRequest request,
-            CancellationToken cancellationToken = default
-        ) => inner.ScanAsync(request, cancellationToken);
     }
 
     private sealed class SingleAccessMessageParts : IReadOnlyList<Message>
