@@ -10793,19 +10793,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             var replyLease = candidateReplyLease;
             if (!ReferenceEquals(invocation, candidate))
             {
-                candidateReplyLease?.Dispose();
-                replyLease = TryAcquireRemoteReplyLease();
                 if (!SameUserSpotOperation(invocation.Record, record))
                 {
-                    replyLease?.Dispose();
-                    SendUserSpotFailure(
-                        sourceRid,
-                        nativeReply,
-                        correlation,
-                        record.Command,
-                        RequestResult.ProtocolError,
-                        Pb.FrameworkErrorCode.RequestProtocolError
-                    );
+                    try
+                    {
+                        SendUserSpotFailure(
+                            sourceRid,
+                            nativeReply,
+                            correlation,
+                            record.Command,
+                            RequestResult.ProtocolError,
+                            Pb.FrameworkErrorCode.RequestProtocolError
+                        );
+                    }
+                    finally
+                    {
+                        replyLease?.Dispose();
+                    }
                     return;
                 }
             }
@@ -11298,18 +11302,22 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             var replyLease = candidateReplyLease;
             if (!ReferenceEquals(invocation, candidate))
             {
-                candidateReplyLease?.Dispose();
-                replyLease = TryAcquireRemoteReplyLease();
                 if (!SameActorCreateOperation(invocation.Record, record))
                 {
-                    replyLease?.Dispose();
-                    SendActorCreateFailure(
-                        sourceRid,
-                        nativeReply,
-                        operation.Correlation,
-                        RequestResult.ProtocolError,
-                        Pb.FrameworkErrorCode.RequestProtocolError
-                    );
+                    try
+                    {
+                        SendActorCreateFailure(
+                            sourceRid,
+                            nativeReply,
+                            operation.Correlation,
+                            RequestResult.ProtocolError,
+                            Pb.FrameworkErrorCode.RequestProtocolError
+                        );
+                    }
+                    finally
+                    {
+                        replyLease?.Dispose();
+                    }
                     return;
                 }
             }

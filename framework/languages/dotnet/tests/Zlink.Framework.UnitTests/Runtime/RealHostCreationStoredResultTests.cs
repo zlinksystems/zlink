@@ -2179,6 +2179,236 @@ public sealed class RealHostCreationStoredResultTests
         }
     }
 
+    [Fact]
+    public async Task DuplicateCreationRepliesKeepTheirIngressLeasesThroughDrain()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(rawStore, rawStore);
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("duplicate-drain"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+
+        var actorEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var actorRelease = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        LookupEntrySpot.ConfigureSequence(actorEntered, actorRelease.Task, true, true);
+        var actorId = $"actor-duplicate-drain-{Guid.NewGuid():N}";
+        var actorOperation = new ZLinkCreationOperationId(
+            sourceNode.RoutingId,
+            sourceNode.MeshStatus().LifecycleGeneration,
+            1231,
+            1232
+        );
+        var firstActor = sourceNode
+            .CreateActorRemoteAsync(
+                harness.TargetRid,
+                targetStatus.LifecycleGeneration,
+                actorId,
+                ActorType,
+                actorOperation,
+                encodedReq.ContentType,
+                encodedReq.Payload.Bytes,
+                deadlineMs,
+                TimeSpan.FromSeconds(15),
+                CancellationToken.None
+            )
+            .AsTask();
+        var actorReplyDisposed = false;
+        Task<(ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)>? secondActor = null;
+        try
+        {
+            await actorEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            secondActor = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    actorOperation,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+            await Task.Delay(50);
+
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            actorRelease.TrySetResult();
+            var actorReplies = await Task.WhenAll(
+                firstActor.WaitAsync(TimeSpan.FromSeconds(10)),
+                secondActor.WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            try
+            {
+                Assert.All(actorReplies, reply => Assert.NotNull(reply.Completion));
+            }
+            finally
+            {
+                actorReplyDisposed = true;
+                foreach (var reply in actorReplies)
+                    ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            actorRelease.TrySetResult();
+            if (!actorReplyDisposed)
+            {
+                ObserveReply(firstActor);
+                if (secondActor is not null)
+                    ObserveReply(secondActor);
+            }
+            LookupEntrySpot.Reset(true);
+        }
+
+        static void ObserveReply(
+            Task<(ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)> task
+        ) =>
+            _ = task.ContinueWith(
+                static completed =>
+                {
+                    if (completed.IsCompletedSuccessfully)
+                        ZLinkMessageParts.DisposeAll(completed.Result.Reply);
+                    else
+                        _ = completed.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+    }
+
+    [Fact]
+    public async Task DuplicateUserSpotRepliesKeepTheirIngressLeasesThroughDrain()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(rawStore, rawStore);
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("duplicate-spot-drain"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LookupUserSpot.ConfigureSequence(entered, release.Task, true, true);
+        var spotId = $"spot-duplicate-drain-{Guid.NewGuid():N}";
+        var operation = new ZLinkCreationOperationId(
+            sourceNode.RoutingId,
+            sourceNode.MeshStatus().LifecycleGeneration,
+            1233,
+            1234
+        );
+        Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)>? first = null;
+        Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)>? second = null;
+        var repliesDisposed = false;
+        try
+        {
+            first = sourceNode
+                .CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    operation,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second = sourceNode
+                .CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    operation,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+            await Task.Delay(50);
+
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            release.TrySetResult();
+            var replies = await Task.WhenAll(
+                first.WaitAsync(TimeSpan.FromSeconds(10)),
+                second.WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            try
+            {
+                Assert.All(
+                    replies,
+                    reply => Assert.Equal(UserSpotCreateResult.Created, reply.Completion.Result)
+                );
+            }
+            finally
+            {
+                repliesDisposed = true;
+                foreach (var reply in replies)
+                    ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (!repliesDisposed)
+            {
+                if (first is not null)
+                    ObserveReply(first);
+                if (second is not null)
+                    ObserveReply(second);
+            }
+            LookupUserSpot.Reset(true);
+        }
+
+        static void ObserveReply(
+            Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)> task
+        ) =>
+            _ = task.ContinueWith(
+                static completed =>
+                {
+                    if (completed.IsCompletedSuccessfully)
+                        ZLinkMessageParts.DisposeAll(completed.Result.Reply);
+                    else
+                        _ = completed.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+    }
+
     private static async Task<
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>
     > ScanPrefixAsync(IZLinkLocationStore store, string prefix) =>
