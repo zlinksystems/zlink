@@ -14761,6 +14761,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal void RebuildChannelSelectionPlansUnderLock()
     {
         _channelSelection.PrepareRouterTargets(_peersByRid);
+        foreach (var peer in _peersByRid.Values)
+        {
+            if (!peer.Admitted)
+                PeerOwnerValues?.PruneMissingDescriptorEntry(
+                    _meshName,
+                    peer.RoutingId,
+                    peer.LifecycleGeneration
+                );
+        }
         var channelNames = new HashSet<string>(StringComparer.Ordinal);
         // RouteMesh selects an admitted remote Server. The local Server role
         // advertises membership but is never a candidate for its own route.
@@ -15393,6 +15402,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             _peersByRid.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
+        PeerOwnerValues?.PruneMissingDescriptorEntry(
+            _meshName,
+            peer.RoutingId,
+            peer.LifecycleGeneration
+        );
         RebuildChannelSelectionPlansUnderLock();
         Publish(MeshMonitorEventKind.PeerClosed, peerRid: peer.RoutingId);
     }

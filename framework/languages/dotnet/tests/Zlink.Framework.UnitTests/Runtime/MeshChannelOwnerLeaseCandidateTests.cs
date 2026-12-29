@@ -225,6 +225,86 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
     }
 
     [Fact]
+    public void Recovery_Scan_Omission_Defers_Unverified_Peer_But_Healthy_Omission_Invalidates_It()
+    {
+        var owners = new ZLinkPeerOwnerValues();
+        var peerRid = RoutingId.From("recovery-unverified-peer");
+        var descriptor = Descriptor(peerRid);
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveDescriptors(
+            MeshName,
+            owners.BeginRead(),
+            [],
+            deferMissingUntilRecoveryGrace: true
+        );
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+    }
+
+    [Fact]
+    public async Task Missing_Old_Generation_Is_Retained_While_Admitted_Then_Prunes_After_Peer_Ends()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        var owners = new ZLinkPeerOwnerValues();
+        node.PeerOwnerValues = owners;
+        var peerRid = RoutingId.From("prune-old-generation-peer");
+        var descriptor = Descriptor(peerRid);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Missing()
+        );
+        node.SetPeerExpectation(
+            peerRid,
+            descriptor.Endpoint,
+            "none",
+            descriptor.LifecycleGeneration
+        );
+        node._peersByRid.Add(
+            peerRid,
+            new ZLinkMeshPeer(1)
+            {
+                RoutingId = peerRid,
+                LifecycleGeneration = descriptor.LifecycleGeneration,
+                State = MeshPeerState.Admitted,
+                Admitted = true,
+                Channels = new Dictionary<string, uint>(StringComparer.Ordinal)
+                {
+                    ["events"] = 100,
+                },
+            }
+        );
+
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        node.RefreshChannelSelectionPlans();
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+        Assert.Empty(node._channelSelection.Candidates("events"));
+
+        node.DisconnectPeer(peerRid);
+        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
+        for (ulong generation = 2; generation < 12; generation++)
+        {
+            var next = descriptor with
+            {
+                LifecycleGeneration = generation,
+                DescriptorRevision = generation,
+            };
+            owners.ObserveDescriptors(MeshName, owners.BeginRead(), [next]);
+            owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+            node.RefreshChannelSelectionPlans();
+            Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, generation));
+        }
+    }
+
+    [Fact]
     public void Lease_Observation_With_Descriptor_Read_Identity_Is_Accepted()
     {
         var now = DateTimeOffset.UnixEpoch;

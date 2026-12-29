@@ -276,6 +276,37 @@ internal sealed class ZLinkPeerOwnerValues
         }
     }
 
+    internal void PruneMissingDescriptorEntry(
+        string meshName,
+        RoutingId nodeRid,
+        ulong nodeGeneration
+    )
+    {
+        var currentState = _state;
+        var key = new Key(meshName, nodeRid, nodeGeneration);
+        if (!currentState.Peers.TryGetValue(key, out var entry))
+            return;
+
+        TaskCompletionSource<ZLinkServiceWireCodec.RequestSourceFence?>? waiter = null;
+        lock (entry)
+        {
+            if (
+                !IsCurrentEntry(currentState, entry)
+                || entry.Descriptor is not null
+                || entry.AppliedDescriptorSequence == 0
+                || !((ICollection<KeyValuePair<Key, PeerEntry>>)currentState.Peers).Remove(
+                    new KeyValuePair<Key, PeerEntry>(key, entry)
+                )
+            )
+                return;
+            entry.Removed = true;
+            entry.Verified = null;
+            waiter = entry.InFlight;
+            entry.InFlight = null;
+        }
+        waiter?.TrySetResult(null);
+    }
+
     internal async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> ResolveAsync(
         string meshName,
         RoutingId sourceNodeRid,
@@ -640,8 +671,7 @@ internal sealed class ZLinkPeerOwnerValues
         if (
             deferMissingUntilRecoveryGrace
             && previous is not null
-            && entry.Verified is { } verified
-            && !HasStoreTimeReached(verified.ExpiresAt)
+            && entry.AppliedLeaseSequence == 0
         )
             return;
         entry.AppliedDescriptorSequence = sequence;

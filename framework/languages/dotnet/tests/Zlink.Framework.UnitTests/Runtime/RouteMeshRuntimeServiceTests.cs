@@ -156,10 +156,21 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             await first.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
         ).Items;
         foreach (var descriptor in rows)
-            await first.Store.RemoveMeshNodeAsync(
-                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, descriptor.Rid),
-                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await first.Store.RemoveMeshNodeAsync(
+                    new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, descriptor.Rid),
+                    new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)
+                )
             );
+        Assert.Empty(
+            (
+                await first.Store.ListMeshNodesAsync(
+                    RuntimeFixture.MeshName,
+                    new ZLinkPageRequest(16)
+                )
+            ).Items
+        );
         await first.AutoConnect.ReconcilePeerAsync(
             RuntimeFixture.MeshName,
             second.LocalNodeRid,
@@ -317,7 +328,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 ),
             TimeSpan.FromSeconds(5)
         );
-        await Task.Delay(250);
+        await Task.Delay(500);
         Assert.DoesNotContain(
             first.NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName),
             peer => peer.RoutingId == second.LocalNodeRid
@@ -376,9 +387,21 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             await source.Store.ReadOwnerLeaseAsync(row.OwnerId)
         );
         Assert.True(ownerLease.LeaseExpiresAt > ownerLease.StoreNow);
-        await source.Store.RemoveMeshNodeAsync(
-            new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, row.Rid),
-            new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await source.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, row.Rid),
+                new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
+            )
+        );
+        Assert.DoesNotContain(
+            (
+                await source.Store.ListMeshNodesAsync(
+                    RuntimeFixture.MeshName,
+                    new ZLinkPageRequest(16)
+                )
+            ).Items,
+            descriptor => descriptor.Rid == row.Rid
         );
         await resolvers.ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
         Assert.Null(
