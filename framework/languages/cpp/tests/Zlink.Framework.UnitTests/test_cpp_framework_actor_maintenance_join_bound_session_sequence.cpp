@@ -653,10 +653,9 @@ TEST (SessionActorBinding, HostReplacementLoserCancelsOriginalReservation)
     } cleanup{binding, duplicate_gate};
 
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t owner, session;
-    configure (owner, evidence, first_rid, store, relocations);
-    configure_session<sealed_gap_session_t> (session, evidence, store, relocations);
+    configure (owner, evidence, first_rid, store);
+    configure_session<sealed_gap_session_t> (session, evidence, store);
     const auto observe = [binding] (const fw::message_flow_event_t &event) {
         std::lock_guard lock (binding->mutex);
         binding->flows.push_back (event);
