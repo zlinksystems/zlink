@@ -867,7 +867,7 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
 
 export interface ZLinkBackendSocketMonitor extends ZLinkBackendObject {
   onEvent(handler: (event: ZLinkBackendSocketMonitorEvent) => void): void;
-  drain(): number;
+  drain(continueReading?: (count: number) => boolean): number;
   dispose(): Promise<void>;
 }
 
