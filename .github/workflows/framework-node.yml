@@ -340,6 +340,10 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-postgres
 
+      - name: Verify framework relocation conformance inventory
+        if: matrix.target.name == 'linux-x64'
+        run: bash scripts/ci/verify-framework-relocation-conformance.sh
+
       # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
       # `npm run test:samples` (scripts/gate/framework-gate.sh) and
       # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
