@@ -3701,40 +3701,6 @@ test('the target leave notice ends source as committed when its authority reads 
   }
 });
 
-test('ActorJoin source cleanup survives Join expiry after previous target commit is confirmed', async () => {
-  let entered!: () => void;
-  const previousTargetRead = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  let release!: () => void;
-  const readGate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const harness = createActorJoinHostHarness({
-    priorTargetCommitted: true,
-    expiredJoinDeadline: true,
-    priorTargetReadGate: async () => {
-      entered();
-      await readGate;
-    }
-  });
-  harness.location.liveLeases.set('source-owner', 3n);
-  const relocation = harness.relocate(undefined, false);
-  void relocation.catch(() => undefined);
-  try {
-    await previousTargetRead;
-    harness.cancelJoin();
-    release();
-    const handoff = await relocation;
-    await handoff.sourceCleanup!();
-    assert.equal(harness.location.commits, 1);
-    assert.equal(harness.events.includes('source:committed'), true);
-  } finally {
-    release();
-    await harness.dispose();
-  }
-});
-
 test('an expired source owner lease at the Restore deadline ends the unit as an authority error', async (t) => {
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('target-owner', 14n);
@@ -4086,9 +4052,6 @@ interface ActorJoinHarnessOptions {
   readonly beforeFirstStateDelivery?: () => Promise<void>;
   readonly missingAfterTargetCommit?: boolean;
   readonly beforeSourceSettlementRead?: () => Promise<void>;
-  readonly priorTargetCommitted?: boolean;
-  readonly priorTargetReadGate?: () => Promise<void>;
-  readonly expiredJoinDeadline?: boolean;
   readonly sourceLeaveFailure?: Error;
   readonly sourceRetirementFailure?: Error;
   readonly commitSource?: () => Promise<void>;
@@ -4160,15 +4123,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       descriptorLifecycleGeneration: 2n,
       capacity: { actors: 1, spots: 0 }
     },
-    storeNow: new Date(),
-    ...(options.priorTargetCommitted === true
-      ? {
-          relocation: {
-            relocationId: '00000000-0000-0000-0000-000000000090',
-            phase: 'committed'
-          } as never
-        }
-      : {})
+    storeNow: new Date()
   };
   const location = actorJoinLocationStore(sourceAuthority, events, options);
   const registration = {
@@ -5197,7 +5152,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           `-${canonicalHandoffId!.slice(20)}`
         : relocationId;
     // Leave time for the explicit Failed test's five-second pre-deadline assertion.
-    sourceDeadlineAtMs = performance.now() + (options.expiredJoinDeadline === true ? -1 : 8_000);
+    sourceDeadlineAtMs = performance.now() + 8_000;
     const result = await sourceRuntime.relocateActorJoin({
       meshName: 'mesh-a',
       actor: sourceActor as never,
@@ -5266,7 +5221,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       for (const observer of sourceRouteObservers) observer('target');
     },
     stopSource: () => sourceRuntime.dispose(),
-    cancelJoin: () => sourceSignal.abort(new Error('Join deadline reached.')),
     sourceState,
     sourceActivation,
     freshIngress,
@@ -5499,13 +5453,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
 function actorJoinLocationStore(
   initial: ZLinkAuthoritySnapshot,
   events: string[],
-  options: Pick<
-    ActorJoinHarnessOptions,
-    | 'missingInventory'
-    | 'corruptInventoryDigest'
-    | 'priorTargetCommitted'
-    | 'priorTargetReadGate'
-  > = {}
+  options: Pick<ActorJoinHarnessOptions, 'missingInventory' | 'corruptInventoryDigest'> = {}
 ) {
   const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
   let inventoryWrites = 0;
@@ -5519,7 +5467,6 @@ function actorJoinLocationStore(
   let preserves = 0;
   let settlingSource = false;
   let phaseWrites = 0;
-  let authorityReads = 0;
   const progress: (Record<string, unknown> | undefined)[] = [];
   function publishOwnerChange(
     payload: Uint8Array,
@@ -5602,11 +5549,6 @@ function actorJoinLocationStore(
       return inventory.read(fence, Buffer.from(digest, 'hex'), signal);
     },
     async readAuthority() {
-      authorityReads++;
-      if (authorityReads === 2 && options.priorTargetReadGate !== undefined) {
-        await options.priorTargetReadGate();
-        current = { ...current, relocation: undefined };
-      }
       return removed ? { kind: 'missing' as const, storeNow: new Date() } : current;
     },
     async prepareAggregate(request: any) {

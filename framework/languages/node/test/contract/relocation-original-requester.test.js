@@ -632,6 +632,56 @@ test('terminal reply relay retries transient failures and warns only once', asyn
   }
 });
 
+test('terminal reply relay retries an indeterminate retain failure', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const retain = f.replies.store.retain.bind(f.replies.store);
+  let attempts = 0;
+  f.replies.store.retain = async (...args) => {
+    attempts++;
+    if (attempts === 1) throw new Error('Location Store operation failed');
+    return retain(...args);
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, 2);
+    assert.equal(f.relays.length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'terminalReceived');
+  } finally {
+    await f.target.dispose();
+    f.requester.close();
+  }
+});
+
+test('terminal reply relay retries an indeterminate source lease read failure', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const readOwnerLease = f.targetStore.readOwnerLease.bind(f.targetStore);
+  let attempts = 0;
+  f.targetStore.readOwnerLease = async (...args) => {
+    attempts++;
+    if (attempts === 1) throw new Error('Location Store operation failed');
+    return readOwnerLease(...args);
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, 2);
+    assert.equal(f.relays.length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'terminalReceived');
+  } finally {
+    await f.target.dispose();
+    f.requester.close();
+  }
+});
+
 test('terminal reply relay retires permanent delivery failure after one diagnostic', async () => {
   const f = await fixture();
   void f.pending.promise.catch(() => {});

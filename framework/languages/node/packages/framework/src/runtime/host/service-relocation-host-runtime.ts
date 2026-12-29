@@ -554,8 +554,6 @@ interface SourceActorJoinProfile {
     Parameters<ZLinkActorJoinRelocation['relocateActorJoin']>[0]['canonicalRecovery']
   >;
   readonly relayReady: () => void;
-  commitConfirmed?: () => void;
-  postCommitSignal?: AbortSignal;
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
   relayAccepted?: boolean;
@@ -801,17 +799,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const membershipEpoch =
       input.state.spotMembershipEpoch > 0n ? input.state.spotMembershipEpoch : 1n;
     const spotGeneration = input.target.targetSpotGeneration ?? target.lifecycleGeneration;
-    const cleanupSignal = new AbortController();
-    const abortForJoin = () => cleanupSignal.abort(input.signal?.reason);
-    const abortForHost = () => cleanupSignal.abort(this.cleanupStop.signal.reason);
-    if (input.signal?.aborted === true) abortForJoin();
-    else input.signal?.addEventListener('abort', abortForJoin, { once: true });
-    if (this.cleanupStop.signal.aborted) abortForHost();
-    else this.cleanupStop.signal.addEventListener('abort', abortForHost, { once: true });
-    profile.commitConfirmed = () => {
-      input.signal?.removeEventListener('abort', abortForJoin);
-      profile.postCommitSignal = this.cleanupStop.signal;
-    };
     const cleanup = (async () => {
       try {
         await this.relocateStandaloneActor(
@@ -819,7 +806,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           input.state,
           target,
           target.applicationVersion,
-          cleanupSignal.signal,
+          input.signal,
           {
             ...input.target,
             spotKind:
@@ -847,8 +834,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           throw error;
         }
       } finally {
-        input.signal?.removeEventListener('abort', abortForJoin);
-        this.cleanupStop.signal.removeEventListener('abort', abortForHost);
         this.sourceRelocationIds.delete(input.relocationId);
       }
     })();
@@ -2517,19 +2502,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     const current = read;
     const authority = retainSourceForActorJoin
-      ? await this.waitForPreviousTarget(
-          key,
-          current,
-          aggregateIdOverride,
-          signal,
-          deadlineAtMs,
-          profile.commitConfirmed
-        )
+      ? await this.waitForPreviousTarget(key, current, aggregateIdOverride, signal, deadlineAtMs)
       : current;
-    if (profile?.postCommitSignal !== undefined) {
-      signal = profile.postCommitSignal;
-      deadlineAtMs = undefined;
-    }
     const actorPolicy = this.actorRegistration(
       state.meshName ?? meshName,
       authority.allocation.stableType
@@ -3105,8 +3079,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     authority: ZLinkAuthoritySnapshot,
     relocationId: string | undefined,
     signal?: AbortSignal,
-    deadlineAtMs?: number,
-    commitConfirmed?: () => void
+    deadlineAtMs?: number
   ): Promise<ZLinkAuthoritySnapshot> {
     const previous = authority.relocation;
     if (
@@ -3125,7 +3098,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         : this.findTargetStage(previous.relocationId);
     const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
-    let confirmed = false;
     try {
       if (terminal !== undefined) {
         await (signal === undefined ? terminal : raceAbort(terminal, signal));
@@ -3146,13 +3118,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       // The target may have finished between the first Store read and the local lookup.
       signal?.throwIfAborted();
       const current = await requireAuthority(this.requireLocationStore(), key, signal);
-      this.cleanupStop.signal.throwIfAborted();
-      if (this.relocationStopping()) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.ShuttingDown,
-          'The relocation target is shutting down.'
-        );
-      }
+      signal?.throwIfAborted();
       requireUnchangedSourceAuthority(current, authority, authority);
       if (previous !== undefined && current.relocation?.relocationId === previous.relocationId) {
         throw new ZLinkFrameworkException(
@@ -3160,17 +3126,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           'The previous relocation still owns capture progress and has no active local target flow.'
         );
       }
-      confirmed = true;
-      commitConfirmed?.();
       return current;
     } finally {
-      if (
-        !confirmed &&
-        !this.cleanupStop.signal.aborted &&
-        !this.relocationStopping() &&
-        deadlineAtMs !== undefined &&
-        performance.now() >= deadlineAtMs
-      ) {
+      if (deadlineAtMs !== undefined && performance.now() >= deadlineAtMs) {
         throw new ZLinkFrameworkException(
           ZLinkFrameworkErrorKind.DeadlineExceeded,
           'Actor Join exceeded its deadline waiting for the previous relocation.'
@@ -5628,12 +5586,44 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         resolve: (delivery) => finish(() => resolve(delivery)),
         reject: (error) => finish(() => reject(error))
       };
+      const isAborted = (): boolean => signal?.aborted === true;
       const send = async (): Promise<void> => {
-        try {
-          if (signal?.aborted === true) {
-            pending.reject(signal.reason);
+        const fail = (error: unknown): void => {
+          if (this.pendingReplyRelays.get(key) !== pending) {
             return;
           }
+          if (isAborted() || this.disposed) {
+            pending.reject(error);
+            return;
+          }
+          this.diagnostic('error', '[zlink.runtime.relocation.delivery_failed]', {
+            detail: { key },
+            error
+          });
+          pending.resolve('alreadyTerminal');
+        };
+        const retry = (error: unknown): void => {
+          if (this.pendingReplyRelays.get(key) !== pending) return;
+          if (!warnedTransientFailure) {
+            warnedTransientFailure = true;
+            this.diagnostic('warn', '[zlink.runtime.relocation.delivery_retry]', {
+              detail: { key },
+              error
+            });
+          }
+          pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
+        };
+        const handleFailure = (error: unknown, retryable: boolean): void => {
+          if (this.pendingReplyRelays.get(key) !== pending) return;
+          if (isAborted() || this.disposed) fail(error);
+          else if (retryable) retry(error);
+          else fail(error);
+        };
+        if (isAborted()) {
+          pending.reject(signal?.reason);
+          return;
+        }
+        try {
           if (retainReply !== undefined && !(await retainReply())) {
             pending.resolve(undefined);
             return;
@@ -5642,42 +5632,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             pending.resolve('sourceLeaseExpired');
             return;
           }
+        } catch (error) {
+          handleFailure(error, isIndeterminateLocationStoreFailure(error, signal));
+          return;
+        }
+        try {
           await this.sendInfrastructureControl(
             meshName,
             ackTargetNodeRid,
             encodeMaintenanceReplyRelay(request)
           );
-          if (this.pendingReplyRelays.get(key) === pending) {
-            pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
-          }
         } catch (error) {
-          if (this.pendingReplyRelays.get(key) !== pending) {
-            return;
-          }
-          if (
-            signal?.aborted === true ||
-            this.disposed ||
-            !isTransientReplyRelayDeliveryFailure(error)
-          ) {
-            if (signal?.aborted === true || this.disposed) {
-              pending.reject(error);
-            } else {
-              this.diagnostic('error', '[zlink.runtime.relocation.delivery_failed]', {
-                detail: { key },
-                error
-              });
-              pending.resolve('alreadyTerminal');
-            }
-          } else if (this.pendingReplyRelays.get(key) === pending) {
-            if (!warnedTransientFailure) {
-              warnedTransientFailure = true;
-              this.diagnostic('warn', '[zlink.runtime.relocation.delivery_retry]', {
-                detail: { key },
-                error
-              });
-            }
-            pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
-          }
+          handleFailure(error, isTransientReplyRelayDeliveryFailure(error));
+          return;
+        }
+        if (this.pendingReplyRelays.get(key) === pending) {
+          pending.timer = setTimeout(() => void send(), REPLY_RELAY_RESEND_DELAY_MS);
         }
       };
       this.pendingReplyRelays.set(key, pending);
