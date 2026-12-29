@@ -741,8 +741,10 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         const auto preserve =
           before_cutover || stop_at.has_value () || now >= state->context.restore_deadline;
         if (!missing_observed_at) {
-            const auto settled =
-              _authority->settle_source_relocation (fence, participants, preserve, cancellation);
+            const auto settled = co_await settlement_wait (
+              _authority->settle_source_relocation (fence, participants, preserve, cancellation));
+            if (cancellation.stop_requested ())
+                co_return source_relocation_settlement_t{};
             if (settled.outcome == relocation_authority_t::source_lease_expired
                 && settled.authority_missing && !before_cutover
                 && state->context.observe_target_actor_leave) {
@@ -755,7 +757,8 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         if (cancellation.stop_requested ())
             co_return source_relocation_settlement_t{};
         if (missing_observed_at) {
-            const auto lease = _authority->observe_owner_lease (fence.source_owner, cancellation);
+            const auto lease = co_await settlement_wait (
+              _authority->observe_owner_lease (fence.source_owner, cancellation));
             if (cancellation.stop_requested ())
                 co_return source_relocation_settlement_t{};
             if (lease.state == owner_lease_state_t::expired)
@@ -783,16 +786,21 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         // require another complete boundary batch. Wait for its admission.
         const auto route = state->context.target_route ? state->context.target_route ()
                                                        : std::pair<std::uint64_t, bool>{0, false};
+        const auto draining = _delay_owner && _delay_owner->stop_deadline ().has_value ();
+        if (!preserve && !missing_observed_at
+            && (draining || std::chrono::steady_clock::now () >= state->context.restore_deadline))
+            continue;
         if (!preserve && !missing_observed_at && route.second
             && route.first != state->submitted_route_generation) {
             state->submitted_route_generation = route.first;
             if (co_await settlement_wait (
-                  send_boundary_records (state->context, *state->records, state->batch)))
+                  send_boundary_records (state->context, *state->records, state->batch))
+                && !cancellation.stop_requested ())
                 co_await settlement_wait (submit_cutover (state->context, *state->cutover_record));
         }
         try {
             co_await settlement_wait (::zlink::framework::detail::delay (
-              _delay_owner, dispatch_limits::management_retry_interval, stop_at.has_value ()));
+              _delay_owner, dispatch_limits::management_retry_interval, draining));
         }
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::shutting_down)
@@ -1052,8 +1060,8 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
         const bool preparing_attempted = state->seal_attempt.seal.token != 0;
         // Host relocation §12. Observe Closing before releasing the seal lets
         // destroy delete the row. A failed Preparing has no fence to poll.
-        const auto settlement =
-          _authority->settle_source_relocation (source_fence (*state), participants, false);
+        const auto settlement = co_await settlement_wait (_authority->settle_source_relocation (
+          source_fence (*state), participants, false, state->cancellation));
         auto resumed = stateful_error_t::none;
         if (preparing_attempted)
             resumed = co_await abort_relocation_before_cutover (state, true, participants);

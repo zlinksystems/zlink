@@ -573,10 +573,11 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     class fixed_authority_store_t final : public stateful::authority_relocation_port_t
     {
       public:
-        zlink::framework::runtime::stateful::source_relocation_settlement_t
+        zlink::framework::task_t<
+          zlink::framework::runtime::stateful::source_relocation_settlement_t>
         settle_source_relocation (
-          const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
-          const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
+          zlink::framework::runtime::stateful::relocation_authority_fence_t fence,
+          std::vector<zlink::framework::runtime::stateful::object_ref_t> participants,
           bool preserve,
           zlink::framework::location_store_cancellation_t = {}) override
         {
@@ -591,7 +592,7 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
                           current->target.authority_owner_generation);
                 }
             }
-            return settled;
+            co_return settled;
         }
 
         std::optional<stateful::authority_relocation_reference_t> record;

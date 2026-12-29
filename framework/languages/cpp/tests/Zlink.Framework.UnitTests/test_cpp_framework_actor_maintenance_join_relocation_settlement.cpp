@@ -52,15 +52,20 @@ TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
 TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
 {
     using namespace fw::runtime::stateful;
-    enum class release_t { inventory, abort, commit };
+    enum class release_t
+    {
+        inventory,
+        abort,
+        commit
+    };
     for (const auto outcome : {release_t::inventory, release_t::abort, release_t::commit}) {
         stateful_object_runtime_t objects;
         const object_ref_t actor{object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
         const auto reserved = begin_reserved_object (objects, actor, actor_type, {});
         ASSERT_EQ (reserved.error, stateful_error_t::none);
         ASSERT_EQ (objects.commit_create (reserved.attempt), stateful_error_t::none);
-        objects.replace_placement_candidates ({{.mesh_name = mesh_name, .node_id = first_rid,
-                                              .active_count = 1}});
+        objects.replace_placement_candidates (
+          {{.mesh_name = mesh_name, .node_id = first_rid, .active_count = 1}});
         std::uint64_t token = 0;
         if (outcome == release_t::inventory) {
             ASSERT_TRUE (objects.try_begin_maintenance_inventory ().result ().value ());
@@ -85,8 +90,8 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
         }
         const auto result = closing.result_for (wait_budget);
         ASSERT_TRUE (result && *result);
-        EXPECT_EQ (result->value (),
-                   outcome == release_t::commit ? stateful_error_t::moving : stateful_error_t::none);
+        EXPECT_EQ (result->value (), outcome == release_t::commit ? stateful_error_t::moving
+                                                                  : stateful_error_t::none);
     }
 }
 
@@ -318,19 +323,18 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.observe_relocation (value);
     }
-    fw::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const fence &value,
-      const std::vector<object> &participants,
+    fw::task_t<fw::runtime::stateful::source_relocation_settlement_t> settle_source_relocation (
+      fence value,
+      std::vector<object> participants,
       bool preserve,
       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _control->cleanup_started.complete (fw::result_t<void>::success ());
-        fw::runtime::infrastructure_result ([control = _control] {
-            return control->release.task ();
-        }).value ();
+        co_await _control->release.task ();
         if (preserve)
             _control->preserve_started.complete (fw::result_t<void>::success ());
-        return _inner.settle_source_relocation (value, participants, preserve, cancellation);
+        co_return co_await _inner.settle_source_relocation (value, participants, preserve,
+                                                            cancellation);
     }
     std::optional<bool>
     owner_lease_live (const fw::location_owner_token_t &owner,
@@ -344,11 +348,11 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     }
     bool fail_lease_read = false;
     int lease_reads = 0;
-    fw::runtime::stateful::owner_lease_observation_t
-    observe_owner_lease (const fw::location_owner_token_t &owner,
+    fw::task_t<fw::runtime::stateful::owner_lease_observation_t>
+    observe_owner_lease (fw::location_owner_token_t owner,
                          zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
-        return _inner.observe_owner_lease (owner, cancellation);
+        co_return co_await _inner.observe_owner_lease (owner, cancellation);
     }
     std::optional<std::vector<fw::runtime::stateful::relocation_participant_identity_t>>
     list_participant_identities () override

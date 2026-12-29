@@ -59,27 +59,28 @@ class missing_authority_port_t final : public stateful::authority_relocation_por
         co_return true;
     }
 
-    stateful::source_relocation_settlement_t
-    settle_source_relocation (const stateful::relocation_authority_fence_t &,
-                              const std::vector<stateful::object_ref_t> &,
+    task_t<stateful::source_relocation_settlement_t>
+    settle_source_relocation (stateful::relocation_authority_fence_t,
+                              std::vector<stateful::object_ref_t>,
                               bool preserve,
                               location_store_cancellation_t = {}) override
     {
         settle_calls.fetch_add (1, std::memory_order_relaxed);
         if (preserve)
             preserve_calls.fetch_add (1, std::memory_order_relaxed);
-        return {stateful::relocation_authority_t::source_lease_expired, {}, true};
+        co_return stateful::source_relocation_settlement_t{
+          stateful::relocation_authority_t::source_lease_expired, {}, true};
     }
 
-    stateful::owner_lease_observation_t
-    observe_owner_lease (const location_owner_token_t &,
-                         location_store_cancellation_t = {}) override
+    task_t<stateful::owner_lease_observation_t>
+    observe_owner_lease (location_owner_token_t, location_store_cancellation_t = {}) override
     {
         const auto call = lease_calls.fetch_add (1, std::memory_order_relaxed);
         std::lock_guard lock (mutex);
         if (lease_fn)
-            return lease_fn (call);
-        return {stateful::owner_lease_state_t::live, std::chrono::steady_clock::now () + 10s};
+            co_return lease_fn (call);
+        co_return stateful::owner_lease_observation_t{stateful::owner_lease_state_t::live,
+                                                      std::chrono::steady_clock::now () + 10s};
     }
 
     stateful::authority_publish_result_t
