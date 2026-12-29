@@ -186,6 +186,13 @@ final class ZLinkClientServerLocationRuntimeAdmitTickTest {
                     client.connectedEndpointsSnapshot(),
                     "a later read failure starts a fresh recovery grace");
 
+            clock.set(100_000L + ttl.toNanos() / 2);
+            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
+            assertEquals(
+                    Set.of(previous.endpoint(), newTarget.endpoint()),
+                    client.connectedEndpointsSnapshot(),
+                    "a scan after the first deadline still uses the second recovery deadline");
+
             clock.set(100_000L + ttl.toNanos());
             runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertTrue(client.connectedEndpointsSnapshot().isEmpty());

@@ -44,10 +44,8 @@ import systems.zlink.framework.testsupport.ZLinkTestPorts;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -89,33 +87,6 @@ final class ZLinkClientServerSingleDealerTest {
                 }
             }
             return CompletableFuture.completedFuture(new EchoRes(tag + ":" + request.text()));
-        }
-    }
-
-    private static final class MutableClock extends Clock {
-        private final AtomicReference<Instant> now;
-
-        MutableClock(Instant initial) {
-            now = new AtomicReference<>(initial);
-        }
-
-        void advance(Duration duration) {
-            now.updateAndGet(current -> current.plus(duration));
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneId.of("UTC");
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now.get();
         }
     }
 
@@ -455,11 +426,10 @@ final class ZLinkClientServerSingleDealerTest {
 
     @Test
     @ZLinkTestRepeat.RepeatTest(10)
-    void expiredPositiveWeightOwnerLeaseDisconnectsOnlyItsRealSocket() throws Exception {
+    void missingPositiveWeightOwnerLeaseDisconnectsOnlyItsRealSocket() throws Exception {
         EchoHandler.tag = "LEASE-A";
         EchoHandler.holdGate = null;
-        MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore(clock);
+        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         DefaultZLinkFrameworkOptions serverAOptions = new DefaultZLinkFrameworkOptions();
         serverAOptions
                 .addClientServerChannel("lease-expiry")
@@ -489,7 +459,7 @@ final class ZLinkClientServerSingleDealerTest {
             var ownerA =
                     (systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed)
                             repository
-                                    .claimOwnerLease("lease-owner-a", Duration.ofMillis(700))
+                                    .claimOwnerLease("lease-owner-a", Duration.ofSeconds(30))
                                     .toCompletableFuture()
                                     .get(3, TimeUnit.SECONDS);
             var ownerB =
@@ -512,7 +482,7 @@ final class ZLinkClientServerSingleDealerTest {
                                     "default",
                                     ownerA.token().ownerId(),
                                     ownerA.token().leaseGeneration(),
-                                    clock.instant()),
+                                    Instant.now()),
                             ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get(3, TimeUnit.SECONDS);
@@ -530,7 +500,7 @@ final class ZLinkClientServerSingleDealerTest {
                                     "default",
                                     ownerB.token().ownerId(),
                                     ownerB.token().leaseGeneration(),
-                                    clock.instant()),
+                                    Instant.now()),
                             ZLinkLocationWriteIntent.NEW_CLAIM)
                     .toCompletableFuture()
                     .get(3, TimeUnit.SECONDS);
@@ -546,13 +516,35 @@ final class ZLinkClientServerSingleDealerTest {
                 awaitCondition(
                         () -> clientRuntime.connectedEndpointCount() == 2,
                         Duration.ofSeconds(5),
-                        "client must connect to both real servers before lease expiration");
+                        "client must connect to both real servers before owner lease removal");
 
-                clock.advance(Duration.ofSeconds(1));
+                assertEquals(
+                        systems.zlink.framework.runtime.internal.locations
+                                .ZLinkOwnerLeaseReleaseResult.RELEASED,
+                        repository
+                                .releaseOwnerLease(ownerA.token())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
+                                .class,
+                        repository
+                                .readOwnerLease(ownerA.token().ownerId())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale
+                                .class,
+                        repository
+                                .renewOwnerLease(ownerA.token(), Duration.ofSeconds(30))
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                // Releasing only the owner lease leaves the inserted descriptor row untouched;
+                // the Store hides it from live listings because its owner lease is now Missing.
                 awaitCondition(
                         () -> clientRuntime.connectedEndpointCount() == 1,
                         Duration.ofSeconds(5),
-                        "expired owner lease must remove the positive-weight automatic endpoint");
+                        "missing owner lease must remove the positive-weight automatic endpoint");
                 EchoRes response =
                         client.client()
                                 .requestToChannel("lease-expiry", new EchoReq("remaining"))
