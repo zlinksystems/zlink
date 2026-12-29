@@ -54,7 +54,11 @@ export class RequestPerformer {
     this.bodyReader = new ResponseBodyReader(options);
   }
 
-  async perform(spec: HttpRequestSpec, signal: AbortSignal): Promise<RawResult> {
+  async perform(
+    spec: HttpRequestSpec,
+    signal: AbortSignal,
+    dispatcher: Dispatcher | undefined = this.dispatcher
+  ): Promise<RawResult> {
     const baseUri = new URL(this.options.baseUrl);
     const origin = baseUri.origin;
     let current = new URL(origin + makeTarget(baseUri.pathname, spec.target));
@@ -74,7 +78,7 @@ export class RequestPerformer {
           method,
           headers,
           body: this.buildBody(body, bodyProvider, signal),
-          dispatcher: this.dispatcher,
+          dispatcher,
           maxRedirections: 0,
           signal
         });
