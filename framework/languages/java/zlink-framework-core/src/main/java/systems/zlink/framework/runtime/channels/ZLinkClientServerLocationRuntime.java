@@ -454,11 +454,15 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                 inStateLane(() -> lastLiveDescriptors.getOrDefault(channelName, List.of()));
         boolean deferRemoval =
                 inStateLane(
-                        () ->
-                                deferMissingDescriptors(
-                                        scanStartedAt,
-                                        storeRecoveredAtNanos.get(channelName),
-                                        ownerLeaseTtl));
+                        () -> {
+                            boolean defer =
+                                    deferMissingDescriptors(
+                                            scanStartedAt,
+                                            storeRecoveredAtNanos.get(channelName),
+                                            ownerLeaseTtl);
+                            if (!defer) storeRecoveredAtNanos.remove(channelName);
+                            return defer;
+                        });
         List<ZLinkClientServerServerDescriptor> snapshot =
                 descriptorsForScan(liveDescriptors, previous, deferRemoval);
         inStateLane(
