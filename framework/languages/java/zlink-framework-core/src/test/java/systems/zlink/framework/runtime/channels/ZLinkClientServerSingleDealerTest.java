@@ -311,7 +311,6 @@ final class ZLinkClientServerSingleDealerTest {
         }
     }
 
-    @Test
     @ZLinkTestRepeat.RepeatTest(10)
     void drainingServerKeepsLastReplyThenDoesNotReconnectAfterDescriptorRemoval() throws Exception {
         EchoHandler.tag = "DRAIN";
@@ -424,7 +423,6 @@ final class ZLinkClientServerSingleDealerTest {
         }
     }
 
-    @Test
     @ZLinkTestRepeat.RepeatTest(10)
     void missingPositiveWeightOwnerLeaseDisconnectsOnlyItsRealSocket() throws Exception {
         EchoHandler.tag = "LEASE-A";

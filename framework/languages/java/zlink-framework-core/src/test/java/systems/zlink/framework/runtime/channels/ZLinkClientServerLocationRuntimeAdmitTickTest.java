@@ -162,10 +162,30 @@ final class ZLinkClientServerLocationRuntimeAdmitTickTest {
                     client.connectedEndpointsSnapshot(),
                     "new targets connect while the last valid target remains in recovery grace");
 
+            store.rows = List.of();
+            store.failReads = true;
+            clock.set(10_000L + Duration.ofSeconds(5).toNanos());
+            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
+            store.failReads = false;
+            long secondRecoveredAt = 10_000L + Duration.ofSeconds(10).toNanos();
+            clock.set(secondRecoveredAt);
+            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
+            assertEquals(
+                    Set.of(previous.endpoint(), newTarget.endpoint()),
+                    client.connectedEndpointsSnapshot(),
+                    "a later read failure starts a fresh recovery grace");
+
+            clock.set(10_000L + Duration.ofSeconds(17).toNanos());
+            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
+            assertEquals(
+                    Set.of(previous.endpoint(), newTarget.endpoint()),
+                    client.connectedEndpointsSnapshot(),
+                    "a scan after the first deadline still uses the second recovery deadline");
+
             CompletableFuture<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> blocked =
                     new CompletableFuture<>();
             store.nextRead = blocked;
-            clock.set(10_000L + ttl.toNanos() - 1L);
+            clock.set(secondRecoveredAt + ttl.toNanos() - 1L);
             CompletionStage<Void> boundaryScan = runtime.tick(List.of(surface), 1L);
             clock.incrementAndGet();
             blocked.complete(new ZLinkLocationPage<>(List.of(), null));
@@ -173,27 +193,9 @@ final class ZLinkClientServerLocationRuntimeAdmitTickTest {
             assertEquals(
                     Set.of(previous.endpoint(), newTarget.endpoint()),
                     client.connectedEndpointsSnapshot(),
-                    "the scan start before TTL keeps both endpoints after a late response");
+                    "the scan start before the second TTL keeps both endpoints after a late response");
 
-            store.rows = List.of();
-            store.failReads = true;
-            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
-            store.failReads = false;
-            clock.set(100_000L);
-            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
-            assertEquals(
-                    Set.of(previous.endpoint(), newTarget.endpoint()),
-                    client.connectedEndpointsSnapshot(),
-                    "a later read failure starts a fresh recovery grace");
-
-            clock.set(100_000L + ttl.toNanos() / 2);
-            runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
-            assertEquals(
-                    Set.of(previous.endpoint(), newTarget.endpoint()),
-                    client.connectedEndpointsSnapshot(),
-                    "a scan after the first deadline still uses the second recovery deadline");
-
-            clock.set(100_000L + ttl.toNanos());
+            clock.set(secondRecoveredAt + ttl.toNanos());
             runtime.tick(List.of(surface), 1L).toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertTrue(client.connectedEndpointsSnapshot().isEmpty());
         } finally {
