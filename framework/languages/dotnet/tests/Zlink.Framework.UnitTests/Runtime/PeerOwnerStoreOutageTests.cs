@@ -5161,8 +5161,18 @@ public sealed class PeerOwnerStoreOutageTests
         var releaseScan = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var releaseLease = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         nodeRuntime.Catalog.ReadyFallbackWaitingForSource = () =>
             readyFallbackWaiting.TrySetResult();
+        // When the descriptor is already observed, source verification reads only the owner
+        // lease (no descriptor scan), so gate that read too: the source check must stay
+        // pending until the seal is held on either path.
+        outage.OnRead = key =>
+            key.Value.Contains("remote-source-owner", StringComparison.Ordinal)
+                ? releaseLease.Task
+                : null;
         outage.FailRead = key =>
         {
             if (key.Value.Contains(spotId, StringComparison.Ordinal))
@@ -5233,6 +5243,7 @@ public sealed class PeerOwnerStoreOutageTests
             Assert.True(activation.HasAnyBarrier);
 
             releaseScan.TrySetResult();
+            releaseLease.TrySetResult();
 
             var refused = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 invokeTask.AsTask().WaitAsync(TimeSpan.FromSeconds(5))
@@ -5244,7 +5255,9 @@ public sealed class PeerOwnerStoreOutageTests
         finally
         {
             nodeRuntime.Catalog.ReadyFallbackWaitingForSource = null;
+            outage.OnRead = null;
             releaseScan.TrySetResult();
+            releaseLease.TrySetResult();
             if (seal is not null)
                 Assert.True(
                     await activation
@@ -5640,6 +5653,8 @@ public sealed class PeerOwnerStoreOutageTests
             ValueTask<ZLinkStoreScanResult?>
         >? OnScan { get; set; }
 
+        internal Func<ZLinkStoreKey, Task?>? OnRead { get; set; }
+
         private static void ThrowOutage() =>
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -5653,7 +5668,7 @@ public sealed class PeerOwnerStoreOutageTests
                 ThrowOutage();
         }
 
-        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+        public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken cancellationToken = default
         )
@@ -5661,7 +5676,9 @@ public sealed class PeerOwnerStoreOutageTests
             ThrowIfOutage();
             if (FailRead?.Invoke(key) == true)
                 ThrowOutage();
-            return inner.ReadAsync(key, cancellationToken);
+            if (OnRead?.Invoke(key) is { } hold)
+                await hold.ConfigureAwait(false);
+            return await inner.ReadAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
         public async ValueTask<ZLinkStoreScanResult> ScanAsync(
