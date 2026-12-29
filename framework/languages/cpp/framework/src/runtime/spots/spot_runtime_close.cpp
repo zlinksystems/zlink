@@ -89,7 +89,7 @@ void spot_context_state_t::close_now (
     }
     const auto start =
       owner->lane
-        .run ([this, &owner, reason] {
+        .run ([this, &owner, reason, &begin] {
             close_start_t result;
             if (is_relocation_out_close_conflict_core (reason)) {
                 result.path = close_path_t::moving;
@@ -119,7 +119,9 @@ void spot_context_state_t::close_now (
               reserve_close_core (*owner, reason == spot_close_reason_t::relocation_out
                                             ? close_reservation_kind_t::relocation_out
                                             : close_reservation_kind_t::explicit_close);
-            if (reason == spot_close_reason_t::host_shutdown) {
+            if (begin) {
+                result.authority_begin = std::move (begin);
+            } else if (reason == spot_close_reason_t::host_shutdown) {
                 result.authority_begin = local_close_step ();
             } else if (is_instance_spot () && owner->begin_instance_spot_close) {
                 result.authority_begin = [begin = owner->begin_instance_spot_close, id = spot_id,
@@ -135,7 +137,10 @@ void spot_context_state_t::close_now (
                 };
             } else {
                 result.authority_begin = local_close_step ();
+                return result;
             }
+            if (reason == spot_close_reason_t::explicit_close)
+                result.decision = begin_closing_decision_core ();
             return result;
         })
         .get ();
@@ -180,12 +185,12 @@ void spot_context_state_t::close_now (
             waiter (result);
     };
     runtime::host::after_close_step (
-      run_close_step<runtime::host::spot_close_commit_t> (
-        begin ? std::move (begin) : start.authority_begin, resume),
-      resume,
-      [self = shared_from_this (), owner, token, settle, reason, resume, operation, deadline,
-       cleanup_cancellation,
+      run_close_step<runtime::host::spot_close_commit_t> (start.authority_begin, resume), resume,
+      [self = shared_from_this (), decision = start.decision, owner, token, settle, reason, resume,
+       operation, deadline, cleanup_cancellation,
        member_disposal] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
+          if (decision)
+              decision->complete (result_t<bool>::success (commit && commit.value ().release));
           if (!commit) {
               settle (detail::propagate_failure<bool> (commit, "Spot Close step 1 failed"));
               return;

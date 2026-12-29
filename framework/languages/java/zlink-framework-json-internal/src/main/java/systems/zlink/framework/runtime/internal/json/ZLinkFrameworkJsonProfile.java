@@ -98,11 +98,30 @@ public final class ZLinkFrameworkJsonProfile {
 
     private ZLinkFrameworkJsonProfile() {}
 
+    /** Reuses framework-json-v1 property naming on transports with a different wire format. */
+    public static PropertyNamingStrategy propertyNamingStrategy() {
+        return new KotlinAwareLowerCamelCaseStrategy();
+    }
+
     private static final class ConstructorRequirednessIntrospector
             extends JacksonAnnotationIntrospector {
+        private final boolean enforceNullability;
+        private final boolean messagePack;
+
+        private ConstructorRequirednessIntrospector() {
+            this(true, false);
+        }
+
+        private ConstructorRequirednessIntrospector(
+                boolean enforceNullability, boolean messagePack) {
+            this.enforceNullability = enforceNullability;
+            this.messagePack = messagePack;
+        }
+
         @Override
         public JsonSetter.Value findSetterInfo(Annotated member) {
             JsonSetter.Value declared = super.findSetterInfo(member);
+            if (!enforceNullability) return declared;
             // Only a Nullable annotation declares null (spec 05-message-model 5): type-use
             // (JSpecify) or declaration (JSR 305, Jakarta). Jackson null settings do not.
             java.lang.reflect.AnnotatedType type = null;
@@ -147,7 +166,12 @@ public final class ZLinkFrameworkJsonProfile {
                 return super.hasRequiredMarker(member);
             }
             if (parameter.getDeclaringClass().isRecord()) {
-                return !isJavaRecordOptionalComponent(parameter);
+                return messagePack ? Boolean.FALSE : !isJavaRecordOptionalComponent(parameter);
+            }
+            if (messagePack
+                    && KotlinAwareLowerCamelCaseStrategy.isKotlinClass(
+                            parameter.getDeclaringClass())) {
+                return Boolean.FALSE;
             }
             Boolean optional = isKotlinOptionalParameter(parameter);
             return optional != null ? !optional : Boolean.TRUE;
@@ -226,7 +250,7 @@ public final class ZLinkFrameworkJsonProfile {
                         .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
                         .configure(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS, true)
                         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-                        .propertyNamingStrategy(new KotlinAwareLowerCamelCaseStrategy())
+                        .propertyNamingStrategy(propertyNamingStrategy())
                         .findAndAddModules()
                         .addModule(new JavaTimeModule())
                         .addModule(profileModule())
@@ -236,13 +260,27 @@ public final class ZLinkFrameworkJsonProfile {
         }
         builder.addModule(ZLinkProtobufMessageRefusal.module());
         ObjectMapper mapper = builder.build();
+        return applyConstructorRequiredness(mapper);
+    }
+
+    /** Applies the shared creator-requiredness rules to another typed transport mapper. */
+    public static ObjectMapper applyConstructorRequiredness(ObjectMapper mapper) {
+        return applyConstructorRequiredness(mapper, new ConstructorRequirednessIntrospector());
+    }
+
+    /** Applies MessagePack creator requiredness without JSON null coercion rules. */
+    public static ObjectMapper applyMessagePackConstructorRequiredness(ObjectMapper mapper) {
+        return applyConstructorRequiredness(
+                mapper, new ConstructorRequirednessIntrospector(false, true));
+    }
+
+    private static ObjectMapper applyConstructorRequiredness(
+            ObjectMapper mapper, AnnotationIntrospector requiredness) {
         AnnotationIntrospector existing =
                 mapper.getDeserializationConfig().getAnnotationIntrospector();
         mapper.setConfig(
                 mapper.getDeserializationConfig()
-                        .with(
-                                AnnotationIntrospector.pair(
-                                        new ConstructorRequirednessIntrospector(), existing)));
+                        .with(AnnotationIntrospector.pair(requiredness, existing)));
         return mapper;
     }
 
@@ -462,7 +500,7 @@ public final class ZLinkFrameworkJsonProfile {
         }
     }
 
-    private static SimpleModule routingIdModule() {
+    public static Module routingIdModule() {
         SimpleModule module = new SimpleModule("zlink-routing-id");
         module.addSerializer(
                 RoutingId.class,
@@ -533,21 +571,7 @@ public final class ZLinkFrameworkJsonProfile {
                                         return writers;
                                     }
                                 });
-                        context.addValueInstantiators(
-                                new ValueInstantiators.Base() {
-                                    @Override
-                                    public ValueInstantiator findValueInstantiator(
-                                            com.fasterxml.jackson.databind.DeserializationConfig
-                                                    config,
-                                            com.fasterxml.jackson.databind.BeanDescription
-                                                    beanDescription,
-                                            ValueInstantiator valueInstantiator) {
-                                        return beanDescription.getBeanClass().isRecord()
-                                                ? new OptionalPrimitiveValueInstantiator(
-                                                        valueInstantiator)
-                                                : valueInstantiator;
-                                    }
-                                });
+                        addOptionalPrimitiveValueInstantiators(context, false);
                         context.addBeanDeserializerModifier(
                                 new BeanDeserializerModifier() {
                                     @Override
@@ -659,6 +683,36 @@ public final class ZLinkFrameworkJsonProfile {
                     }
                 });
         return module;
+    }
+
+    /** The absent-value rule shared by JSON and MessagePack typed creators. */
+    public static Module optionalPrimitiveValueModule() {
+        return new SimpleModule("framework-optional-primitive-values") {
+            @Override
+            public void setupModule(Module.SetupContext context) {
+                addOptionalPrimitiveValueInstantiators(context, true);
+            }
+        };
+    }
+
+    private static void addOptionalPrimitiveValueInstantiators(
+            Module.SetupContext context, boolean messagePack) {
+        context.addValueInstantiators(
+                new ValueInstantiators.Base() {
+                    @Override
+                    public ValueInstantiator findValueInstantiator(
+                            com.fasterxml.jackson.databind.DeserializationConfig config,
+                            com.fasterxml.jackson.databind.BeanDescription beanDescription,
+                            ValueInstantiator valueInstantiator) {
+                        Class<?> type = beanDescription.getBeanClass();
+                        return type.isRecord()
+                                        || (messagePack
+                                                && KotlinAwareLowerCamelCaseStrategy.isKotlinClass(
+                                                        type))
+                                ? new OptionalPrimitiveValueInstantiator(valueInstantiator)
+                                : valueInstantiator;
+                    }
+                });
     }
 
     private static final class TypedPropertyDeserializer extends DelegatingDeserializer {

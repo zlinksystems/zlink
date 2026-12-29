@@ -595,8 +595,10 @@ stream_header_t actor_relay_header (stream_message_kind_t kind,
                                     std::string packet_name,
                                     std::string_view content_type)
 {
-    return stream_header_t (kind, stream_codec_from_content_type (content_type),
+    stream_header_t header (kind, stream_codec_from_content_type (content_type),
                             stream_header_flags_t::none, std::nullopt, std::move (packet_name));
+    stream_runtime_t::propagate_flow (header);
+    return header;
 }
 
 }

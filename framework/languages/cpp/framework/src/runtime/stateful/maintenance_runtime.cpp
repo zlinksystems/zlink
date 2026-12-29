@@ -39,6 +39,73 @@ authority_key_t relocation_authority_key (const object_ref_t &object)
 namespace
 {
 
+template <typename T> class settlement_wait_task_t
+{
+  public:
+    explicit settlement_wait_task_t (task_t<T> task) : _task (std::move (task)) {}
+
+    bool await_ready () const noexcept { return _task.await_ready (); }
+
+    template <typename TPromise> void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        // Store settlement outlives the handler turn. Release it before binding
+        // the wait, then resume through its scheduler into a new turn.
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        std::optional<std::stop_token> injected_previous_owner;
+        if (::zlink::framework::runtime::settlement_wait_owner_source) {
+            injected_previous_owner.emplace (::zlink::framework::detail::exchange_wait_owner (
+              ::zlink::framework::runtime::settlement_wait_owner_source ()));
+            if (::zlink::framework::runtime::settlement_wait_owner_observer)
+                ::zlink::framework::runtime::settlement_wait_owner_observer (
+                  ::zlink::framework::detail::current_wait_owner ());
+        }
+#endif
+        auto turn = ::zlink::framework::detail::capture_current_serial_turn ();
+        auto scheduler = turn && !turn->released ()
+                           ? ::zlink::framework::detail::release_serial_turn_for_resume (*turn)
+                           : ::zlink::framework::detail::task_scheduler_t{};
+        _task = ::zlink::framework::detail::with_task_resume_scheduler (std::move (_task),
+                                                                        std::move (scheduler));
+        auto previous_turn = ::zlink::framework::detail::exchange_current_serial_turn ({});
+        auto previous = ::zlink::framework::detail::exchange_wait_owner ({});
+        try {
+            _task.await_suspend (continuation);
+        }
+        catch (...) {
+            ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
+            ::zlink::framework::detail::exchange_current_serial_turn (std::move (previous_turn));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (injected_previous_owner)
+                ::zlink::framework::detail::exchange_wait_owner (
+                  std::move (*injected_previous_owner));
+#endif
+            throw;
+        }
+        ::zlink::framework::detail::exchange_wait_owner (std::move (previous));
+        ::zlink::framework::detail::exchange_current_serial_turn (std::move (previous_turn));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (injected_previous_owner)
+            ::zlink::framework::detail::exchange_wait_owner (std::move (*injected_previous_owner));
+#endif
+    }
+
+    decltype (auto) await_resume ()
+    {
+        // The serial turn only schedules this continuation; its loss does not
+        // decide source settlement. The Store task and its own deadline do.
+        (void) ::zlink::framework::detail::take_serial_resume_failure ();
+        return _task.await_resume ();
+    }
+
+  private:
+    task_t<T> _task;
+};
+
+template <typename T> settlement_wait_task_t<T> settlement_wait (task_t<T> task)
+{
+    return settlement_wait_task_t<T> (std::move (task));
+}
+
 bool participant_order_less (const object_ref_t &, const object_ref_t &) noexcept;
 
 std::vector<const frozen_object_state_t *>
@@ -701,7 +768,8 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
             const auto evidence_deadline =
               lease_expires_at ? std::min (state->context.restore_deadline, *lease_expires_at)
                                : state->context.restore_deadline;
-            const auto arrived_at = co_await state->context.observe_target_actor_leave ();
+            const auto arrived_at =
+              co_await settlement_wait (state->context.observe_target_actor_leave ());
             if (cancellation.stop_requested ())
                 co_return source_relocation_settlement_t{};
             if (arrived_at
@@ -718,18 +786,19 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         if (!preserve && !missing_observed_at && route.second
             && route.first != state->submitted_route_generation) {
             state->submitted_route_generation = route.first;
-            if (co_await send_boundary_records (state->context, *state->records, state->batch))
-                co_await submit_cutover (state->context, *state->cutover_record);
+            if (co_await settlement_wait (
+                  send_boundary_records (state->context, *state->records, state->batch)))
+                co_await settlement_wait (submit_cutover (state->context, *state->cutover_record));
         }
         try {
-            co_await ::zlink::framework::detail::delay (
-              _delay_owner, dispatch_limits::management_retry_interval, stop_at.has_value ());
+            co_await settlement_wait (::zlink::framework::detail::delay (
+              _delay_owner, dispatch_limits::management_retry_interval, stop_at.has_value ()));
         }
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::shutting_down)
                 throw;
             // Host drain wakes the management wait. The authority decision
-            // remains with the Store until the stop deadline.
+            // remains with the Store until the stop deadline (Relocation flow §4.4, Host relocation §14).
         }
     }
 }

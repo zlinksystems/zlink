@@ -21,9 +21,9 @@ import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.stream.connector.ZLinkStreamCodec;
 import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -80,7 +80,7 @@ final class ZLinkMessagePackProtobufRefusalTest {
                                 IllegalArgumentException.class,
                                 () ->
                                         serializer.deserialize(
-                                                ZLinkEncodedPayload.from(bytes("{\"body\":{}}")),
+                                                ZLinkEncodedPayload.from(hex("81a4626f647980")),
                                                 StringField.class))
                         .getMessage());
     }
@@ -88,8 +88,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
     @ParameterizedTest
     @ValueSource(classes = {StringValue.class, ListValue.class, Empty.class, MessageLite.class})
     void decodeRefusesAMessageType(Class<?> type) {
-        for (String json : List.of("{}", "null")) {
-            var failure = assertThrows(IllegalArgumentException.class, () -> decode(json, type));
+        for (byte[] payload : List.of(hex("80"), hex("c0"))) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> decode(payload, type));
 
             assertEquals(refusedDecode(type, "$", type), failure.getMessage());
         }
@@ -97,30 +97,37 @@ final class ZLinkMessagePackProtobufRefusalTest {
 
     @Test
     void decodeRefusesAMessageInsideTheValue() {
-        assertRefusedDecode("{\"body\":{\"value\":\"payload-secret\"}}", StringField.class, "body");
-        assertRefusedDecode("{\"items\":[{}]}", ListField.class, "items[0]");
-        assertRefusedDecode("{\"items\":{\"key\":{}}}", MapField.class, "items.key");
+        assertRefusedDecode(
+                hex("81a4626f647981a576616c7565ae7061796c6f61642d736563726574"),
+                StringField.class,
+                "body");
+        assertRefusedDecode(hex("81a56974656d739180"), ListField.class, "items[0]");
+        assertRefusedDecode(hex("81a56974656d7381a36b657980"), MapField.class, "items.key");
     }
 
     @Test
     void decodeFailsForAMessageAsAMapKey() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> decode("{\"items\":{\"payload-secret\":\"value\"}}", KeyField.class));
+                () ->
+                        decode(
+                                hex("81a56974656d7381ae7061796c6f61642d736563726574a576616c7565"),
+                                KeyField.class));
     }
 
     @Test
     void valuesWithoutAMessageKeepTheirBytes() {
-        assertEquals("{\"body\":null}", encode(new StringField(null)));
-        assertEquals("{\"items\":[]}", encode(new ListField(List.of())));
-        assertEquals("{\"items\":{}}", encode(new MapField(Map.of())));
-        assertEquals("{\"body\":{\"key\":[1,\"text\"]}}", encode(nested()));
-        assertEquals("null", encode(null));
-        assertEquals(new StringField(null), decode("{\"body\":null}", StringField.class));
+        assertEquals("81a4626f6479c0", encode(new StringField(null)));
+        assertEquals("81a56974656d7390", encode(new ListField(List.of())));
+        assertEquals("81a56974656d7380", encode(new MapField(Map.of())));
+        assertEquals("81a4626f647981a36b65799201a474657874", encode(nested()));
+        assertEquals("c0", encode(null));
+        assertEquals(new StringField(null), decode(hex("81a4626f6479c0"), StringField.class));
         assertEquals(
                 new ListField(Collections.singletonList(null)),
-                decode("{\"items\":[null]}", ListField.class));
-        assertEquals(nested(), decode("{\"body\":{\"key\":[1,\"text\"]}}", ObjectField.class));
+                decode(hex("81a56974656d7391c0"), ListField.class));
+        assertEquals(
+                nested(), decode(hex("81a4626f647981a36b65799201a474657874"), ObjectField.class));
     }
 
     @Test
@@ -131,7 +138,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
                 encode.getMessage());
 
         var decode =
-                assertThrows(IllegalArgumentException.class, () -> decode("[", ObjectField.class));
+                assertThrows(
+                        IllegalArgumentException.class, () -> decode(hex("c1"), ObjectField.class));
         assertEquals(
                 "failed to decode MessagePack stream payload as " + ObjectField.class.getName(),
                 decode.getMessage());
@@ -141,8 +149,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
         return new ObjectField(Map.of("key", List.of(1, "text")));
     }
 
-    private static void assertRefusedDecode(String json, Class<?> type, String path) {
-        var failure = assertThrows(IllegalArgumentException.class, () -> decode(json, type));
+    private static void assertRefusedDecode(byte[] bytes, Class<?> type, String path) {
+        var failure = assertThrows(IllegalArgumentException.class, () -> decode(bytes, type));
 
         assertEquals(refusedDecode(type, path), failure.getMessage());
         assertFalse(failure.getMessage().contains("payload-secret"));
@@ -176,12 +184,12 @@ final class ZLinkMessagePackProtobufRefusalTest {
 
     private static String encode(Object value) {
         try (var payload = CODEC.encode("packet", value).payload()) {
-            return new String(payload.toByteArray(), StandardCharsets.UTF_8);
+            return HexFormat.of().formatHex(payload.toByteArray());
         }
     }
 
-    private static <T> T decode(String json, Class<T> type) {
-        try (var payload = Message.from(json)) {
+    private static <T> T decode(byte[] bytes, Class<T> type) {
+        try (var payload = Message.from(bytes)) {
             return CODEC.decode(
                     new ZLinkStreamEncodedPayload(
                             "packet", payload, Map.of(), ZLinkStreamCodec.MESSAGE_PACK),
@@ -189,8 +197,8 @@ final class ZLinkMessagePackProtobufRefusalTest {
         }
     }
 
-    private static byte[] bytes(String text) {
-        return text.getBytes(StandardCharsets.UTF_8);
+    private static byte[] hex(String value) {
+        return HexFormat.of().parseHex(value);
     }
 
     public record ObjectField(Object body) {}

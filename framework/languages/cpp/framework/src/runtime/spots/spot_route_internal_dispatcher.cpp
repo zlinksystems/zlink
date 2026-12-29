@@ -404,32 +404,11 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
         }
         std::uint64_t committed_previous_authority_owner_generation = 0;
         std::uint64_t committed_authority_owner_generation = 0;
-        // A finalize retry after the target completed returns the same Join
-        // result and repeats only the idempotent Session route notification.
+        // A duplicate finalize only observes the committed result.
         if (request.finalize) {
             const auto completed = runtime.completed_remote_actor_commit (
               request.transfer_id, actor_ref, spot_id_t (request.target_spot_id));
             if (completed) {
-                if (session_relocation_route) {
-                    auto activation = std::make_shared<task_t<bool>> (
-                      runtime.activate_session_relocation_route (request.transfer_id));
-                    const auto reply = *completed;
-                    ::zlink::framework::detail::observe_task_completion (
-                      *activation, [activation, reply, serializers,
-                                    complete] (const result_t<bool> &activated) mutable {
-                          if (!activated || !activated.value ()) {
-                              complete (result_t<zlink::message_t>::failure (
-                                framework_error_kind_t::unavailable,
-                                "Session relocation route was not activated"));
-                              return;
-                          }
-                          complete (
-                            result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
-                              serializers->get<spot_actor_join_route_reply_t> ().serialize (
-                                make_spot_actor_join_route_reply (reply)))));
-                      });
-                    co_return;
-                }
                 complete (result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
                   serializers->get<spot_actor_join_route_reply_t> ().serialize (
                     make_spot_actor_join_route_reply (*completed)))));
@@ -606,10 +585,8 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
         }
 
         const bool prepare = request.prepare;
-        const auto transfer_id = request.transfer_id;
         const auto bound_session_node_rid = request.bound_session_node_rid;
         const auto bound_session_rid = request.bound_session_rid;
-        const auto target_owner_lease_generation = request.target_owner_lease_generation;
         const auto runtime_owner = runtime.weak_state ();
         const auto actor_gateway_owner = actor_gateway.weak_state ();
         std::function<task_t<void> ()> submit_source_leave;
@@ -626,118 +603,76 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                                                         std::move (leave_parts));
             };
         }
-        auto complete_committed =
-          [runtime_owner, actor_gateway_owner, route_client = std::move (route_client), serializers,
-           session_relocation_route, committed_authority_owner_generation, prepare, transfer_id,
-           bound_session_node_rid, bound_session_rid, target_owner_lease_generation,
-           channel_name = header.channel_name,
-           complete] (result_t<actor_join_reply_t> committed) mutable {
-              try {
-                  if (!committed) {
-                      complete (detail::propagate_failure<zlink::message_t> (
-                        committed, "remote actor commit failed"));
-                      return;
-                  }
-                  auto runtime_state = runtime_owner.lock ();
-                  auto gateway_state = actor_gateway_owner.lock ();
-                  if (!runtime_state || !gateway_state || serializers == nullptr) {
-                      complete (result_t<zlink::message_t>::failure (
-                        framework_error_kind_t::shutting_down,
-                        "remote Actor commit owner was released before reply publication"));
-                      return;
-                  }
-                  spot_node_runtime_t runtime (std::move (runtime_state));
-                  actor_gateway_runtime_t actor_gateway (std::move (gateway_state));
-                  spot_route_internal_dispatcher_t self (runtime, actor_gateway, route_client,
-                                                         *serializers);
-                  if (!prepare) {
-                      const auto session_owner_is_relocation_target =
-                        session_relocation_route
-                        && session_relocation_route->session_owner_node_routing_id
-                             == session_relocation_route->route.target_node_routing_id;
-                      if (!session_owner_is_relocation_target) {
-                          const auto actor_ref_updated =
-                            actor_gateway.update_actor_ref (committed.value ().actor);
-                          if (!actor_ref_updated) {
-                              complete (result_t<zlink::message_t>::failure (
-                                detail::failure_kind (actor_ref_updated),
-                                actor_ref_updated.error () ? actor_ref_updated.error ()->what ()
-                                                           : "remote actor ref update failed"));
-                              return;
-                          }
-                          if (!bound_session_node_rid.empty ()) {
-                              auto bound = self.bind_actor_session_route (
-                                actor_gateway, committed.value ().actor,
-                                self._runtime.actor_route_transport_name ().value_or (channel_name),
-                                zlink::routing_id_t::from (bound_session_node_rid),
-                                bound_session_rid.empty ()
-                                  ? std::nullopt
-                                  : std::make_optional (
-                                      zlink::routing_id_t::from (bound_session_rid)),
-                                true);
-                              if (!bound) {
-                                  complete (detail::propagate_failure<zlink::message_t> (
-                                    bound, "actor bound session route binding failed"));
-                                  return;
-                              }
-                          }
-                      }
-                      if (session_relocation_route && !session_owner_is_relocation_target) {
-                          const auto &route = *session_relocation_route;
-                          const auto target_authority_owner_generation =
-                            committed_authority_owner_generation != 0
-                              ? committed_authority_owner_generation
-                              : route.route.target_authority_owner_generation;
-                          const auto recorded = actor_gateway.record_bound_session_route (
-                            committed.value ().actor,
-                            zlink::routing_id_t::from (route.session_owner_node_routing_id),
-                            zlink::routing_id_t::from (route.session_routing_id),
-                            route.session_owner_node_generation, target_authority_owner_generation,
-                            target_owner_lease_generation, route.binding_generation, 0,
-                            /*session_sequence=*/0,
-                            /*session_sequence_baseline_unknown=*/true, route.session_owner_id,
-                            route.session_owner_lease_generation);
-                          if (!recorded) {
-                              complete (detail::propagate_failure<zlink::message_t> (
-                                recorded, "target bound Session route publication failed"));
-                              return;
-                          }
-                      }
-                  }
-                  if (!prepare && session_relocation_route) {
-                      auto activation = std::make_shared<task_t<bool>> (
-                        runtime.activate_session_relocation_route (transfer_id));
-                      const auto reply = committed.value ();
-                      ::zlink::framework::detail::observe_task_completion (
-                        *activation, [activation, reply, serializers,
-                                      complete] (const result_t<bool> &activated) mutable {
-                            if (!activated || !activated.value ()) {
-                                complete (result_t<zlink::message_t>::failure (
-                                  framework_error_kind_t::unavailable,
-                                  "Session relocation route was not activated"));
+        auto complete_committed = [runtime_owner, actor_gateway_owner,
+                                   route_client = std::move (route_client), serializers,
+                                   session_relocation_route, prepare, bound_session_node_rid,
+                                   bound_session_rid, channel_name = header.channel_name,
+                                   complete] (result_t<actor_join_reply_t> committed) mutable {
+            try {
+                if (!committed) {
+                    complete (detail::propagate_failure<zlink::message_t> (
+                      committed, "remote actor commit failed"));
+                    return;
+                }
+                auto runtime_state = runtime_owner.lock ();
+                auto gateway_state = actor_gateway_owner.lock ();
+                if (!runtime_state || !gateway_state || serializers == nullptr) {
+                    complete (result_t<zlink::message_t>::failure (
+                      framework_error_kind_t::shutting_down,
+                      "remote Actor commit owner was released before reply publication"));
+                    return;
+                }
+                spot_node_runtime_t runtime (std::move (runtime_state));
+                actor_gateway_runtime_t actor_gateway (std::move (gateway_state));
+                spot_route_internal_dispatcher_t self (runtime, actor_gateway, route_client,
+                                                       *serializers);
+                if (!prepare) {
+                    const auto session_owner_is_relocation_target =
+                      session_relocation_route
+                      && session_relocation_route->session_owner_node_routing_id
+                           == session_relocation_route->route.target_node_routing_id;
+                    if (!session_owner_is_relocation_target) {
+                        const auto actor_ref_updated =
+                          actor_gateway.update_actor_ref (committed.value ().actor);
+                        if (!actor_ref_updated) {
+                            complete (result_t<zlink::message_t>::failure (
+                              detail::failure_kind (actor_ref_updated),
+                              actor_ref_updated.error () ? actor_ref_updated.error ()->what ()
+                                                         : "remote actor ref update failed"));
+                            return;
+                        }
+                        if (!bound_session_node_rid.empty ()) {
+                            auto bound = self.bind_actor_session_route (
+                              actor_gateway, committed.value ().actor,
+                              self._runtime.actor_route_transport_name ().value_or (channel_name),
+                              zlink::routing_id_t::from (bound_session_node_rid),
+                              bound_session_rid.empty ()
+                                ? std::nullopt
+                                : std::make_optional (
+                                    zlink::routing_id_t::from (bound_session_rid)),
+                              true);
+                            if (!bound) {
+                                complete (detail::propagate_failure<zlink::message_t> (
+                                  bound, "actor bound session route binding failed"));
                                 return;
                             }
-                            complete (
-                              result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
-                                serializers->get<spot_actor_join_route_reply_t> ().serialize (
-                                  make_spot_actor_join_route_reply (reply)))));
-                        });
-                      return;
-                  }
-                  complete (result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
-                    self._serializers->get<spot_actor_join_route_reply_t> ().serialize (
-                      make_spot_actor_join_route_reply (committed.value ())))));
-              }
-              catch (const framework_exception_t &) {
-                  complete (
-                    detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
-              }
-              catch (const std::exception &error) {
-                  complete (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::protocol_error,
-                    std::string ("SPOT route request decode failed: ") + error.what ()));
-              }
-          };
+                        }
+                    }
+                }
+                complete (result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
+                  self._serializers->get<spot_actor_join_route_reply_t> ().serialize (
+                    make_spot_actor_join_route_reply (committed.value ())))));
+            }
+            catch (const framework_exception_t &) {
+                complete (
+                  detail::result_access_t::failure<zlink::message_t> (std::current_exception ()));
+            }
+            catch (const std::exception &error) {
+                complete (result_t<zlink::message_t>::failure (
+                  framework_error_kind_t::protocol_error,
+                  std::string ("SPOT route request decode failed: ") + error.what ()));
+            }
+        };
 
         if (request.finalize) {
             runtime.finalize_remote_actor_to_spot_async (

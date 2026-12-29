@@ -5,6 +5,7 @@
 #include "spot_runtime_ingress_internal.hpp"
 #include "runtime/messaging/application_failure.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
+#include "runtime/diagnostics/actor_delivery_diagnostics.hpp"
 
 namespace zlink::framework
 {
@@ -286,6 +287,10 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                                    std::vector<detail::handoff_packet_t> discarded,
                                    const actor_ref_t *sealed_actor)
 {
+    if (sealed_actor) {
+        if (auto native = state->native_node.lock ())
+            native->fail_pending_actor_ingress (*sealed_actor);
+    }
     const auto report = [state] (const result_t<bool> &result) {
         if (!result || !result.value ())
             report_handoff_terminal_drop (state, "discarded_backlog_terminal_failed");
@@ -298,6 +303,10 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                                                  ? "Actor Join completion failed"
                                                  : "Actor transfer ended before backlog replay");
         if (sealed_actor) {
+            if (!packet.is_request)
+                detail::trace_actor_send_drop (state->dispatch, sealed_actor->actor_id ().value (),
+                                               packet.application_record.get (),
+                                               packet.packet_name);
             report_actor_packet_rejection (
               *state, sealed_actor->actor_id ().value (), packet.packet_name, packet.is_request,
               failure.exception (), [&] (message_dispatch_error_event_t &event) {
@@ -805,8 +814,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             auto failure = result_t<std::optional<zlink::message_t>>::failure (
               framework_error_kind_t::unavailable, "Actor Join completion failed");
             report_rejection (failure.exception ());
-            if (message_kind == stream_message_kind_t::send)
+            if (message_kind == stream_message_kind_t::send) {
+                detail::trace_actor_send_drop (state_owner->dispatch,
+                                               actor_ref.actor_id ().value (), nullptr, packet_name,
+                                               dispatch_flow ? &*dispatch_flow : nullptr);
                 return result_t<std::optional<zlink::message_t>>::success (zlink::message_t{});
+            }
             return failure;
         }
         return detail::result_access_t::failure<std::optional<zlink::message_t>> (

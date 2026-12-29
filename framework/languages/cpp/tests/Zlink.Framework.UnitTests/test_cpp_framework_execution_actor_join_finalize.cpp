@@ -463,7 +463,16 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
 }
-bool verify_actor_join_finalize_replies_after_target_activation ()
+enum class route_submission_t
+{
+    unbound,
+    sent,
+    refused,
+    throws,
+    pending
+};
+
+static bool verify_actor_join_publication (route_submission_t submission)
 {
     const auto report_check_failure = [] (std::source_location location =
                                             std::source_location::current ()) {
@@ -730,6 +739,42 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
                                                       .content_type = "application/x-test",
                                                       .metadata = {{"sequence", "B2"}}}},
       .finalize = true};
+    std::atomic_int route_attempts{0};
+    std::atomic_bool sent_before_join{false};
+    auto route_result = std::make_shared<task_completion_source_t<bool>> ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (submission != route_submission_t::unbound) {
+        const auto rid = native->status ().routing_id ().to_bytes ();
+        const auto generation = native->status ().lifecycle_generation ();
+        const runtime::protocol::session_relocation_route_t route{
+          {31, 37},
+          {"source-owner", 29, zlink::routing_id_t::from ("source-node").to_bytes (), 1,
+           "source-version"},
+          runtime::protocol::pb::RELOCATION_ROLE_TARGET,
+          {"actor-c2", 7},
+          rid,
+          generation,
+          "target-owner",
+          23,
+          {'s'},
+          11,
+          {runtime::protocol::session_relocation_route_action_t::commit, 19, 20, rid, generation, 0,
+           23}};
+        cutover.session_relocation_route =
+          runtime::protocol::encode_session_relocation_route (route);
+        native->session_route_submit_probe =
+          [&, route, route_result] (const auto &submitted) -> task_t<bool> {
+            ++route_attempts;
+            sent_before_join =
+              actor_joined_calls == 0 && join_completion_calls == 0 && submitted == route;
+            if (submission == route_submission_t::throws)
+                throw std::runtime_error ("Session route submission");
+            if (submission == route_submission_t::pending)
+                return route_result->task ();
+            return task_t<bool> (result_t<bool>::success (submission == route_submission_t::sent));
+        };
+    }
+#endif
     authority->on_publish = [&] {
         const auto appended = node->actor_transfer_coordinator->try_append_backlog (
           key, handoff_packet_t{
@@ -781,6 +826,11 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         joined_bound_delivery->complete (result_t<void>::success ());
         return false;
     }
+    if (submission != route_submission_t::unbound && (!sent_before_join || route_attempts != 1))
+        return report_check_failure ();
+    if (submission == route_submission_t::pending)
+        route_result->complete (
+          result_t<bool>::failure (framework_error_kind_t::unavailable, "Session route terminal"));
     auto pending_bound_push = joined_bound_submission.get ();
     const bool bound_push_admitted_early = pending_bound_push.await_ready ();
     join_completion->complete (result_t<void>::success ());
@@ -805,6 +855,17 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     }
     if (!first_replay_entered.load (std::memory_order_acquire))
         return report_check_failure ();
+    if (submission != route_submission_t::unbound) {
+        auto duplicate = std::make_shared<std::promise<bool>> ();
+        auto reply = duplicate->get_future ();
+        if (!dispatcher.dispatch_request_async (
+              route_received_packet_t{zlink::routing_id_t::from ("source-node"), 1, parts}, header,
+              provider,
+              [duplicate] (auto result) { duplicate->set_value (static_cast<bool> (result)); })
+            || reply.wait_for (std::chrono::seconds (1)) != std::future_status::ready
+            || !reply.get () || route_attempts != 1)
+            return report_check_failure ();
+    }
     // The commit record expires at the admission deadline even while the
     // accepted Actor turn still owns replay. Completion is the FIFO terminal,
     // independent of that replay cache's retention.
@@ -873,6 +934,12 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             std::cerr << "remote Actor authority commit omitted the source StoreVersion fence\n";
             return false;
         }
+    }
+    if (submission != route_submission_t::unbound) {
+        const bool passed = route_attempts == 1 && actor_joined_calls == 1
+                            && join_completion_calls == 1 && replayed == 3;
+        owner.release_native_handles ();
+        return passed || report_check_failure ();
     }
     // A duplicate internal finalize cannot reopen a completed target or
     // dispatch its retained backlog twice.
@@ -1882,5 +1949,15 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     const auto passed = true;
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
+}
+bool verify_actor_join_finalize_replies_after_target_activation ()
+{
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    for (auto submission : {route_submission_t::sent, route_submission_t::refused,
+                            route_submission_t::throws, route_submission_t::pending})
+        if (!verify_actor_join_publication (submission))
+            return false;
+#endif
+    return verify_actor_join_publication (route_submission_t::unbound);
 }
 }

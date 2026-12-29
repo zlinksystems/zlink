@@ -6,8 +6,16 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Two clocks a test moves together or apart. */
 public final class ZLinkManualElapsedTime implements ZLinkElapsedTime {
-    private final AtomicLong monotonicNanos = new AtomicLong(Long.MAX_VALUE - 1_000);
+    private final AtomicLong monotonicNanos;
     private final AtomicLong wallNanos = new AtomicLong(1_800_000_000_000_000_000L);
+
+    public ZLinkManualElapsedTime() {
+        this(Long.MAX_VALUE - 1_000);
+    }
+
+    public ZLinkManualElapsedTime(long initialMonotonicNanos) {
+        monotonicNanos = new AtomicLong(initialMonotonicNanos);
+    }
 
     @Override
     public long monotonicNanos() {

@@ -381,7 +381,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
         if (callback)
             callback (std::move (result));
     };
-    const auto pending =
+    auto pending =
       _state->actor_transfer_coordinator->pending_commit (transfer_id, actor_ref, target_spot_id);
     if (!pending) {
         complete_result (result_t<actor_join_reply_t>::failure (
@@ -632,8 +632,8 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
     const auto admission_reply = pending->admission_reply;
     auto submitted = executor->execute_actor_cancellable (
       key, "remote-actor-commit-replay",
-      [node_owner, actor_ref, committed, key, target_spot_id, target_state_owner,
-       actor_instance_owner, actor_queue_identity, executor,
+      [node_owner, pending = std::move (pending), actor_ref, committed, key, target_spot_id,
+       target_state_owner, actor_instance_owner, actor_queue_identity, executor,
        services_owner = std::move (services_owner), transfer_id, deadline,
        completion_operation_high, completion_operation_low, admission_reply, commit_state,
        delivery_scope, joined_callback = std::move (joined_callback),
@@ -737,6 +737,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                   "remote Actor commit fence changed before lifecycle completion");
                   return;
               }
+              spot_node_runtime_t (node).submit_session_relocation_route (*pending);
               const auto accepted_turn = detail::capture_current_serial_turn ();
               auto continue_after_joined = [node, actor_ref, committed, key, target_spot_id,
                                             accepted_turn, executor,
@@ -779,6 +780,12 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                                 .execution_clock () ());
                                     }
                                 };
+                                if (node->actor_transfer_coordinator->phase (key)
+                                    == actor_move_phase_t::remote_join_completion_sealed) {
+                                    settle_turn (
+                                      remote_actor_commit_turn_state_t::outcome_t{.success = true});
+                                    return;
+                                }
                                 if (!delivered) {
                                     // Like fail_commit below: coordinator lane work never waits on
                                     // this lane, so the synchronous result cannot deadlock.

@@ -615,6 +615,10 @@ void public_host_runtime_t::start ()
         if (_started || _closing) {
             return task_t<void> (result_t<void>::success ());
         }
+        {
+            const std::lock_guard lock (_owned_infrastructure_mutex);
+            _owned_infrastructure_closing = false;
+        }
         _instance_activation_metrics.connect (_options.mesh.metric_provider);
         auto configured = _objects.configure_population_metrics (_options.mesh.descriptor.mesh_name,
                                                                  _options.mesh.metric_provider);
@@ -650,6 +654,10 @@ void public_host_runtime_t::close (
         if (!closing_started)
             return;
     }
+    {
+        const std::lock_guard lock (_owned_infrastructure_mutex);
+        _owned_infrastructure_closing = true;
+    }
     if (maintenance_closing) {
         try {
             maintenance_closing ();
@@ -658,6 +666,7 @@ void public_host_runtime_t::close (
             _options.mesh.runtime_failures->report (std::current_exception ());
         }
     }
+    drain_owned_infrastructure_tasks (shutdown_deadline);
     const auto already_sealed =
       _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
     auto target_terminal = seal_relocation_targets ();
@@ -833,6 +842,22 @@ stateful::stateful_object_runtime_t &public_host_runtime_t::objects () noexcept
 stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
 {
     return _sessions;
+}
+
+task_t<void> public_host_runtime_t::complete_bound_session_send (
+  std::shared_ptr<application_claim_batch_t> batch,
+  std::size_t index,
+  task_t<bool> delivery,
+  std::shared_ptr<void> reservation)
+{
+    try {
+        (void) co_await delivery;
+    }
+    catch (...) {
+        fail_application_claim (batch, std::current_exception (), {}, index);
+        co_return;
+    }
+    reservation.reset ();
 }
 
 task_t<bool>
@@ -1998,27 +2023,36 @@ public_host_runtime_t::dispatch_application_claim (
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
                 mailbox_record.application_permit.reset ();
-                const auto deliver =
-                  [] (std::shared_ptr<public_host_runtime_t> self,
-                      std::shared_ptr<application_claim_batch_t> batch, task_t<bool> delivery,
-                      mesh::service_mailbox_settlement_t release) -> task_t<std::size_t> {
-                    std::exception_ptr failure;
-                    try {
-                        (void) co_await delivery;
-                        ++batch->count;
-                        if (!batch->entries[batch->index].retained.load (std::memory_order_acquire))
-                            release ();
-                        ++batch->index;
+                if (auto reservation = reserve_owned_infrastructure_task ()) {
+                    auto delivery = dispatch_bound_session_send (mailbox_record);
+                    if (delivery.await_ready ()) {
+                        (void) delivery.result ().value ();
+                    } else {
+                        // Only a push that still waits leaves its claim (Session-Actor binding §5).
+                        observe_owned_infrastructure_task (complete_bound_session_send (
+                          batch, index, std::move (delivery), std::move (reservation)));
                     }
-                    catch (...) {
-                        failure = std::current_exception ();
-                    }
-                    co_return co_await self->continue_application_claim (batch,
-                                                                         std::move (failure));
-                };
-                return deliver (shared_from_this (), batch,
-                                dispatch_bound_session_send (mailbox_record),
-                                std::move (release_mailbox_reservation));
+                } else {
+                    detail::message_flow_tracer_t tracer (_options.mesh.dispatch);
+                    tracer.trace (message_flow_outcome_t::dropped, [&] {
+                        return message_flow_event_t{
+                          .outcome = message_flow_outcome_t::dropped,
+                          .surface = dispatch_error_surface_t::stream_session,
+                          .message_kind = dispatch_message_kind_t::send,
+                          .actor_id =
+                            mailbox_record.service_control
+                              ? mailbox_record.service_control->record.bound_session_send ()
+                                  .actor ()
+                                  .actor_id ()
+                              : std::string{},
+                          .error_action = dispatch_error_action_t::drop,
+                          .detail_stage = "session_owner_push",
+                          .reason = message_flow_reason_t::shutdown};
+                    });
+                }
+                release_mailbox_reservation ();
+                ++batch->count;
+                continue;
             }
             const auto wire_kind = mailbox_record.application_kind ();
             if (!wire_kind)
@@ -2126,12 +2160,18 @@ public_host_runtime_t::dispatch_application_claim (
 void public_host_runtime_t::fail_application_claim (
   const std::shared_ptr<application_claim_batch_t> &batch,
   std::exception_ptr error,
-  mesh::service_mailbox_settlement_t release_mailbox_reservation)
+  mesh::service_mailbox_settlement_t release_mailbox_reservation,
+  std::optional<std::size_t> failed_index)
 {
-    const auto &claim = batch->claim;
-    const auto index = batch->index;
-    const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
+    const auto index = failed_index ? *failed_index : batch->index;
     auto &entry = batch->entries[index];
+    const auto take_original = [&] {
+        // A detached push already owns its record when finish() retires the claim.
+        if (!entry.original) {
+            const mesh::service_mailbox_t::claim_handle_t slot{batch->claim, index};
+            entry.original = _transport->mailbox ().take (slot);
+        }
+    };
     std::variant<std::monostate, messaging::request_wire_failure_t, std::exception_ptr> rejection;
     try {
         std::rethrow_exception (error);
@@ -2142,8 +2182,7 @@ void public_host_runtime_t::fail_application_claim (
           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
-        if (!entry.original)
-            entry.original = _transport->mailbox ().take (slot);
+        take_original ();
         const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (error);
         if (failure && entry.original && !entry.retained.load (std::memory_order_acquire))
             rejection = *failure;
@@ -2160,8 +2199,7 @@ void public_host_runtime_t::fail_application_claim (
         if (failure)
             rejection = *failure;
     }
-    if (!entry.original)
-        entry.original = _transport->mailbox ().take (slot);
+    take_original ();
     if (!entry.original)
         return;
     auto &mailbox_record = *entry.original;
@@ -2465,6 +2503,9 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
       authority->committed_target.get (), std::move (failure_terminal));
     if (!original)
         co_return std::nullopt;
+    if (accepted == stateful::stateful_error_t::unavailable)
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "Actor execution is unavailable");
     if (accepted != stateful::stateful_error_t::none)
         throw protocol::service_wire_error_t ("local accepted Actor enqueue failed");
     co_return authority->committed_target ? authority->committed_target->target
