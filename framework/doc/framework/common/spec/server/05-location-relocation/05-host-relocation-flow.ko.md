@@ -830,18 +830,20 @@ Deadline이 만료되면 runtime은 다음과 같이 진행한다.
 
 1. 실행 중인 application 코드에 취소를 요청하고, runtime이 소유한 대기를
    [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)에
-   따라 끝낸다. 아직 시작하지 않은 작업은 시작하지 않고 `ShuttingDown`으로 끝낸다. 이때부터 application 코드의 새
-   Framework 호출은 transport나 Store에 접근하기 전에 `ShuttingDown`으로 끝난다.
-2. 돌아오지 않은 application 코드가 있으면 그 전부를 진단 레코드 하나에 담는다. 코드마다 그것을 실행하는 객체(Spot이나
+   따라 끝낸다. 아직 시작하지 않은 request는 시작하지 않고 `ShuttingDown`으로 끝내며, 시작하지 않은 one-way message는
+   실행하지 않고 그 payload와 예약을 해제한다. 이때부터 application 코드의 새 Framework 호출은 transport나 Store에
+   접근하기 전에 `ShuttingDown`으로 끝난다. 이미 실행 중인 handler가 돌아오며 낸 답은 평소대로 보낸다.
+2. 돌아오지 않은 application 코드가 있으면 그 전부를 진단 레코드 하나에 담고, 남아 있는 동안 30초마다 다시 남긴다. 코드마다 그것을 실행하는 객체(Spot이나
    Actor의 ID, 없으면 host), 종류와 이름, 시작한 뒤 지난 시간을 적는다.
-3. Spot마다 자기 application 코드가 모두 돌아오면 closing callback을 호출한다. 이때 전달하는 deadline은 이미 만료된
-   값이다. 한 Spot에서 돌아오지 않는 코드는 다른 Spot의 callback을 늦추지 않는다. 이 callback도 돌아올 때까지 기다린다.
+3. `Ready`인 Spot마다 자기와 소속 Actor의 application 코드가 모두 돌아오면 closing callback을 한 번 호출한다. Deadline
+   전에 이미 시작한 closing callback은 다시 호출하지 않고 기다린다. 이때 전달하는 deadline은 이미 만료된 값이다. 한 Spot에서 돌아오지 않는 코드는 다른 Spot의 callback을 늦추지 않는다. 이 callback도 돌아올 때까지 기다린다.
 4. Application 코드와 callback이 모두 돌아오면 위의 5번부터 정리한다. 이 정리는 상대의 응답이나 전송 완료를 기다리지
    않는다. 상대가 읽지 않는 연결은 보내지 못한 자료를 버리고 닫는다.
 
 기다리는 동안 owner lease 갱신은 계속한다. 작업이 도는 객체를 다른 host가 만들지 않게 하기 위해서이며, deadline 뒤에 새
-Store 작업을 시작하지 않는다는 규칙의 유일한 예외다. 그 사이 lease를 잃으면
-[Location runtime §5.1](01-location-runtime.ko.md)에 따라 객체를 폐기하되, 이미 시작한 application 코드는 그대로 기다린다.
+Store 작업을 시작하지 않는다는 규칙의 유일한 예외다. 갱신 절차가 요구하는 조회와 확인 기록도 여기에 든다. 4번의 정리를
+시작할 때 갱신을 멈춘다. 그 사이 lease를 잃으면 [Location runtime §5.1](01-location-runtime.ko.md)에 따라 객체를 폐기하고
+그 Spot의 closing callback은 새로 호출하지 않는다. 이미 시작한 application 코드는 그대로 기다린다.
 
 [Submit과 completion §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)의
 준비된 최종 수신자가 사용하는 자원은 수신자의 처리가 끝난 뒤 해제한다. 강제 종료에서도

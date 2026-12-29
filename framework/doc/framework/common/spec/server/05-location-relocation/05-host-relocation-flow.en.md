@@ -921,14 +921,17 @@ When the deadline expires, the runtime proceeds as follows.
 
 1. It requests cancellation of running application code and ends the waits that the runtime owns under
    [Cancellation and shutdown §5.1](../01-execution/03-cancellation-and-shutdown.en.md#51-ending-waits-on-an-application-completion-source).
-   Work that hasn't started yet isn't started and ends with `ShuttingDown`. From this point, a new
+   A request that hasn't started yet isn't started and ends with `ShuttingDown`. A one-way message that
+   hasn't started isn't run, and its payload and reservation are released. From this point, a new
    Framework call made by application code ends with `ShuttingDown` before it accesses a transport or
-   Store.
-2. If any application code hasn't returned, it puts all of it into one diagnostic record. For each piece
+   Store. A reply produced by an already-running handler when it returns is sent as usual.
+2. If any application code hasn't returned, it puts all of it into one diagnostic record, and records it
+   again every 30 seconds while any remains. For each piece
    of code, the record states the object running it (the Spot or Actor ID, or the host if there is
    none), its kind and name, and the time elapsed since it started.
-3. For each Spot, once all of its own application code has returned, it calls the closing callback. The
-   deadline passed to it has already expired. Code that doesn't return in one Spot doesn't delay the
+3. For each `Ready` Spot, once all application code of the Spot and its member Actors has returned, it
+   calls the closing callback once. A closing callback that started before the deadline isn't called
+   again; the runtime waits for it. The deadline passed to the callback has already expired. Code that doesn't return in one Spot doesn't delay the
    callbacks of other Spots. The runtime waits for this callback to return as well.
 4. Once all application code and callbacks have returned, it cleans up from step 5 above. This cleanup
    doesn't wait for a peer's response or for transmission to complete. A connection whose peer doesn't
@@ -936,9 +939,10 @@ When the deadline expires, the runtime proceeds as follows.
 
 Owner lease renewal continues while waiting, so that another host doesn't create an object whose work
 is still running. It's the only exception to the rule that no new Store operation starts after the
-deadline. If the lease is lost meanwhile, objects are discarded under
-[Location runtime §5.1](01-location-runtime.en.md), but the runtime keeps waiting for application code
-that has already started.
+deadline. The reads and confirmation records required by the renewal procedure are included. Renewal
+stops when the cleanup in item 4 starts. If the lease is lost meanwhile, objects are discarded under
+[Location runtime §5.1](01-location-runtime.en.md) and the closing callbacks of those Spots aren't newly
+called. The runtime keeps waiting for application code that has already started.
 
 Resources used by the prepared final consumer in
 [Submit and Completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)

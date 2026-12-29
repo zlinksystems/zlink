@@ -843,7 +843,9 @@ closing isn't created. In a language with no standard expression, only
 `ClosingContext`'s deadline is passed. For `HostShutdown`, the framework waits until
 the callback returns even after the deadline
 ([Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#shutdown-after-deadline));
-for any other reason, it ends the wait for callback completion at the deadline. The application doesn't keep the
+for any other reason, it ends the wait for callback completion at the deadline.
+A callback still running after that counts as application code that host shutdown
+waits for. The application doesn't keep the
 context or cancellation signal after the callback. `HostShutdown` doesn't
 start relocation or rollback due to callback failure. A callback exception
 ends as `ForceStopped/TeardownFailed`; deadline expiry ends as

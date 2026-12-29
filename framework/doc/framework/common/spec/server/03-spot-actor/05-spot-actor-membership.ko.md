@@ -699,7 +699,8 @@ scope를 정리하고 Location authority와 resource를 정리한다.
 있다. Spot closing만을 위한 별도 Framework cancellation 타입을 만들지는 않는다. 표준 표현이 없는 언어에서는 `ClosingContext`의
 deadline만 전달한다. `HostShutdown`의 callback은 deadline이 지나도 돌아올 때까지 기다리고
 ([Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#shutdown-after-deadline)), 다른 이유의 callback은
-Framework가 deadline에 completion 대기를 끝낸다. Application은 callback 이후
+Framework가 deadline에 completion 대기를 끝낸다. 그 뒤에도 실행 중인 callback은 host 종료가 기다리는 application
+코드에 든다. Application은 callback 이후
 context와 cancellation signal을 보관하지 않는다. `HostShutdown`은 callback failure로 relocation나 rollback을
 시작하지 않는다. Callback exception은 `ForceStopped/TeardownFailed`, deadline 만료는
 `ForceStopped/DeadlineExceeded`로 끝난다. Process crash와 `SIGKILL`에서는 callback 실행을 보장하지 않는다.
