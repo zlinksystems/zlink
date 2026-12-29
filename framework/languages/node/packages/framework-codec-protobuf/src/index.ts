@@ -4,7 +4,7 @@ import type {
 } from '@zlink-systems/stream-connector';
 import { ZlinkStreamCodec, ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import {
-  protobufMessageTypes,
+  isProtobufReflectionTypeLike,
   rejectProtobufInside
 } from '@zlink-systems/stream-wire/internal/json';
 
@@ -40,7 +40,7 @@ export function createZlinkStreamProtobufCodec<T>(type: ProtobufType<T>): ZlinkS
         (Function & Partial<ProtobufType<T>>) | undefined;
       return toProto(
         payload as T,
-        typeof payloadType?.encode === 'function' ? (payloadType as ProtobufType<T>) : type,
+        payloadType === undefined ? type : (payloadType as ProtobufType<T>),
         payloadType
       );
     },
@@ -77,8 +77,12 @@ export function toProto<T>(
   type: ProtobufType<T>,
   messageType?: Function
 ): ZlinkStreamEncodedPayload {
-  // The type drops the fields it does not declare, so a message there is lost (framework API §12).
-  if (!isMessageItself(value, type)) rejectProtobufInside(value, 'Protobuf Stream codec');
+  if (!hasProtobufCodec(type) || !isMessageItself(value, type)) {
+    rejectProtobufInside(value, 'Protobuf Stream codec');
+    throw new TypeError(
+      'Protobuf Stream codec requires a value of the supplied Protobuf message type.'
+    );
+  }
   return {
     codec: ZlinkStreamCodec.Protobuf,
     payload: type.encode(value).finish(),
@@ -88,12 +92,53 @@ export function toProto<T>(
 
 export function fromProto<T>(payload: ZlinkStreamEncodedPayload, type: ProtobufType<T>): T {
   ensureProtobuf(payload);
+  if (!hasProtobufCodec(type)) {
+    throw new TypeError(
+      'Protobuf Stream codec requires a message type with encode and decode functions.'
+    );
+  }
   return type.decode(payload.payload);
 }
 
 function isMessageItself(value: unknown, type: unknown): boolean {
-  const constructor = (value as { constructor?: unknown } | null | undefined)?.constructor;
-  return constructor === type || protobufMessageTypes.ofValue(value) !== undefined;
+  const expected = isProtobufReflectionTypeLike(type) ? type.ctor : type;
+  if (typeof expected !== 'function' || value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (value instanceof expected) {
+    return true;
+  }
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  const reflectionType = isProtobufReflectionTypeLike(type);
+  const prototype = (expected as Function).prototype as Record<string, unknown>;
+  const fields = reflectionType
+    ? Object.keys(type.fields)
+    : Object.keys(prototype).filter((field) => typeof prototype[field] !== 'function');
+  if (Object.keys(value).some((field) => !fields.includes(field))) {
+    return false;
+  }
+  const verifier = reflectionType
+    ? (type as typeof type & { verify?: unknown }).verify
+    : (expected as Function & { verify?: unknown }).verify;
+  return (
+    typeof verifier !== 'function' ||
+    verifier.call(reflectionType ? type : expected, value) === null
+  );
+}
+
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasProtobufCodec(value: unknown): value is ProtobufType<unknown> {
+  return (
+    (typeof value === 'function' || (typeof value === 'object' && value !== null)) &&
+    typeof (value as ProtobufType<unknown>).encode === 'function' &&
+    typeof (value as ProtobufType<unknown>).decode === 'function'
+  );
 }
 
 function ensureProtobuf(payload: ZlinkStreamEncodedPayload): void {
@@ -107,5 +152,5 @@ function inferMessageType(value: unknown): Function | undefined {
     return undefined;
   }
   const constructor = (value as { constructor?: Function }).constructor;
-  return constructor === Object ? undefined : constructor;
+  return constructor !== Object && hasProtobufCodec(constructor) ? constructor : undefined;
 }
