@@ -2,6 +2,33 @@
 
 Uses only the Node.js 22 standard library. Providers and Store management processes are implemented outside this directory. The harness tests functionality and failures on a single development machine; it does not verify host separation in production deployments.
 
+## Linux tests against live etcd
+
+From the repository root, select each built language. Install Docker, OpenSSL, Node.js 22
+and Python 3. C++ needs the etcd-enabled `linux-ninja-release` build. Build the Release
+net10.0 test projects and Node admin for .NET, the local binding for Java and the workspace for Node.
+
+```sh
+for language in cpp dotnet java node; do
+  bash scripts/etcd/live-tests.sh "$language" || exit 1
+done
+```
+
+Plain tests use the same Store clock setup as `test-etcd`. When CI supplies
+`ZLINK_ETCD_ENDPOINTS` and `ZLINK_ETCD_NAMESPACE`, the script uses that test server.
+Authentication tests use a separate instance with a temporary CA, certificates and password.
+Any skipped case or missing required group fails the run. Set `ZLINK_LIVE_RESULTS` to
+retain reports in a directory per language.
+
+| Language | Coverage |
+| --- | --- |
+| C++ | `EtcdLive`, `Etcd/LocationStoreCounters`, `Etcd/LocationContention` |
+| .NET | `EtcdIntegrationTests`, `EtcdConnectionRecoveryTests`, `AuthorityIsolationContracts.Etcd`, `EtcdCreationContentionContracts` |
+| Java | `ZLinkEtcdLiveTest`, `ZLinkEtcdClientLiveTest`, `ZLinkAuthorityIsolationProviderTest.etcd` |
+| Node | Contract tests using `etcd-fixture` plus direct endpoint, admin, host clock and security tests |
+
+The 4×4 run covers cross-language conformance. Use `scripts/gate/inventory-matrix.sh` for shared inventory.
+
 ## Cluster commands
 
 ```sh

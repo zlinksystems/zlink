@@ -3841,7 +3841,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_location_contention_etcd
       COMMAND test_cpp_framework_location_contention --gtest_filter=Etcd/*
-      LABELS "framework-extension;framework-location"
+      LABELS "framework-extension;framework-location;live-etcd"
       TIER integration
       TIMEOUT 180)
   endif()
@@ -5169,7 +5169,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_locations_etcd_live
       COMMAND test_cpp_framework_locations_etcd --gtest_filter=EtcdLive.*
-      LABELS "framework-extension;framework-location"
+      LABELS "framework-extension;framework-location;live-etcd"
       TIER integration
       TIMEOUT 120)
   endif()
@@ -5208,7 +5208,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_location_store_counters_etcd
       COMMAND test_cpp_framework_location_store_counters --gtest_filter=Etcd/*
-      LABELS "framework-extension;framework-location"
+      LABELS "framework-extension;framework-location;live-etcd"
       TIER integration
       TIMEOUT 60)
   endif()

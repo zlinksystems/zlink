@@ -1488,20 +1488,30 @@ TEST (EtcdTls, MutualTlsCustomCaAndIdentityHostNameAndTrustValidation)
 
 TEST (EtcdLive, KeysOnlyRevisionAndAuthenticatedMutualTls)
 {
-    const auto *endpoint = std::getenv ("ZLINK_ETCD_SECURE_ENDPOINT");
-    const auto *password = std::getenv ("ZLINK_ETCD_ROOT_PASSWORD");
+    const auto *endpoint = std::getenv ("ZLINK_ETCD_CLIENT_ENDPOINT");
+    const auto *password = std::getenv ("ZLINK_ETCD_CLIENT_PASSWORD");
     if (!endpoint || !password)
-        GTEST_SKIP () << "Set ZLINK_ETCD_SECURE_ENDPOINT and ZLINK_ETCD_ROOT_PASSWORD";
+        GTEST_SKIP () << "Set ZLINK_ETCD_CLIENT_ENDPOINT and ZLINK_ETCD_CLIENT_PASSWORD";
+    const auto read_pem = [] (const char *variable) {
+        const auto *path = std::getenv (variable);
+        if (!path)
+            throw std::runtime_error (variable);
+        std::ifstream input (path);
+        if (!input)
+            throw std::runtime_error (variable);
+        return std::string (std::istreambuf_iterator<char> (input), {});
+    };
     etcd_location_options_t options;
     options.endpoints = {endpoint};
     options.key_namespace = "cpp-capability";
     options.credentials = etcd_credentials_t{"root", password};
-    options.tls = etcd_tls_options_t{
-      pem ("ca.pem"), etcd_client_identity_t{pem ("client.pem"), pem ("client.key")}};
+    options.tls = etcd_tls_options_t{read_pem ("ZLINK_ETCD_CLIENT_CA"),
+                                     etcd_client_identity_t{read_pem ("ZLINK_ETCD_CLIENT_CERT"),
+                                                            read_pem ("ZLINK_ETCD_CLIENT_KEY")}};
     grpc::SslCredentialsOptions tls;
     tls.pem_root_certs = options.tls->trusted_ca_pem;
-    tls.pem_cert_chain = pem ("client.pem");
-    tls.pem_private_key = pem ("client.key");
+    tls.pem_cert_chain = options.tls->client_identity->certificate_pem;
+    tls.pem_private_key = options.tls->client_identity->key_pem;
     const std::string address = std::string (endpoint).substr (8);
     auto channel = grpc::CreateChannel (address, grpc::SslCredentials (tls));
     auto auth = Auth::NewStub (channel);

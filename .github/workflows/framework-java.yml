@@ -325,6 +325,12 @@ jobs:
           ZLINK_CI_TEST_PROGRESS: "true"
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
+      - name: Require live etcd contracts including authentication and TLS
+        if: steps.plan.outputs.etcd == 'true'
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
+        run: bash scripts/etcd/live-tests.sh java
+
       # The samples are compiled on another machine, or after the save. Without this the cache lacks
       # their compiled build scripts and dependencies, and the machine that compiles them takes almost
       # two minutes more on Windows in every run.

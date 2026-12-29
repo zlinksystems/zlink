@@ -473,6 +473,12 @@ jobs:
           ZLINK_CPP_GTEST_FILTER: ${{ inputs.linux_gtest_filter }}
         run: bash ../../../scripts/ci/framework-cpp-test.sh
 
+      - name: Require live etcd contracts including authentication and TLS
+        if: ${{ !inputs.skip_tests && !inputs.linux_test_regex && !inputs.linux_gtest_filter }}
+        uses: ./.github/actions/test-etcd
+        with:
+          suite: cpp
+
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
       # conformance run reuses this job's etcd-enabled static build on the
       # hosted image. The three host-clock cases stay unverified without a VM.

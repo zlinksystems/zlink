@@ -45,18 +45,10 @@ compiler·libc는 이 gRPC package 그래프의 범위 밖이다.
 - `MutualTlsCustomCaAndIdentityHostNameAndTrustValidation`과 인증 refresh 시험은
   fake gRPC server에서 정상·거부 경로를 검사한다.
 
-실제 etcd 보안 시험은 `EtcdLive.KeysOnlyRevisionAndAuthenticatedMutualTls`다.
-etcd v3.6.16을 별도 instance로 실행하며 `--client-cert-auth`, CA·server certificate·key를
-설정하고 root 사용자 생성·root role 부여 후 `etcdctl auth enable`을 실행한다.
-시험 certificate는 `tests/tls/`에 있으며 server certificate의 hostname은 `localhost`다.
-시험은 `cpp-capability` namespace의 고정 key 두 개를 생성·삭제하므로 전용 instance를 사용한다.
+저장소 루트에서 다음 명령으로 일반 etcd와 인증·mTLS를 사용하는 별도 etcd를 실행한다. 실행할 때 임시 인증서와 비밀번호를 만들고 시험이 끝나면 지운다.
 
 ```sh
-export ZLINK_CPP_SOURCE_ROOT=<저장소>/framework/languages/cpp
-export ZLINK_ETCD_SECURE_ENDPOINT=https://localhost:2379
-export ZLINK_ETCD_ROOT_PASSWORD=your-test-root-password
-<build-dir>/test_cpp_framework_locations_etcd \
-  --gtest_filter=EtcdLive.KeysOnlyRevisionAndAuthenticatedMutualTls
+bash scripts/etcd/live-tests.sh cpp
 ```
 
 이 시험은 nonempty payload를 쓴 revision을 고정하고 값을 바꾼 뒤 `keys_only=false/true`로
