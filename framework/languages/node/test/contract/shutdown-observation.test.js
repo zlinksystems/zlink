@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ShutdownObservation } = require('../../packages/framework/dist/runtime/host/shutdown-observation');
+const {
+  ShutdownObservation
+} = require('../../packages/framework/dist/runtime/host/shutdown-observation');
 
 test('Host relocation section 14 diagnostic intervals', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
@@ -18,13 +20,18 @@ test('Host relocation section 14 diagnostic intervals', (t) => {
     () => now
   );
   observation.start();
-  assert.deepEqual(records[0].map(item => item.elapsedMs), [100, 80]);
+  assert.deepEqual(
+    records[0].map((item) => item.elapsedMs),
+    [100, 80]
+  );
   running.shift();
   now += 30000;
   t.mock.timers.tick(29999);
   assert.equal(records.length, 1);
   t.mock.timers.tick(1);
-  assert.deepEqual(records[1], [{ owner: 'host', kind: 'worker', name: 'second', elapsedMs: 30080 }]);
+  assert.deepEqual(records[1], [
+    { owner: 'host', kind: 'worker', name: 'second', elapsedMs: 30080 }
+  ]);
   running.length = 0;
   t.mock.timers.tick(30000);
   assert.equal(records.length, 2);
@@ -35,18 +42,24 @@ test('Host relocation section 14 diagnostic intervals', (t) => {
 });
 
 test('Host relocation section 14 lease scope', async () => {
-  const { StoreProviderLifetime, StoreHandoffError } =
-    require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
+  const {
+    StoreProviderLifetime,
+    StoreHandoffError
+  } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
   const store = new StoreProviderLifetime({});
   const renew = new AbortController();
   const read = async () => 'observed';
   StoreProviderLifetime.markRenewal(renew.signal);
   const held = Promise.withResolvers();
   let provider;
-  const pending = store.invoke(signal => {
-    provider = signal;
-    return held.promise;
-  }, [], renew.signal);
+  const pending = store.invoke(
+    (signal) => {
+      provider = signal;
+      return held.promise;
+    },
+    [],
+    renew.signal
+  );
   store.expire(new Error('deadline'));
   held.resolve('active');
   assert.equal(await pending, 'active');
@@ -60,17 +73,23 @@ test('Host relocation section 14 lease scope', async () => {
 });
 
 test('Host relocation section 14 store cleanup', async () => {
-  const { StoreProviderLifetime, StoreHandoffError } =
-    require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
+  const {
+    StoreProviderLifetime,
+    StoreHandoffError
+  } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
   const store = new StoreProviderLifetime({});
   const renew = new AbortController();
   StoreProviderLifetime.markRenewal(renew.signal);
   const held = Promise.withResolvers();
   let provider;
-  const pending = store.invoke(signal => {
-    provider = signal;
-    return held.promise;
-  }, [], renew.signal);
+  const pending = store.invoke(
+    (signal) => {
+      provider = signal;
+      return held.promise;
+    },
+    [],
+    renew.signal
+  );
   store.expire(new Error('deadline'));
   assert.equal(store.handedOff, false);
   store.stopRenewals();
@@ -96,8 +115,10 @@ for (const failure of [false, true]) {
     assert.equal(signal.aborted, true);
     let closed = false;
     try {
-      const closing = pool.stop().then(() => { closed = true; });
-      await new Promise(resolve => setImmediate(resolve));
+      const closing = pool.stop().then(() => {
+        closed = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
       assert.equal(closed, false);
       const running = [];
       pool.collectRunning(running);
@@ -112,3 +133,36 @@ for (const failure of [false, true]) {
     }
   });
 }
+
+test('Host relocation section 14 mesh dispatch diagnostics', async () => {
+  const {
+    ZLinkChannelDispatchPipeline
+  } = require('../../packages/framework/dist/runtime/channels/channel-dispatch-pipeline');
+  const pipeline = new ZLinkChannelDispatchPipeline({});
+  pipeline.trace = () => {};
+  pipeline.failOneWay = () => {};
+  pipeline.completeRequest = () => {};
+  const calls = [Promise.withResolvers(), Promise.withResolvers()];
+  pipeline.invokeInFlow = (record) => calls[record.index].promise;
+  const admit = (run, _, target, record) => run.call(target, record);
+  const first = pipeline.dispatchOneWay(
+    { index: 0, fields: { packetName: 'one' }, handler: {} },
+    admit
+  );
+  const second = pipeline.dispatchRequest(
+    { index: 1, fields: { packetName: 'two' }, handler: {} },
+    admit
+  );
+  const names = () => {
+    const items = [];
+    pipeline.collectRunning(items);
+    return items.map((item) => item.name).sort();
+  };
+  assert.deepEqual(names(), ['one', 'two']);
+  calls[0].reject(new Error('finished'));
+  await first;
+  assert.deepEqual(names(), ['two']);
+  calls[1].resolve();
+  await second;
+  assert.deepEqual(names(), []);
+});

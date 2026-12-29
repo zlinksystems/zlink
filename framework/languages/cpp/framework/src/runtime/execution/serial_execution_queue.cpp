@@ -2706,30 +2706,70 @@ void serial_execution_queue_t::close_locked (execution_status_t status)
     }
 }
 
+class serial_execution_queue_t::invocation_t
+{
+  public:
+    invocation_t (serial_execution_queue_t &queue, serial_turn_handle_impl_t *turn) :
+        _queue (queue), _turn (queue.owns_shared_gate () ? turn : nullptr)
+    {
+        if (_turn)
+            _queue._invoking.store (_turn, std::memory_order_release);
+    }
+
+    ~invocation_t ()
+    {
+        if (!_turn)
+            return;
+        // Do not clear a successor if this invocation yielded the gate.
+        _queue._invoking.compare_exchange_strong (_turn, nullptr);
+        // The sampler sets its flag before reading the pointer. Either it
+        // sees the removal or we wait for its strong reference before return.
+        if (_queue._sampling.load ()) {
+            std::lock_guard lock (_queue._mutex);
+        }
+    }
+
+  private:
+    serial_execution_queue_t &_queue;
+    serial_turn_handle_impl_t *_turn;
+};
+
 task_t<std::string> serial_execution_queue_t::running_application (std::string owner)
 {
-    return control_async<std::string> ([this, owner = std::move (owner)] {
+    auto describe = [owner = std::move (owner)] (const auto &turn) -> std::string {
+        if (!turn)
+            return {};
+        auto root = turn->handler ();
+        if (!root || root->_started == std::chrono::steady_clock::time_point{})
+            return {};
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - root->_started);
+        return " [" + owner
+               + (root->_lane == serial_work_lane_t::lifecycle ? " lifecycle " : " handler ")
+               + (root->_name.empty () ? "callback" : root->_name) + " "
+               + std::to_string (elapsed.count ()) + "ms]";
+    };
+    if (owns_shared_gate ()) {
+        std::shared_ptr<serial_turn_handle_impl_t> active;
+        {
+            std::lock_guard lock (_mutex);
+            _sampling.store (true);
+            if (auto *turn = _invoking.load ())
+                active = turn->shared_from_this ();
+            _sampling.store (false);
+        }
+        if (active)
+            return task_t<std::string> (result_t<std::string>::success (describe (active)));
+    }
+    return control_async<std::string> ([this, describe = std::move (describe)] {
         std::unique_lock lock (_mutex, std::defer_lock);
         if (!owns_shared_gate ())
             lock.lock ();
         std::string record;
-        const auto append = [&] (const auto &turn) {
-            if (!turn)
-                return;
-            auto root = turn->handler ();
-            if (!root || root->_started == std::chrono::steady_clock::time_point{})
-                return;
-            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
-              std::chrono::steady_clock::now () - root->_started);
-            record += " [" + owner
-                      + (root->_lane == serial_work_lane_t::lifecycle ? " lifecycle " : " handler ")
-                      + (root->_name.empty () ? "callback" : root->_name) + " "
-                      + std::to_string (elapsed.count ()) + "ms]";
-        };
         for (const auto &entry : _handler_turns)
-            append (entry.turn);
+            record += describe (entry.turn);
         if (_suspended_lifecycle)
-            append (_suspended_lifecycle->turn);
+            record += describe (_suspended_lifecycle->turn);
         return record;
     });
 }
@@ -3624,6 +3664,7 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
             return;
         }
         auto actor_turn = actor_item->turn;
+        invocation_t invocation (*actor, actor_turn.get ());
         if (actor_item->lane == serial_work_lane_t::lifecycle) {
             detail::serial_turn_scope_t scope (actor_turn);
             actor_item->work ([actor_turn] (std::function<void ()> finish) {
@@ -3767,6 +3808,7 @@ void serial_execution_queue_t::execute_item (work_item_t item)
 
     try {
         detail::serial_turn_scope_t scope (turn);
+        invocation_t invocation (*this, item.actor_mailbox ? nullptr : turn.get ());
         item.work ([weak_turn = std::weak_ptr<serial_turn_handle_impl_t> (turn)] (
                      std::function<void ()> completion) mutable {
             if (auto active = weak_turn.lock ()) {

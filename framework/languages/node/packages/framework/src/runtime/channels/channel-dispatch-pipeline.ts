@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import type { ZLinkHandlerMessageType } from '../../contracts/Common/HandlerMessageType';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
 import {
@@ -53,6 +54,9 @@ export interface ZLinkChannelDispatchPipelineOptions {
 }
 
 export interface ZLinkChannelDispatchFields {
+  started?: number;
+  previous?: ZLinkChannelDispatchFields;
+  next?: ZLinkChannelDispatchFields;
   readonly messageKind: ZLinkDispatchMessageKind;
   readonly packetName: string;
   readonly correlationId?: string;
@@ -97,6 +101,27 @@ export interface ZLinkRequestDispatch<TContext extends ZLinkMessageContext> {
 }
 
 export class ZLinkChannelDispatchPipeline {
+  private first?: ZLinkChannelDispatchFields;
+
+  collectRunning(items: RunningApplication[]): void {
+    for (let call = this.first; call; call = call.next) {
+      items.push({ owner: 'host', kind: 'handler', name: call.packetName, started: call.started! });
+    }
+  }
+
+  private retain(call: ZLinkChannelDispatchFields): void {
+    call.next = this.first;
+    if (this.first) this.first.previous = call;
+    this.first = call;
+  }
+
+  private release(call: ZLinkChannelDispatchFields): void {
+    if (call.previous) call.previous.next = call.next;
+    else this.first = call.next;
+    if (call.next) call.next.previous = call.previous;
+    call.next = call.previous = undefined;
+  }
+
   readonly filters: readonly ZLinkHandlerFilter[];
   private readonly unhandled: ZLinkUnhandledDispatchOptions;
 
@@ -115,11 +140,13 @@ export class ZLinkChannelDispatchPipeline {
     admit?: ZLinkMeshDispatchAdmission
   ): void | Promise<void> {
     if (admit !== undefined) {
+      dispatch.fields.started = 0;
       return admit(this.dispatchOneWay, this.failOneWay, this, dispatch);
     }
     this.trace(ZLinkMessageFlowOutcome.Received, dispatch.fields);
     this.trace(ZLinkMessageFlowOutcome.Admitted, dispatch.fields);
     if (dispatch.handler === undefined) return this.dispatchMissingOneWay(dispatch.fields);
+    if (dispatch.fields.started !== undefined) dispatch.fields.started = performance.now();
     let invocation: unknown;
     try {
       invocation = this.invokeInFlow(dispatch, dispatch.handler);
@@ -135,9 +162,16 @@ export class ZLinkChannelDispatchPipeline {
       // Keep captures block-scoped so synchronous dispatch allocates no V8 context.
       const pipeline = this;
       const record = dispatch;
+      if (record.fields.started !== undefined) this.retain(record.fields);
       return Promise.resolve(invocation).then(
-        (value) => pipeline.completeOneWay(record.fields, value),
-        (error: unknown) => pipeline.failOneWay(error, record)
+        (value) => {
+          if (record.fields.started !== undefined) pipeline.release(record.fields);
+          return pipeline.completeOneWay(record.fields, value);
+        },
+        (error: unknown) => {
+          if (record.fields.started !== undefined) pipeline.release(record.fields);
+          return pipeline.failOneWay(error, record);
+        }
       );
     }
   }
@@ -172,11 +206,13 @@ export class ZLinkChannelDispatchPipeline {
     admit?: ZLinkMeshDispatchAdmission
   ): void | Promise<void> {
     if (admit !== undefined) {
+      dispatch.fields.started = 0;
       return admit(this.dispatchRequest, this.failRequest, this, dispatch);
     }
     this.trace(ZLinkMessageFlowOutcome.Received, dispatch.fields);
     this.trace(ZLinkMessageFlowOutcome.Admitted, dispatch.fields);
     if (dispatch.handler === undefined) return this.dispatchMissingRequest(dispatch);
+    if (dispatch.fields.started !== undefined) dispatch.fields.started = performance.now();
     let invocation: unknown;
     try {
       invocation = this.invokeInFlow(dispatch, dispatch.handler);
@@ -187,9 +223,16 @@ export class ZLinkChannelDispatchPipeline {
     {
       const pipeline = this;
       const record = dispatch;
+      if (record.fields.started !== undefined) this.retain(record.fields);
       return Promise.resolve(invocation).then(
-        (value) => pipeline.completeRequest(record, value),
-        (error: unknown) => pipeline.failRequest(error, record)
+        (value) => {
+          if (record.fields.started !== undefined) pipeline.release(record.fields);
+          return pipeline.completeRequest(record, value);
+        },
+        (error: unknown) => {
+          if (record.fields.started !== undefined) pipeline.release(record.fields);
+          return pipeline.failRequest(error, record);
+        }
       );
     }
   }
@@ -271,6 +314,7 @@ export class ZLinkChannelDispatchPipeline {
     {
       const pipeline = this;
       const record = dispatch;
+      if (record.fields.started !== undefined) this.retain(record.fields);
       return written.then(
         () => pipeline.trace(ZLinkMessageFlowOutcome.Replied, record.fields),
         (error: unknown) => pipeline.replyPathMissing(record.fields, error)

@@ -95,6 +95,21 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     runtime::offload_executor_t executor (1);
     runtime::serial_execution_queue_t queue (executor, {}, {},
                                              runtime::serial_lane_policy_t::spot_wide ());
+    std::promise<void> entered, release;
+    auto released = release.get_future ().share ();
+    if (!queue.try_post ("synchronous", [&] {
+            entered.set_value ();
+            released.wait ();
+        }))
+        return false;
+    entered.get_future ().wait ();
+    auto snapshot = queue.running_application ("spot=one");
+    const bool ready = snapshot.await_ready ();
+    release.set_value ();
+    queue.drain ();
+    if (!ready
+        || snapshot.result ().value ().find ("spot=one handler synchronous") == std::string::npos)
+        return false;
     auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto context = context_with_scheduler (scheduler);
     serial_test_signal_t submitted;

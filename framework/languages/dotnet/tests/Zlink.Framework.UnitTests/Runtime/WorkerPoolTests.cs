@@ -4,6 +4,33 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class WorkerPoolTests
 {
+    [Fact]
+    public async Task Host_relocation_section_14_worker_name()
+    {
+        using var pool = CreatePool(1);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int NamedOperation(CancellationToken token)
+        {
+            entered.SetResult();
+            release.Wait(token);
+            return 42;
+        }
+        var call = new ZLinkWorkerCall<int>(pool, NamedOperation).Async();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var items = new List<string>();
+            pool.CollectRunning(items);
+            Assert.Contains(nameof(NamedOperation), Assert.Single(items));
+        }
+        finally
+        {
+            release.Set();
+            await call;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

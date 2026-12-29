@@ -353,8 +353,10 @@ final class ZLinkClientServerReplyWaitTest {
 
             server.skippedNanos.addAndGet(TimeUnit.SECONDS.toNanos(30));
             await(() -> server.jobs().jobMemoryBytes() == 0L, "the connection did not end");
+            await(() -> ends().size() >= BURST + 1, "a reply was neither sent nor dropped");
+            assertEveryRequestEndedOnce(BURST + 1);
             List<String> drops = recorded();
-            assertFalse(drops.isEmpty());
+            assertEquals(45, drops.size());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
             assertEquals(1, stalledEvents.size(), stalledEvents.toString());
             assertTrue(stalledEvents.getFirst().contains("stuck"), stalledEvents.getFirst());

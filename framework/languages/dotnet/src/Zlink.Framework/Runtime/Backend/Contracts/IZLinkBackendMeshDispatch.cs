@@ -28,6 +28,20 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
     private readonly object? _replyRoute;
     private readonly IDisposable? _payloadOwner;
     private int _disposed;
+    private long _started;
+    private volatile string? _handler;
+
+    internal void StartHandler(string name)
+    {
+        _started = Environment.TickCount64;
+        _handler = name;
+    }
+
+    internal void CollectRunning(List<string> items)
+    {
+        if (_handler is { } name)
+            items.Add($"host handler {name} {Environment.TickCount64 - _started}ms");
+    }
 
     public ZLinkBackendRouteReceived(
         IReadOnlyList<Message> parts,
@@ -179,6 +193,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
             return;
         try
         {
+            _handler = null;
             ZLinkMessageParts.DisposeAll(Parts);
         }
         finally

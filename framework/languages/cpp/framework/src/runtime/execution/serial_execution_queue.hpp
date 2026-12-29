@@ -547,6 +547,11 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Ready callbacks independently retain the entry they were issued for.
     std::vector<std::shared_ptr<execution_policy_t>> _execution_policies;
     std::atomic<execution_policy_t *> _execution_policy{nullptr};
+    // A blocking invocation may own the gate indefinitely. The shutdown
+    // observer borrows only the current turn, never its mutable queue.
+    class invocation_t;
+    std::atomic<serial_turn_handle_impl_t *> _invoking{nullptr};
+    std::atomic_bool _sampling{false};
     mutable std::mutex _mutex;
     std::condition_variable _empty;
     lane_state_t _application;

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -189,6 +190,37 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
 
         public void ReportRuntimeTaskException(string taskName, Exception exception) =>
             throw failure;
+    }
+
+    [Fact]
+    public void Host_relocation_section_14_mesh_observation()
+    {
+        using var first = new ZLinkBackendRouteReceived([], null, null, null, null);
+        using var second = new ZLinkBackendRouteReceived([], null, null, null, null);
+        var claim = new ZLinkProcessExecutionPool.MeshPending
+        {
+            Routes = new ZLinkProcessExecutionPool.RouteBatch(2) { first, second },
+        };
+        first.StartHandler("Alpha");
+        second.StartHandler("Beta");
+        var calls = new ZLinkProcessExecutionPool.RunningCalls();
+        var ticket = calls.Start(Environment.TickCount64, "mesh", claim);
+        var items = new List<string>();
+        calls.Collect(items, null);
+        Assert.Collection(
+            items,
+            item => Assert.Contains("Alpha", item),
+            item => Assert.Contains("Beta", item)
+        );
+        first.Dispose();
+        items.Clear();
+        calls.Collect(items, null);
+        Assert.Contains("Beta", Assert.Single(items));
+        second.Dispose();
+        calls.Finish(ticket);
+        items.Clear();
+        calls.Collect(items, null);
+        Assert.Empty(items);
     }
 
     [Fact]

@@ -2,6 +2,11 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Execution;
 
+internal interface IZLinkWorkerOperation
+{
+    string Name { get; }
+}
+
 /// <summary>
 ///     Fluent CPU worker call. The work delegate runs on a pool thread. The
 ///     <c>Async()</c> keeps the current framework turn, while <c>Yield()</c>
@@ -83,8 +88,10 @@ internal sealed class ZLinkWorkerCall<TResult>(
         Action<Exception> fail,
         Action<CancellationToken> cancel,
         TimeSpan? timeout
-    )
+    ) : IZLinkWorkerOperation
     {
+        public string Name => work.Method.Name;
+
         private readonly ZLinkStateLane _lane = new();
         private readonly Action<CancellationToken> _cancel = cancel;
         private readonly Action<TResult> _complete = complete;

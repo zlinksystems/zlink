@@ -312,11 +312,15 @@ std::string spot_node_runtime_t::running_application ()
           }
       })
       .get ();
-    for (const auto &[owner, queue] : queues) {
-        if (!queue)
-            continue;
-        auto snapshot =
-          queue->running_application (owner).result_for (std::chrono::milliseconds (50));
+    std::vector<task_t<std::string>> snapshots;
+    for (const auto &[owner, queue] : queues)
+        if (queue)
+            snapshots.push_back (queue->running_application (owner));
+    const auto until = std::chrono::steady_clock::now () + std::chrono::milliseconds (50);
+    for (const auto &pending : snapshots) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds> (
+          until - std::chrono::steady_clock::now ());
+        auto snapshot = pending.result_for (std::max (left, std::chrono::milliseconds::zero ()));
         if (snapshot && *snapshot)
             record += snapshot->value ();
     }

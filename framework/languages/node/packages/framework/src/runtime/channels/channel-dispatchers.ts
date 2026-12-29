@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
 import { TELEMETRY_INSTRUMENTATION_NAME } from '../diagnostics/message-flow-record';
 import { SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../foundation/service-wire-constants';
@@ -430,6 +431,10 @@ export class ZLinkChannelRequestDispatcher {
       ZLinkRuntimeDispatchErrorAction.Drop,
       failure
     );
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    this.pipeline.collectRunning(items);
   }
 
   dispatchMesh(
@@ -1187,6 +1192,10 @@ export class ZLinkRoutePacketDispatcher {
         this.routerChannelId
       )
     );
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    this.pipeline.collectRunning(items);
   }
 
   dispatchMesh(

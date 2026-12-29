@@ -453,6 +453,8 @@ export class ZLinkChannelRuntimeLifecycle {
   }
 
   collectRunning(items: RunningApplication[]): void {
+    for (const dispatcher of this.meshChannelDispatchers.values()) dispatcher.collectRunning(items);
+    for (const dispatcher of this.meshRouteDispatchers.values()) dispatcher.collectRunning(items);
     for (const loop of this.channelReceiveLoops) loop.collectRunning(items);
     for (const loop of this.routeReceiveLoops) loop.collectRunning(items);
     for (const loop of this.subscriberReceiveLoops) loop.collectRunning(items);

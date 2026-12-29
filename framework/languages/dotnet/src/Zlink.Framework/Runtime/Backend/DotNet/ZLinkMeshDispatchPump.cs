@@ -8,6 +8,8 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using MeshPending = Zlink.Framework.Runtime.Execution.ZLinkProcessExecutionPool.MeshPending;
+using RouteBatch = Zlink.Framework.Runtime.Execution.ZLinkProcessExecutionPool.RouteBatch;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
 
@@ -289,7 +291,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
         await _lane.RunAsync(() => RemoveSpotRegistrationOnLane(key, state)).ConfigureAwait(false);
         var failures = new ZLinkFailureCollector();
-        var pending = new List<Task>();
+        var pending = new MeshPending();
         if (!state.Routes.IsEmpty && state.DispatchHandler is not null)
             failures.Capture(() =>
                 ObserveDispatchResult(
@@ -390,7 +392,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     "mesh-spot-dispatch-registration",
                     async _ =>
                     {
-                        var pending = new List<Task>();
+                        var pending = new MeshPending();
                         if (!state.Routes.IsEmpty)
                             ObserveDispatchResult(
                                 state.Raise(ZLinkBackendSpotDispatchEvent.RouteReadable),
@@ -453,6 +455,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.CompletedTask;
         worker.Ready.MaximumRecords = ReadyOwnersPerBatch;
+        var root = worker.Pending;
         var draining = DrainResidueAsync(
             worker.Ready,
             worker.Received,
@@ -468,7 +471,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 worker.Pending
             );
             worker.Transfer();
-            _applicationSource!.Retain(completion, worker);
+            _applicationSource!.Retain(completion, worker, root);
             return ValueTask.CompletedTask;
         }
         (worker.Ready, worker.Received, worker.Pending) = draining.Result;
@@ -480,18 +483,21 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             worker.Pending.RemoveAt(index);
         }
         if (worker.Pending.Count == 0)
+        {
+            worker.Pending.Routes = null;
             return ValueTask.CompletedTask;
+        }
         var pending = worker.Pending;
         worker.Pending = [];
-        _applicationSource!.Retain(new ValueTask(Task.WhenAll(pending)), worker);
+        _applicationSource!.Retain(new ValueTask(Task.WhenAll(pending)), worker, root);
         return ValueTask.CompletedTask;
     }
 
     private static async ValueTask CompleteSuspendedTurnAsync(
-        ValueTask<(MeshReadyBatch, MeshReceiveBatch, List<Task>)> draining,
+        ValueTask<(MeshReadyBatch, MeshReceiveBatch, MeshPending)> draining,
         MeshReadyBatch ready,
         MeshReceiveBatch received,
-        List<Task> pending
+        MeshPending pending
     )
     {
         try
@@ -524,7 +530,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         }
     }
 
-    private static void ObserveDispatchResult(ValueTask result, List<Task> pending)
+    private static void ObserveDispatchResult(ValueTask result, MeshPending pending)
     {
         if (result.IsCompletedSuccessfully)
             result.GetAwaiter().GetResult();
@@ -534,7 +540,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
 
     private static void ObserveDispatchResult(
         (ValueTask Completion, Func<CancellationToken, ValueTask>? Drain) result,
-        List<Task> pending
+        MeshPending pending
     )
     {
         // Submission has returned. The queue reserved this wake while committing
@@ -544,10 +550,10 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ObserveDispatchResult(result.Completion, pending);
     }
 
-    private async ValueTask<(MeshReadyBatch, MeshReceiveBatch, List<Task>)> DrainResidueAsync(
+    private async ValueTask<(MeshReadyBatch, MeshReceiveBatch, MeshPending)> DrainResidueAsync(
         MeshReadyBatch readyBatch,
         MeshReceiveBatch receiveBatch,
-        List<Task> pending,
+        MeshPending pending,
         CancellationToken cancellationToken
     )
     {
@@ -595,7 +601,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                     var suspended = JoinClaimAsync(dispatch, readyBatch, receiveBatch, pending);
                     readyBatch = new MeshReadyBatch { MaximumRecords = ReadyOwnersPerBatch };
                     receiveBatch = new MeshReceiveBatch();
-                    pending = new List<Task>();
+                    pending = pending.NextClaim = new MeshPending();
                     ObserveDispatchResult(suspended, pending);
                 }
             }
@@ -617,7 +623,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ValueTask dispatch,
         MeshReadyBatch readyBatch,
         MeshReceiveBatch receiveBatch,
-        List<Task> pending
+        MeshPending pending
     )
     {
         try
@@ -637,7 +643,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         MeshReadyBatch readyBatch,
         int index,
         MeshReceiveBatch receiveBatch,
-        List<Task> pending,
+        MeshPending pending,
         CancellationToken cancellationToken
     )
     {
@@ -663,7 +669,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             catch (ZlinkException) { }
         var claim = readyBatch.TakeClaim(index);
 
-        List<ZLinkBackendRouteReceived>? nodeRoutes = null;
+        RouteBatch? nodeRoutes = null;
         SpotDispatchState? routeDispatch = null;
         try
         {
@@ -758,7 +764,14 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             // Start this owner's records in claim order. A suspended handler's
             // result remains with the worker, while the claim returns for the
             // next bounded batch and other owners run on their own workers.
+            if (nodeRoutes is not null)
+            {
+                nodeRoutes.Previous = pending.Routes;
+                pending.Routes = nodeRoutes;
+            }
             var dispatch = DispatchNodeRoutes(nodeRoutes, cancellationToken);
+            if (nodeRoutes is not null && dispatch.IsCompleted)
+                pending.Routes = nodeRoutes.Previous;
             // The asynchronous handler owns this list until its result completes.
             // Clearing it here invalidates an enumerator suspended inside the handler.
             nodeRoutes = null;
@@ -804,8 +817,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
         string ownerSpotId,
         ActorRef ownerActor,
-        ref List<ZLinkBackendRouteReceived>? nodeRoutes,
-        List<Task> pending,
+        ref RouteBatch? nodeRoutes,
+        MeshPending pending,
         ref SpotDispatchState? routeDispatch
     )
     {
@@ -854,7 +867,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         int index,
         in MeshReceiveRecord record,
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
-        List<Task> pending
+        MeshPending pending
     )
     {
         if (
@@ -896,7 +909,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         int index,
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
         ActorRef ownerActor,
-        List<Task> pending
+        MeshPending pending
     )
     {
         if (!_spots.TryGetValue(key, out var state))
@@ -1017,7 +1030,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         MeshReceiveBatch batch,
         int index,
         MeshReceiveRecord record,
-        ref List<ZLinkBackendRouteReceived>? nodeRoutes
+        ref RouteBatch? nodeRoutes
     )
     {
         var nativeReply = record.NativeApplicationReply;
@@ -1082,7 +1095,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         int index,
         MeshReceiveRecord record,
         SpotDispatchState state,
-        List<Task> pending
+        MeshPending pending
     )
     {
         var metadata = ZLinkMeshMetadataCodec.ProjectWireMetadata(record.ApplicationMetadata);
@@ -1107,7 +1120,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         int index,
         MeshReceiveRecord record,
         SpotDispatchState state,
-        List<Task> pending
+        MeshPending pending
     )
     {
         if (record.OperationKind == MeshOperationKind.ActorJoin)
@@ -1145,7 +1158,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ZLinkServiceWireCodec.RequestSourceFence? requestSource,
         SpotDispatchState state,
         ActorRef ownerActor,
-        List<Task> pending
+        MeshPending pending
     )
     {
         var requestId = record.Kind == MeshRecordKind.ActorRequest ? record.ReplyRouteId : 0;

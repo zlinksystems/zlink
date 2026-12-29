@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Tasks.Sources;
+using Zlink.Framework.Runtime.Backend.Contracts;
 
 namespace Zlink.Framework.Runtime.Execution;
 
@@ -1104,6 +1105,29 @@ internal sealed class ZLinkProcessExecutionPool
 
     // These are the old persistent pump worker's reusable batches/results, now
     // attached to process resources. Async suspension transfers their ownership.
+    // These are the pump's existing task and record lists. Only the diagnostic
+    // reader traverses the links. Completion still belongs to the retained turn.
+    internal sealed class RouteBatch(int capacity) : List<ZLinkBackendRouteReceived>(capacity)
+    {
+        internal RouteBatch? Previous;
+    }
+
+    internal sealed class MeshPending : List<Task>
+    {
+        internal volatile RouteBatch? Routes;
+        internal volatile MeshPending? NextClaim;
+
+        internal bool Collect(List<string> items)
+        {
+            var count = items.Count;
+            for (MeshPending? claim = this; claim is not null; claim = claim.NextClaim)
+            for (var batch = claim.Routes; batch is not null; batch = batch.Previous)
+                foreach (var record in batch)
+                    record.CollectRunning(items);
+            return count != items.Count;
+        }
+    }
+
     internal sealed class ApplicationTurn : IDisposable
     {
         internal long Started;
@@ -1111,7 +1135,7 @@ internal sealed class ZLinkProcessExecutionPool
         internal ApplicationSource? Source;
         internal MeshReadyBatch Ready = new();
         internal MeshReceiveBatch Received = new();
-        internal List<Task> Pending = [];
+        internal MeshPending Pending = [];
 
         internal void Transfer()
         {
@@ -1133,11 +1157,17 @@ internal sealed class ZLinkProcessExecutionPool
     {
         internal readonly record struct Ticket(int Index, uint Generation);
 
-        private (long Started, int Next, uint Generation, string? Name)[]? _slots;
+        private (
+            long Started,
+            int Next,
+            uint Generation,
+            string? Name,
+            MeshPending? Mesh
+        )[]? _slots;
         private int _free;
         private int _used;
 
-        internal Ticket Start(long started, string? name = null)
+        internal Ticket Start(long started, string? name = null, MeshPending? mesh = null)
         {
             int index;
             if (_free == 0)
@@ -1155,6 +1185,7 @@ internal sealed class ZLinkProcessExecutionPool
             slot.Next = -1;
             slot.Started = started;
             slot.Name = name;
+            slot.Mesh = mesh;
             return new(index, ++slot.Generation);
         }
 
@@ -1166,6 +1197,7 @@ internal sealed class ZLinkProcessExecutionPool
             if (slot.Next != -1 || slot.Generation != ticket.Generation)
                 return;
             slot.Name = null;
+            slot.Mesh = null;
             slot.Next = _free;
             _free = ticket.Index;
         }
@@ -1173,7 +1205,7 @@ internal sealed class ZLinkProcessExecutionPool
         internal void Collect(List<string> items, string? name)
         {
             for (var i = 0; i < _used; i++)
-                if (_slots![i].Next == -1)
+                if (_slots![i].Next == -1 && _slots[i].Mesh?.Collect(items) != true)
                     items.Add(
                         $"host handler {name} {_slots[i].Name} {Environment.TickCount64 - _slots[i].Started}ms"
                     );
@@ -1297,7 +1329,11 @@ internal sealed class ZLinkProcessExecutionPool
             ApplicationTurn turn
         )
         {
-            if (ReferenceEquals(expected, owner) && turn.Started != 0)
+            if (
+                ReferenceEquals(expected, owner)
+                && turn.Started != 0
+                && !turn.Pending.Collect(items)
+            )
                 items.Add(
                     $"host handler {name} {turn.Handler} {Environment.TickCount64 - turn.Started}ms"
                 );
@@ -1309,7 +1345,11 @@ internal sealed class ZLinkProcessExecutionPool
                 _calls.Collect(items, name);
         }
 
-        internal void Retain(ValueTask result, ApplicationTurn? worker = null)
+        internal void Retain(
+            ValueTask result,
+            ApplicationTurn? worker = null,
+            MeshPending? mesh = null
+        )
         {
             RunningCalls.Ticket slot;
             lock (pool._gate)
@@ -1317,7 +1357,7 @@ internal sealed class ZLinkProcessExecutionPool
                 _retained++;
                 slot =
                     worker is not null && owner is not null
-                        ? _calls.Start(worker.Started, worker.Handler)
+                        ? _calls.Start(worker.Started, worker.Handler, mesh)
                         : default;
             }
             _ = ObserveRetainedAsync(result, slot);
