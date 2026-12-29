@@ -92,8 +92,11 @@ std::string raw_fanout_publisher_t::endpoint () const
 
 std::chrono::steady_clock::time_point raw_fanout_publisher_t::next_activity () const
 {
-    std::lock_guard lock (_mutex);
-    return _socket ? _next_beacon : std::chrono::steady_clock::now () + fanout_beacon_interval;
+    // A no-drop publication may be waiting for Core. The loop must still
+    // observe stop so its subscriber sockets can close before context shutdown.
+    std::unique_lock lock (_mutex, std::try_to_lock);
+    return lock && _socket ? _next_beacon
+                           : std::chrono::steady_clock::now () + fanout_beacon_interval;
 }
 
 task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
@@ -131,14 +134,14 @@ task_t<void> raw_fanout_publisher_t::publish (std::string channel_name,
 bool raw_fanout_publisher_t::tick (std::chrono::steady_clock::time_point now)
 {
     {
-        std::lock_guard lock (_mutex);
-        if (!_socket || now < _next_beacon) {
+        std::unique_lock lock (_mutex, std::try_to_lock);
+        if (!lock || !_socket || now < _next_beacon) {
             return false;
         }
     }
     auto message = zlink::message_t::from (std::vector<std::uint8_t> (beacon_payload ()));
-    std::lock_guard lock (_mutex);
-    if (!_socket || now < _next_beacon) {
+    std::unique_lock lock (_mutex, std::try_to_lock);
+    if (!lock || !_socket || now < _next_beacon) {
         return false;
     }
     const auto submitted = std::move (_socket->publish (reserved_topic ()))

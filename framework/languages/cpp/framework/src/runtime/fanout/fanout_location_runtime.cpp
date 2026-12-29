@@ -890,7 +890,8 @@ void fanout_location_runtime_t::request_stop () noexcept
 }
 
 void fanout_location_runtime_t::stop (
-  std::optional<std::chrono::steady_clock::time_point> requested_deadline)
+  std::optional<std::chrono::steady_clock::time_point> requested_deadline,
+  const std::function<void ()> &before_publisher_close)
 {
     const auto deadline = requested_deadline.value_or (
       std::chrono::steady_clock::now () + _locations->options ().owner_lease_renew_timeout);
@@ -921,10 +922,12 @@ void fanout_location_runtime_t::stop (
     const auto resources = std::atomic_load_explicit (&_resources, std::memory_order_acquire);
     bool has_publishers = !resources->publishers.empty ();
     bool has_subscribers = !resources->subscribers.empty ();
-    if (has_publishers || has_subscribers) {
+    if (has_publishers || has_subscribers)
         has_subscribers = !failures.capture ([&] { stop_subscribers (); });
+    if (before_publisher_close)
+        failures.capture (before_publisher_close);
+    if (has_publishers)
         has_publishers = !failures.capture ([&] { stop_publishers (deadline); });
-    }
     /* Keep the automatic binding until its owner has rejected and completed
      * every pending retry. Removing it first lets the generic publish path
      * fall through to the manual publisher during shutdown. */
