@@ -31,8 +31,10 @@ import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -457,6 +459,39 @@ class ZLinkSentRequestShutdownTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = Kind.class,
+            names = {"USER_SPOT", "INSTANCE_SPOT", "ACTOR"})
+    void routedRequestWaitingForPeerEndsWhenItsMeshNodeCloses(Kind kind) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            var sourceNode = ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.source, MESH);
+            var targetNode = ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.target, MESH);
+            var targetStatus = targetNode.status();
+            sourceNode.markPeerConnectionNotRequired(
+                    TARGET, targetStatus.localEndpoint(), targetStatus.lifecycleGeneration());
+            sourceNode.connectionIntentIds().forEach(sourceNode::removePeerConnection);
+            awaitNoAdmittedPeer(sourceNode, TARGET);
+
+            var request =
+                    kind.submit(hosts.source, TARGET, new Ask("node-close-" + kind))
+                            .toCompletableFuture();
+            awaitPendingRoutedRequest(hosts.source, kind);
+            awaitPeerObserver(sourceNode, TARGET);
+            assertFalse(request.isDone());
+
+            sourceNode.close();
+
+            var failure =
+                    assertThrows(ExecutionException.class, () -> request.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    kind == Kind.ACTOR
+                            ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                            : ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
     @Test
     void meshRequestWaitingForAConnectionDoesNotHoldShutdown() throws Exception {
         // The endpoint takes the connection and never answers, so the attempt neither ends nor
@@ -723,6 +758,43 @@ class ZLinkSentRequestShutdownTest {
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(LONG.toSeconds() + 5, TimeUnit.SECONDS);
+    }
+
+    private static void awaitPendingRoutedRequest(ZLinkFrameworkRuntime host, Kind kind) {
+        var operations =
+                kind == Kind.ACTOR
+                        ? ZLinkFrameworkRuntimeTestAccess.spots(host)
+                                .primaryNode()
+                                .operationRegistry()
+                        : ZLinkFrameworkRuntimeTestAccess.channels(host).spotRequestOperations();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (operations.pendingCount() == 0 && System.nanoTime() < deadline) Thread.yield();
+        assertTrue(operations.pendingCount() > 0, "Routed request was not registered");
+    }
+
+    private static void awaitNoAdmittedPeer(ZLinkInternalMeshNode node, RoutingId peerRid) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (node.peers().stream()
+                        .anyMatch(
+                                peer ->
+                                        peer.routingId().equals(peerRid)
+                                                && peer.state() == MeshPeerState.ADMITTED)
+                && System.nanoTime() < deadline) Thread.yield();
+        assertFalse(
+                node.peers().stream()
+                        .anyMatch(
+                                peer ->
+                                        peer.routingId().equals(peerRid)
+                                                && peer.state() == MeshPeerState.ADMITTED));
+    }
+
+    private static void awaitPeerObserver(ZLinkInternalMeshNode node, RoutingId peerRid) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!ZLinkJavaRawMeshNodeTestAccess.observesPeer(node, peerRid)
+                && System.nanoTime() < deadline) Thread.yield();
+        assertTrue(
+                ZLinkJavaRawMeshNodeTestAccess.observesPeer(node, peerRid),
+                "Request did not register its peer lifecycle observer");
     }
 
     /** Closes the host while a reply is still held, and checks that it never began the wait. */

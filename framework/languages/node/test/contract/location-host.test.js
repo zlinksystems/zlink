@@ -977,6 +977,7 @@ test('actor handoff source fence uses the Actor mesh node and rejects a cross-me
 
   handoff.begin('actor-b', 7n);
   assert.deepEqual(handoff.activeSourceOwner('actor-b'), {
+    meshName: 'mesh-b',
     ownerId: 'owner-b',
     ownerLeaseGeneration: '5',
     nodeRid: 'mesh-b-node',

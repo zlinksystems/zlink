@@ -663,6 +663,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 return CompletableFuture.completedFuture(participant.actorId());
             return actorRuntime
                     .prepareRelocatedActor(
+                            sessionNode.routingId().toString(),
                             participant.actorId(),
                             participant.actorType(),
                             participant.state(),

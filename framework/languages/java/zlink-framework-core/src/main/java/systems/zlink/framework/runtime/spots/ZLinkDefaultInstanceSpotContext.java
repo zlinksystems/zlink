@@ -97,7 +97,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                 new ZLinkSerialExecutionQueue(
                         host.infrastructureExecutor(), ZLinkExecutionLanePolicy.spot());
         this.handlerInstances = host.createHandlerInstances();
-        this.outbound = host.createContextOutbound(backendSpot, nodeRid);
+        this.outbound = host.createContextOutbound(meshName, backendSpot, nodeRid);
         execution = host.execution(this);
         this.timers =
                 host.createTimerRegistry(

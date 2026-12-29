@@ -58,7 +58,8 @@ http_client_runtime_t::execute_with_deadline (http_request_t request,
 
         auto attempt_request = request;
         attempt_request.timeout = remaining;
-        auto result = perform_once (_options, _cookie_jar, *_connection_pool, attempt_request);
+        auto result =
+          perform_once (_options, _cookie_jar, *_connection_pool, attempt_request, deadline);
         if (!retry_policy.should_retry (attempt, result)) {
             return result;
         }

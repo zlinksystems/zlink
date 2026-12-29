@@ -11,10 +11,12 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture;
 
@@ -22,6 +24,7 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -39,8 +42,8 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
         var first = runtime(routeB, forwarded);
         var second = runtime(routeC, forwarded);
         try {
-            first.stageRelocationMessageFollow(routeA, route("node-b", 12, 3, 2));
-            second.stageRelocationMessageFollow(routeB, route("node-c", 13, 10, 3));
+            first.stageRelocationMessageFollow("mesh-b", routeA, route("node-b", 12, 3, 2));
+            second.stageRelocationMessageFollow("mesh-c", routeB, route("node-c", 13, 10, 3));
             confirm(first, routeA);
             confirm(second, routeB);
             // Each hop forwards to the Store-issued tenure, not the staging
@@ -48,6 +51,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var header =
                     new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, routeA);
             var failures = new ArrayList<Throwable>();
+            var firstTerminal = new CompletableFuture<Void>();
             assertTrue(
                     first.relayMessageFollow(
                             RoutingId.from("client"),
@@ -58,7 +62,8 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            () -> {}));
+                            () -> firstTerminal.complete(null)));
+            firstTerminal.join();
             assertTrue(failures.isEmpty(), failures.toString());
             assertEquals(List.of(routeB), forwarded);
             var secondHeader =
@@ -70,6 +75,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             header.messageFollowHopCount() + 1,
                             null,
                             forwarded.getFirst());
+            var secondTerminal = new CompletableFuture<Void>();
             assertTrue(
                     second.relayMessageFollow(
                             RoutingId.from("client"),
@@ -80,7 +86,8 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            () -> {}));
+                            () -> secondTerminal.complete(null)));
+            secondTerminal.join();
             assertTrue(failures.isEmpty(), failures.toString());
             assertEquals(List.of(routeB, routeC), forwarded);
         } finally {
@@ -96,22 +103,26 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
         var forwarded = new ArrayList<ZLinkServiceM6BWireCodec.ActorRouteFence>();
         var runtime = runtime(route("node-c", 13, 29, 3), forwarded);
         try {
-            runtime.stageRelocationMessageFollow(source, staged);
+            runtime.stageRelocationMessageFollow("mesh-b", source, staged);
             assertThrows(
                     java.util.concurrent.CompletionException.class, () -> confirm(runtime, source));
             // The refused confirmation leaves the staged destination in
             // place; a relayed message never reaches the other target.
             var failures = new ArrayList<Throwable>();
-            runtime.relayMessageFollow(
-                    RoutingId.from("client"),
-                    17,
-                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 43, 0, null, source),
-                    null,
-                    List.of(Message.from("header"), Message.from("payload")),
-                    null,
-                    null,
-                    failures::add,
-                    () -> {});
+            var terminal = new CompletableFuture<Void>();
+            assertTrue(
+                    runtime.relayMessageFollow(
+                            RoutingId.from("client"),
+                            17,
+                            new ZLinkServiceM6BWireCodec.ActorMessage(
+                                    false, null, 1, 43, 0, null, source),
+                            null,
+                            List.of(Message.from("header"), Message.from("payload")),
+                            null,
+                            null,
+                            failures::add,
+                            () -> terminal.complete(null)));
+            terminal.join();
             assertTrue(failures.isEmpty(), failures.toString());
             assertEquals(List.of(staged), forwarded);
         } finally {
@@ -147,9 +158,10 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             ordinary.forEach(Message::close);
 
             assertFalse(runtime.hasMessageFollowSource(source.actor().actorId()));
-            runtime.stageRelocationMessageFollow(source, target);
+            runtime.stageRelocationMessageFollow("mesh-b", source, target);
             assertTrue(runtime.hasMessageFollowSource(source.actor().actorId()));
             assertFalse(runtime.hasMessageFollowSource("no-tenure-actor"));
+            var terminal = new CompletableFuture<Void>();
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
@@ -160,7 +172,11 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            released::incrementAndGet));
+                            () -> {
+                                released.incrementAndGet();
+                                terminal.complete(null);
+                            }));
+            terminal.join();
             assertEquals(List.of(target), forwarded);
             assertEquals(1, released.get());
             assertTrue(failures.isEmpty(), failures.toString());
@@ -179,13 +195,14 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
         var runtime = runtime(target, forwarded);
         try {
             var committed = new CompletableFuture<ZLinkServiceM6BWireCodec.ActorRouteFence>();
-            runtime.stageRelocationMessageFollowAsync(source, target.actor(), committed)
+            runtime.stageRelocationMessageFollowAsync("mesh-b", source, target.actor(), committed)
                     .toCompletableFuture()
                     .join();
             var released = new java.util.concurrent.atomic.AtomicInteger();
             var failures = new ArrayList<Throwable>();
             var header =
                     new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, source);
+            var firstTerminal = new CompletableFuture<Void>();
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
@@ -196,18 +213,23 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            released::incrementAndGet));
+                            () -> {
+                                released.incrementAndGet();
+                                firstTerminal.complete(null);
+                            }));
             assertTrue(forwarded.isEmpty());
             assertEquals(0, released.get());
             committed.complete(target);
+            firstTerminal.join();
             assertEquals(List.of(target), forwarded);
             assertEquals(1, released.get());
             assertTrue(failures.isEmpty());
             runtime.abortRelocationMessageFollow(source);
             var abortFence = new CompletableFuture<ZLinkServiceM6BWireCodec.ActorRouteFence>();
-            runtime.stageRelocationMessageFollowAsync(source, target.actor(), abortFence)
+            runtime.stageRelocationMessageFollowAsync("mesh-b", source, target.actor(), abortFence)
                     .toCompletableFuture()
                     .join();
+            var abortTerminal = new CompletableFuture<Void>();
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
@@ -218,17 +240,23 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            released::incrementAndGet));
+                            () -> {
+                                released.incrementAndGet();
+                                abortTerminal.complete(null);
+                            }));
             runtime.abortRelocationMessageFollow(source);
+            abortTerminal.join();
             assertEquals(2, released.get());
             assertEquals(1, failures.size());
             abortFence.complete(target);
             assertEquals(
                     List.of(target), forwarded, "a late commit must not revive aborted ingress");
             var closingFence = new CompletableFuture<ZLinkServiceM6BWireCodec.ActorRouteFence>();
-            runtime.stageRelocationMessageFollowAsync(source, target.actor(), closingFence)
+            runtime.stageRelocationMessageFollowAsync(
+                            "mesh-b", source, target.actor(), closingFence)
                     .toCompletableFuture()
                     .join();
+            var closingTerminal = new CompletableFuture<Void>();
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
@@ -239,8 +267,12 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             null,
                             null,
                             failures::add,
-                            released::incrementAndGet));
+                            () -> {
+                                released.incrementAndGet();
+                                closingTerminal.complete(null);
+                            }));
             runtime.close();
+            closingTerminal.join();
             assertEquals(3, released.get());
             assertEquals(2, failures.size());
             closingFence.complete(target);
@@ -274,8 +306,19 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                                             case "routingId" -> RoutingId.from("local");
                                             case "forwardMessageFollowActor" -> {
                                                 forwarded.add(
-                                                        (ZLinkServiceM6BWireCodec.ActorRouteFence)
-                                                                arguments[1]);
+                                                        Arrays.stream(arguments)
+                                                                .filter(
+                                                                        ZLinkServiceM6BWireCodec
+                                                                                        .ActorRouteFence
+                                                                                        .class
+                                                                                ::isInstance)
+                                                                .map(
+                                                                        ZLinkServiceM6BWireCodec
+                                                                                        .ActorRouteFence
+                                                                                        .class
+                                                                                ::cast)
+                                                                .findFirst()
+                                                                .orElseThrow());
                                                 yield CompletableFuture.completedFuture(List.of());
                                             }
                                             default -> null;
@@ -335,8 +378,24 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                         Map.<String, Class<? extends ZLinkActorFactory>>of(),
                         Duration.ofSeconds(1),
                         new ZLinkJsonMessageSerializer());
+        for (String meshName : List.of("mesh-b", "mesh-c")) {
+            runtime.registerCreationMesh(new MeshNodeRegistration(meshName), meshNode(node), null);
+        }
         runtime.setStoreLocationResolvers(ZLinkDescriptorLeaseTestFixture.resolver(store));
         return runtime;
+    }
+
+    private static ZLinkInternalMeshNode meshNode(ZLinkInternalSpotNode spotNode) {
+        return (ZLinkInternalMeshNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalMeshNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                        (proxy, method, arguments) ->
+                                switch (method.getName()) {
+                                    case "spotNode" -> spotNode;
+                                    case "routingId" -> spotNode.routingId();
+                                    default -> null;
+                                });
     }
 
     private static ZLinkServiceM6BWireCodec.ActorRouteFence route(

@@ -442,6 +442,7 @@ final class ZLinkBoundActorReturnTest {
                     var preparation =
                             sourceActors
                                     .prepareRelocatedActor(
+                                            MESH,
                                             "player-return",
                                             "player",
                                             new byte[0],
@@ -521,7 +522,7 @@ final class ZLinkBoundActorReturnTest {
                             oldAuthority + 1,
                             ownerLease);
             runtime.stageRelocationMessageFollowAsync(
-                            source, targetRef, CompletableFuture.completedFuture(target))
+                            "mesh-b", source, targetRef, CompletableFuture.completedFuture(target))
                     .toCompletableFuture()
                     .join();
             var route =

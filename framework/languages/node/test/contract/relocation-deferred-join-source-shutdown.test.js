@@ -207,11 +207,17 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
         .inMesh(mesh)
         .submit();
       const receiver = target.host.serviceRelocation;
-      const discarded = deferred();
+      const releaseDiscard = deferred();
+      const inventory = receiver.resolveTargetParticipantInventory.bind(receiver);
+      t.mock.method(receiver, 'resolveTargetParticipantInventory', async (...args) => {
+        const result = await inventory(...args);
+        if (destination === secondRoom) nextTurn().then(releaseDiscard.resolve);
+        return result;
+      });
       const discard = receiver.discardTargetStage.bind(receiver);
       t.mock.method(receiver, 'discardTargetStage', async (...args) => {
+        await releaseDiscard.promise;
         await discard(...args);
-        discarded.resolve();
       });
       const submit = runtime.submitControlFrame.bind(runtime);
       t.mock.method(runtime, 'submitControlFrame', async (...args) => {
@@ -238,8 +244,6 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
       const failed = await sourceJoined.promise;
       assert.equal(failed.status, 'failed');
       assert.deepEqual(await restored.promise, [failed.operationId], 'release before abortSource');
-      // Both rooms share the target Actor registry until the first staging is discarded.
-      await discarded.promise;
       destination = secondRoom;
       assert.deepEqual(await move(), { queued: true });
       assert.equal((await targetJoined.promise).completion.status, 'accepted');

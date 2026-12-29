@@ -884,16 +884,16 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   async sendMessageFollowNotification(
+    meshName: string,
     sourceNodeRid: RoutingId,
     targetNodeRid: RoutingId,
     record: Omit<ServiceMessageFollowRecord, 'kind'>
   ): Promise<boolean> {
-    for (const node of this.meshNodes.values()) {
-      if (!routingIdsEqual(node.status().routingId, sourceNodeRid)) continue;
-      if (node.sendMessageFollowNotification === undefined) return false;
-      return await node.sendMessageFollowNotification(targetNodeRid, record);
-    }
-    return false;
+    const node = this.meshNodes.get(meshName);
+    if (node === undefined || !routingIdsEqual(node.status().routingId, sourceNodeRid))
+      return false;
+    if (node.sendMessageFollowNotification === undefined) return false;
+    return await node.sendMessageFollowNotification(targetNodeRid, record);
   }
 
   entrySpotIdForMesh(meshName: string): string | undefined {
@@ -1030,27 +1030,24 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   async notifyEntrySpotActorCreated(
+    meshName: string,
     nodeRid: RoutingId,
     actor: ZLinkActor,
     createRequest: ZLinkMessage,
     signal?: AbortSignal
   ): Promise<import('../../contracts').ZLinkActorCreateResponse | undefined> {
-    let activation = [...this.entryActivations.values()].find((entryActivation) =>
-      routingIdsEqual(entryActivation.nodeRid, nodeRid)
-    );
+    const node = this.meshNodes.get(meshName);
+    if (node === undefined || !routingIdsEqual(node.status().routingId, nodeRid)) return undefined;
+    if (this.options.registration.spotNodes.get(meshName)?.entrySpotType === undefined)
+      return undefined;
+    let activation = this.entryActivations.get(meshName);
     if (activation === undefined) {
-      for (const [meshName, node] of this.meshNodes) {
-        if (!routingIdsEqual(node.status().routingId, nodeRid)) continue;
-        if (this.options.registration.spotNodes.get(meshName)?.entrySpotType === undefined)
-          continue;
-        try {
-          await this.ensureEntryActivation(meshName);
-        } catch (error) {
-          throw creationPreparationError(error);
-        }
-        activation = this.entryActivations.get(meshName);
-        break;
+      try {
+        await this.ensureEntryActivation(meshName);
+      } catch (error) {
+        throw creationPreparationError(error);
       }
+      activation = this.entryActivations.get(meshName);
     }
     return activation?.notifyCreateActor(actor, createRequest, signal);
   }

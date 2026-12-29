@@ -15,7 +15,8 @@ using detail::stream_header_t;
 using detail::stream_message_kind_t;
 using detail::stream_relay_dispatch_scope_t;
 // Raw baseline from main 3841c24541. The fixture preserves its three owning
-// dispatch objects and native relay result while sharing current transport APIs.
+// dispatch objects and native relay result while sharing current transport
+// APIs.
 class stream_allocation_test_access_t
 {
   public:
@@ -255,8 +256,8 @@ class stream_allocation_test_access_t
                 if (found->second.source_session_rid
                     && found->second.source_binding_generation != 0) {
                     relay_source = detail::bound_session_relay_source_t{
-                      *found->second.source_session_rid, found->second.source_binding_generation,
-                      relay_sequence};
+                      *found->second.source_session_rid,
+                      found->second.source_binding_generation, relay_sequence};
                 }
                 auto metadata = header.metadata ().values ();
                 metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
@@ -419,8 +420,8 @@ class stream_allocation_test_access_t
                 if (found->second.source_session_rid
                     && found->second.source_binding_generation != 0) {
                     relay_source = detail::bound_session_relay_source_t{
-                      *found->second.source_session_rid, found->second.source_binding_generation,
-                      relay_sequence};
+                      *found->second.source_session_rid,
+                      found->second.source_binding_generation, relay_sequence};
                 }
                 auto metadata = header.metadata ().values ();
                 metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
@@ -641,4 +642,4 @@ class stream_allocation_test_access_t
         }
     };
 };
-}
+} // namespace zlink::framework::detail

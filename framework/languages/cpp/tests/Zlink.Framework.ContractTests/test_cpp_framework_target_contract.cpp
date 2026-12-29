@@ -1374,8 +1374,8 @@ int main ()
              != std::string::npos
         && actor_gateway_runtime.find ("continue_gate] (const result_t<void> &result) mutable {")
              != std::string::npos
-        && actor_gateway_runtime.find (
-             "relay_source = std::move (relay_source)] () mutable -> task_t<void> {")
+        && actor_gateway_runtime.find ("relay_source = std::move (relay_source), "
+                                       "relay_guard_owner] () mutable -> task_t<void> {")
              != std::string::npos
         && actor_gateway_runtime.find ("const auto dispatched = co_await dispatcher (")
              != std::string::npos

@@ -146,6 +146,9 @@ final class ZLinkBoundSessionSendCallContractTest {
     void destroyWaitsOnlyForACurrentBindingAndPreservesCloseFailure(
             boolean hasCurrentBinding, boolean closeFails, boolean retiresDuringClose)
             throws Exception {
+        // This ActorRuntime-only fixture has no local Session owner. Keep the existing close
+        // fallback for the remote-owner path; Session–Actor binding §5
+        // (actor-destroy-unbound) governs local-owner unbind behavior.
         var available = new AtomicBoolean(true);
         var closeRequests = new AtomicInteger();
         var closeStarted = new CompletableFuture<Void>();
@@ -664,6 +667,8 @@ final class ZLinkBoundSessionSendCallContractTest {
 
     @Test
     void recreatedActorDoesNotRestoreAnEarlierBoundSessionHandle() throws Exception {
+        // The fixture has no local Session runtime, so it exercises the unchanged remote-owner
+        // close fallback described by Session–Actor binding §5 (actor-destroy-unbound).
         var sends = new AtomicInteger();
         var closeRequests = new AtomicInteger();
         var node =

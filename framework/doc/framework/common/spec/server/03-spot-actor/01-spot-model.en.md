@@ -225,6 +225,14 @@ Spot's `OnClosingAsync` isn't called. On host shutdown, the callback runs
 while Actor membership and the local Spot instance are still valid, and scope
 and authority are cleaned up after the callback ends.
 
+**`OnClosingAsync` isn't called for a User/Instance Spot that never became
+`Ready`.** This covers an instance discarded because its creation or activation
+failed, was canceled, or was rejected by host shutdown, even when
+`OnInitializeAsync` has already completed. The same rule applies to a target
+instance discarded before its relocation commits. The termination reasons in the
+table only describe closing a Spot that was `Ready`. The framework cleans up the
+scope and local resources of the discarded instance.
+
 ## 4. Entry Spot
 
 ### 4.1 The Object Server's Actor Entry Point

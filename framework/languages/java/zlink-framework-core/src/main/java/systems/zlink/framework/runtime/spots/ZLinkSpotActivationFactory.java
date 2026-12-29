@@ -108,14 +108,16 @@ final class ZLinkSpotActivationFactory {
 
     /** Activates a User Spot on the MeshNode {@code nodeRid} that admitted it. */
     CompletionStage<SpotActivationCreateResult> activate(
+            String meshName,
             Class<? extends ZLinkSpot<?>> spotType,
             ZLinkBackendSpot backendSpot,
             ZLinkMessage request,
             RoutingId nodeRid) {
-        return activate(spotType, backendSpot, request, nodeRid, Long.MAX_VALUE);
+        return activate(meshName, spotType, backendSpot, request, nodeRid, Long.MAX_VALUE);
     }
 
     CompletionStage<SpotActivationCreateResult> activate(
+            String meshName,
             Class<? extends ZLinkSpot<?>> spotType,
             ZLinkBackendSpot backendSpot,
             ZLinkMessage request,
@@ -127,6 +129,7 @@ final class ZLinkSpotActivationFactory {
                         host,
                         workerPool,
                         handlerLoader,
+                        meshName,
                         nodeRid,
                         backendSpot,
                         new ZLinkSerialExecutionQueue(
@@ -202,6 +205,7 @@ final class ZLinkSpotActivationFactory {
 
     /** Activates a relocated User Spot on the target MeshNode {@code nodeRid}. */
     CompletionStage<SpotActivationCreateResult> activateRelocation(
+            String meshName,
             Class<? extends ZLinkSpot<?>> spotType,
             ZLinkBackendSpot backendSpot,
             RoutingId nodeRid,
@@ -211,6 +215,7 @@ final class ZLinkSpotActivationFactory {
                         host,
                         workerPool,
                         handlerLoader,
+                        meshName,
                         nodeRid,
                         backendSpot,
                         new ZLinkSerialExecutionQueue(
@@ -293,11 +298,13 @@ final class ZLinkSpotActivationFactory {
     }
 
     CompletionStage<EntrySpotActivation> activateEntry(
+            String meshName,
             RoutingId nodeRid,
             ZLinkBackendSpot backendSpot,
             Class<? extends ZLinkEntrySpot<?>> entrySpotType) {
         DefaultEntrySpotContext context =
-                new DefaultEntrySpotContext(host, workerPool, handlerLoader, nodeRid, backendSpot);
+                new DefaultEntrySpotContext(
+                        host, workerPool, handlerLoader, meshName, nodeRid, backendSpot);
         ZLinkEntrySpot<?> entrySpot;
         try {
             // The node's Entry Spot owns Actor infrastructure even when the application
