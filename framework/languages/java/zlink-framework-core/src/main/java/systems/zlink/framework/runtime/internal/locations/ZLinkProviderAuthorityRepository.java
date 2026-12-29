@@ -3375,6 +3375,21 @@ final class ZLinkProviderAuthorityRepository {
                         });
     }
 
+    CompletionStage<Boolean> removeCommittedRemainder(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return provider.read(aggregateKey(fence), adapt(cancellation))
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkStoreReadFound found)
+                                    || decodeAggregate(found.value().bytes(), fence).state()
+                                            != AGGREGATE_COMMITTED) {
+                                return completed(true);
+                            }
+                            return removeAggregateProgress(
+                                    fence, found.value().version().value(), cancellation);
+                        });
+    }
+
     CompletionStage<Boolean> removeAggregateProgress(
             ZLinkAggregateFence fence,
             String expectedStoreVersion,

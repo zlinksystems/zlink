@@ -33,9 +33,13 @@ class public_aggregate_authority_adapter_t;
 class public_authority_store_adapter_t final : public authority_relocation_port_t
 {
   public:
+    using committed_cleanup_t =
+      std::function<task_t<void> (aggregate_fence_t, location_owner_token_t, std::string)>;
+
     explicit public_authority_store_adapter_t (zlink::framework::location_repository_t &store,
-                                               std::optional<logger_t<>> logger = {}) noexcept :
-        _store (&store), _logger (std::move (logger))
+                                               std::optional<logger_t<>> logger = {},
+                                               committed_cleanup_t cleanup = {}) noexcept :
+        _store (&store), _logger (std::move (logger)), _committed_cleanup (std::move (cleanup))
     {
     }
 
@@ -822,7 +826,11 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             if (cancellation.stop_requested ())
                 std::rethrow_exception (detail::make_cancellation_exception (
                   "relocation authority CAS missed Stop deadline"));
-            if (removes_progress)
+            if (removes_progress && kind != object_kind_t::actor && _committed_cleanup
+                && snapshot.aggregate->relocation->phase == "completed")
+                co_await _committed_cleanup (sealed_inventory_fence (relocation), snapshot.owner,
+                                             snapshot.allocation.target.mesh_name);
+            else if (removes_progress)
                 co_await delete_relocation_inventory_after_progress_removal (kind, relocation,
                                                                              cancellation);
         }
@@ -1123,6 +1131,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     zlink::framework::location_repository_t *_store;
     std::optional<logger_t<>> _logger;
+    committed_cleanup_t _committed_cleanup;
 };
 
 class public_aggregate_authority_adapter_t final : public aggregate_authority_port_t

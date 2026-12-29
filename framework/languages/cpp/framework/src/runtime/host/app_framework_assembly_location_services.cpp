@@ -32,7 +32,12 @@ void app_state_t::framework_assembly_t::register_location_services (
                 service_provider_t &provider) {
                   return std::unique_ptr<runtime::stateful::authority_relocation_port_t> (
                     std::make_unique<runtime::stateful::public_authority_store_adapter_t> (
-                      provider.get_required<location_repository_t> (), logger));
+                      provider.get_required<location_repository_t> (), logger,
+                      [&locations = provider.get_required<runtime::location_runtime_t> ()] (
+                        aggregate_fence_t fence, location_owner_token_t owner, std::string mesh) {
+                          return locations.cleanup_committed_inventory (
+                            std::move (fence), std::move (owner), std::move (mesh));
+                      }));
               },
               service_lifetime_t::singleton);
         }

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
@@ -31,6 +32,60 @@ import java.util.concurrent.CompletionStage;
 /** Direct-transfer aggregate publication: authority records contain fences only. */
 public final class ZLinkAggregateRelocationCoordinatorTest {
     private static final ZLinkStoreCancellation NEVER = () -> false;
+
+    @Test
+    void countsOneFailureAcrossParticipantRetries() {
+        var prepared = preparedForCleanup();
+        var events = new java.util.ArrayList<Map<String, String>>();
+        try (var registration = captureFailures(events)) {
+            for (var participant : List.of("room-a", "room-b")) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    prepared.warnOnce(new IllegalStateException(participant));
+                }
+            }
+            assertEquals(1, events.size());
+        }
+    }
+
+    @Test
+    void cancelledCleanupDoesNotCount() {
+        var events = new java.util.ArrayList<Map<String, String>>();
+        try (var registration = captureFailures(events)) {
+            preparedForCleanup().warnOnce(new java.util.concurrent.CancellationException());
+            assertTrue(events.isEmpty());
+        }
+    }
+
+    @Test
+    void cleanupFailureUsesOnlyTargetMesh() {
+        var events = new java.util.ArrayList<Map<String, String>>();
+        var prepared = preparedForCleanup();
+        try (var registration = captureFailures(events)) {
+            prepared.warnOnce(new IllegalStateException());
+            assertEquals(
+                    List.of(Map.of("mesh_name", prepared.request().targetDescriptor().meshName())),
+                    events);
+        }
+    }
+
+    private static ZLinkRuntimeMetrics.Registration captureFailures(
+            List<Map<String, String>> events) {
+        return ZLinkRuntimeMetrics.install(
+                new ZLinkRuntimeMetrics.Sink() {
+                    @Override
+                    public void increment(String name, Map<String, String> tags) {
+                        if (name.equals("zlink.relocation.publication_clear_failed"))
+                            events.add(tags);
+                    }
+                });
+    }
+
+    public static ZLinkAggregateRelocationCoordinator.Prepared preparedForCleanup() {
+        return new ZLinkAggregateRelocationCoordinator(new FakeAuthorityStore(), owner -> true)
+                .prepare(request(true), NEVER)
+                .toCompletableFuture()
+                .join();
+    }
 
     @Test
     void retriesOnlyUnfinishedRowsAndClearsTheLatestPayloadBeforeSignalling() {

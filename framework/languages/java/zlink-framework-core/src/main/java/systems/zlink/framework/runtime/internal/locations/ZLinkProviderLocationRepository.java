@@ -676,6 +676,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<Boolean> removeCommittedRemainder(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.RELEASE,
+                () -> authority.removeCommittedRemainder(fence, cancellation));
+    }
+
+    @Override
     public CompletionStage<Boolean> removeAggregateProgress(
             ZLinkAggregateFence fence,
             String expectedStoreVersion,

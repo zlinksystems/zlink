@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -547,6 +548,61 @@ void location_runtime_t::heartbeat_owner_t::notify (bool reconcile)
     }
     // A continuation may register the next observation immediately.
     changed.complete (result_t<void>::success ());
+}
+
+task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t fence,
+                                                              location_owner_token_t target,
+                                                              std::string mesh) const
+{
+    // The repository drain keeps the runtime alive until the current Store operation settles.
+    std::stop_source stop;
+    auto refresh = std::make_shared<const std::function<void ()>> ([this, target, stop] {
+        const auto owner = current_owner_token ();
+        if (std::atomic_load (&_heartbeat_state)->stop.load (std::memory_order_acquire) || !owner
+            || owner->owner_id != target.owner_id
+            || owner->lease_generation != target.lease_generation)
+            stop.request_stop ();
+    });
+    location_store_cancellation_t cancellation{stop.get_token (), std::move (refresh)};
+    struct committed_inventory_t
+    {
+        location_repository_t *store;
+        aggregate_fence_t fence;
+        std::string mesh;
+        location_store_cancellation_t cancellation;
+        std::shared_ptr<detail::monitoring_runtime_state_t> monitoring;
+        bool warned = false;
+
+        task_t<bool> operator() (location_owner_token_t)
+        {
+            if (cancellation.stop_requested ())
+                co_return true;
+            try {
+                if (co_await store->delete_relocation_inventory (fence, cancellation))
+                    co_return true;
+            }
+            catch (...) {
+                // A rejected write and a failed Store task share the next lease renewal.
+            }
+            if (cancellation.stop_requested ())
+                co_return true;
+            if (!std::exchange (warned, true) && monitoring) {
+                runtime_metrics_t metrics (monitoring);
+                metrics.counter ("zlink.relocation.publication_clear_failed", "{failure}", 1,
+                                 {{"mesh_name", mesh}});
+                detail::diagnostic_event_sink_t::log_if_configured (
+                  monitoring->diagnostics_logger, log_level_t::warn,
+                  "relocation_publication_clear_failed",
+                  {{"mesh_name", mesh}, {"inventory", aggregate_inventory::key_suffix (fence)}});
+            }
+            co_return false;
+        }
+    };
+
+    return discarded_cleanup_submission () (
+      committed_inventory_t{_store, std::move (fence), std::move (mesh), std::move (cancellation),
+                            _monitoring},
+      task_t<void> (result_t<void>::success ()), {}, [stop] { stop.request_stop (); });
 }
 
 std::optional<std::string> location_runtime_t::discarded_authority_t::failure () const

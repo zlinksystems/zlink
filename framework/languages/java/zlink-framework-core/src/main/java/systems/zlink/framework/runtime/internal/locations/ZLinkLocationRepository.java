@@ -336,6 +336,11 @@ public interface ZLinkLocationRepository {
     }
 
     /** Releases a marker after participant rows are steady and verified. */
+    default CompletionStage<Boolean> removeCommittedRemainder(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(true);
+    }
+
     default CompletionStage<Boolean> removeAggregateProgress(
             ZLinkAggregateFence fence,
             String expectedStoreVersion,

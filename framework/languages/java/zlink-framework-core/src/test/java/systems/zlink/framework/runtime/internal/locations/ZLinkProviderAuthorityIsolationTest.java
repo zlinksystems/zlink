@@ -1921,11 +1921,10 @@ final class ZLinkProviderAuthorityIsolationTest {
 
         // the aggregate record is the last thing to go: only it remains
         assertEquals(Set.of(aggregate), snapshot(fixture.store(), AGGREGATE_ROWS).keySet());
-        assertTrue(
-                fixture.repository()
-                        .removeAggregateProgress(fence, version, REPO_OPEN)
-                        .toCompletableFuture()
-                        .join());
+        var coordinator =
+                new ZLinkAggregateRelocationCoordinator(
+                        new ZLinkProviderLocationRepository(fixture.store()), owner -> true);
+        coordinator.removeProgress(fence, REPO_OPEN).toCompletableFuture().join();
         assertTrue(snapshot(fixture.store(), AGGREGATE_ROWS).isEmpty());
     }
 

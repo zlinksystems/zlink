@@ -106,17 +106,21 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 ZLinkOwnerLeaseReleaseResult.RELEASED);
                     }
                 };
-        var recorded = new CountDownLatch(1);
+        var recorded = new CountDownLatch(2);
         var tags = new AtomicReference<Map<String, String>>();
         var warnings = new CopyOnWriteArrayList<LogRecord>();
-        Logger logger = Logger.getLogger(ZLinkLocationRuntime.class.getName());
+        Logger logger =
+                Logger.getLogger(
+                        systems.zlink.framework.runtime.internal.locations
+                                .ZLinkAggregateRelocationCoordinator.class
+                                .getName());
         Handler capture =
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
-                        if (record.getMessage()
-                                .equals("[zlink.runtime.relocation.publication_clear_failed]")) {
+                        if (record.getMessage().startsWith("Relocation cleanup incomplete for ")) {
                             warnings.add(record);
+                            recorded.countDown();
                         }
                     }
 
@@ -151,19 +155,25 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                                 }
                                             }
                                         })) {
-            runtime.metricScopes(List.of(Map.of("mesh_name", "cleanup-metrics")));
+            runtime.metricScopes(
+                    List.of(Map.of("mesh_name", "game"), Map.of("mesh_name", "lobby")));
+            var prepared =
+                    systems.zlink.framework.runtime.internal.locations
+                            .ZLinkAggregateRelocationCoordinatorTest.preparedForCleanup();
             runtime.start(RoutingId.from("cleanup-metrics-node")).toCompletableFuture().join();
 
             runtime.cleanCommitted(
                     runtime.currentOwnerToken(),
                     ignored ->
-                            CompletableFuture.failedFuture(
-                                    new IllegalStateException("cleanup provider unavailable")),
+                            CompletableFuture.<Void>failedFuture(
+                                            new IllegalStateException(
+                                                    "cleanup provider unavailable"))
+                                    .whenComplete((result, error) -> prepared.warnOnce(error)),
                     () -> false);
 
             assertTrue(
                     recorded.await(3, TimeUnit.SECONDS), "cleanup failure counter was not emitted");
-            assertEquals(Map.of("mesh_name", "cleanup-metrics"), tags.get());
+            assertEquals(Map.of("mesh_name", "game"), tags.get());
             assertEquals(1, warnings.size());
             assertTrue(warnings.getFirst().getThrown() != null);
         } finally {

@@ -532,6 +532,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
                         if (!matches_aggregate_marker (*marker, fence, cleanup.entries[index]))
                             co_return false;
                         // Detach the authority before deleting the records that its marker references.
+                        if (cancellation.stop_requested ())
+                            co_return co_await cancelled<bool> ();
                         store_write_request_t normalize{
                           {condition, version_condition (key, found.value.version)},
                           {store_put_t{key, encode_authority (snapshot), std::nullopt}}};
@@ -558,6 +560,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
         });
         bool cleanup_conflict = false;
         for (const auto &record : records) {
+            if (cancellation.stop_requested ())
+                co_return co_await cancelled<bool> ();
             store_write_request_t remove{
               {condition, version_condition (record.key, record.value.version)},
               {store_delete_t{record.key}}};
@@ -574,6 +578,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
         if (cleanup_conflict)
             continue;
         if (stored_aggregate) {
+            if (cancellation.stop_requested ())
+                co_return co_await cancelled<bool> ();
             store_write_request_t remove{{condition}, {store_delete_t{aggregate_key}}};
             const auto written =
               co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
