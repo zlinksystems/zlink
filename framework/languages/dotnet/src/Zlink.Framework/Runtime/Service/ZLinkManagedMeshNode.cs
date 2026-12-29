@@ -529,28 +529,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             catch (Exception error)
             {
-                _socket = socket;
-                _poller ??= poller;
-                _receiveFlowRegistration ??= receiveFlowRegistration;
-                _socketMonitor ??= socketMonitor;
-                _activeSocketGeneration = 0;
+                IRouterSocket failedSocket;
+                ZLinkProcessExecutionPool.ReceiveSource? failedPoller;
+                IAsyncDisposable? failedReceiveFlowRegistration;
+                ISocketMonitor? failedSocketMonitor;
+                lock (_socketGate)
+                {
+                    failedSocket = _socket ?? socket;
+                    failedPoller = _poller ?? poller;
+                    failedReceiveFlowRegistration =
+                        _receiveFlowRegistration ?? receiveFlowRegistration;
+                    failedSocketMonitor = _socketMonitor ?? socketMonitor;
+                    _socket = null;
+                    _poller = null;
+                    _receiveFlowRegistration = null;
+                    _socketMonitor = null;
+                    _activeSocketGeneration = 0;
+                }
                 TryTransitionStateUnderLock(MeshNodeState.Error);
                 cleanupFailure = async () =>
                 {
                     var failures = new ZLinkFailureCollector(error);
                     await failures
-                        .CaptureAsync(() => _poller?.DisposeAsync() ?? ValueTask.CompletedTask)
+                        .CaptureAsync(() => failedPoller?.DisposeAsync() ?? ValueTask.CompletedTask)
                         .ConfigureAwait(false);
                     await failures
                         .CaptureAsync(() =>
                             ZLinkReceiveFlowController.DisposeRegistrationAsync(
-                                _receiveFlowRegistration
+                                failedReceiveFlowRegistration
                             )
                         )
                         .ConfigureAwait(false);
-                    failures.Capture(() => _socketMonitor?.Dispose());
-                    failures.Capture(() => socket.Options.Linger = TimeSpan.Zero);
-                    failures.Capture(socket.Dispose);
+                    failures.Capture(() => failedSocketMonitor?.Dispose());
+                    failures.Capture(() => failedSocket.Options.Linger = TimeSpan.Zero);
+                    failures.Capture(failedSocket.Dispose);
                     failures.ThrowIfAny();
                 };
             }
@@ -13776,16 +13788,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var effectiveTimeout = timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout;
         ulong correlation;
         PendingOperation pending;
-        if (correlationId == default)
-            CreateOperation(kind, out correlation, out pending, managedTimeout: effectiveTimeout);
-        else
-            CreateOperation(
-                kind,
-                correlationId,
-                out correlation,
-                out pending,
-                managedTimeout: effectiveTimeout
-            );
+        try
+        {
+            if (correlationId == default)
+                CreateOperation(
+                    kind,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
+            else
+                CreateOperation(
+                    kind,
+                    correlationId,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
+        }
+        catch (Exception failure)
+        {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
+            throw;
+        }
         operationId = pending.OperationId;
         // Registration captured this request's deadline before the owner wait.
         // Native attempts and wire metadata retain that same budget.
@@ -13795,8 +13820,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             head = encode(correlation, operationId);
         }
-        catch
+        catch (Exception failure)
         {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
             if (TryRemoveOperation(correlation, out _))
                 pending.Cancel();
             operationId = default;

@@ -3,6 +3,7 @@ const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture'
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
@@ -68,6 +69,9 @@ for (const outcome of ['success', 'failure']) {
       events.push(current.relocation.phase);
       return current;
     };
+    runtime.publishSessionRoutes = async () => {
+      events.push('command44 submitted');
+    };
     const stage = {
       phase: 'ready',
       lane: Promise.resolve(),
@@ -107,6 +111,7 @@ for (const outcome of ['success', 'failure']) {
         'activating',
         'publish',
         'activated',
+        'command44 submitted',
         'open',
         'cleaning',
         'completed',
@@ -199,6 +204,181 @@ for (const phase of ['preparing', 'captured', 'prepared']) {
       }
     );
     assert.deepEqual(phases, ['aborted', 'source restored', undefined]);
+  });
+}
+
+test('a Join receives the prior target publication failure', async () => {
+  const actorId = 'publication-failure';
+  const relocationId = '11111111-1111-1111-1111-111111111111';
+  const key = encodeAuthorityKey('actor', actorId);
+  const publicationFailure = new Error('target publication failed');
+  let failPublication;
+  const publicationHeld = new Promise((resolve) => {
+    failPublication = resolve;
+  });
+  let current = {
+    kind: 'snapshot',
+    ownerId: 'owner',
+    ownerLeaseGeneration: 1n,
+    storeVersion: { value: 'v1' },
+    relocation: {
+      relocationId,
+      phase: 'committed',
+      source: {
+        nodeRid: 'source',
+        nodeGeneration: 1n,
+        ownerId: 'owner',
+        ownerLeaseGeneration: 1n
+      },
+      target: {
+        nodeRid: 'target',
+        nodeGeneration: 2n,
+        ownerId: 'owner',
+        ownerLeaseGeneration: 1n,
+        attemptGeneration: 1n
+      },
+      coordinator: {
+        nodeRid: 'source',
+        nodeGeneration: 1n,
+        ownerId: 'owner',
+        ownerLeaseGeneration: 1n,
+        expectedStoreVersion: 'v0'
+      },
+      sourceInventorySha256: '0'.repeat(64),
+      applicationVersion: 1n
+    },
+    allocation: { objectKind: 'actor' }
+  };
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => ({
+      async readAuthority() {
+        return current;
+      }
+    })
+  });
+  runtime.commitTargetReservation = async () => current;
+  runtime.targetProgress = async (_stage, authority, phase) => {
+    current = {
+      ...authority,
+      relocation: { ...authority.relocation, phase },
+      storeVersion: { value: `${authority.storeVersion.value}:${phase}` }
+    };
+    return current;
+  };
+  const stage = {
+    phase: 'ready',
+    lane: Promise.resolve(),
+    offer: {
+      prepareFingerprint: 'failure',
+      prepare: { target: current.relocation.target }
+    },
+    staging: {
+      primaryAuthorityKey: key,
+      envelope: {
+        aggregateId: relocationId,
+        participants: [{ key: key.value }],
+        memberships: []
+      },
+      hidden: new Map()
+    },
+    owner: {
+      async publish() {
+        await publicationHeld;
+        throw publicationFailure;
+      },
+      async normalize() {},
+      async openAdmission() {}
+    },
+    releaseActivation() {},
+    releaseJoinAdmission() {}
+  };
+  const stagingId = `${BigInt('0x1111111111111111')}:${BigInt('0x1111111111111111')}:1`;
+  runtime.targetStages.set(stagingId, stage);
+  const publication = runtime.beginTargetFinalize('mesh', stagingId, stage);
+  const joining = runtime.awaitPreviousActorRelocation(actorId);
+  await turn();
+  failPublication();
+  const [publicationResult, joinResult] = await Promise.allSettled([publication, joining]);
+  assert.equal(publicationResult.status, 'rejected');
+  assert.equal(joinResult.status, 'rejected');
+  assert.equal(joinResult.reason.cause, publicationFailure);
+});
+
+for (const delay of ['terminal', 'initial read', 'second read']) {
+  test(`a Join deadline bounds the previous target ${delay}`, async () => {
+    const actorId = 'deadline-wait';
+    const relocationId = '22222222-2222-2222-2222-222222222222';
+    const key = encodeAuthorityKey('actor', actorId);
+    const current = {
+      kind: 'snapshot',
+      ownerId: 'owner',
+      ownerLeaseGeneration: 1n,
+      storeVersion: { value: 'v1' },
+      relocation: {
+        relocationId,
+        phase: 'committed',
+        source: {
+          nodeRid: 'source',
+          nodeGeneration: 1n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n
+        },
+        target: {
+          nodeRid: 'target',
+          nodeGeneration: 2n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n,
+          attemptGeneration: 1n
+        },
+        coordinator: {
+          nodeRid: 'source',
+          nodeGeneration: 1n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 1n,
+          expectedStoreVersion: 'v0'
+        },
+        sourceInventorySha256: '0'.repeat(64),
+        applicationVersion: 1n
+      },
+      allocation: { objectKind: 'actor' }
+    };
+    const runtime = new ZLinkHostServiceRelocationRuntime({
+      locationStore: () => ({
+        async readAuthority() {
+          return current;
+        }
+      })
+    });
+    let finish;
+    const terminal = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const wireHalf = BigInt('0x2222222222222222');
+    runtime.targetStages.set(`${wireHalf}:${wireHalf}:1`, { terminal });
+    if (delay !== 'terminal') {
+      let reads = 0;
+      const stalled = new Promise(() => {});
+      runtime.options.locationStore = () => ({
+        async readAuthority() {
+          reads++;
+          return reads === (delay === 'initial read' ? 1 : 2) ? stalled : current;
+        }
+      });
+      finish();
+    }
+    const deadline = new AbortController();
+    const timer = setTimeout(
+      () => deadline.abort({ kind: ZLinkFrameworkErrorKind.DeadlineExceeded }),
+      10
+    );
+    try {
+      await assert.rejects(runtime.awaitPreviousActorRelocation(actorId, deadline.signal), {
+        kind: ZLinkFrameworkErrorKind.DeadlineExceeded
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    finish();
   });
 }
 
