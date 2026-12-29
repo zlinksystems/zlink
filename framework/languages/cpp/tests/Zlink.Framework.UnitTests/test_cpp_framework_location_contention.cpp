@@ -250,6 +250,8 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (
           provider->read (generation_key ("actor", overflow.key.global_id)).result ().value ()));
     }
+    // Isolation cleanup in the shared Store waits for every active owner.
+    ASSERT_TRUE (repository.release_owner_lease (owner).result ());
 }
 
 INSTANTIATE_TEST_SUITE_P (InMemory,

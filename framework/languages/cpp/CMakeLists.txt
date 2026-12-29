@@ -3843,7 +3843,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       COMMAND test_cpp_framework_location_contention --gtest_filter=Etcd/*
       LABELS "framework-extension;framework-location;live-etcd"
       TIER integration
-      TIMEOUT 180)
+      TIMEOUT 180
+      PROPERTIES RESOURCE_LOCK zlink_cpp_etcd_owners)
   endif()
 
   zlink_framework_cpp_add_test_program(test_cpp_framework_discarded_authority
@@ -5210,7 +5211,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       COMMAND test_cpp_framework_location_store_counters --gtest_filter=Etcd/*
       LABELS "framework-extension;framework-location;live-etcd"
       TIER integration
-      TIMEOUT 60)
+      TIMEOUT 60
+      PROPERTIES RESOURCE_LOCK zlink_cpp_etcd_owners)
   endif()
   # TEST_PROBES forces INSTALL_FRAMEWORK=OFF, so that build has no package to consume.
   if(NOT ZLINK_FRAMEWORK_CPP_TEST_PROBES)
