@@ -431,9 +431,6 @@ export class DefaultZLinkSpotManager {
       nodeRidProvider: options.nodeRidProvider,
       entryNodeRid: options.entryNodeRid,
       entryNodeRidProvider: options.entryNodeRidProvider,
-      entrySpotIdProvider: options.entrySpotIdProvider,
-      spotRouteResolver: options.spotRouteResolver,
-      actorTransferRuntime: options.actorTransferRuntime,
       admission: options.admission
     });
     this.actorIngressMembership = {

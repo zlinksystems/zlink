@@ -84,6 +84,33 @@ public sealed class ActorLeaveStoreFailureTests
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Membership_admission(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        await scene.CreateOtherRoomAsync();
+        var state = scene.ActorState;
+        state.ReserveMembershipTransition();
+        try
+        {
+            var busy = await Assert.ThrowsAsync<ZLinkFrameworkException>(
+                scene.LeaveFromOutsideAsync
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, busy.Kind);
+        }
+        finally
+        {
+            state.ReleaseMembershipTransition();
+        }
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(scene.LeaveFromOutsideAsync);
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, error.Kind);
+        state.ReserveMembershipTransition();
+        state.ReleaseMembershipTransition();
+        Assert.Equal(InRoom, await scene.ObserveAsync());
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     public async Task Source_membership_and_closing(ZLinkUserSpotExecutionMode mode)
     {
         await using var scene = await Scene.StartAsync(mode);
@@ -315,6 +342,9 @@ public sealed class ActorLeaveStoreFailureTests
             await scene.JoinRoomAsync();
             return scene;
         }
+
+        public ZLinkActorRuntimeState ActorState =>
+            app.Services.GetRequiredService<ZLinkFrameworkRuntime>().GetOrCreateActorState(_actor);
 
         private SpotRef _roomRef;
 

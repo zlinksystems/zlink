@@ -13,6 +13,7 @@ import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 import type {
   ZLinkActorJoinCoordinator,
+  ZLinkActorLeave,
   ZLinkActorJoinRuntimeResult
 } from './actor-runtime-contracts';
 import type { ZLinkActorSourceTransfer } from './actor-source-transfer';
@@ -174,7 +175,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
     releaseClaim?: () => void,
-    committed?: () => void
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
@@ -196,6 +197,22 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         node.createActor(actor.context.actorId);
       state.setNativeActorRef(actorRef as never);
       const meshName = state.meshName ?? actor.context.meshName;
+      if (leave !== undefined) {
+        // Leave always returns to this node. The Store uses the registered Entry
+        // id even when the native Entry routing id differs.
+        return await this.localJoin.joinLocalEntry(
+          node,
+          actor,
+          state,
+          actorRef,
+          request,
+          signal,
+          nodeRid ?? toFrameworkRoutingId(node.status().routingId),
+          this.options.entrySpotIdProvider?.(meshName),
+          meshName,
+          leave
+        );
+      }
       let entrySpotId: string | undefined;
       if (
         nodeRid === undefined &&
@@ -237,8 +254,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         signal,
         completionOperationId,
         deadlineAtMs,
-        releaseClaim,
-        committed
+        releaseClaim
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,

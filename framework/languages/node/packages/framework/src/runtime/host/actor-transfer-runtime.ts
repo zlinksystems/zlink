@@ -1221,10 +1221,6 @@ export class ZLinkActorTransferRuntime {
 
   async openRoutedActorSession(_actor: ZLinkActor): Promise<void> {}
 
-  actorEntryNodeRid(actor: ZLinkActor): RoutingId | undefined {
-    return this.options.actorManager()?.getState(actor.context.actorId)?.entryNodeRid;
-  }
-
   private requireActorManager(message: string): ZLinkActorTransferRuntimeActorManager {
     const actorManager = this.options.actorManager();
     if (actorManager === undefined) {
