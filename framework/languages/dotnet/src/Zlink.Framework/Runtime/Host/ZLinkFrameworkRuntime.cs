@@ -1995,11 +1995,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal ZLinkListenerRecords ListenerRecords => Volatile.Read(ref _listenerRecords);
 
     /// <summary>
-    /// Stops a runtime whose drain expired or failed; a failed drain may leave
-    /// deadline time. Unlike the normal stop path, this does not wait for
-    /// active operations before disposing their owners: stream-session and
-    /// worker disposal cancel the corresponding execution tokens and bound
-    /// their cleanup. ClientServer replies not submitted yet are dropped.
+    /// Cancels application waits and observes inbound work through reply submission.
+    /// Transport teardown releases external API callers blocked inside Core.
     /// </summary>
     internal async ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
