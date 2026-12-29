@@ -988,7 +988,8 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task Monitoring_ManualUnknownRidOmitted_DefaultWeight100_AndRecoversOnLocalhostRestart()
     {
-        // Reserve an ephemeral port so we can restart the server on localhost:<port>.
+        // This test needs a known, closed endpoint before the client starts, then reuses that
+        // exact endpoint for both server starts to verify recovery after a localhost restart.
         var port = NextFreePort();
         var localhostEndpoint = $"tcp://localhost:{port}";
 
@@ -1226,6 +1227,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
     {
+        // The client must start against a known, initially closed endpoint before the server.
         var port = NextFreePort();
         var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var serverServices = new ServiceCollection();
@@ -2588,6 +2590,8 @@ public sealed class SingleDealerClientTests
         ZLinkFrameworkRuntime Runtime
     )> StartOnAvailablePortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
     {
+        // Server and manual client endpoints must share a known port in one host configuration;
+        // StartAsync also retries if another process claims this intentionally closed candidate.
         for (var attempt = 1; ; attempt++)
         {
             var port = NextFreePort(bindAddress);
@@ -2615,6 +2619,8 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    // This helper is for client-first/restart scenarios with a configured endpoint, or for
+    // same-host manual endpoints that must share a port before either listener starts.
     private static int NextFreePort(IPAddress? bindAddress = null)
     {
         using var listener = new TcpListener(bindAddress ?? IPAddress.Loopback, 0);
