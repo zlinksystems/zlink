@@ -217,6 +217,32 @@ test('Draining RouteMesh peers remain admitted while Retiring projects as Servin
   assert.equal(capability.executor.isAdmitted(target), true);
 });
 
+test('peer disconnect records the endpoint in failedEndpoints', async () => {
+  let peerDisconnected;
+  const node = {
+    status: () => ({ routingId: 'local', localEndpoint: 'tcp://local:9000' }),
+    peers: () => [],
+    onPeerDisconnected: (handler) => {
+      peerDisconnected = handler;
+    },
+    connectPeer: async () => 42n,
+    removePeerConnection: () => {}
+  };
+  const capability = spotNodeAutoConnectCapability('mesh', { router: true }, node);
+  assert.ok(capability);
+  const reconciler = new ZLinkAutoConnectReconciler({
+    local: capability.local,
+    runtime: {},
+    peerResolver: { listLivePeers: async () => [autoPeerLocation()] },
+    executor: capability.executor,
+    errorSink: {}
+  });
+
+  await reconciler.tick();
+  peerDisconnected('z-peer', 'tcp://peer:9000', 1n);
+  assert.equal(reconciler.failedEndpoints.has('tcp://peer:9000'), true);
+});
+
 test('same endpoint replacement removes the admitted old peer immediately', async () => {
   const peer = {
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,

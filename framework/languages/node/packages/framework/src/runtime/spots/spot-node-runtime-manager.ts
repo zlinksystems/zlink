@@ -360,14 +360,15 @@ export class ZLinkSpotNodeRuntimeManager {
             reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
           )
         );
-        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) =>
+        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) => {
+          if (endpoint === undefined) return;
           location.requestSources.forgetTargetCandidate(
             capability.local.meshName,
             nodeRoutingId,
             nodeGeneration,
             endpoint
-          )
-        );
+          );
+        });
         this.unsubscribeTargetCandidateChanges.push(
           location.requestSources.onPlacementChanged(capability.local.meshName, () =>
             node.refreshTargetCandidates?.()

@@ -259,7 +259,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
   private readonly peerDisconnectedHandlers = new Set<
-    (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+    (nodeRoutingId: string, endpoint: string | undefined, lifecycleGeneration: bigint) => void
   >();
   constructor(
     private readonly meshName: string,
@@ -366,7 +366,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   onPeerDisconnected(
-    handler: (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+    handler: (
+      nodeRoutingId: string,
+      endpoint: string | undefined,
+      lifecycleGeneration: bigint
+    ) => void
   ): void {
     this.peerDisconnectedHandlers.add(handler);
   }

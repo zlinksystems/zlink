@@ -251,7 +251,10 @@ test(
       'manual peer candidate after descriptor restoration'
     );
     visibility[1].setFailing(true);
-    await wait(100);
+    await until(
+      () => client.host.spotNodeRuntime.autoConnectLoops[0].reconciler.storeFailed,
+      'manual peer observing the Location Store failure'
+    );
     assert.ok(clientNode.runtime.topology.selectChannel('work'));
     assert.equal(
       clientNode.peers().find((peer) => String(peer.routingId) === 'node-1716-server')
@@ -259,9 +262,14 @@ test(
       manualConnection
     );
     visibility[1].setFailing(false);
-    await until(
-      () => !client.host.spotNodeRuntime.autoConnectLoops[0].reconciler.storeFailed,
-      'manual peer Store outage recovery scan'
+    await client.host.spotNodeRuntime.autoConnectLoops[0].requestPeerReconcile(
+      mesh,
+      'node-1716-server'
+    );
+    assert.equal(
+      client.host.spotNodeRuntime.autoConnectLoops[0].reconciler.storeFailed,
+      false,
+      'the explicit recovery reconcile must finish the full Store scan'
     );
     const replacement = await start('node-1716-server-replacement', 'server');
     const replacementNode = replacement.host.spotNodeRuntime.meshNode(mesh);
@@ -282,15 +290,54 @@ test(
       manualConnection
     );
     assert.notEqual(replacementNode.status().localEndpoint, serverEndpoint);
+    const replacementEndpoint = replacementNode.status().localEndpoint;
+    const replacementIntent = clientNode
+      .peers()
+      .find((peer) => String(peer.routingId) === 'node-1716-server-replacement').connectionIntentId;
     await replacement.app.close();
     apps.splice(apps.indexOf(replacement.app), 1);
+    assert.notEqual(replacementIntent, undefined);
+    assert.equal(
+      clientNode.hasPeerRouteOrConnectionIntent(
+        'node-1716-server-replacement',
+        replacementEndpoint
+      ),
+      true,
+      'the prior same-RID intent must still be present as the moved descriptor arrives'
+    );
+    const movedReplacement = await start('node-1716-server-replacement', 'server');
+    const movedReplacementNode = movedReplacement.host.spotNodeRuntime.meshNode(mesh);
+    await until(
+      () =>
+        clientNode
+          .peers()
+          .some(
+            (peer) =>
+              String(peer.routingId) === 'node-1716-server-replacement' &&
+              peer.endpoint === movedReplacementNode.status().localEndpoint &&
+              peer.state === internal.MeshPeerRuntimeState.Serving
+          ),
+      'same RID replacement route being admitted at its moved endpoint'
+    );
+    assert.notEqual(movedReplacementNode.status().localEndpoint, replacementEndpoint);
+    const selectedMovedPeer = clientNode.runtime.topology.selectChannel(
+      'work',
+      (peer) => peer.descriptor.nodeRoutingId === 'node-1716-server-replacement'
+    );
+    assert.equal(
+      selectedMovedPeer.descriptor.advertisedEndpoint,
+      movedReplacementNode.status().localEndpoint,
+      'selection must use the moved endpoint for the same RID'
+    );
+    await movedReplacement.app.close();
+    apps.splice(apps.indexOf(movedReplacement.app), 1);
     await until(
       () =>
         clientNode.hasPeerRouteOrConnectionIntent(
           'node-1716-server-replacement',
-          replacementNode.status().localEndpoint
+          movedReplacementNode.status().localEndpoint
         ) === false,
-      'new RID replacement route being removed after shutdown'
+      'same RID moved endpoint route removal after shutdown'
     );
     visibility[1].setHidden(true);
     await until(
@@ -375,16 +422,23 @@ test(
       movedIntent,
       'the admitted route must retain its original intent before lease expiry'
     );
-    await until(
-      () => clientNode.runtime.topology.selectChannel('work') === undefined,
-      'candidate exclusion after owner lease expiry'
-    );
+    let leaseAtCandidateExclusion;
     await until(async () => {
       const lease = await ownerLeaseStore.readOwnerLease(
         moved.host.locationOwner.currentRuntime.ownerId
       );
-      return lease.kind === 'missing' || lease.leaseExpiresAt <= lease.storeNow;
-    }, 'the moved host owner lease actually expiring in the Store');
+      const leaseExpired = lease.kind === 'missing' || lease.leaseExpiresAt <= lease.storeNow;
+      if (clientNode.runtime.topology.selectChannel('work') === undefined && leaseExpired) {
+        leaseAtCandidateExclusion = lease;
+        return true;
+      }
+      return false;
+    }, 'candidate exclusion and Store lease expiry occurring together');
+    assert.ok(
+      leaseAtCandidateExclusion.kind === 'missing' ||
+        leaseAtCandidateExclusion.leaseExpiresAt <= leaseAtCandidateExclusion.storeNow,
+      'the Store lease must already be expired when candidate exclusion is observed'
+    );
     assert.equal(
       clientNode.peers().find((peer) => String(peer.routingId) === 'node-1716-server-replacement')
         .connectionIntentId,

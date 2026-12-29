@@ -230,7 +230,9 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
   ) {}
 
   onDisconnected(handler: (endpoint: string) => void): void {
-    this.node.onPeerDisconnected?.(handler);
+    this.node.onPeerDisconnected?.((_nodeRoutingId, endpoint) => {
+      if (endpoint !== undefined) handler(endpoint);
+    });
   }
 
   async connect(target: ZLinkAutoConnectTarget): Promise<boolean> {

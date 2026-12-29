@@ -240,7 +240,11 @@ export interface ZLinkBackendMeshNode {
     }[]
   ): void;
   onPeerDisconnected?(
-    handler: (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+    handler: (
+      nodeRoutingId: string,
+      endpoint: string | undefined,
+      lifecycleGeneration: bigint
+    ) => void
   ): void;
   forgetPeer?(nodeRoutingId: string, lifecycleGeneration: bigint): void;
   expectPeer?(peer: {
