@@ -739,6 +739,135 @@ test('timeout throws a retriable failure', async () => {
   }
 });
 
+// One attempt must end by its own timeout in every stage, and the elapsed
+// time must show the deadline was the attempt budget rather than a hang.
+async function expectAttemptDeadlineExceeded(run, timeoutMs) {
+  const startedAt = Date.now();
+  let hardTimer;
+  const hardLimit = new Promise((_resolve, reject) => {
+    hardTimer = setTimeout(
+      () => reject(new Error(`request did not finish within ${timeoutMs + 2000}ms`)),
+      timeoutMs + 2000,
+    );
+  });
+  try {
+    await assert.rejects(
+      () => Promise.race([run(), hardLimit]),
+      (e) =>
+        e instanceof ZLinkFrameworkException &&
+        e.kind === ZLinkFrameworkErrorKind.DeadlineExceeded &&
+        e.cause &&
+        e.cause.name === 'TimeoutError',
+    );
+  } finally {
+    clearTimeout(hardTimer);
+  }
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs >= timeoutMs - 25, `elapsed=${elapsedMs}ms is below timeout ${timeoutMs}ms`);
+  assert.ok(elapsedMs < timeoutMs + 2000, `elapsed=${elapsedMs}ms exceeds timeout ${timeoutMs}ms`);
+}
+
+function startRawStalledServer(onRequest) {
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let received = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      received = Buffer.concat([received, chunk]);
+      onRequest(socket, received);
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        close: () =>
+          new Promise((done) => {
+            for (const socket of sockets) socket.destroy();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test('request timeout covers a stalled response body', { timeout: 15000 }, async () => {
+  const server = await startRawStalledServer((socket, received) => {
+    if (received.includes('\r\n\r\n') && !socket.writableEnded) {
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1024\r\nConnection: keep-alive\r\n\r\nx',
+      );
+    }
+  });
+  const client = ZLinkHttpClient.create(`http://127.0.0.1:${server.port}`).timeout(150).build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/stalled').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout covers redirect hops within one attempt', { timeout: 15000 }, async () => {
+  let hops = 0;
+  const server = await startServer(async (_req, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    hops += 1;
+    if (hops === 1) {
+      res.setHeader('location', '/second');
+      res.statusCode = 302;
+      res.end('');
+    } else {
+      res.end('{}');
+    }
+  });
+  const client = ZLinkHttpClient.create(server.baseUrl)
+    .timeout(200)
+    .followRedirects(2)
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/first').submitRaw(), 200);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout budget covers connection setup', { timeout: 15000 }, async () => {
+  const server = await startRawStalledServer(() => {});
+  const client = ZLinkHttpClient.create(`https://127.0.0.1:${server.port}`)
+    .timeout(150)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/secure').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('request timeout budget covers proxied connection setup', { timeout: 15000 }, async () => {
+  const target = await startTlsServer((_req, res) => {
+    res.end('{}');
+  });
+  const proxy = await startRawStalledServer(() => {});
+  const client = ZLinkHttpClient.create(target.baseUrl)
+    .timeout(150)
+    .trustCertificateFile(tlsPath('server-cert.pem'))
+    .proxy(`http://127.0.0.1:${proxy.port}`)
+    .build();
+  try {
+    await expectAttemptDeadlineExceeded(() => client.get('/secure').submitRaw(), 150);
+  } finally {
+    await client.close();
+    await proxy.close();
+    await target.close();
+  }
+});
+
 test('max response body size is enforced', async () => {
   const server = await startServer((req, res) => {
     res.setHeader('content-type', 'text/plain');
