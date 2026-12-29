@@ -245,6 +245,146 @@ public sealed class RemoteBoundSessionOrderTests
     }
 
     [Fact]
+    public async Task Local_reply_reservation_cancellation_delivers_unavailable_once()
+    {
+        await Local_reply_reservation_failure_delivers_unavailable_once(cancelReservation: true);
+    }
+
+    [Fact]
+    public async Task Local_reply_reservation_exception_delivers_unavailable_once()
+    {
+        await Local_reply_reservation_failure_delivers_unavailable_once(cancelReservation: false);
+    }
+
+    private static async Task Local_reply_reservation_failure_delivers_unavailable_once(
+        bool cancelReservation
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-reservation-failure");
+        node.SetRoutingId(RoutingId.From("local-reply-reservation-failure"));
+        node.SetBind($"inproc://local-reply-reservation-failure-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var reservationCancellation = new CancellationTokenSource();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var reserveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var terminal = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var delivery = new TaskCompletionSource<Exception?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var deliveryCount = 0;
+        var finishCount = 0;
+        _ = node.RegisterBoundRequest(
+            new Pb.ActorRequest
+            {
+                Operation = new() { High = 101, Low = cancelReservation ? 1UL : 2UL },
+                BoundSessionTail = new()
+                {
+                    SourceBindingGeneration = 21,
+                    SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+                },
+            },
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token,
+            reserveReply: () =>
+            {
+                reserveStarted.TrySetResult();
+                return cancelReservation
+                    ? Task.Delay(Timeout.InfiniteTimeSpan, reservationCancellation.Token)
+                    : Task.FromException(
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "Reply reservation failed."
+                        )
+                    );
+            },
+            releaseReplyReservation: static () => { }
+        );
+        var observe = node.ObserveActorReplyAsync(
+            1,
+            bound: true,
+            new ValueTask<IReadOnlyList<Message>>(terminal.Task),
+            Task.CompletedTask,
+            (frame, failure) =>
+            {
+                Assert.Null(frame);
+                Interlocked.Increment(ref deliveryCount);
+                delivery.TrySetResult(failure);
+                return ValueTask.CompletedTask;
+            },
+            node.MatchBoundReply(
+                new Pb.BoundSessionReply
+                {
+                    Operation = new() { High = 101, Low = cancelReservation ? 1UL : 2UL },
+                    SourceBindingGeneration = 21,
+                    SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+                }
+            )
+        );
+
+        var accepted = node.SubmitBoundReplyAsync(
+            node.RoutingId,
+            node.Status().LifecycleGeneration,
+            "actor",
+            new(101, cancelReservation ? 1UL : 2UL),
+            new()
+            {
+                SourceBindingGeneration = 21,
+                SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+            },
+            static () => [1],
+            parts =>
+            {
+                Interlocked.Increment(ref finishCount);
+                var resolved = ZLinkManagedMeshNode.ResolveReplyTerminal(
+                    parts,
+                    RequestResult.Ok,
+                    0
+                );
+                if (
+                    resolved.FailureCode
+                    == (uint)
+                        ZLinkRequestFailureMapper.TargetFailureCode(
+                            new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.Unavailable,
+                                "Unavailable."
+                            )
+                        )
+                )
+                    terminal.TrySetException(
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "The bound session reply route closed before submission."
+                        )
+                    );
+                else
+                    terminal.TrySetResult([]);
+                return SubmitResult.Ok;
+            },
+            testTimeout.Token
+        );
+        await reserveStarted.Task.WaitAsync(testTimeout.Token);
+        if (cancelReservation)
+            reservationCancellation.Cancel();
+
+        Assert.Equal(SubmitResult.Ok, await accepted);
+        await observe.WaitAsync(testTimeout.Token);
+        var deliveredFailure = await delivery.Task.WaitAsync(testTimeout.Token);
+        Assert.IsType<ZLinkFrameworkException>(deliveredFailure);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ((ZLinkFrameworkException)deliveredFailure!).Kind
+        );
+        Assert.Equal(1, Volatile.Read(ref deliveryCount));
+        Assert.Equal(1, Volatile.Read(ref finishCount));
+    }
+
+    [Fact]
     public async Task Local_reply_releases_its_reservation_when_an_earlier_56_removed_the_request()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();

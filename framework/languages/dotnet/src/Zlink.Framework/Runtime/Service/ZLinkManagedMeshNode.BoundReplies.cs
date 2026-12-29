@@ -585,9 +585,7 @@ internal sealed partial class ZLinkManagedMeshNode
         }
         catch (OperationCanceledException) when (!completionStarted)
         {
-            var requestStillPending = ReferenceEquals(MatchBoundReply(reply), pending);
-            RemoveBoundRequest(pending, releaseReplyReservations: true);
-            complete(requestStillPending ? RouteFailure : []);
+            complete(RouteFailure);
             return SubmitResult.Ok;
         }
         catch (Exception error)
@@ -595,7 +593,6 @@ internal sealed partial class ZLinkManagedMeshNode
                 && error is ZlinkException or ZLinkFrameworkException or ObjectDisposedException
             )
         {
-            RemoveBoundRequest(pending, releaseReplyReservations: true);
             complete(RouteFailure);
             return SubmitResult.Ok;
         }
