@@ -1,10 +1,14 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -122,6 +126,17 @@ public sealed class ChannelEnvelopeHandoffTests
         bool invalidFlow
     )
     {
+        using var admissionQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
+        );
+        var admission = await admissionQueue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        admission.MarkQueued();
+        using var applicationAdmission = ZLinkApplicationJobQueueInvocation.Enter(admission);
+        ulong permitsAtReplySubmit = ulong.MaxValue;
         var registration = new ZLinkFrameworkRegistration();
         registration.DispatchOptions.Diagnostics.SetLevel(
             captureFlow ? ZLinkDiagnosticsLevel.Normal : ZLinkDiagnosticsLevel.Off
@@ -145,6 +160,10 @@ public sealed class ChannelEnvelopeHandoffTests
         );
         using var context = Systems.Zlink.Zlink.CreateContext();
         using var router = context.CreateRouterSocket();
+        var observedRouter = CreateReplyObservedRouter(
+            router,
+            () => permitsAtReplySubmit = admissionQueue.GetStatus().PermitsInUse
+        );
         using var dealer = context.CreateDealerSocket();
         using var poller = Systems.Zlink.Zlink.CreatePoller();
         poller.Add(dealer, PollEventFlags.PollCompletion, 1);
@@ -198,12 +217,15 @@ public sealed class ChannelEnvelopeHandoffTests
         received.Parts[0].Dispose();
         await dispatcher.DispatchAsync(
             "work",
-            router,
+            observedRouter,
             received,
             new ZLinkChannelReplyGate(),
             CancellationToken.None,
             envelope
         );
+        Assert.Equal(0UL, admissionQueue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, permitsAtReplySubmit);
+        Assert.Equal(0UL, admissionQueue.GetStatus().QueuedApplicationJobs);
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Equal(captureFlow ? (rejected ? 1 : 2) : 0, logger.Messages.Count);
         if (captureFlow && !rejected)
@@ -227,6 +249,125 @@ public sealed class ChannelEnvelopeHandoffTests
                         ? ZLinkFrameworkErrorKind.ProtocolError
                         : ZLinkFrameworkErrorKind.NotFound
                 ),
+                error.ErrorCode
+            );
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(reply);
+        }
+    }
+
+    [Fact]
+    public async Task ClientServer_QueueClosedReject_ReleasesPermitBeforeReplySubmission()
+    {
+        using var admissionQueue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
+        );
+        var admission = await admissionQueue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        admission.MarkQueued();
+        ulong permitsAtReplySubmit = ulong.MaxValue;
+        var registration = new ZLinkFrameworkRegistration();
+        var errors = new ZLinkDispatchErrorReporter(
+            registration.DispatchOptions,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance
+        );
+        var dispatcher = new ZLinkClientServerDispatcher(
+            null!,
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                static _ => new HashSet<string>(StringComparer.Ordinal),
+                registration.Codecs,
+                errors
+            ),
+            registration.Codecs,
+            static () => false,
+            errors
+        );
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
+        var endpoint = $"inproc://queue-closed-reply-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        var observedRouter = CreateReplyObservedRouter(
+            router,
+            () => permitsAtReplySubmit = admissionQueue.GetStatus().PermitsInUse
+        );
+        var request = ZLinkEnvelopeCodec.EncodeChannelRecord(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                "queued-request",
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "queue-closed-correlation",
+                null,
+                null,
+                null,
+                null
+            ),
+            new PublishPayload(1),
+            typeof(PublishPayload),
+            registration.Codecs
+        );
+        var replyTask = dealer.Request().Messages(request).Async(CancellationToken.None).Reply;
+        ZLinkMessageParts.DisposeAll(request);
+        var receivePool = new ZLinkReceivedStoragePool();
+        var received = receivePool.Rent();
+        Assert.True(router.Recv(received));
+        var envelope = dispatcher.ReadHeader(received.Parts);
+        var gate = new ZLinkChannelReplyGate();
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("rtr-qclosed"),
+            1,
+            "local",
+            100,
+            endpoint
+        );
+        var dispatchContext = new ZLinkChannelReceiveLoop.ClientServerChannelDispatchContext(
+            dispatcher,
+            "work",
+            observedRouter,
+            identity,
+            new ConcurrentDictionary<RoutingId, ZLinkChannelReceiveLoop.PeerAddressEntry>(),
+            receivePool,
+            gate,
+            static () => true
+        );
+
+        dispatchContext.Reject(
+            new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
+                received,
+                admission,
+                envelope,
+                DateTimeOffset.UtcNow,
+                Accepted: false,
+                ReceivedTimestamp: 0
+            )
+        );
+
+        Assert.Equal(0UL, permitsAtReplySubmit);
+        Assert.Equal(0UL, admissionQueue.GetStatus().PermitsInUse);
+        Assert.True(poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(3)) > 0);
+        var reply = await replyTask;
+        try
+        {
+            var error = ZLinkEnvelopeCodec.DecodeHeader(
+                ZLinkEnvelopeCodec.DecodeChannelRecord(reply)
+            );
+            Assert.Equal(ZLinkMessageKind.Error, error.Kind);
+            Assert.Equal("queue-closed-correlation", error.CorrelationId);
+            Assert.Equal(
+                ZLinkErrorWireNames.Name(ZLinkFrameworkErrorKind.ShuttingDown),
                 error.ErrorCode
             );
         }
@@ -567,5 +708,40 @@ public sealed class ChannelEnvelopeHandoffTests
             Exception? exception,
             Func<TState, Exception?, string> formatter
         ) => Messages.Add(formatter(state, exception));
+    }
+
+    private static IRouterSocket CreateReplyObservedRouter(IRouterSocket inner, Action onReply) =>
+        (
+            (ReplyObservedRouterProxy)
+                (object)DispatchProxy.Create<IRouterSocket, ReplyObservedRouterProxy>()
+        ).Initialize(inner, onReply);
+
+    public class ReplyObservedRouterProxy : DispatchProxy
+    {
+        private IRouterSocket _inner = null!;
+        private Action? _onReply;
+
+        internal IRouterSocket Initialize(IRouterSocket inner, Action onReply)
+        {
+            _inner = inner;
+            _onReply = onReply;
+            return (IRouterSocket)(object)this;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            if (targetMethod.Name == nameof(IRouterSocket.Reply))
+                _onReply?.Invoke();
+            try
+            {
+                return targetMethod.Invoke(_inner, args);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is not null)
+            {
+                ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+                throw;
+            }
+        }
     }
 }
