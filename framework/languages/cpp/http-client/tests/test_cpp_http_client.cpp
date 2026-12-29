@@ -1214,6 +1214,30 @@ TEST (ZLinkHttpClient, QueueDeadlineAppliesAcrossCoroutineRetries)
     EXPECT_LT (elapsed, 450ms);
 }
 
+TEST (ZLinkHttpClient, TimedOutAttemptThatConsumedRemainingBudgetIsNotRetried)
+{
+    /* 첫 시도부터 전체 deadline만큼의 timeout으로 실행된다. 그 시도가 timed_out으로 끝나면
+     * 남은 예산을 다 쓴 것이므로 retry(2)가 남아 있어도 두 번째 시도는 없어야 한다 — 지터가
+     * 0ms를 뽑고 타이머가 1~2ms 일찍 깨어나도 마찬가지다. connection 수가 판별자다. */
+    loopback_http_server_t server;
+    auto client = zlink::http_client::client_t::create (server.base_url ())
+                    .timeout (150ms)
+                    .retry (2)
+                    .coroutines ()
+                    .build ();
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.get ("/slow").async_raw ().result ();
+    const auto elapsed = std::chrono::steady_clock::now () - started;
+
+    ASSERT_FALSE (result);
+    ASSERT_NE (result.error (), nullptr);
+    EXPECT_EQ (zlink::framework::detail::boundary_state (*result.error ()),
+               zlink::framework::detail::boundary_error_t::timed_out);
+    EXPECT_EQ (server.connections (), 1);
+    EXPECT_LT (elapsed, 450ms);
+}
+
 TEST (ZLinkHttpClient, ScheduledRequestOwnsTemporaryBuilderStateUntilCompletion)
 {
     loopback_http_server_t server;
