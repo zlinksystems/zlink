@@ -208,7 +208,7 @@ termination reason and absolute deadline when running the callback.
 | Value | Termination reason | Entry Spot | User Spot | Instance Spot | Call condition |
 |---:|---|---:|---:|---:|---|
 | 0 | `ExplicitClose` | X | O | O | Called when the application starts a User/Instance Spot close, normally cleaning up that local instance. |
-| 1 | `HostShutdown` | O | O | O | Called when the host cleans up a local Spot without relocation. The [forced teardown limit](../05-location-relocation/05-host-relocation-flow.en.md#forced-teardown-limit) defines the case where it can't be called because the shutdown deadline expired. |
+| 1 | `HostShutdown` | O | O | O | Called when the host cleans up a local Spot without relocation. |
 | 2 | `RelocationOut` | X | O | O | Called after committing a User/Instance Spot owner to the target, cleaning up the source local instance. |
 | 3 | `IdleEvicted` | X | X | O | Called when an Instance Spot exceeds the idle criterion and the local instance is evicted. |
 

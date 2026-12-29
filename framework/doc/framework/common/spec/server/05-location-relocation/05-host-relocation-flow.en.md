@@ -258,7 +258,7 @@ undefined outcome/reason combination is a protocol error.
 
 Shutdown outcome is `Stopped=0`, `ForceStopped=1`, and reason is `None=0`,
 `DeadlineExceeded=1`, `TeardownFailed=2`. `ForceStopped` isn't a separate host state —
-it's the result of finishing cleanup via bounded teardown, with host state `Stopped`.
+it's the result of finishing cleanup after the deadline, with host state `Stopped`.
 Relocation failure is owned by the relocation result and isn't mixed into the
 termination reason.
 
@@ -858,7 +858,7 @@ accepted, cleanup proceeds for a fixed maximum time, and it ends as
 action that changes state to stop accepting new application work is called
 [admission seal](../00-foundation/02-glossary.en.md#admission-seal). Shutdown first applies an
 admission seal to the whole host. It doesn't guarantee stateful workload continuity and
-completes within a fixed time, in this order.
+proceeds in this order.
 
 1. Changes the host to `Draining` and closes new application admission and the start of
    new relocation units. The mesh node follows the same seal: it neither starts nor accepts
@@ -881,13 +881,12 @@ completes within a fixed time, in this order.
    delivers a `HostShutdown` closing context to every Entry, User, and Instance Spot while Actor
    membership and local instances remain valid. A User or Instance Spot that never became `Ready`
    doesn't receive it ([Spot model §3.4](../03-spot-actor/01-spot-model.en.md#34-the-callback-called-when-a-spot-instance-terminates)).
-   Per-Actor closing callbacks aren't called. The [forced teardown limit](#forced-teardown-limit)
-   defines the case where a callback can't be called because the deadline expired.
+   Per-Actor closing callbacks aren't called.
 5. After Spot callbacks, cleans up local Actor and Spot scope, owner record,
    descriptor, listener, and transport, in order.
-6. If finished within the deadline, ends with `Stopped/None`; if not, ends with
-   `ForceStopped/DeadlineExceeded` or `ForceStopped/TeardownFailed` after bounded
-   teardown.
+6. If finished within the deadline, ends with `Stopped/None`. If not, completes
+   [shutdown after the deadline](#shutdown-after-deadline) below and ends with
+   `ForceStopped/DeadlineExceeded` or `ForceStopped/TeardownFailed`.
 
 Calling the public API that closes the host (`close()` in Java and Kotlin) without `Shutdown`
 doesn't wait for replies to the requests this host has sent and not yet received a result for.
@@ -904,48 +903,42 @@ write committed is treated as the uncertain result of
 [Location Store §6](02-location-store.en.md#6-cancellation-result-loss-and-errors).
 Local teardown does not wait longer because a provider does not respond. After observing local
 resource cleanup, the runtime returns `ForceStopped/TeardownFailed` exactly once if it handed
-over a call or if any step had not finished by the forced teardown limit below, otherwise
-`ForceStopped/DeadlineExceeded`. No runtime callback remains after the
-return, except the late resource release described below. There is no separate Store cleanup budget.
+over a call, otherwise `ForceStopped/DeadlineExceeded`. No runtime callback remains after the
+return. There is no separate Store cleanup budget.
 Records whose deletion was not confirmed may remain and follow owner lease expiry and
 the existing conditional release rules in
 [Location runtime §11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down).
 
-<a id="forced-teardown-limit"></a>
-The latest time at which the result of `Shutdown` is settled is called the **forced teardown
-limit**. It is 5 seconds after the absolute deadline of the first `Shutdown`. Every cleanup step,
-including cancellation notices, closing callbacks, diagnostics, and closing Core, shares these 5
-seconds; no step gets a budget of its own. If any step has not finished by the limit, the host
-settles `ForceStopped/TeardownFailed` without waiting for it. A late completion does not change
-the result.
+<a id="shutdown-after-deadline"></a>
+**`Shutdown` ends only after all running application code has returned.** The deadline isn't an upper
+bound on waiting for that code; it's the time at which cancellation is requested. Application code
+means handlers, timer and lifecycle callbacks, and worker jobs. This wait has no upper bound. If
+application code doesn't return, `Shutdown` doesn't end either, and the process is ended from the
+outside. Reporting completion earlier would drop work in progress and hide the fact that some code
+doesn't return.
 
-When the deadline expires, the runtime cleans up as follows until the limit.
+When the deadline expires, the runtime proceeds as follows.
 
-1. It requests cancellation of application code that is still running (handlers, lifecycle
-   callbacks, and worker jobs), and ends the waits that the runtime owns under
+1. It requests cancellation of running application code and ends the waits that the runtime owns under
    [Cancellation and shutdown §5.1](../01-execution/03-cancellation-and-shutdown.en.md#51-ending-waits-on-an-application-completion-source).
-   From this point, a new Framework call made by application code ends with `ShuttingDown` before
-   it accesses a transport or Store.
-2. It calls the closing callback of each Spot that can run. The deadline passed to it has already
-   expired. A callback that has already started is not called again. A Spot whose gate is held by
-   application code that does not return does not delay the callbacks of other Spots.
-3. It cleans up listeners, transports, and local resources. It starts no new Store operation.
+   Work that hasn't started yet isn't started and ends with `ShuttingDown`. From this point, a new
+   Framework call made by application code ends with `ShuttingDown` before it accesses a transport or
+   Store.
+2. If any application code hasn't returned, it puts all of it into one diagnostic record. For each piece
+   of code, the record states the object running it (the Spot or Actor ID, or the host if there is
+   none), its kind and name, and the time elapsed since it started.
+3. For each Spot, once all of its own application code has returned, it calls the closing callback. The
+   deadline passed to it has already expired. Code that doesn't return in one Spot doesn't delay the
+   callbacks of other Spots. The runtime waits for this callback to return as well.
+4. Once all application code and callbacks have returned, it cleans up from step 5 above. This cleanup
+   doesn't wait for a peer's response or for transmission to complete. A connection whose peer doesn't
+   read is closed and its unsent data is dropped.
 
-What remains at the limit is handled as follows.
-
-- A closing callback that could not start by the limit is not called. The runtime creates one
-  diagnostic record with every such Spot and the reason for each.
-- Execution contexts, scopes, payloads, and objects still referenced by application code or by
-  closing Core are not released until the last access ends. The runtime then releases only those
-  resources, discards the result, and starts no application callback.
-- In a language that does not reclaim memory automatically, the function that runs the host does
-  not return, and the host object is not destroyed, until that release ends. The result of
-  `Shutdown` is settled by the limit independently of this, so the application can end the process
-  based on that result.
-
-In a language where application code and the runtime share one event loop, the runtime does not
-run while application code occupies the event loop synchronously, so the limit is not guaranteed.
-Such a process is ended from outside.
+Owner lease renewal continues while waiting, so that another host doesn't create an object whose work
+is still running. It's the only exception to the rule that no new Store operation starts after the
+deadline. If the lease is lost meanwhile, objects are discarded under
+[Location runtime §5.1](01-location-runtime.en.md), but the runtime keeps waiting for application code
+that has already started.
 
 Resources used by the prepared final consumer in
 [Submit and Completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)
@@ -957,7 +950,7 @@ in-flight read/write operations are completed or cancelled first. In particular,
 TLS/WebSocket resources and a per-connection write queue aren't destroyed until
 cancellation completion has been observed on the owning transport execution context. A
 late callback accessing a destroyed resource or turning an accepted operation terminal
-twice isn't a valid bounded teardown.
+twice isn't a valid shutdown.
 
 | Operation confirmed first | Handling |
 |---|---|
@@ -1230,11 +1223,6 @@ this section covers only items observable at the host level. Each item maps to o
   exactly once.
 - Callback failure is classified with a defined reason, and state, outcome, reason,
   event, and metric match the wire values.
-- Even with a handler that ignores cancellation and never returns, `Shutdown` returns
-  `ForceStopped/TeardownFailed` by the forced teardown limit (§14). Closing callbacks of other
-  Spots are called, and every Spot whose callback could not be called is recorded with its reason in
-  one diagnostic record. A Framework call that the handler makes after expiry ends with
-  `ShuttingDown`. A handler that occupies the event loop synchronously isn't a verification target.
 - Topology cleanup doesn't change a different authority.
 
 ---

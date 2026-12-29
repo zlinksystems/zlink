@@ -232,7 +232,7 @@ Wire 값은 `Relocated=0`, `Blocked=1`이다. Reason은 `None=0`, `TargetUnavail
 protocol 오류다.
 
 Shutdown outcome은 `Stopped=0`, `ForceStopped=1`이고 reason은 `None=0`, `DeadlineExceeded=1`,
-`TeardownFailed=2`다. `ForceStopped`는 별도 host state가 아니다. Bounded teardown으로 정리를
+`TeardownFailed=2`다. `ForceStopped`는 별도 host state가 아니다. Deadline이 지난 뒤에 정리를
 끝낸 결과이며 host state는 `Stopped`다. Relocation 실패는 relocation result가 소유하고
 termination reason에 섞지 않는다.
 
@@ -777,7 +777,7 @@ Host는 descriptor를 바꾸기 전에 Location Store에 닿지 못하는 것을
 `Shutdown`은 target, policy 또는 capacity 부재로 차단되지 않는다. 새
 application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal)이라고
 한다. Shutdown은 먼저 host 전체에 admission seal을 적용한다. Stateful workload의 연속성을
-보장하지 않으며 다음 순서로 정해진 시간 안에 완료한다.
+보장하지 않으며 다음 순서로 진행한다.
 
 1. Host를 `Draining`으로 바꾸고 신규 application admission과 새 relocation unit 시작을 닫는다.
    같은 seal을 mesh node도 따른다: 새 peer admission을 시작하지도 수락하지도 않는다(Hello를
@@ -796,12 +796,12 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    따른 뒤, Actor membership과 local instance가 유효한 상태에서 모든 Entry, User, Instance
    Spot에 `HostShutdown` closing context를 전달한다. `Ready`로 확정되지 못한 User·Instance Spot에는 전달하지
    않는다([Spot model §3.4](../03-spot-actor/01-spot-model.ko.md#34-spot-instance가-종료될-때-호출하는-callback)).
-   Actor별 closing callback은 호출하지 않는다. Deadline이 만료돼 호출하지 못하는 경우는
-   [강제 정리 상한](#forced-teardown-limit)이 정한다.
+   Actor별 closing callback은 호출하지 않는다.
 5. Spot callback 뒤 local Actor와 Spot scope, owner record, descriptor, listener와
    transport를 순서대로 정리한다.
-6. Deadline 안에 끝나면 `Stopped/None`, 끝나지 않으면 bounded teardown 뒤
-   `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
+6. Deadline 안에 끝나면 `Stopped/None`으로 끝난다. 끝나지 않으면 아래의
+   [deadline이 지난 뒤의 종료](#shutdown-after-deadline)를 마치고 `ForceStopped/DeadlineExceeded` 또는
+   `ForceStopped/TeardownFailed`로 끝난다.
 
 Host를 닫는 공개 API(Java와 Kotlin의 `close()`)를 `Shutdown` 없이 부르면 이 host가 보내 아직 결과를
 받지 못한 request의 답을 기다리지 않는다. 그 request는 `ShuttingDown`으로 끝난다.
@@ -814,41 +814,34 @@ runtime을 참조하지 않는다. Framework는 인계 전에 그 호출을 기�
 후속 Store 제출을 끝내고, 인계 뒤에는 늦은 결과로 runtime 코드를 실행하지 않는다. 늦게 끝난
 쓰기의 commit 여부는 [Location Store §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)의
 불명확한 결과로 다룬다. Provider가 응답하지 않는다는 이유로 로컬 teardown을 더 기다리지
-않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이나 아래의 강제 정리 상한까지 끝나지 않은 단계가 있으면
-`ForceStopped/TeardownFailed`, 없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 아래에 적은 늦은 자원 해제
-말고는 runtime callback이 남지 않는다. 별도 Store 정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
+않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이 있으면 `ForceStopped/TeardownFailed`,
+없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 runtime callback이
+남지 않는다. 별도 Store 정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
 [Location runtime §11](01-location-runtime.ko.md#11-host가-종료될-때-store-record를-정리한다)의
 기존 조건부 해제 규칙을 따른다.
 
-<a id="forced-teardown-limit"></a>
-`Shutdown`의 결과를 확정하는 가장 늦은 시각을 **강제 정리 상한**이라고 한다. 상한은 최초 `Shutdown`의 절대
-deadline에서 5초 뒤이다. 취소 통지, closing callback, 진단과 Core 종료를 포함한 모든 정리 단계가 이 5초를 함께
-쓰며, 단계마다 새 예산을 만들지 않는다. 상한까지 끝나지 않은 단계가 있으면 host는 기다리지 않고
-`ForceStopped/TeardownFailed`를 확정한다. 늦은 완료는 결과를 바꾸지 않는다.
+<a id="shutdown-after-deadline"></a>
+**`Shutdown`은 실행 중인 application 코드가 모두 돌아온 뒤에 끝난다.** Deadline은 그 코드를 기다리는 시간의 상한이 아니라
+취소를 요청하는 시각이다. Application 코드는 handler, timer와 lifecycle callback, worker 작업이다. 이 대기에는 상한을
+두지 않는다. Application 코드가 돌아오지 않으면 `Shutdown`도 끝나지 않으며, 그 process는 외부에서 끝낸다. 먼저 끝났다고
+알리면 진행 중인 작업이 버려지고, 돌아오지 않는 코드가 있다는 사실이 가려지기 때문이다.
 
-Deadline이 만료되면 runtime은 상한까지 다음과 같이 정리한다.
+Deadline이 만료되면 runtime은 다음과 같이 진행한다.
 
-1. 아직 도는 application 코드(handler, lifecycle callback, worker 작업)에 취소를 요청하고, runtime이 소유한 대기를
+1. 실행 중인 application 코드에 취소를 요청하고, runtime이 소유한 대기를
    [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)에
-   따라 끝낸다. 이때부터 application 코드의 새 Framework 호출은 transport나 Store에 접근하기 전에
-   `ShuttingDown`으로 끝난다.
-2. 실행할 수 있는 Spot의 closing callback을 호출한다. 이때 전달하는 deadline은 이미 만료된 값이다. 이미 시작한
-   callback은 다시 호출하지 않는다. 돌아오지 않는 application 코드가 gate를 점유한 Spot은 다른 Spot의
-   callback을 늦추지 않는다.
-3. Listener, transport와 로컬 resource를 정리한다. Store에는 새 작업을 시작하지 않는다.
+   따라 끝낸다. 아직 시작하지 않은 작업은 시작하지 않고 `ShuttingDown`으로 끝낸다. 이때부터 application 코드의 새
+   Framework 호출은 transport나 Store에 접근하기 전에 `ShuttingDown`으로 끝난다.
+2. 돌아오지 않은 application 코드가 있으면 그 전부를 진단 레코드 하나에 담는다. 코드마다 그것을 실행하는 객체(Spot이나
+   Actor의 ID, 없으면 host), 종류와 이름, 시작한 뒤 지난 시간을 적는다.
+3. Spot마다 자기 application 코드가 모두 돌아오면 closing callback을 호출한다. 이때 전달하는 deadline은 이미 만료된
+   값이다. 한 Spot에서 돌아오지 않는 코드는 다른 Spot의 callback을 늦추지 않는다. 이 callback도 돌아올 때까지 기다린다.
+4. Application 코드와 callback이 모두 돌아오면 위의 5번부터 정리한다. 이 정리는 상대의 응답이나 전송 완료를 기다리지
+   않는다. 상대가 읽지 않는 연결은 보내지 못한 자료를 버리고 닫는다.
 
-상한에서 남은 것은 다음과 같이 다룬다.
-
-- 상한까지 시작하지 못한 closing callback은 호출하지 않는다. Runtime은 그런 Spot 전부와 각각의 사유를 진단 레코드
-  하나에 담는다.
-- Application 코드나 Core 종료가 아직 참조하는 실행 문맥, scope, payload와 객체는 마지막 접근이 끝날 때까지
-  해제하지 않는다. 끝나면 runtime은 그 자원만 해제하고, 결과를 버리며, application callback을 시작하지 않는다.
-- 언어가 메모리를 자동으로 회수하지 않으면 host를 실행한 함수의 반환과 host 객체의 소멸은 그 해제가 끝날 때까지
-  기다린다. `Shutdown`의 결과는 이와 별개로 상한 안에 확정하므로 application은 그 결과를 보고 process를 끝낼 수
-  있다.
-
-Application 코드와 runtime이 한 event loop에서 도는 언어에서는, application 코드가 event loop를 동기로 점유하는 동안
-runtime도 실행되지 않으므로 상한을 보장하지 않는다. 그런 process는 외부에서 끝낸다.
+기다리는 동안 owner lease 갱신은 계속한다. 작업이 도는 객체를 다른 host가 만들지 않게 하기 위해서이며, deadline 뒤에 새
+Store 작업을 시작하지 않는다는 규칙의 유일한 예외다. 그 사이 lease를 잃으면
+[Location runtime §5.1](01-location-runtime.ko.md)에 따라 객체를 폐기하되, 이미 시작한 application 코드는 그대로 기다린다.
 
 [Submit과 completion §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)의
 준비된 최종 수신자가 사용하는 자원은 수신자의 처리가 끝난 뒤 해제한다. 강제 종료에서도
@@ -858,7 +851,7 @@ Listener와 transport를 정리할 때는 이미 수락한 transport callback과
 operation을 먼저 완료하거나 취소한다. 특히 TLS·WebSocket resource와 per-connection write
 queue를 파괴하기 전에 소유한 transport 실행 문맥에서 cancellation completion을 관찰해야
 한다. 늦은 callback이 파괴된 resource를 참조하거나 accepted operation을 두 번 terminal로
-만드는 경우는 정상적인 bounded teardown이 아니다.
+만드는 경우는 정상적인 종료가 아니다.
 
 | 먼저 확정된 operation | 처리 |
 |---|---|
@@ -1091,12 +1084,13 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
   확인할 수 없으면 bounded teardown을 수행한다. Process 종료 뒤 relocation 자동 재개는 검증
   대상이 아니다.
 - Barrier가 끝날 때까지 lease를 갱신하고 accepted request를 한 번만 완료한다.
+- 취소를 요청해도 늦게 돌아오는 handler가 있으면 `Shutdown`은 deadline이 지나도 끝나지 않고, handler가 돌아온 뒤 그 Spot의
+  closing callback을 호출하고 `ForceStopped/DeadlineExceeded`를 반환한다. 그동안 다른 Spot의 closing callback은 호출되고, 그
+  handler의 새 Framework 호출은 `ShuttingDown`으로 끝나며, owner lease가 유지되고, 돌아오지 않은 코드 전부가 진단 레코드 하나에
+  남는다.
+- 상대가 읽지 않는 연결이 있어도 application 코드가 모두 돌아온 뒤의 정리가 그 상대를 기다리지 않고 끝난다.
 - Callback failure를 정해진 reason으로 분류하며, state, outcome, reason, event와 metric이
   wire 값과 일치한다.
-- 취소를 무시하고 돌아오지 않는 handler가 있어도 `Shutdown`이 강제 정리 상한(§14)까지
-  `ForceStopped/TeardownFailed`를 반환한다. 다른 Spot의 closing callback은 호출되고, 호출하지 못한 모든 Spot과 각각의
-  사유가 진단 레코드 하나에 남는다. 그 handler가 만료 뒤에 부른 Framework 호출은 `ShuttingDown`이다. Handler가 event
-  loop를 동기로 점유하는 경우는 검증하지 않는다.
 - Topology cleanup은 다른 authority를 변경하지 않는다.
 
 ---

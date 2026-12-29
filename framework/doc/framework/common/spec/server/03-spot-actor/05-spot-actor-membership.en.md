@@ -840,14 +840,14 @@ If the language runtime has a standard cooperative cancellation
 expression, the remaining cleanup budget can be passed to the callback
 along with it. A separate framework cancellation type just for Spot
 closing isn't created. In a language with no standard expression, only
-`ClosingContext`'s deadline is passed, and the framework ends the wait for
-callback completion at the deadline. The application doesn't keep the
+`ClosingContext`'s deadline is passed. For `HostShutdown`, the framework waits until
+the callback returns even after the deadline
+([Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#shutdown-after-deadline));
+for any other reason, it ends the wait for callback completion at the deadline. The application doesn't keep the
 context or cancellation signal after the callback. `HostShutdown` doesn't
 start relocation or rollback due to callback failure. A callback exception
 ends as `ForceStopped/TeardownFailed`; deadline expiry ends as
-`ForceStopped/DeadlineExceeded`. The
-[forced teardown limit](../05-location-relocation/05-host-relocation-flow.en.md#forced-teardown-limit)
-defines cleanup after the deadline and the case where the callback can't be called. Callback execution isn't guaranteed on
+`ForceStopped/DeadlineExceeded`. Callback execution isn't guaranteed on
 process crash or `SIGKILL`. The enum, context, and standard
 cancellation expression are set by each language's interface document.
 
