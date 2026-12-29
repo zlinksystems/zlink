@@ -8,10 +8,17 @@ const {
 } = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
 const {
   decodeChannelEnvelope,
+  encodeChannelEnvelopeParts,
   encodeChannelReplyParts,
   closeMessages
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const { RecordKind, decodeRecordKind } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
+const {
+  endpointConnections
+} = require('../../packages/framework/dist/contracts/Configuration/RuntimeEndpointConnections');
+const {
+  RecordKind,
+  decodeRecordKind
+} = require('../../packages/framework/dist/runtime/foundation/record-envelope');
 
 async function waitUntil(predicate, timeoutMs = 5_000, describeFailure) {
   const deadline = Date.now() + timeoutMs;
@@ -85,7 +92,11 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
   let stopReplyLoop = false;
   let serverTask;
   try {
-    assert.equal(dealerCreations, 1, 'ClientServer must create exactly one DEALER socket per channel');
+    assert.equal(
+      dealerCreations,
+      1,
+      'ClientServer must create exactly one DEALER socket per channel'
+    );
 
     // Wait until both servers are observed ready on the single DEALER.
     await waitUntil(() => host.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
@@ -98,7 +109,10 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
       let replied = 0;
       try {
         while (!stopReplyLoop && replied < 4 && Date.now() < deadline) {
-          for (const [label, router] of [['r1', r1], ['r2', r2]]) {
+          for (const [label, router] of [
+            ['r1', r1],
+            ['r2', r2]
+          ]) {
             if (stopReplyLoop) break;
             if (router.recv(received, zlink.RecvFlags.DontWait)) {
               const firstBytes = received.parts[0].data();
@@ -136,7 +150,10 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
     }
     await serverTask;
     assert.equal(responses.length, 4);
-    assert.ok(responses.includes('r1') && responses.includes('r2'), `expected distribution across r1 and r2, got ${JSON.stringify(responses)}`);
+    assert.ok(
+      responses.includes('r1') && responses.includes('r2'),
+      `expected distribution across r1 and r2, got ${JSON.stringify(responses)}`
+    );
   } finally {
     stopReplyLoop = true;
     await serverTask?.catch(() => undefined);
@@ -283,7 +300,11 @@ test('Endpoint normalization, Manual+Automatic merge, loopback dedup, and malfor
     );
     sockets.startLocalClientServerConnections();
     sockets.startManualClientServerConnections();
-    assert.equal(connected.length, 2, 'IPv4-only server and [::1] manual endpoint must not be deduplicated');
+    assert.equal(
+      connected.length,
+      2,
+      'IPv4-only server and [::1] manual endpoint must not be deduplicated'
+    );
     await sockets.dispose();
   }
 
@@ -309,7 +330,11 @@ test('Endpoint normalization, Manual+Automatic merge, loopback dedup, and malfor
     );
     sockets.startLocalClientServerConnections();
     sockets.startManualClientServerConnections();
-    assert.equal(connected.length, 2, 'non-loopback server and localhost manual endpoint must not be deduplicated');
+    assert.equal(
+      connected.length,
+      2,
+      'non-loopback server and localhost manual endpoint must not be deduplicated'
+    );
     await sockets.dispose();
   }
 });
@@ -348,10 +373,18 @@ test('All servers at weight 0 wait until positive weight or DeadlineExceeded, an
     // Wait until client observes server ready with weight 0.
     await waitUntil(() => {
       const snap = cliHost.clientServerRuntime.snapshot('orders');
-      return snap.targets.length === 1 && snap.targets[0].state === framework.ZLinkPeerState.Ready && snap.targets[0].weight === 0;
+      return (
+        snap.targets.length === 1 &&
+        snap.targets[0].state === framework.ZLinkPeerState.Ready &&
+        snap.targets[0].weight === 0
+      );
     });
     const w0Snap = cliHost.clientServerRuntime.snapshot('orders');
-    assert.equal(w0Snap.readyTargetCount, 1, 'readyTargetCount must include weight=0 ready targets');
+    assert.equal(
+      w0Snap.readyTargetCount,
+      1,
+      'readyTargetCount must include weight=0 ready targets'
+    );
     assert.equal(w0Snap.isReady, false, 'isReady must be false when only weight=0 targets exist');
 
     // Server-only role also reports readyTargetCount=1, isReady=false at weight=0.
@@ -372,7 +405,10 @@ test('All servers at weight 0 wait until positive weight or DeadlineExceeded, an
         error instanceof framework.ZLinkFrameworkException &&
         error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
     );
-    assert.ok(performance.now() - t0 >= 120, 'request must wait until deadline rather than failing immediately');
+    assert.ok(
+      performance.now() - t0 >= 120,
+      'request must wait until deadline rather than failing immediately'
+    );
 
     // Start a waiting request, then raise server weight to 100 -> request succeeds!
     const waitingReq = client.requestToChannel('orders', new Echo(42)).timeout(3_000).submit();
@@ -454,7 +490,13 @@ test('In-flight server disconnect finishes that request with Unavailable (not No
         const deadline = Date.now() + 1_000;
         let replied = false;
         let replyVal;
-        candidate.then((val) => { replied = true; replyVal = val; }, () => {});
+        candidate.then(
+          (val) => {
+            replied = true;
+            replyVal = val;
+          },
+          () => {}
+        );
         while (!replied && Date.now() < deadline) {
           if (routerA.recv(received, zlink.RecvFlags.DontWait)) {
             reqOnA = candidate;
@@ -501,6 +543,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   const routerB = zlink.createRouterSocket(ctx);
   routerA.options.linger = 0;
   routerB.options.linger = 0;
+  routerA.options.recvHwm = 16n;
   routerA.setRoutingId(zlink.RoutingId.from('srv-block-A'));
   routerB.setRoutingId(zlink.RoutingId.from('srv-block-B'));
   routerA.bind('tcp://127.0.0.1:0');
@@ -508,15 +551,113 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   const epA = routerA.options.lastEndpoint;
   const epB = routerB.options.lastEndpoint;
 
+  class Ping {
+    constructor(n) {
+      this.n = n;
+    }
+  }
+
+  const controlRegistration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [epB] } } }
+  });
+  const controlConfig = controlRegistration.channels.get('orders').client;
+  endpointConnections(controlConfig, controlConfig.manualConnections);
+  const controlHost = new framework.ZLinkFrameworkRuntimeHost({
+    registration: controlRegistration
+  });
+  await controlHost.start();
+  try {
+    const controlClient = new framework.DefaultZLinkRouteClient(
+      controlRegistration,
+      controlHost.routeTransport,
+      undefined,
+      controlHost.channelTransport
+    );
+    const controlRequest = controlClient
+      .requestToChannel('orders', new Ping(-1))
+      .timeout(500)
+      .submit();
+    controlRequest.catch(() => undefined);
+    const controlReceived = new zlink.Received();
+    let controlRouted = false;
+    const controlDeadline = Date.now() + 500;
+    try {
+      while (Date.now() < controlDeadline) {
+        if (routerB.recv(controlReceived, zlink.RecvFlags.DontWait)) {
+          const env = decodeChannelEnvelope(
+            [],
+            undefined,
+            false,
+            true,
+            controlReceived.parts[0].data()
+          );
+          const replyParts = encodeChannelReplyParts(
+            env.header,
+            { from: 'B', n: -1 },
+            undefined,
+            'record'
+          );
+          routerB
+            .reply(controlReceived.routingId, controlReceived.replyToken)
+            .message(replyParts[0])
+            .submit();
+          controlRouted = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.ok(controlRouted, 'B-only 500ms control must reach Server B');
+      assert.deepEqual(await controlRequest, { from: 'B', n: -1 });
+    } finally {
+      controlReceived.close();
+    }
+  } finally {
+    await controlHost.stop();
+  }
+
   const runtimeErrors = [];
+  const {
+    ZLinkNodeBackendAdapterFactory
+  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
-        client: { manualConnections: [epA, epB] }
+        client: { manualConnections: [epA] }
       }
     }
   });
-  const cliHost = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const clientConfig = registration.channels.get('orders').client;
+  const connections = endpointConnections(clientConfig, clientConfig.manualConnections);
+  const realFactory = new ZLinkNodeBackendAdapterFactory();
+  let dealer;
+  const backendAdapterFactory = {
+    createTopicMessage: () => realFactory.createTopicMessage(),
+    createMeshAdapter: () => realFactory.createMeshAdapter(),
+    createStreamAdapter: () => realFactory.createStreamAdapter(),
+    createMonitoringAdapter: () => realFactory.createMonitoringAdapter(),
+    createChannelAdapter() {
+      const inner = realFactory.createChannelAdapter();
+      return {
+        ...inner,
+        createContext: () => inner.createContext(),
+        createTopicMessage: () => inner.createTopicMessage(),
+        createRouterSocket: (c) => inner.createRouterSocket(c),
+        createPublisherSocket: (c) => inner.createPublisherSocket(c),
+        createSubscriberSocket: (c) => inner.createSubscriberSocket(c),
+        createReadablePoller: (s) => inner.createReadablePoller(s),
+        createDealerSocket(c) {
+          const adapter = inner.createDealerSocket(c);
+          dealer = adapter.nativeInstance;
+          dealer.options.sendHwm = 16n;
+          return adapter;
+        }
+      };
+    }
+  };
+  const cliHost = new framework.ZLinkFrameworkRuntimeHost(
+    { registration },
+    { backendAdapterFactory }
+  );
   await cliHost.start();
   cliHost.errorSink.onRuntimeTaskException(({ error }) => {
     runtimeErrors.push(error);
@@ -527,42 +668,111 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
     undefined,
     cliHost.channelTransport
   );
-
-  class Ping {
-    constructor(n) {
-      this.n = n;
-    }
-  }
-
   try {
-    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').readyTargetCount === 1);
 
-    // Pause Server A receive flow -> Core bypasses A and routes to healthy Server B.
-    routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Confirm native backpressure on this DEALER while A is its only ready peer.
+    let refusedSubmission;
+    const probeTimeline = [];
+    for (let i = 0; i < 4096; i++) {
+      const probe = new Ping(i);
+      probe.padding = 'p'.repeat(8 * 1024);
+      const probeParts = encodeChannelEnvelopeParts(
+        3,
+        'orders',
+        undefined,
+        probe,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'record'
+      );
+      let probeSend = dealer.send().message(probeParts[0]);
+      for (let part = 1; part < probeParts.length; part++)
+        probeSend = probeSend.message(probeParts[part]);
+      const submission = probeSend.submit();
+      if (submission.result === zlink.SubmitResult.Backpressured) {
+        probeTimeline.push(`probe ${i} Backpressured`);
+        const completedBeforeB = await Promise.race([
+          submission.admitted.then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 50))
+        ]);
+        if (completedBeforeB) {
+          probeTimeline.push(`probe ${i} admitted while A only`);
+          continue;
+        }
+        refusedSubmission = submission;
+        probeTimeline.push(`probe ${i} remained pending while A only`);
+        break;
+      }
+      assert.equal(submission.result, zlink.SubmitResult.Ok);
+      await submission.admitted;
+    }
+    assert.ok(
+      refusedSubmission,
+      `same DEALER must retain a backpressured submission with A only: ${probeTimeline.join(' | ')}`
+    );
+
+    connections.connect(epB);
+    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+    await refusedSubmission.admitted;
+    probeTimeline.push('B ready then pending probe admitted');
+    process.stdout.write(`1742 timeline: ${probeTimeline.join(' | ')}\n`);
 
     const received = new zlink.Received();
     let clientRidFromB;
     try {
-      const reqPromise = client.requestToChannel('orders', new Ping(1)).timeout(3_000).submit();
-      reqPromise.catch(() => undefined);
-      const deadline = Date.now() + 2_000;
-      while (Date.now() < deadline) {
+      // The backpressured probe is a valid Channel command; consume it if B admitted it.
+      const probeDeadline = Date.now() + 2_000;
+      let sawProbe = false;
+      while (Date.now() < probeDeadline) {
         if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
-          clientRidFromB = received.routingId;
           const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
-          const replyParts = encodeChannelReplyParts(
-            env.header,
-            { from: 'B', n: 1 },
-            undefined,
-            'record'
-          );
-          routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
-          break;
+          if (env.header.kind === 3) {
+            sawProbe = true;
+            break;
+          }
         }
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      assert.deepEqual(await reqPromise, { from: 'B', n: 1 });
+      assert.ok(sawProbe, 'backpressured Channel command must be admitted by healthy Server B');
+      for (let i = 0; i < 10; i++) {
+        const reqPromise = client.requestToChannel('orders', new Ping(i)).timeout(3_000).submit();
+        reqPromise.catch(() => undefined);
+        const deadline = Date.now() + 2_000;
+        let reply = false;
+        while (Date.now() < deadline) {
+          if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
+            const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
+            assert.equal(env.header.kind, 1);
+            clientRidFromB = received.routingId;
+            const replyParts = encodeChannelReplyParts(
+              env.header,
+              { from: 'B', n: i },
+              undefined,
+              'record'
+            );
+            routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
+            reply = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        assert.ok(reply, `expected request ${i} on Server B`);
+        assert.deepEqual(await reqPromise, { from: 'B', n: i });
+      }
+      const aRecordKinds = [];
+      while (routerA.recv(received, zlink.RecvFlags.DontWait)) {
+        const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
+        aRecordKinds.push(env.header.kind);
+      }
+      assert.ok(
+        aRecordKinds.every((kind) => kind !== 1),
+        `A received request records after ten B replies: ${aRecordKinds.join(',')}`
+      );
 
       // Push an unsolicited DATA frame from Server B to Client DEALER -> Client reports ProtocolError and stays connected.
       assert.ok(clientRidFromB !== undefined);
@@ -578,7 +788,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       );
 
       // Follow-up request on the SAME connection succeeds (connection was NOT closed).
-      const req2 = client.requestToChannel('orders', new Ping(2)).timeout(3_000).submit();
+      const req2 = client.requestToChannel('orders', new Ping(10)).timeout(3_000).submit();
       req2.catch(() => undefined);
       const deadline2 = Date.now() + 2_000;
       while (Date.now() < deadline2) {
@@ -586,7 +796,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
           const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
           const replyParts = encodeChannelReplyParts(
             env.header,
-            { from: 'B', n: 2 },
+            { from: 'B', n: 10 },
             undefined,
             'record'
           );
@@ -595,7 +805,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
         }
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      assert.deepEqual(await req2, { from: 'B', n: 2 });
+      assert.deepEqual(await req2, { from: 'B', n: 10 });
     } finally {
       received.close();
     }
@@ -620,7 +830,11 @@ test('Never-connected manual target is omitted from monitoring targets and local
   await unreachableHost.start();
   try {
     const snap = unreachableHost.clientServerRuntime.snapshot('orders');
-    assert.deepEqual(snap.targets, [], 'never-connected manual target with unknown RID must not be listed');
+    assert.deepEqual(
+      snap.targets,
+      [],
+      'never-connected manual target with unknown RID must not be listed'
+    );
     assert.equal(snap.isReady, false);
   } finally {
     await unreachableHost.stop();

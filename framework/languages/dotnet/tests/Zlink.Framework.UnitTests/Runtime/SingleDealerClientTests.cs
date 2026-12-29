@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
@@ -26,6 +27,10 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class SingleDealerClientTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public SingleDealerClientTests(ITestOutputHelper output) => _output = output;
+
     public sealed record EchoReq(string Value);
 
     public sealed record EchoRep(string Value);
@@ -458,13 +463,15 @@ public sealed class SingleDealerClientTests
         await using var rawCtx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var blockedRouter = rawCtx.CreateRouterSocket();
         blockedRouter.SetRoutingId(RoutingId.From("blocked-a"));
-        blockedRouter.Options.ReceiveHighWaterMark = 1;
+        blockedRouter.Options.ReceiveHighWaterMark = 16;
         blockedRouter.Options.PeerWeight = 100;
         blockedRouter.Bind("tcp://127.0.0.1:0");
         var blockedEndpoint = blockedRouter.Options.LastEndpoint!;
 
         var healthyServices = new ServiceCollection();
         healthyServices.AddSingleton(new NamedTag("healthy-b"));
+        var noticeProbe = new NoticeProbe();
+        healthyServices.AddSingleton(noticeProbe);
         healthyServices.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
@@ -474,6 +481,7 @@ public sealed class SingleDealerClientTests
                 .Listen(0)
                 .SetBindHost("127.0.0.1")
                 .SetWeight(100)
+                .AddSendHandler<NoticeHandler, NoticeMsg>()
                 .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
         });
         await using var healthyServer = healthyServices.BuildServiceProvider();
@@ -483,57 +491,150 @@ public sealed class SingleDealerClientTests
             .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
             .Endpoint!;
 
+        IDealerSocket? capturedDealer = null;
+        var clientAdapterFactory = new InterceptingDealerAdapterFactory(
+            new ZLinkDotNetBackendAdapterFactory(),
+            static dealer => dealer.ConnectionAttemptsSnapshot(),
+            wrapDealer: false,
+            onDealerCreated: dealer => Volatile.Write(ref capturedDealer, dealer)
+        );
         var clientServices = new ServiceCollection();
+        clientServices.AddSingleton<IZLinkBackendAdapterFactory>(clientAdapterFactory);
         clientServices.AddZLinkFramework(options =>
-            options
-                .AddClientServerChannel("work")
-                .Client()
-                .Connect(blockedEndpoint)
-                .Connect(healthyEndpoint)
+            options.AddClientServerChannel("work").Client().Connect(blockedEndpoint)
         );
         await using var client = clientServices.BuildServiceProvider();
         client
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .Channels["work"]
-            .Client!.SocketConfig.SendHighWaterMark = 1;
+            .Client!.SocketConfig.SendHighWaterMark = 16;
         var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
         await clientRuntime.StartAsync(CancellationToken.None);
         try
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(() => transport.ReadyCount == 2, TimeSpan.FromSeconds(5));
-
-            // Flood one-way sends to saturate blockedRouter's HWM=1 pipe, then pause it via weight=0
-            // or rely on HWM bypass; verify requests complete promptly on healthy-b!
-            blockedRouter.Options.SendHighWaterMark = 1;
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            // Prove this DEALER's only ready connection is backpressured before adding Server B.
+            var dealer = Volatile.Read(ref capturedDealer)!;
             var route = client.GetRequiredService<IZLinkRouteClient>();
-            var bigNotice = new NoticeMsg(new string('p', 64 * 1024));
-            for (var i = 0; i < 64; i++)
-                await route.SendToChannel("work", bigNotice).Async();
-
-            // Even with blockedRouter completely unread and HWM saturated, healthy-b replies!
-            var healthyReplies = 0;
-            for (var i = 0; i < 10; i++)
+            var timeline = new List<string>();
+            var startedAt = Stopwatch.GetTimestamp();
+            string Mark(string message)
             {
+                var entry =
+                    $"{Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms {message}";
+                timeline.Add(entry);
+                _output.WriteLine(entry);
+                return entry;
+            }
+            SendSubmission? pendingProbe = null;
+            string? pendingProbeValue = null;
+            var controlServices = new ServiceCollection();
+            controlServices.AddZLinkFramework(options =>
+                options.AddClientServerChannel("work").Client().Connect(healthyEndpoint)
+            );
+            await using (var control = controlServices.BuildServiceProvider())
+            {
+                var controlRuntime = control.GetRequiredService<ZLinkFrameworkRuntime>();
+                await controlRuntime.StartAsync(CancellationToken.None);
                 try
                 {
-                    var rep = await route
-                        .RequestToChannel("work", new EchoReq($"r{i}"))
+                    var controlReply = await control
+                        .GetRequiredService<IZLinkRouteClient>()
+                        .RequestToChannel("work", new EchoReq("b-only-control"))
                         .Timeout(TimeSpan.FromMilliseconds(500))
                         .Async<EchoRep>();
-                    if (rep.Value.StartsWith("healthy-b:", StringComparison.Ordinal))
-                        healthyReplies++;
+                    Assert.Equal("healthy-b:b-only-control", controlReply.Value);
+                    Mark("B-only control replied within 500ms before saturation");
                 }
-                catch (ZLinkFrameworkException ex)
-                    when (ex.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded)
+                finally
                 {
-                    // Any single request that slipped into blockedRouter before its HWM filled.
+                    await controlRuntime.StopAsync(CancellationToken.None);
                 }
             }
-            Assert.True(
-                healthyReplies >= 5,
-                $"Expected healthy-b bypass replies, got {healthyReplies}."
+
+            for (var i = 0; i < 4096; i++)
+            {
+                var value = $"probe-{i}-" + new string('x', 8 * 1024);
+                var notice = new NoticeMsg(value);
+                var header = ZLinkClientCallCodec.CreateEnvelope(
+                    TimeProvider.System,
+                    ZLinkMessageKind.Command,
+                    "work",
+                    nameof(NoticeMsg)
+                );
+                using var message = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                    header,
+                    notice,
+                    typeof(NoticeMsg),
+                    null
+                );
+                var submission = dealer.Send().Message(message).Async();
+                if (submission.Result == SubmitResult.Backpressured)
+                {
+                    Mark($"valid one-way {value[..Math.Min(value.Length, 16)]} Backpressured");
+                    var completedBeforeB = await Task.WhenAny(
+                        submission.Admitted,
+                        Task.Delay(TimeSpan.FromMilliseconds(50))
+                    );
+                    if (completedBeforeB == submission.Admitted)
+                    {
+                        await submission.Admitted;
+                        Mark("Backpressured one-way admitted while A was the only endpoint");
+                        continue;
+                    }
+
+                    pendingProbe = submission;
+                    pendingProbeValue = value;
+                    Mark("Backpressured one-way remained pending with A only");
+                    break;
+                }
+
+                Assert.Equal(SubmitResult.Ok, submission.Result);
+                await submission.Admitted.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            Assert.NotNull(pendingProbe);
+
+            transport.AddManual(healthyEndpoint);
+            await WaitUntilAsync(() => transport.ReadyCount == 2, TimeSpan.FromSeconds(5));
+            Mark($"B ready; ReadyCount={transport.ReadyCount}");
+            await pendingProbe!.Value.Admitted.WaitAsync(TimeSpan.FromSeconds(5));
+            Mark("pending one-way admitted after B became ready");
+            await noticeProbe.Received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains(pendingProbeValue, noticeProbe.Items);
+            Mark("B one-way handler received a saturation probe");
+
+            for (var i = 0; i < 10; i++)
+            {
+                var requestStarted = Stopwatch.GetTimestamp();
+                var rep = await route
+                    .RequestToChannel("work", new EchoReq($"r{i}"))
+                    .Timeout(TimeSpan.FromMilliseconds(500))
+                    .Async<EchoRep>();
+                Mark(
+                    $"r{i} reply={rep.Value} elapsed={Stopwatch.GetElapsedTime(requestStarted).TotalMilliseconds:F1}ms"
+                );
+                Assert.Equal($"healthy-b:r{i}", rep.Value);
+            }
+
+            using var aObserved = Received.Create();
+            var aAfterRequests = new List<string>();
+            while (blockedRouter.Recv(aObserved, RecvFlags.DontWait))
+            {
+                var bytes = aObserved
+                    .Parts.SelectMany(part => part.AsReadOnlySpan().ToArray())
+                    .ToArray();
+                aAfterRequests.Add(System.Text.Encoding.UTF8.GetString(bytes));
+            }
+            Mark($"A drain after 10 B replies: {string.Join(" | ", aAfterRequests)}");
+            Assert.DoesNotContain(
+                aAfterRequests,
+                value =>
+                    Enumerable
+                        .Range(0, 10)
+                        .Any(i => value.Contains($"\"r{i}\"", StringComparison.Ordinal))
             );
+            _output.WriteLine($"1742 timeline: {string.Join(" | ", timeline)}");
         }
         finally
         {
@@ -1720,7 +1821,8 @@ public sealed class SingleDealerClientTests
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
         bool wrapDealer = true,
-        Action? onRequest = null
+        Action? onRequest = null,
+        Action<IDealerSocket>? onDealerCreated = null
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
@@ -1730,7 +1832,8 @@ public sealed class SingleDealerClientTests
                 onConnect,
                 onCreateDealer,
                 wrapDealer,
-                onRequest
+                onRequest,
+                onDealerCreated
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1743,7 +1846,8 @@ public sealed class SingleDealerClientTests
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
         bool wrapDealer = true,
-        Action? onRequest = null
+        Action? onRequest = null,
+        Action<IDealerSocket>? onDealerCreated = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1763,6 +1867,7 @@ public sealed class SingleDealerClientTests
         {
             onCreateDealer?.Invoke();
             var socket = inner.CreateDealerSocket();
+            onDealerCreated?.Invoke(socket);
             return wrapDealer
                 ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect, onRequest)
                 : socket;

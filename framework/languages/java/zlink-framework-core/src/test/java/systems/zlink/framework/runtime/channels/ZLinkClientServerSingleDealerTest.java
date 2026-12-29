@@ -18,9 +18,9 @@ import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
-import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.channels.ZLinkSendHandler;
@@ -30,6 +30,7 @@ import systems.zlink.framework.monitoring.ZLinkClientServerStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaDealerTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -447,38 +448,102 @@ final class ZLinkClientServerSingleDealerTest {
 
     @Test
     void pausedOrFullServerIsBypassedImmediatelyToHealthyServer() throws Exception {
-        EchoHandler.tag = "A";
-        EchoHandler.holdGate = null;
-
-        DefaultZLinkFrameworkOptions srvAOpts = new DefaultZLinkFrameworkOptions();
-        srvAOpts.addClientServerChannel("bypass")
-                .server()
-                .setBindHost("127.0.0.1")
-                .listen()
-                .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
         DefaultZLinkFrameworkOptions srvBOpts = new DefaultZLinkFrameworkOptions();
         srvBOpts.addClientServerChannel("bypass")
                 .server()
                 .setBindHost("127.0.0.1")
                 .listen()
+                .addSendHandler(PingHandler.class, PingNotice.class)
                 .addRequestHandler(TagBHandler.class, EchoReq.class, EchoRes.class);
 
-        try (ZLinkFrameworkRuntime srvA = start(srvAOpts);
+        try (Context ctx = Zlink.createContext();
+                RouterSocket routerA = ctx.createRouterSocket();
                 ZLinkFrameworkRuntime srvB = start(srvBOpts)) {
-            String epA = srvA.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "bypass").endpoint();
+            routerA.options().recvHwm(16);
+            routerA.setRoutingId(RoutingId.from("blocked-a"));
+            routerA.bind("tcp://127.0.0.1:*");
+            String epA = routerA.options().lastEndpoint();
             String epB = srvB.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "bypass").endpoint();
 
-            // Pause Server A's Core receive flow so its pipe stops admitting work.
-            ZLinkFrameworkRuntimeTestAccess.channels(srvA)
-                    .serverSocket("bypass")
-                    .setReceiveFlowState(ReceiveFlowState.PAUSED);
+            DefaultZLinkFrameworkOptions controlOpts = new DefaultZLinkFrameworkOptions();
+            controlOpts.addClientServerChannel("bypass").client().connect(epB);
+            try (ZLinkFrameworkRuntime control = start(controlOpts)) {
+                EchoRes controlReply =
+                        control.client()
+                                .requestToChannel("bypass", new EchoReq("b-only-control"))
+                                .timeout(Duration.ofMillis(500))
+                                .submit(EchoRes.class)
+                                .toCompletableFuture()
+                                .get(500, TimeUnit.MILLISECONDS);
+                assertEquals("B:b-only-control", controlReply.text());
+            }
 
             DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
-            cliOpts.addClientServerChannel("bypass").client().connect(epA).connect(epB);
+            cliOpts.addClientServerChannel("bypass").client().connect(epA);
 
-            try (ZLinkFrameworkRuntime cli = start(cliOpts)) {
+            try (ZLinkFrameworkRuntime cli =
+                    ZLinkFrameworkRuntimeTestAccess.start(
+                            cliOpts,
+                            ZLinkJavaDealerTestAccess.backendFactory(
+                                    socket -> socket.options().sendHwm(16)))) {
+                awaitStatus(cli, "bypass", st -> st.readyTargetCount() == 1);
+                var clientRuntime =
+                        ZLinkFrameworkRuntimeTestAccess.channels(cli)
+                                .clientServerClientRuntime("bypass");
+                var dealer = ZLinkJavaDealerTestAccess.nativeSocket(clientRuntime.dealer());
+                var timeline = new ArrayList<String>();
+                PingHandler.received = new CountDownLatch(1);
+                java.util.concurrent.CompletionStage<Void> pendingProbe = null;
+                for (int i = 0; i < 4096; i++) {
+                    String probeText = "probe-" + i + "-" + "x".repeat(8 * 1024);
+                    var header =
+                            new ZLinkChannelEnvelope.Header(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "bypass",
+                                    PingNotice.class.getSimpleName(),
+                                    ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    java.util.Map.of(),
+                                    null,
+                                    null);
+                    List<Message> parts =
+                            ZLinkChannelEnvelope.encodeRecord(
+                                    header, Message.from("{\"text\":\"" + probeText + "\"}"));
+                    var send = dealer.send().message(parts.getFirst());
+                    for (int partIndex = 1; partIndex < parts.size(); partIndex++)
+                        send = send.message(parts.get(partIndex));
+                    var submission = send.submit();
+                    if (submission.result() == SubmitResult.BACKPRESSURED) {
+                        timeline.add("probe " + i + " Backpressured");
+                        try {
+                            submission.admitted().toCompletableFuture().get(50, TimeUnit.MILLISECONDS);
+                            timeline.add("probe " + i + " admitted while A only");
+                            continue;
+                        } catch (java.util.concurrent.TimeoutException stillPending) {
+                            pendingProbe = submission.admitted();
+                            timeline.add("probe " + i + " remained pending while A only");
+                            break;
+                        }
+                    }
+                    assertEquals(SubmitResult.OK, submission.result());
+                    submission.admitted().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                }
+                assertNotNull(
+                        pendingProbe,
+                        "same DEALER must retain a backpressured probe with A only: " + timeline);
+
+                clientRuntime.addManualEndpoint(epB);
                 awaitStatus(cli, "bypass", st -> st.readyTargetCount() == 2);
-                // All requests must bypass paused Server A and complete via healthy Server B.
+                timeline.add("B ready");
+                pendingProbe.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertTrue(PingHandler.received.await(5, TimeUnit.SECONDS));
+                timeline.add("pending one-way admitted and handled by B");
+                // Every request must bypass the saturated Server A and receive its exact B reply.
                 for (int i = 0; i < 10; i++) {
                     EchoRes reply =
                             cli.client()
@@ -489,6 +554,19 @@ final class ZLinkClientServerSingleDealerTest {
                                     .get(3, TimeUnit.SECONDS);
                     assertEquals("B:r" + i, reply.text());
                 }
+                int requestsObservedByA = 0;
+                while (true) {
+                    try (Received observed = new Received()) {
+                        if (!routerA.recv(observed, RecvFlags.DONT_WAIT)) break;
+                        var decoded =
+                                ZLinkChannelEnvelope.decodeRecord(
+                                        List.of(observed.singlePartOrThrow()), false);
+                        if (decoded.header().kind() == ZLinkChannelEnvelope.KIND_REQUEST)
+                            requestsObservedByA++;
+                    }
+                }
+                assertEquals(0, requestsObservedByA, "A must not receive any of the ten B requests");
+                System.out.println("1742 timeline: " + timeline);
             }
         }
     }
