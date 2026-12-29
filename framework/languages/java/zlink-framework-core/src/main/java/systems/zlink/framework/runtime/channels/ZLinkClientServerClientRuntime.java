@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -142,6 +143,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private volatile Thread receiveOwner;
     private final Object backoffMonitor = new Object();
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
+    private final CopyOnWriteArrayList<Runnable> drainWaiters = new CopyOnWriteArrayList<>();
+    private volatile boolean clientServerDraining;
 
     ZLinkClientServerClientRuntime(
             String channelName,
@@ -356,11 +359,22 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             return admission;
         }
         CompletableFuture<Void> result = new CompletableFuture<>();
+        var admissionFuture = admission.toCompletableFuture();
+        AtomicBoolean drainRequested = new AtomicBoolean();
+        Runnable drain =
+                () -> {
+                    drainRequested.set(true);
+                    admissionFuture.cancel(false);
+                };
+        watchDrainWaiter(drain);
         admission.whenComplete(
                 (ignored, error) -> {
+                    drainWaiters.remove(drain);
                     record.close();
                     if (error == null) {
                         result.complete(null);
+                    } else if (drainRequested.get() && admissionFuture.isCancelled()) {
+                        result.completeExceptionally(shuttingDownFailure());
                     } else {
                         result.completeExceptionally(mapClientServerFailure(error));
                     }
@@ -677,6 +691,12 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                 }
                             }
                         });
+        Runnable drain =
+                () -> {
+                    if (operation.failBeforeSent(shuttingDownFailure())) {
+                        bindingAdmitted.toCompletableFuture().cancel(false);
+                    }
+                };
         bindingAdmitted.whenComplete(
                 (ignored, failure) -> {
                     closeRecord.run();
@@ -714,8 +734,31 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 },
                 ZLinkBackendReceived::close,
                 operation);
+        watchDrainWaiter(drain);
+        bindingAdmitted.whenComplete((ignored, failure) -> drainWaiters.remove(drain));
         return ZLinkRequestStages.observe(
                 ZLinkSerialExecutionQueue.manageCurrent(operation), requestAdmission);
+    }
+
+    void beginClientServerDrain() {
+        clientServerDraining = true;
+        checkDrainWaiters();
+    }
+
+    private void watchDrainWaiter(Runnable waiter) {
+        drainWaiters.add(waiter);
+        checkDrainWaiters();
+    }
+
+    private void checkDrainWaiters() {
+        if (!clientServerDraining || drainWaiters.isEmpty()) return;
+        List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targets = targetSnapshots();
+        boolean hasReadyWeightedServer =
+                targets.stream().anyMatch(target -> target.ready() && target.weight() > 0);
+        if (hasReadyWeightedServer) return;
+        for (Runnable waiter : drainWaiters) {
+            if (drainWaiters.remove(waiter)) waiter.run();
+        }
     }
 
     List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targetSnapshots() {
@@ -1082,6 +1125,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void notifyTopologyChangedSafely() {
         try {
+            checkDrainWaiters();
             onTopologyChanged.run();
         } catch (RuntimeException failure) {
             LOGGER.log(
