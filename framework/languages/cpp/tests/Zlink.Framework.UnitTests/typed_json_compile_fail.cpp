@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <zlink/json_profile.hpp>
+#if CASE == 18
+#include <zlink/framework/codecs/json_stream_connector.hpp>
+#endif
 
 #include <map>
 #include <optional>
@@ -96,7 +99,7 @@ template <> struct zlink::json::dto_traits<dto>
 template <> struct zlink::json::enum_traits<state>
 {
 };
-#elif CASE == 12
+#elif CASE == 12 || CASE == 18
 template <> struct zlink::json::dto_traits<protobuf_holder>
 {
     static constexpr auto fields =
@@ -111,7 +114,9 @@ template <> struct zlink::json::dto_traits<protobuf_holder>
 #endif
 int main ()
 {
-#if CASE == 12 || CASE == 13
+#if CASE == 18
+    (void) zlink::stream_connector::codecs::codec_traits<protobuf_holder>::decode_message_pack ({});
+#elif CASE == 12 || CASE == 13
     return zlink::detail::json_profile::try_encode (protobuf_holder{}).has_value ();
 #elif CASE == 14
     return zlink::detail::json_profile::try_encode (protobuf_message{}).has_value ();

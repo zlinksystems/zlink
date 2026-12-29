@@ -605,7 +605,8 @@ The close procedure proceeds in the following order.
    when the Close work item starts, and messages that reach this node after it, are placed after
    the Close work item. Timers that haven't run are cleaned up with the existing incarnation.
 2. When the Close work item starts, it verifies expected owner and ObjectGeneration and
-   transitions authority to `Closing`. It invokes `OnClosing` at most once per Close, then cleans up
+   transitions authority to `Closing`. Once all of the Spot's worker jobs have finished
+   ([Spot model §3.4](01-spot-model.en.md#closing-waits-for-workers)), it invokes `OnClosing` at most once per Close, then cleans up
    the handler scope, timer, and local activation resource once. If `OnClosing` fails, the failure
    is recorded in diagnostics and cleanup continues. Resuming Close does not invoke `OnClosing`
    again if it was already invoked.
@@ -843,4 +844,3 @@ item maps to one contract test.
 ---
 
 [Spot And Actor topic index](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 05. Spot And Actor Membership](05-spot-actor-membership.en.md) · [Next: 07. Stage Wrapper On Spot](07-stage-wrapper-on-spot.en.md)
-</content>

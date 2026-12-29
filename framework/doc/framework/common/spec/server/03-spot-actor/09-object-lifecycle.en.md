@@ -224,7 +224,7 @@ large number of Spots.
 
 Candidates are limited to Instance Spots. An activation becomes a candidate only if it has
 no Actor membership, isn't participating in relocation or Message Follow, and has no
-application work pending. It's accepted as a candidate only after the timeout has elapsed
+application work pending and no unfinished worker job. It's accepted as a candidate only after the timeout has elapsed
 since the last application work finished.
 
 Once a cleanup transaction starts, the catalog merges it with other close requests for the

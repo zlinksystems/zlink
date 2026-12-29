@@ -246,6 +246,14 @@ void serializer_registry_t::freeze () noexcept
     _state->frozen.store (true, std::memory_order_release);
 }
 
+std::optional<std::size_t> serializer_registry_t::messagepack_registration () const
+{
+    const auto found = _state->serializers.find (typeid (detail::messagepack_registration_key_t));
+    if (found == _state->serializers.end ())
+        return std::nullopt;
+    return found->second.registration;
+}
+
 std::optional<serializer_registry_t::erased_serializer_t>
 serializer_registry_t::erased_serializer (std::type_index type) const
 {
@@ -253,7 +261,7 @@ serializer_registry_t::erased_serializer (std::type_index type) const
     if (found == _state->serializers.end ())
         return std::nullopt;
     return erased_serializer_t{found->second.serialize, found->second.deserialize,
-                               found->second.content_type};
+                               found->second.content_type, found->second.registration};
 }
 
 encoded_payload_t serializer_registry_t::serialize (std::type_index type, const void *value) const

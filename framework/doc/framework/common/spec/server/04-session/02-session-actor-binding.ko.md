@@ -596,9 +596,9 @@ Framework는 그 위에 별도 재시도를 하지 않으며 bind terminal을 �
 connection liveness와 shutdown에 맡기며 새 binding을 되돌리지 않는다. 통지가
 전달되지 않더라도 이전 binding generation의 ingress는 Actor owner에서 계속 거부한다.
 늦거나 중복된 `boundSessionReplaced(51)`는 retired identity에만 적용하며 새
-session을 종료하지 않는다. Unbind와 일반 disconnect는 callback terminal 뒤
-`boundSessionBind(38)`의 tombstone transition으로 정확히 해당하는 이전 identity만
-제거한다. 이전 owner lifecycle에서 늦게 도착한 push·ingress·close, 이전 Actor
+session을 종료하지 않는다. 일반 disconnect와 논리 통지는 [§7](#7-disconnect-통지)의 통지를 처리한
+Actor turn에서, 통지를 낼 수 없는 binding은 `boundSessionBind(38)`의 tombstone transition으로 정확히
+해당하는 이전 identity만 제거한다. 이전 owner lifecycle에서 늦게 도착한 push·ingress·close, 이전 Actor
 `ObjectGeneration`, 이전 authority owner와 재시작 전 `NodeGeneration`은 current
 binding이나 connection에 적용하지 않는다. 형식이 잘못된 control 및 one-way record는
 application queue에 넣지 않으며 one-way record에는 별도 terminal route를 만들지 않는다.
@@ -632,11 +632,25 @@ owner lifecycle generation(u64 big-endian), binding generation(u64 big-endian). 
 형식이 아니면 통지를 버리고 `ProtocolError` Warning을 남긴다. Actor owner는 통지를 버린 경우에도
 성공 응답을 보낸다. 성공 응답 본문은 0바이트이며 Session owner는 이 본문을 해석하지 않는다.
 
+**통지를 처리한 Actor turn이 binding을 정리한다.** Callback이 terminal에 이르면 Actor owner는 같은
+turn에서 본문의 identity와 정확히 같은 binding을 tombstone으로 만든 뒤 성공 응답을 보낸다. Callback이
+실패하거나 취소돼도 정리하며, 통지를 버린 경우에는 어떤 binding도 바꾸지 않는다. 따라서 통지보다 먼저
+Actor queue에 들어간 relay는 정리 전에 처리되고, Actor가 옮겨 간 node에 Message Follow로 도착한 통지는
+그 node의 binding을 정리한다. Session owner는 통지를 제출한 binding에 `boundSessionBind(38)` tombstone을
+보내지 않는다. 이 tombstone은 bind가 Actor owner에 등록됐지만 Session owner가 current binding으로
+공개하지 못한 경우처럼 통지를 낼 수 없는 binding에만 쓴다.
+
+통지가 Actor queue에 이르지 못하고 유실되면, Session owner process가 갑자기 종료된 때와 같이 옛 binding이
+Actor owner에 남을 수 있다. Session owner는 통지를 다시 제출하거나 다른 정리 요청을 보내지 않는다. 남은
+binding은 다음 bind가 §6대로 교체하거나 Actor가 destroy될 때 정리한다. 그때까지 이 binding으로 온 push와
+close는 Session owner에 그 identity의 current binding이 없으므로 적용하지 않는다. Connection이 유지되는 논리
+통지에서도 같다.
+
 한 Actor의 제출이나 callback이 실패해도 나머지 Actor 통지와 Session cleanup을 계속하는
 all-settled 규칙을 사용한다. Automatic 통지와 public `NotifyDisconnectedAsync(...)`
 논리 통지가 경쟁하면 같은 binding identity로 중복을 제거하고 current Spot의 callback은
 최대 한 번 실행한다. Automatic 통지는 lifecycle deadline 안에서 callback terminal을
-기다린 뒤 tombstone과 local cleanup을 진행하며, deadline 또는 callback failure가
+기다린 뒤 Session owner의 local cleanup을 진행하며, deadline 또는 callback failure가
 발생해도 나머지 binding cleanup을 계속한다.
 
 **수락한 relay가 통지보다 먼저.** Session owner는 binding마다, 연결 종료를 관찰하기 전에 수락한
@@ -648,8 +662,8 @@ relay는 `Unavailable`로 끝나고 message-flow에 `outcome=dropped`로 기록�
 통지 제출만 미루며 다른 binding·다른 Session의 handler와 infrastructure task는 막지 않는다
 ([§10](#10-실행과-수명)).
 
-Public logical notification도 해당 callback terminal을 기다린 뒤 그 binding을
-tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
+Public logical notification도 해당 callback terminal을 deadline까지 기다린 뒤, 성공·실패·deadline 만료와
+관계없이 Session owner의 그 binding을 tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
 복원하지 않으며, 같은 identity에 callback을 다시 실행하지 않는다. Physical connection과
 Actor·Spot membership은 유지한다.
 
@@ -680,8 +694,9 @@ sequenceDiagram
         SessionOwner->>ActorOwner: 저장한 route로 disconnect 통지
         ActorOwner->>ActorQueue: disconnect 작업 제출
         ActorQueue->>CurrentSpot: OnDisconnectActorAsync 호출
+        ActorQueue->>ActorQueue: 같은 turn에서 그 binding을 tombstone으로 정리
     end
-    SessionOwner->>SessionOwner: all-settled 뒤 tombstone과 local cleanup
+    SessionOwner->>SessionOwner: all-settled 뒤 local cleanup
 ```
 
 ## 8. Actor relocation 중 Session의 책임
