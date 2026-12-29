@@ -1032,15 +1032,27 @@ test('STREAM admission lifecycle handles routing ids', async (t) => {
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://remote'
   });
-  socket.emitPacket('reused-routing-id', fakeHeader({ name: 'New' }), fakeJsonMessage('new'));
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true, value: 1n, localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('other-id', fakeHeader({ name: 'New' }), fakeJsonMessage('new'));
+  await waitForReceive(socket);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true, value: 1n, routingId: 'other-id',
+    localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
   await waitForCondition(
     () => events.some(([kind]) => kind === 'packet'),
     'packet after new ConnectionReady'
   );
   assert.deepEqual(events, [
-    ['factory', 'reused-routing-id'],
-    ['connected', 'reused-routing-id'],
-    ['packet', 'reused-routing-id']
+    ['factory', 'other-id'],
+    ['connected', 'other-id'],
+    ['packet', 'other-id']
   ]);
 });
 
@@ -3003,18 +3015,17 @@ for (const reason of [0, 3, 4, 5]) {
         localAddr: addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
         remoteAddr: addressing === 'endpoint' ? 'tcp://remote-reason' : undefined
       };
-      monitorHandler(event);
+      monitorHandler({ ...event, routingId: 'handshake' });
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(callbacks, []);
       if (addressing === 'readyQueue') {
         monitorHandler({
           nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
-          readyEdge: true, value: 1n,
+          readyEdge: true, value: 1n, routingId: 'reason-session',
           localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
         });
-        // An ingress RID associates the queued metadata before an endpointless disconnect.
         socket.emitPacket('reason-session', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
-        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'queued ready metadata');
+        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'ready metadata');
       } else {
         runtime.markConnected('reason-session',
           'tcp://local-reason',
@@ -3273,7 +3284,7 @@ test('stream session node runtime observes connect and disconnect while the data
   await runtime.dispose();
 });
 
-test('stream session node runtime consumes a removed session tombstone before a late endpointless disconnect', async () => {
+test('stream session node runtime checks monitor identity', async () => {
   const socket = new FakeStreamSocket();
   const events = [];
   let monitorHandler;
@@ -3297,7 +3308,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://old',
-    routingId: undefined
+    routingId: 'session-old'
   });
   socket.emitPacket('session-old', fakeHeader({ name: 'Old' }), fakeMessage('old'));
   await waitForReceive(socket);
@@ -3306,7 +3317,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://old',
-    routingId: undefined
+    routingId: 'session-old'
   });
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -3316,7 +3327,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://fresh',
-    routingId: undefined
+    routingId: 'session-fresh'
   });
   socket.emitPacket('session-fresh', fakeHeader({ name: 'Fresh' }), fakeMessage('fresh'));
   await waitForReceive(socket);
@@ -3325,7 +3336,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: undefined,
     remoteAddr: undefined,
-    routingId: undefined
+    routingId: 'session-old'
   });
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -3378,9 +3389,9 @@ test('stream session node runtime cancels endpointless disconnect when connectio
     nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
     readyEdge: true,
     value: 0,
-    localAddr: undefined,
-    remoteAddr: undefined,
-    routingId: undefined
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote',
+    routingId: 'session-live'
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events, [

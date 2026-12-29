@@ -30,7 +30,7 @@ import {
   isPromiseLike,
   throwIfAborted
 } from '../abort';
-import { type ZLinkApplicationWorkClaim, shouldCompactBackingArray } from '../admission';
+import { type ZLinkApplicationWorkClaim } from '../admission';
 
 import {
   releaseApplicationJobPermitBeforeHandler,
@@ -1628,12 +1628,6 @@ type ZLinkStreamUnreliableInfo = Pick<
   'channel' | 'bindingGeneration'
 > & { readonly fromUnreliableKind?: true };
 
-interface StreamConnectionMetadata {
-  readonly localAddr?: string;
-  readonly remoteAddr?: string;
-  readonly connectedAt: number;
-}
-
 export class ZLinkStreamSessionNodeRuntime {
   // PACKET readiness identifies the listener. recvPacket identifies the peer.
   private readonly readerLiveness = new ZLinkStreamReaderLiveness();
@@ -1646,12 +1640,6 @@ export class ZLinkStreamSessionNodeRuntime {
   private readonly readyTimeout: number;
   private readyTimer?: unknown;
   private readonly availablePackets: ZLinkBackendStreamPacket[] = [];
-  private readonly pendingConnectionMetadata: Array<StreamConnectionMetadata | undefined> = [];
-  private pendingConnectionMetadataHead = 0;
-  private pendingConnectionMetadataCount = 0;
-  private readonly unaddressedMonitorSessions: Array<string | undefined> = [];
-  private unaddressedMonitorSessionHead = 0;
-  private unaddressedMonitorSessionCount = 0;
   private pendingEndpointlessDisconnect:
     | {
         readonly session: ZLinkStreamSessionRuntime;
@@ -1839,12 +1827,6 @@ export class ZLinkStreamSessionNodeRuntime {
       const sessions = [...this.liveSessions()];
       this.sessions.clear();
       for (const packet of this.availablePackets.splice(0)) packet.close();
-      this.unaddressedMonitorSessions.length = 0;
-      this.unaddressedMonitorSessionHead = 0;
-      this.unaddressedMonitorSessionCount = 0;
-      this.pendingConnectionMetadata.length = 0;
-      this.pendingConnectionMetadataHead = 0;
-      this.pendingConnectionMetadataCount = 0;
       for (const session of sessions) {
         await session.dispose(shutdownSignal);
       }
@@ -2165,7 +2147,6 @@ export class ZLinkStreamSessionNodeRuntime {
           else waiting.push(entry);
           packetTransferred = true;
           if (creating !== undefined) creating.triggeringHeader ??= decodedHeader;
-          else if (this.pendingConnectionMetadataCount > 0) this.connectFromMetadata(routingId);
           else this.scheduleReadyCheck(deadline);
           return bytes;
         }
@@ -2366,40 +2347,14 @@ export class ZLinkStreamSessionNodeRuntime {
     }
     switch (event.nativeEvent) {
       case ZLinkSocketNativeEventType.ConnectionReady: {
-        if (!event.readyEdge) return;
+        if (!event.readyEdge || event.routingId === undefined) return;
         const connectedAt = (this.options.livenessClock ?? systemLivenessClock).now();
         this.activityVersion += 1;
-        if (event.routingId === undefined) {
-          const endpointKey = streamMonitorEndpointKey(event.localAddr, event.remoteAddr);
-          for (const [id, packets] of this.waiting) {
-            if (this.creating.has(id)) continue;
-            this.markConnected(
-              packets[0].packet.routingId,
-              event.localAddr,
-              event.remoteAddr,
-              connectedAt
-            );
-            this.enqueueUnaddressedMonitorSession(id);
-            return;
-          }
-          if (this.hasPendingConnectionMetadata(endpointKey)) {
-            return;
-          }
-          this.pendingConnectionMetadata.push({
-            localAddr: event.localAddr,
-            remoteAddr: event.remoteAddr,
-            connectedAt
-          });
-          this.pendingConnectionMetadataCount += 1;
-          return;
-        }
         this.markConnected(event.routingId, event.localAddr, event.remoteAddr, connectedAt);
         return;
       }
       case ZLinkSocketNativeEventType.Disconnected:
         {
-          const endpointKey = streamMonitorEndpointKey(event.localAddr, event.remoteAddr);
-          this.removePendingConnectionMetadata(endpointKey);
           if (event.routingId !== undefined)
             this.discardWaiting(streamSessionIdFromRoutingId(event.routingId));
           const session = this.resolveMonitorSession(event);
@@ -2423,96 +2378,6 @@ export class ZLinkStreamSessionNodeRuntime {
     }
   }
 
-  private connectFromMetadata(routingId: unknown): void {
-    const metadata = this.takePendingConnectionMetadata();
-    if (metadata === undefined) return;
-    this.removePendingConnectionMetadata(
-      streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr)
-    );
-    this.markConnected(routingId, metadata.localAddr, metadata.remoteAddr, metadata.connectedAt);
-    this.enqueueUnaddressedMonitorSession(streamSessionIdFromRoutingId(routingId));
-  }
-
-  private hasPendingConnectionMetadata(endpointKey: string): boolean {
-    for (
-      let index = this.pendingConnectionMetadataHead;
-      index < this.pendingConnectionMetadata.length;
-      index += 1
-    ) {
-      const metadata = this.pendingConnectionMetadata[index];
-      if (
-        metadata !== undefined &&
-        streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr) === endpointKey
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private takePendingConnectionMetadata(): StreamConnectionMetadata | undefined {
-    while (
-      this.pendingConnectionMetadataHead < this.pendingConnectionMetadata.length &&
-      this.pendingConnectionMetadata[this.pendingConnectionMetadataHead] === undefined
-    ) {
-      this.pendingConnectionMetadataHead += 1;
-    }
-    const metadata = this.pendingConnectionMetadata[this.pendingConnectionMetadataHead];
-    if (metadata === undefined) return undefined;
-    this.pendingConnectionMetadata[this.pendingConnectionMetadataHead] = undefined;
-    this.pendingConnectionMetadataHead += 1;
-    this.pendingConnectionMetadataCount -= 1;
-    this.compactPendingConnectionMetadata();
-    return metadata;
-  }
-
-  private compactPendingConnectionMetadata(): void {
-    if (this.pendingConnectionMetadataCount === 0) {
-      this.pendingConnectionMetadata.length = 0;
-      this.pendingConnectionMetadataHead = 0;
-    } else if (
-      shouldCompactBackingArray(
-        this.pendingConnectionMetadataHead,
-        this.pendingConnectionMetadata.length
-      )
-    ) {
-      this.pendingConnectionMetadata.splice(0, this.pendingConnectionMetadataHead);
-      this.pendingConnectionMetadataHead = 0;
-    }
-  }
-
-  private enqueueUnaddressedMonitorSession(sessionId: string): void {
-    this.unaddressedMonitorSessions.push(sessionId);
-    this.unaddressedMonitorSessionCount += 1;
-  }
-
-  private takeUnaddressedMonitorSession(): string | undefined {
-    while (
-      this.unaddressedMonitorSessionHead < this.unaddressedMonitorSessions.length &&
-      this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead] === undefined
-    ) {
-      this.unaddressedMonitorSessionHead += 1;
-    }
-    const sessionId = this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead];
-    if (sessionId === undefined) return undefined;
-    this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead] = undefined;
-    this.unaddressedMonitorSessionHead += 1;
-    this.unaddressedMonitorSessionCount -= 1;
-    if (this.unaddressedMonitorSessionCount === 0) {
-      this.unaddressedMonitorSessions.length = 0;
-      this.unaddressedMonitorSessionHead = 0;
-    } else if (
-      shouldCompactBackingArray(
-        this.unaddressedMonitorSessionHead,
-        this.unaddressedMonitorSessions.length
-      )
-    ) {
-      this.unaddressedMonitorSessions.splice(0, this.unaddressedMonitorSessionHead);
-      this.unaddressedMonitorSessionHead = 0;
-    }
-    return sessionId;
-  }
-
   private getActiveSession(sessionId: string): ZLinkStreamSessionRuntime | undefined {
     const session = this.sessions.get(sessionId);
     if (session === undefined || session.isDisconnected) {
@@ -2525,30 +2390,11 @@ export class ZLinkStreamSessionNodeRuntime {
     yield* this.sessions.values();
   }
 
-  private removePendingConnectionMetadata(endpointKey: string): void {
-    for (
-      let index = this.pendingConnectionMetadataHead;
-      index < this.pendingConnectionMetadata.length;
-      index += 1
-    ) {
-      const metadata = this.pendingConnectionMetadata[index];
-      if (metadata === undefined) continue;
-      if (streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr) === endpointKey) {
-        this.pendingConnectionMetadata[index] = undefined;
-        this.pendingConnectionMetadataCount -= 1;
-      }
-    }
-    this.compactPendingConnectionMetadata();
-  }
-
   private resolveMonitorSession(
     event: ZLinkBackendSocketMonitorEvent
   ): ZLinkStreamSessionRuntime | undefined {
     if (event.routingId !== undefined) {
-      const session = this.getActiveSession(streamSessionIdFromRoutingId(event.routingId));
-      if (session !== undefined) {
-        return session;
-      }
+      return this.getActiveSession(streamSessionIdFromRoutingId(event.routingId));
     }
     if (streamMonitorHasEndpoint(event)) {
       let match: ZLinkStreamSessionRuntime | undefined;
@@ -2574,11 +2420,6 @@ export class ZLinkStreamSessionNodeRuntime {
     error: Error,
     disconnectReason: ZLinkDisconnectReason
   ): void {
-    const sessionId = this.takeUnaddressedMonitorSession();
-    if (sessionId !== undefined) {
-      this.getActiveSession(sessionId)?.enqueueDisconnected(error, undefined, disconnectReason);
-      return;
-    }
     let session: ZLinkStreamSessionRuntime | undefined;
     let activeCount = 0;
     for (const candidate of this.liveSessions()) {
@@ -2706,9 +2547,6 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private reopenAdmission(routingId: unknown): void {
     const sessionId = streamSessionIdFromRoutingId(routingId);
-    if (this.retiredAdmissions.get(sessionId) === 'disconnected') {
-      this.retiredAdmissions.delete(sessionId);
-    }
     const session = this.sessions.get(sessionId);
     if (session?.isDisconnected === true) {
       this.sessions.delete(sessionId);
@@ -2722,13 +2560,6 @@ export class ZLinkStreamSessionNodeRuntime {
 function monitorIdleDelayMs(misses: number): number {
   const scaled = ZLINK_STREAM_MONITOR_IDLE_MIN_DELAY_MS * 2 ** (misses - 1);
   return Math.min(scaled, ZLINK_STREAM_MONITOR_IDLE_MAX_DELAY_MS);
-}
-
-function streamMonitorEndpointKey(
-  localAddr: string | undefined,
-  remoteAddr: string | undefined
-): string {
-  return `${localAddr ?? ''}\n${remoteAddr ?? ''}`;
 }
 
 function streamMonitorHasEndpoint(event: ZLinkBackendSocketMonitorEvent): boolean {
