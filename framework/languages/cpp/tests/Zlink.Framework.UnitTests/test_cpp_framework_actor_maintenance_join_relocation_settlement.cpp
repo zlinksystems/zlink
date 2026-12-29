@@ -56,9 +56,11 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
     {
         inventory,
         abort,
+        stop,
         commit
     };
-    for (const auto outcome : {release_t::inventory, release_t::abort, release_t::commit}) {
+    for (const auto outcome :
+         {release_t::inventory, release_t::abort, release_t::stop, release_t::commit}) {
         stateful_object_runtime_t objects;
         const object_ref_t actor{object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
         const auto reserved = begin_reserved_object (objects, actor, actor_type, {});
@@ -74,13 +76,23 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
             ASSERT_EQ (sealed.error, stateful_error_t::none);
             token = sealed.seal.token;
         }
+        std::stop_source deadline;
         auto closing = objects.destroy_actor_async (
-          actor, stateful_object_runtime_t::destroy_mode_t::finish_closing);
+          actor, stateful_object_runtime_t::destroy_mode_t::finish_closing, deadline.get_token ());
         ASSERT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
         EXPECT_FALSE (closing.await_ready ());
         if (outcome == release_t::inventory)
             objects.end_maintenance_inventory ().result ().value ();
-        else if (outcome == release_t::abort)
+        else if (outcome == release_t::stop) {
+            deadline.request_stop ();
+            const auto interrupted = closing.result_for (wait_budget);
+            ASSERT_TRUE (interrupted && *interrupted);
+            EXPECT_EQ (interrupted->value (), stateful_error_t::moving);
+            EXPECT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+            continue;
+        } else if (outcome == release_t::abort)
             ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
                        stateful_error_t::none);
         else {
@@ -677,7 +689,9 @@ void settlement_after_target_destroy (bool drain)
     }
     if (!stopping)
         stopping.emplace (source.app.shutdown (wait_budget));
-    const auto stopped = stopping->result ();
+    const auto terminal = stopping->result_for (wait_budget);
+    ASSERT_TRUE (terminal);
+    const auto &stopped = *terminal;
     ASSERT_TRUE (stopped);
     EXPECT_EQ (stopped.value ().outcome, drain ? fw::termination_outcome_t::force_stopped
                                                : fw::termination_outcome_t::stopped);

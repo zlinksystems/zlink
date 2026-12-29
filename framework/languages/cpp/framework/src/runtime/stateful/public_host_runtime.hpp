@@ -712,6 +712,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
     destroy_application_actor_async (std::string actor_id, std::uint64_t object_generation);
+    task_t<stateful::stateful_error_t> finish_closing_actor_async (std::string actor_id,
+                                                                   std::uint64_t object_generation);
     stateful::stream_session_registry_t &sessions () noexcept;
     void
     configure_maintenance (stateful::maintenance_provider_set_t providers,
@@ -1038,6 +1040,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
+    task_t<stateful::stateful_error_t>
+    remove_application_actor_async (std::string actor_id,
+                                    std::uint64_t object_generation,
+                                    stateful::stateful_object_runtime_t::destroy_mode_t mode);
     std::shared_ptr<void> reserve_owned_infrastructure_task ();
     void observe_owned_infrastructure_task (task_t<void> task);
     void release_owned_infrastructure_task () noexcept;

@@ -481,7 +481,8 @@ class stateful_object_runtime_t
         finish_closing
     };
     task_t<stateful_error_t> destroy_actor_async (object_ref_t actor,
-                                                  destroy_mode_t mode = destroy_mode_t::immediate);
+                                                  destroy_mode_t mode = destroy_mode_t::immediate,
+                                                  std::stop_token closing_stop = {});
     std::pair<stateful_error_t, bool> close_spot (const object_ref_t &spot);
     task_t<std::pair<stateful_error_t, bool>> close_spot_async (const object_ref_t &spot);
     task_t<std::pair<stateful_error_t, bool>> can_close_spot_async (const object_ref_t &spot) const;

@@ -1080,14 +1080,14 @@ stateful_error_t stateful_object_runtime_t::destroy_actor (const object_ref_t &a
     return destroy_actor_async (actor).result ().value ();
 }
 
-task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (object_ref_t actor,
-                                                                         destroy_mode_t mode)
+task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (
+  object_ref_t actor, destroy_mode_t mode, std::stop_token closing_stop)
 {
     for (;;) {
         std::shared_ptr<detail::lane_completion_waiter_t> waiter;
         const auto result = co_await _lane.run_task ([&] () -> stateful_error_t {
             const auto defer = [&] {
-                if (mode == destroy_mode_t::finish_closing) {
+                if (mode == destroy_mode_t::finish_closing && !closing_stop.stop_requested ()) {
                     waiter = std::make_shared<detail::lane_completion_waiter_t> ();
                     _quiescence_waiters.push_back (waiter);
                 }
@@ -1124,8 +1124,12 @@ task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (object_
         });
         if (!waiter)
             co_return result;
-        // Host relocation §12. The seal owner never waits for local destroy cleanup.
+        // At the stop deadline an unsettled source stays sealed. Wake cleanup
+        // without releasing that seal or changing the accepted Destroy result.
+        std::stop_callback stop (closing_stop, [waiter] { waiter->complete (); });
         co_await waiter->task ();
+        if (closing_stop.stop_requested ())
+            co_await _lane.run_task ([this, waiter] { std::erase (_quiescence_waiters, waiter); });
     }
 }
 

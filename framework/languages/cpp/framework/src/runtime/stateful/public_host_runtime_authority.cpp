@@ -10,6 +10,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/timers/async_delay.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -386,6 +387,25 @@ task_t<stateful::stateful_error_t>
 public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
                                                         std::uint64_t object_generation)
 {
+    return remove_application_actor_async (
+      std::move (actor_id), object_generation,
+      stateful::stateful_object_runtime_t::destroy_mode_t::immediate);
+}
+
+task_t<stateful::stateful_error_t>
+public_host_runtime_t::finish_closing_actor_async (std::string actor_id,
+                                                   std::uint64_t object_generation)
+{
+    return remove_application_actor_async (
+      std::move (actor_id), object_generation,
+      stateful::stateful_object_runtime_t::destroy_mode_t::finish_closing);
+}
+
+task_t<stateful::stateful_error_t> public_host_runtime_t::remove_application_actor_async (
+  std::string actor_id,
+  std::uint64_t object_generation,
+  stateful::stateful_object_runtime_t::destroy_mode_t mode)
+{
     const auto host = shared_from_this ();
     stateful::object_ref_t object;
     const auto generation_stale = co_await host->_spot_actor_index_lane.run_task ([&] {
@@ -409,7 +429,8 @@ public_host_runtime_t::destroy_application_actor_async (std::string actor_id,
         object = *local;
     }
     const auto destroyed = co_await host->_objects.destroy_actor_async (
-      object, stateful::stateful_object_runtime_t::destroy_mode_t::finish_closing);
+      object, mode,
+      host->_delay_owner ? host->_delay_owner->relocation_stop_token () : std::stop_token{});
     if (destroyed != stateful::stateful_error_t::none)
         co_return destroyed;
     co_await host->_spot_actor_index_lane.run_task ([&] {
