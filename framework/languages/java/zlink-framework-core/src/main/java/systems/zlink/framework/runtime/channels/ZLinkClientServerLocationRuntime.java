@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows;
 
 import java.time.Duration;
@@ -34,6 +35,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 final class ZLinkClientServerLocationRuntime implements AutoCloseable {
@@ -42,6 +44,8 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     private final Supplier<ZLinkLocationOwnerToken> owner;
     private final ZLinkChannelSocketRegistry sockets;
     private final Duration pollingInterval;
+    private final Duration ownerLeaseTtl;
+    private final LongSupplier nanoTime;
     private final int pageSize;
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final Map<String, PublishedServer> published = new LinkedHashMap<>();
@@ -53,6 +57,10 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     private long lifecycleEpoch;
     private CompletableFuture<Void> admittedTick;
     private CompletableFuture<Void> stopCompletion;
+    private final Map<String, List<ZLinkClientServerServerDescriptor>> lastLiveDescriptors =
+            new LinkedHashMap<>();
+    private final Set<String> storeReadFailedChannels = new HashSet<>();
+    private final Map<String, Long> storeRecoveredAtNanos = new LinkedHashMap<>();
 
     ZLinkClientServerLocationRuntime(
             ZLinkLocationRepository store,
@@ -62,6 +70,8 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
             ScheduledExecutorService scheduler,
             Executor infrastructureExecutor,
             Duration pollingInterval,
+            Duration ownerLeaseTtl,
+            LongSupplier nanoTime,
             int pageSize) {
         this.store = Objects.requireNonNull(store, "store");
         this.liveRows = Objects.requireNonNull(liveRows, "liveRows");
@@ -71,6 +81,8 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         this.infrastructureExecutor =
                 Objects.requireNonNull(infrastructureExecutor, "infrastructureExecutor");
         this.pollingInterval = Objects.requireNonNull(pollingInterval, "pollingInterval");
+        this.ownerLeaseTtl = Objects.requireNonNull(ownerLeaseTtl, "ownerLeaseTtl");
+        this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
         this.pageSize = pageSize;
     }
 
@@ -92,6 +104,9 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             running = true;
                             draining = false;
                             stopCompletion = null;
+                            lastLiveDescriptors.clear();
+                            storeReadFailedChannels.clear();
+                            storeRecoveredAtNanos.clear();
                             return StartState.started(lifecycleEpoch);
                         });
         if (start.stopping()) {
@@ -348,10 +363,22 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         }
         Set<String> clientChannels = clientChannels(surfaces);
         for (String channelName : clientChannels) {
+            long scanStartedAt = nanoTime.getAsLong();
             work.add(
                     listAll(channelName)
+                            .handle(
+                                    (descriptors, failure) -> {
+                                        if (failure != null) {
+                                            markStoreReadFailed(channelName);
+                                            return null;
+                                        }
+                                        return descriptors;
+                                    })
                             .thenCompose(
                                     descriptors -> {
+                                        if (descriptors == null) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
                                         var candidates =
                                                 descriptors.stream()
                                                         .filter(
@@ -371,9 +398,26 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                                                         .toList();
                                         return liveRows.clientServers(candidates)
                                                 .thenAccept(
-                                                        live ->
-                                                                reconcile(
-                                                                        channelName, live, epoch));
+                                                        live -> {
+                                                            inStateLane(
+                                                                    () -> {
+                                                                        if (storeReadFailedChannels
+                                                                                .remove(
+                                                                                        channelName)) {
+                                                                            storeRecoveredAtNanos
+                                                                                    .put(
+                                                                                            channelName,
+                                                                                            nanoTime
+                                                                                                    .getAsLong());
+                                                                        }
+                                                                        return null;
+                                                                    });
+                                                            reconcile(
+                                                                    channelName,
+                                                                    live,
+                                                                    epoch,
+                                                                    scanStartedAt);
+                                                        });
                                     }));
         }
         return all(work);
@@ -400,12 +444,61 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     private void reconcile(
             String channelName,
             List<ZLinkClientServerServerDescriptor> liveDescriptors,
-            long epoch) {
+            long epoch,
+            long scanStartedAt) {
         boolean active = inStateLane(() -> running && lifecycleEpoch == epoch);
         if (!active) {
             return;
         }
-        sockets.replaceClientServerAutomaticDescriptors(channelName, liveDescriptors);
+        List<ZLinkClientServerServerDescriptor> previous =
+                inStateLane(() -> lastLiveDescriptors.getOrDefault(channelName, List.of()));
+        boolean deferRemoval =
+                inStateLane(
+                        () ->
+                                deferMissingDescriptors(
+                                        scanStartedAt,
+                                        storeRecoveredAtNanos.get(channelName),
+                                        ownerLeaseTtl));
+        List<ZLinkClientServerServerDescriptor> snapshot =
+                descriptorsForScan(liveDescriptors, previous, deferRemoval);
+        inStateLane(
+                () -> {
+                    lastLiveDescriptors.put(channelName, snapshot);
+                    return null;
+                });
+        sockets.replaceClientServerAutomaticDescriptors(channelName, snapshot);
+    }
+
+    static boolean deferMissingDescriptors(
+            long scanStartedAt, Long recoveredAt, Duration ownerLeaseTtl) {
+        return recoveredAt != null && scanStartedAt - recoveredAt < ownerLeaseTtl.toNanos();
+    }
+
+    private void markStoreReadFailed(String channelName) {
+        inStateLane(
+                () -> {
+                    storeReadFailedChannels.add(channelName);
+                    storeRecoveredAtNanos.remove(channelName);
+                    return null;
+                });
+    }
+
+    static List<ZLinkClientServerServerDescriptor> descriptorsForScan(
+            List<ZLinkClientServerServerDescriptor> live,
+            List<ZLinkClientServerServerDescriptor> previous,
+            boolean deferRemoval) {
+        if (!deferRemoval) return List.copyOf(live);
+        List<ZLinkClientServerServerDescriptor> result = new ArrayList<>(live);
+        Set<String> present = new HashSet<>();
+        for (ZLinkClientServerServerDescriptor descriptor : live) {
+            present.add(ZLinkEndpointNotation.normalize(descriptor.endpoint()));
+        }
+        for (ZLinkClientServerServerDescriptor descriptor : previous) {
+            if (!present.contains(ZLinkEndpointNotation.normalize(descriptor.endpoint()))) {
+                result.add(descriptor);
+            }
+        }
+        return List.copyOf(result);
     }
 
     private static ZLinkClientServerServerDescriptor descriptor(
