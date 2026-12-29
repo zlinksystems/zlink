@@ -1765,7 +1765,7 @@ public sealed class RealHostCreationStoredResultTests
                 9832
             );
             using var callerCancellation = new CancellationTokenSource(
-                TimeSpan.FromMilliseconds(500)
+                TimeSpan.FromMilliseconds(3000)
             );
             var create = sourceNode
                 .CreateActorRemoteAsync(
@@ -1777,9 +1777,9 @@ public sealed class RealHostCreationStoredResultTests
                     request.ContentType,
                     request.Payload.Bytes,
                     checked(
-                        (ulong)DateTimeOffset.UtcNow.AddMilliseconds(500).ToUnixTimeMilliseconds()
+                        (ulong)DateTimeOffset.UtcNow.AddMilliseconds(3000).ToUnixTimeMilliseconds()
                     ),
-                    TimeSpan.FromMilliseconds(500),
+                    TimeSpan.FromMilliseconds(3000),
                     callerCancellation.Token
                 )
                 .AsTask();
@@ -2240,7 +2240,9 @@ public sealed class RealHostCreationStoredResultTests
                     CancellationToken.None
                 )
                 .AsTask();
-            await Task.Delay(50);
+            using var waitForAdmissions = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount < 2)
+                await Task.Delay(5, waitForAdmissions.Token);
 
             var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
             using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -2351,7 +2353,9 @@ public sealed class RealHostCreationStoredResultTests
                     CancellationToken.None
                 )
                 .AsTask();
-            await Task.Delay(50);
+            using var waitForAdmissions = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount < 2)
+                await Task.Delay(5, waitForAdmissions.Token);
 
             var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
             using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));

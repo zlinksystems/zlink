@@ -10790,7 +10790,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     )
             );
             RegisterRemoteUserSpotOperation(key, candidate, out invocation);
-            var replyLease = candidateReplyLease;
             if (!ReferenceEquals(invocation, candidate))
             {
                 if (!SameUserSpotOperation(invocation.Record, record))
@@ -10808,7 +10807,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     }
                     finally
                     {
-                        replyLease?.Dispose();
+                        candidateReplyLease?.Dispose();
                     }
                     return;
                 }
@@ -10825,12 +10824,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         record.Command,
                         key,
                         invocation,
-                        replyLease
+                        candidateReplyLease
                     )
                 )
             )
             {
-                replyLease?.Dispose();
+                candidateReplyLease?.Dispose();
                 ingressOwner.Dispose();
             }
         }
@@ -10990,10 +10989,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         IDisposable? replyLease
     )
     {
-        UserSpotOperationTerminal? terminal = null;
         try
         {
-            terminal = await invocation.Task.ConfigureAwait(false);
+            var terminal = await invocation.Task.ConfigureAwait(false);
             if (terminal is null)
                 return;
             var replyParts = ReencodeActorCreateReply(
@@ -11299,7 +11297,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     )
             );
             RegisterRemoteActorCreateOperation(key, candidate, out invocation);
-            var replyLease = candidateReplyLease;
             if (!ReferenceEquals(invocation, candidate))
             {
                 if (!SameActorCreateOperation(invocation.Record, record))
@@ -11316,7 +11313,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     }
                     finally
                     {
-                        replyLease?.Dispose();
+                        candidateReplyLease?.Dispose();
                     }
                     return;
                 }
@@ -11332,12 +11329,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         operation.Correlation,
                         key,
                         invocation,
-                        replyLease
+                        candidateReplyLease
                     )
                 )
             )
             {
-                replyLease?.Dispose();
+                candidateReplyLease?.Dispose();
                 ingressOwner.Dispose();
             }
         }
@@ -11508,10 +11505,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         IDisposable? replyLease
     )
     {
-        ActorCreateOperationTerminal? terminal = null;
         try
         {
-            terminal = await invocation.Task.ConfigureAwait(false);
+            var terminal = await invocation.Task.ConfigureAwait(false);
             if (terminal is null)
                 return;
             byte[]? payload = null;
