@@ -111,21 +111,35 @@ function isMessageItself(value: unknown, type: unknown): boolean {
   if (!isPlainObject(value)) {
     return false;
   }
-  const reflectionType = isProtobufReflectionTypeLike(type)
-    ? type
-    : (expected as Function & { $type?: unknown }).$type;
-  if (!isProtobufReflectionTypeLike(reflectionType)) {
-    return false;
+  if (isProtobufReflectionTypeLike(type)) {
+    if (
+      Object.keys(value).some((field) => !Object.prototype.hasOwnProperty.call(type.fields, field))
+    ) {
+      return false;
+    }
+    return typeof type.verify === 'function' && type.verify(value) === null;
   }
+
+  const staticType = expected as Function & {
+    fromObject?: (object: Record<string, unknown>) => object;
+    verify?: (object: Record<string, unknown>) => string | null;
+  };
+  const prototype = staticType.prototype as Record<string, unknown> | undefined;
+  const fields =
+    prototype === undefined
+      ? undefined
+      : new Set(Object.keys(prototype).filter((field) => typeof prototype[field] !== 'function'));
   if (
-    Object.keys(value).some(
-      (field) => !Object.prototype.hasOwnProperty.call(reflectionType.fields, field)
-    )
+    fields === undefined ||
+    typeof staticType.verify !== 'function' ||
+    Object.keys(value).length === 0 ||
+    Object.keys(value).some((field) => !fields.has(field)) ||
+    staticType.verify(value) !== null
   ) {
     return false;
   }
-  const verify = (reflectionType as typeof reflectionType & { verify?: unknown }).verify;
-  return typeof verify === 'function' && verify.call(reflectionType, value) === null;
+  staticType.fromObject?.(value);
+  return true;
 }
 
 function isPlainObject(value: object): boolean {

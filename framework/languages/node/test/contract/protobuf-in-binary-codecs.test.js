@@ -222,6 +222,40 @@ test('the Protobuf codec accepts a matching plain object and rejects malformed p
   assert.throws(() => codec.decode(codec.encode(new Note({ text: 'ok' })), String), TypeError);
 });
 
+test('static Protobuf classes accept matching plain objects and reject malformed payloads', (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options] of [
+    ['static-kept.js', []],
+    ['static-kept-no-convert.js', ['--no-convert']]
+  ]) {
+    const Message = require(generate(filename, options)).zlink.codec.generated.Kept;
+    const codec = protobuf.createZlinkStreamProtobufCodec(Message);
+    const plain = { ids: [1, 2], text: 'kept' };
+    const encoded = codec.encode(plain);
+    assert.deepEqual(
+      codec.decode(encoded, Message),
+      Message.decode(Message.encode(plain).finish()),
+      filename
+    );
+
+    assert.equal(Message.verify({}), null, `${filename} accepts an empty object`);
+    assert.equal(Message.verify({ extra: undefined }), null, `${filename} ignores undefined keys`);
+    if (typeof Message.fromObject === 'function') {
+      assert.deepEqual(Object.keys(Message.fromObject({ extra: undefined })), ['ids']);
+    }
+
+    for (const value of [
+      { ids: ['wrong'], text: 'kept' },
+      { ids: [1, 2], text: 3 },
+      { ...plain, constructor: Message },
+      { ...plain, extra: undefined },
+      {}
+    ]) {
+      assert.throws(() => codec.encode(value), TypeError, filename);
+    }
+  }
+});
+
 test('Protobuf codec types must expose both encode and decode', () => {
   const codec = protobuf.createZlinkStreamProtobufCodec(Note);
   class EncodeOnly {
@@ -316,7 +350,10 @@ test('connector preserves ValidationFailed codec exceptions and maps other codes
   try {
     await validationClient.connect();
     await otherClient.connect();
-    assert.throws(() => validationClient.send({}), (failure) => failure === validationFailure);
+    assert.throws(
+      () => validationClient.send({}),
+      (failure) => failure === validationFailure
+    );
     assert.throws(
       () => otherClient.send({}),
       (failure) =>
