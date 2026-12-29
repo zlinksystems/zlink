@@ -752,11 +752,13 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void checkDrainWaiters() {
         if (!clientServerDraining || drainWaiters.isEmpty()) return;
+        List<Runnable> snapshot = List.copyOf(drainWaiters);
+        if (snapshot.isEmpty()) return;
         List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targets = targetSnapshots();
         boolean hasReadyWeightedServer =
                 targets.stream().anyMatch(target -> target.ready() && target.weight() > 0);
         if (hasReadyWeightedServer) return;
-        for (Runnable waiter : drainWaiters) {
+        for (Runnable waiter : snapshot) {
             if (drainWaiters.remove(waiter)) waiter.run();
         }
     }
