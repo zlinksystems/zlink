@@ -2993,8 +2993,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         state.routeEstablished = reported && !state.serials().admissionSealed();
     }
 
-    private void closeSessionForTransportError(
-            SessionState state, String source, Throwable failure) {
+    void closeSessionForTransportError(SessionState state, String source, Throwable failure) {
         boolean claimed =
                 inStateLane(
                         () -> {
@@ -3022,12 +3021,25 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private void disconnectPhysicalSession(
             SessionState state, ZLinkStreamError error, Throwable failure) {
         try {
-            state.stream().disconnectPeer(state.routingId());
-        } catch (RuntimeException disconnectFailure) {
-            failure.addSuppressed(disconnectFailure);
-            reportDisconnectPeerFailure(state.routingId(), disconnectFailure);
+            try {
+                state.stream().disconnectPeer(state.routingId());
+            } catch (RuntimeException disconnectFailure) {
+                if (disconnectFailure != failure) {
+                    try {
+                        failure.addSuppressed(disconnectFailure);
+                    } catch (RuntimeException ignored) {
+                        // Diagnostics must not prevent the ordinary Session close.
+                    }
+                }
+                try {
+                    reportDisconnectPeerFailure(state.routingId(), disconnectFailure);
+                } catch (RuntimeException ignored) {
+                    // Diagnostics must not prevent the ordinary Session close.
+                }
+            }
+        } finally {
+            disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
         }
-        disconnectSession(state, () -> transportErrorDisconnectSessionStage(state, error));
     }
 
     private void reportDisconnectPeerFailure(RoutingId routingId, RuntimeException failure) {

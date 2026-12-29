@@ -5215,8 +5215,10 @@ final class ZLinkStreamRuntimeIngressTest {
     void relocationTimeoutFailsHeldRelayBeforeDisconnectNotificationCompletes() throws Exception {
         var notificationStarted = new CountDownLatch(1);
         var notification = new CompletableFuture<Void>();
+        var heldRelay = new AtomicReference<CompletableFuture<Void>>();
+        var heldRelayFailedBeforeNotification = new AtomicBoolean();
         FakeStream stream = new FakeStream();
-        var fixture = startReplacement(stream, Duration.ofMillis(25));
+        var fixture = startReplacement(stream, Duration.ofMillis(500));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
@@ -5224,6 +5226,9 @@ final class ZLinkStreamRuntimeIngressTest {
         fixture.actors()
                 .setDisconnectedNotifier(
                         ignored -> {
+                            CompletableFuture<Void> pending = heldRelay.get();
+                            heldRelayFailedBeforeNotification.set(
+                                    pending != null && pending.isCompletedExceptionally());
                             notificationStarted.countDown();
                             return notification;
                         });
@@ -5235,21 +5240,37 @@ final class ZLinkStreamRuntimeIngressTest {
                         actorRef,
                         PEER_A,
                         bindingGeneration);
-        fixture.runtime()
-                .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
-                .toCompletableFuture()
-                .join();
-        var held =
-                owner.find(actorRef.actorId())
-                        .orElseThrow()
-                        .relay(
-                                new ZLinkSessionDispatchContext(
-                                        "held-before-seal-timeout", Map.of(), false, null),
-                                ZLinkMessage.empty())
-                        .toCompletableFuture();
+        var sealed =
+                fixture.runtime()
+                        .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                        .toCompletableFuture()
+                        .join();
+        assertTrue(sealed.sealed());
+        var relayStarted = new CountDownLatch(1);
+        TestSession.dispatchHook =
+                (current, dispatch) -> {
+                    if (!dispatch.packetName().equals("held-before-seal-timeout")) return null;
+                    CompletableFuture<Void> pending =
+                            owner.find(actorRef.actorId())
+                                    .orElseThrow()
+                                    .relay(dispatch, ZLinkMessage.empty())
+                                    .toCompletableFuture();
+                    heldRelay.set(pending);
+                    relayStarted.countDown();
+                    return pending;
+                };
+        stream.enqueue(PEER_A, frame("held-before-seal-timeout", "{}"));
+        assertTrue(relayStarted.await(5, TimeUnit.SECONDS));
+        CompletableFuture<Void> held = heldRelay.get();
+        assertFalse(held.isDone());
+        Thread.sleep(100);
+        assertFalse(
+                held.isDone(),
+                "the IngressGate relay must remain pending before the seal deadline");
 
         assertTrue(notificationStarted.await(5, TimeUnit.SECONDS));
         assertTrue(held.isCompletedExceptionally());
+        assertTrue(heldRelayFailedBeforeNotification.get());
         assertFalse(notification.isDone());
         assertTrue(owner.find(actorRef.actorId()).isPresent());
         notification.complete(null);
@@ -5270,6 +5291,21 @@ final class ZLinkStreamRuntimeIngressTest {
         var disconnectedActorCallbacks = new CopyOnWriteArrayList<String>();
         FakeStream stream =
                 new FakeStream() {
+                    @Override
+                    public CompletionStage<Void> relayBoundActorAsync(
+                            RoutingId sessionRid,
+                            String actorId,
+                            long sourceSessionSequence,
+                            ZLinkStreamHeader header,
+                            List<Message> parts) {
+                        if (actorId.equals("other-actor")
+                                && header.packetName().equals("accepted-other-actor-send")) {
+                            acceptedSendStarted.countDown();
+                            return acceptedSend;
+                        }
+                        return CompletableFuture.completedFuture(null);
+                    }
+
                     @Override
                     public void disconnectPeer(RoutingId routingId) {
                         super.disconnectPeer(routingId);
@@ -5302,11 +5338,6 @@ final class ZLinkStreamRuntimeIngressTest {
                                 ? owner.find(otherRef.actorId())
                                         .orElseThrow()
                                         .relay(dispatch, ZLinkMessage.empty())
-                                        .thenCompose(
-                                                ignored -> {
-                                                    acceptedSendStarted.countDown();
-                                                    return acceptedSend;
-                                                })
                                 : null;
         stream.enqueue(PEER_A, frame("accepted-other-actor-send", "{}"));
         assertTrue(acceptedSendStarted.await(5, TimeUnit.SECONDS));
@@ -5344,7 +5375,21 @@ final class ZLinkStreamRuntimeIngressTest {
     @Test
     void monitorDisconnectWinsBeforeSealTimeoutAndClosesTheExactSessionOnce() throws Exception {
         FakeStream stream = new FakeStream();
-        var fixture = startReplacement(stream, Duration.ofMillis(40));
+        var peerSessions =
+                new java.util.concurrent.ConcurrentHashMap<
+                        RoutingId, ZLinkStreamRuntime.SessionState>();
+        var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
+        sessions.put("stream", peerSessions);
+        var fixture =
+                startReplacement(
+                        stream,
+                        new ZLinkStateLane(),
+                        () -> true,
+                        ZLinkStreamRuntime::newReplyRetryExecutor,
+                        generation -> generation == 5,
+                        System::nanoTime,
+                        sessions,
+                        Duration.ofMillis(40));
         runtimes.add(fixture.runtime());
         TestSession session = awaitSession();
         assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
@@ -5365,6 +5410,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                 actorRef.nodeRid()))
                 .toCompletableFuture()
                 .join();
+        ZLinkStreamRuntime.SessionState retiredSession = peerSessions.get(PEER_A);
+        assertTrue(retiredSession != null);
         var owner = fixture.runtime().sessionActors("stream", PEER_A);
         long bindingGeneration = owner.boundBindingGeneration(actorRef.actorId()).orElseThrow();
         var seal =
@@ -5384,11 +5431,28 @@ final class ZLinkStreamRuntimeIngressTest {
                 session.transportClosed.get(5, TimeUnit.SECONDS));
         assertEquals(1, session.transportErrors.size());
         assertEquals(1, session.transportCallbacks.stream().filter("disconnected"::equals).count());
-        Thread.sleep(60);
+        awaitCondition(
+                () -> !peerSessions.containsKey(PEER_A), "the first Session was not removed");
+
+        stream.enqueue(PEER_A, frame("reconnected-session", "{}"));
+        awaitCondition(() -> TestSession.created.size() == 2, "Session 2 did not reconnect");
+        TestSession reconnectedSession = TestSession.created.get(1);
+        assertTrue(reconnectedSession.dispatchLatch.await(5, TimeUnit.SECONDS));
+        assertSame(reconnectedSession, TestSession.lastSession.get());
+        assertNotSame(retiredSession, peerSessions.get(PEER_A));
+
+        fixture.runtime()
+                .closeSessionForTransportError(
+                        retiredSession, "relocation", new IllegalStateException("late close"));
         assertEquals(
                 0,
                 stream.disconnectCalls.get(),
-                "the expired seal deadline must not disconnect the already closed Session");
+                "a delayed close for Session 1 must not disconnect Session 2");
+        stream.enqueue(PEER_A, frame("session-two-still-open", "{}"));
+        awaitCondition(
+                () -> reconnectedSession.packetNames.contains("session-two-still-open"),
+                "the delayed close retired Session 2");
+        assertFalse(reconnectedSession.transportClosed.isDone());
     }
 
     private static ZLinkServiceM6BWireCodec.SessionRelocationRoute sessionAbort(

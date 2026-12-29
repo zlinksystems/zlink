@@ -2093,6 +2093,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 .findFirst()
                                                 .orElse(null);
                                 if (routeFlights.get(key) != flight
+                                        || relocationStopped
+                                        || relocationFailed
                                         || current != flight.sourceRoute()
                                         || !current.matchesSource(flight.update())
                                         || liveActor != flight.actor()
