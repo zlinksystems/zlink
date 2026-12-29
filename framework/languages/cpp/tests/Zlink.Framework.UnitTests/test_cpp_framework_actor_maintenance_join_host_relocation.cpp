@@ -90,6 +90,13 @@ void verify_relocation_callback (bool await_inside)
     const auto moved = follow_up.get ().result_for (wait_budget);
     ASSERT_TRUE (moved && *moved);
     EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto repeated = request ().result_for (wait_budget);
+    ASSERT_TRUE (repeated && *repeated);
+    EXPECT_EQ (repeated->value ().outcome, moved->value ().outcome);
+    EXPECT_EQ (repeated->value ().reason, moved->value ().reason);
+    EXPECT_EQ (repeated->value ().mode, moved->value ().mode);
+    EXPECT_EQ (repeated->value ().effective_target_application_version,
+               moved->value ().effective_target_application_version);
     EXPECT_EQ (gate.attempts.load (), 2);
     EXPECT_EQ (host.app.shutdown (wait_budget).result ().value ().outcome,
                fw::termination_outcome_t::stopped);

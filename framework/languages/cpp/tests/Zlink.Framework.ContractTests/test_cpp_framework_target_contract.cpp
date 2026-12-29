@@ -1144,14 +1144,7 @@ int main ()
                   "CPP-DISP-001",
                   "MeshNode application executor still exposes a queue-capacity failure");
 
-    /* CPP-RELOC-001 — only a successful relocation is terminal. A blocked
-     * worker is joined and the next call starts a fresh preflight. */
-    gate.require (
-      app_runtime.find ("result.outcome == relocation_outcome_t::relocated") != std::string::npos
-        && app_runtime.find ("operation.started = operation.terminal") != std::string::npos
-        && app_runtime.find ("completed_worker.join ()") != std::string::npos,
-      "CPP-RELOC-001", "blocked relocation results are still retained as terminal state");
-
+    // CPP-RELOC-001 is exercised by the HostRelocationSectionSix tests.
     /* CPP-RELOC-002 — a missing descriptor or admitted peer is rechecked
      * against the shared relocation deadline and Location polling policy. */
     gate.require (app_runtime.find ("relocation_topology_preflight_until") != std::string::npos
