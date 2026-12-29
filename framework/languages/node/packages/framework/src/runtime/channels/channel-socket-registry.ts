@@ -785,12 +785,12 @@ export class ZLinkChannelSocketRegistry {
       const peer = clientChannel.peersByEndpoint.get(endpoint);
       const retiringConnectionId = clientChannel.automaticEndpointsAwaitingDisconnect.get(endpoint);
       if (
-        !options.disconnectRemovedEndpoints &&
+        options.disconnectRemovedEndpoints !== true &&
         endpoint !== options.removedManualEndpoint &&
         retiringConnectionId !== undefined &&
         peer?.connectionId === retiringConnectionId &&
         !(localServer !== undefined && matchesLocalServerLoopback(localServer, endpoint)) &&
-        peer?.hasObservedWeight === true &&
+        peer.hasObservedWeight === true &&
         peer.weight === 0
       ) {
         continue;
@@ -823,7 +823,7 @@ export class ZLinkChannelSocketRegistry {
         (options.onError ?? this.oneWayFailureSink)?.(error);
       }
     }
-    if (options.disconnectRemovedEndpoints) {
+    if (options.disconnectRemovedEndpoints === true) {
       clientChannel.automaticEndpointsAwaitingDisconnect.clear();
     }
     if (changed) {
