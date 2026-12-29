@@ -142,7 +142,7 @@ task_t<R> continue_task (task_t<T> pending, Next next)
     }
 }
 
-/* The one blocking wait for a Location or Relocation Store chain on an
+/* The one blocking wait for a Location Store chain on an
  * infrastructure thread (execution gate §1, §13). `start` begins the chain
  * inside the scope, so every continuation it registers resumes on the thread
  * that completes the Store step instead of the handler executor; the wait

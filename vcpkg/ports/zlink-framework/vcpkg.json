@@ -15,12 +15,8 @@
     "opentelemetry-cpp",
     "openssl",
     "protobuf",
-    {
-      "name": "redis-plus-plus",
-      "features": [
-        "async-std"
-      ]
-    },
+    "grpc",
+    "yyjson",
     {
       "name": "vcpkg-cmake",
       "host": true

@@ -15,9 +15,7 @@
 namespace zlink::samples::zoneworld
 {
 
-// The application desired-state store is deliberately separate from the
-// Framework Location and Relocation Store providers.  It uses the same Redis
-// deployment but its own key namespace, as required by the sample contract.
+// ZoneWorld stores desired state in its own Redis namespace, separately from the Location Store.
 class maintenance_store_t
 {
   public:

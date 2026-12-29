@@ -33,7 +33,7 @@
 | `common: projection 삭제 뒤 replay로 복원` | `Server/Common/workflow_logic.hpp`, `Client/main.cpp` | validation | done | projection delete 후 continue와 rebuild endpoint로 복원한다. |
 | `common: 성공, 재고 실패, 결제 실패 event 순서 evidence` | `Server/CommerceApi/main.cpp`, `run_sample.sh` | validation | done | `/self-check/assert`가 event 순서, payment failure, released reservation, owner 분산 evidence를 확인한다. |
 | `common: 주문 상태는 무손실 저장소에 남긴다` | `Server/Common/store.hpp` | storage | done | Redis state key와 lock key를 사용해 모든 server process가 같은 state를 읽고 쓴다. |
-| `common: location store는 공유 저장소를 사용한다` | `Server/Configuration/location_store.hpp`, role별 `main.cpp` | location-store | done | Redis location store를 등록하고 runner가 모든 role의 location-store-claim log를 확인한다. |
+| `common: location store는 공유 저장소를 사용한다` | `Server/Configuration/location_store.hpp`, role별 `main.cpp` | location-store | done | etcd Location Store를 등록하고 runner가 모든 role의 location-store-claim log를 확인한다. |
 | `common: OrderId별 owner 분산` | `Server/Configuration/sample_topology.hpp`, `Client/main.cpp`, `Server/OrderWorkflow/main.cpp` | validation | done | C++는 stable owner index로 workflow-a/workflow-b에 분산하고, owner process의 order별 `OrderWorkflowSpot`에서 command를 실행한다. |
 | `common: compact 구현 금지` | `Server/CommerceApi`, `Server/OrderWorkflow`, `Client` | structure | done | API, workflow, client를 별도 실행 파일로 유지한다. |
 
