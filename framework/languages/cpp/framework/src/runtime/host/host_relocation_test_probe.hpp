@@ -17,7 +17,6 @@ inline std::function<std::stop_token ()> settlement_wait_owner_source;
 inline std::function<void (std::stop_token)> settlement_wait_owner_observer;
 inline std::function<task_t<void> ()> after_cutover_submission;
 inline std::function<task_t<void> ()> before_target_authority_commit;
-inline std::function<void ()> before_relocation_worker_exit;
 inline void (*before_shutdown_worker_start) () = nullptr;
 } // namespace zlink::framework::runtime
 #endif

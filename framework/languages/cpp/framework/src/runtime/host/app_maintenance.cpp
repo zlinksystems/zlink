@@ -37,6 +37,42 @@
 namespace zlink::framework::detail
 {
 
+void app_state_t::relocation_operation_t::start_worker_locked (std::function<void ()> run)
+{
+    // Allocate the slot before starting the worker so an allocation failure
+    // cannot destroy a running future while the caller holds the mutex.
+    auto &slot = workers.emplace_back ();
+    try {
+        slot = std::async (std::launch::async, [this, own = &slot, run = std::move (run)] {
+            run ();
+            std::list<std::future<void>> finished;
+            std::lock_guard lock (mutex);
+            for (auto it = workers.begin (); it != workers.end ();) {
+                auto current = it++;
+                if (&*current != own
+                    && current->wait_for (std::chrono::seconds::zero ())
+                         == std::future_status::ready)
+                    finished.splice (finished.end (), workers, current);
+            }
+        });
+    }
+    catch (...) {
+        workers.pop_back ();
+        throw;
+    }
+}
+
+void app_state_t::relocation_operation_t::join_workers ()
+{
+    std::list<std::future<void>> remaining;
+    {
+        std::lock_guard lock (mutex);
+        remaining.swap (workers);
+    }
+    for (auto &worker : remaining)
+        worker.wait ();
+}
+
 void app_state_t::wait_relocation_cleanup ()
 {
     {
@@ -753,23 +789,11 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
             operation.result.effective_target_application_version =
               preflight.effective_target_application_version;
             auto *state = _state.get ();
-            // A completion can await the next request. The new worker must
-            // publish its own result before joining the previous worker.
-            auto previous = std::make_shared<std::thread> ();
-            previous->swap (operation.worker);
             try {
-                operation.worker = std::thread ([state, previous] {
-                    (void) run_shared_relocation (*state).result ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-                    if (!previous->joinable () && runtime::before_relocation_worker_exit)
-                        runtime::before_relocation_worker_exit ();
-#endif
-                    if (previous->joinable ())
-                        previous->join ();
-                });
+                operation.start_worker_locked (
+                  [state] { (void) run_shared_relocation (*state).result (); });
             }
             catch (...) {
-                operation.worker.swap (*previous);
                 operation.started = false;
                 operation.deadline_at.reset ();
                 throw;

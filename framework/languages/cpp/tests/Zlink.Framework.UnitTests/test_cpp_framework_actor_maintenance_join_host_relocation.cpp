@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
@@ -55,13 +56,6 @@ class publication_gate_t final : public fw::hosted_service_t,
 
 void verify_relocation_callback (bool await_inside)
 {
-    std::promise<void> worker_release;
-    auto release = worker_release.get_future ().share ();
-    struct reset_t
-    {
-        ~reset_t () { fw::runtime::before_relocation_worker_exit = {}; }
-    } reset;
-    fw::runtime::before_relocation_worker_exit = [&] { release.wait (); };
     host_t host;
     auto service = std::make_unique<publication_gate_t> ();
     auto &gate = *service;
@@ -92,7 +86,6 @@ void verify_relocation_callback (bool await_inside)
     gate.release.set_value ();
     EXPECT_EQ (entered, std::future_status::ready);
     const auto status = follow_up.wait_for (wait_budget * 2);
-    worker_release.set_value ();
     EXPECT_EQ (status, std::future_status::ready);
     const auto moved = follow_up.get ().result_for (wait_budget);
     ASSERT_TRUE (moved && *moved);
@@ -110,6 +103,35 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallback)
 TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallbackResult)
 {
     verify_relocation_callback (true);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixWorkers)
+{
+    fw::detail::app_state_t::relocation_operation_t operation;
+    std::promise<void> release;
+    auto gate = release.get_future ().share ();
+    {
+        std::lock_guard lock (operation.mutex);
+        operation.start_worker_locked ([gate] { gate.wait (); });
+    }
+    for (int i = 0; i != 4; ++i) {
+        std::future<void> *worker;
+        {
+            std::lock_guard lock (operation.mutex);
+            operation.start_worker_locked ([] {});
+            worker = &operation.workers.back ();
+        }
+        // Only this worker runs the reaper while the original is held.
+        if (worker->wait_for (wait_budget) != std::future_status::ready) {
+            ADD_FAILURE () << "worker completion must be independent";
+            break;
+        }
+        std::lock_guard lock (operation.mutex);
+        EXPECT_EQ (operation.workers.size (), 2u);
+    }
+    release.set_value ();
+    operation.join_workers ();
+    EXPECT_TRUE (operation.workers.empty ());
 }
 
 enum class policy_subject_t
