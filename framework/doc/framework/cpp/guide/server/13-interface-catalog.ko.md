@@ -150,7 +150,7 @@ tick 둘을 받는다([Spot](21-spot.ko.md) §6.1).
 | 타입 | 성격 |
 | --- | --- |
 | `location_store_t` | 직접 구현하거나 제공 구현을 사용한다 |
-| `redis_location_store_t` · `redis_location_options_t` | Redis 구현과 설정 |
+| `etcd_location_store_t` · `etcd_location_options_t` | etcd 구현과 설정 |
 | `location_options_t` | 동작 값([16. Options](16-options.ko.md) §5) |
 | `location_readiness_t` | 필요한 peer가 Ready인지 |
 | `location_runtime_query_t` | 상태와 topology 조회 |

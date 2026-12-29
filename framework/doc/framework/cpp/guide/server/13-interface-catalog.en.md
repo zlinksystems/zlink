@@ -151,7 +151,7 @@ its shape differs from the other four languages ([STREAM](23-stream.en.md)).
 | Type | Nature |
 | --- | --- |
 | `location_store_t` | Implement directly or use a provided implementation |
-| `redis_location_store_t` · `redis_location_options_t` | The Redis implementation and its settings |
+| `etcd_location_store_t` · `etcd_location_options_t` | The etcd implementation and its settings |
 | `location_options_t` | Behavior values ([16. Options](16-options.en.md) §5) |
 | `location_readiness_t` | Whether the required peers are Ready |
 | `location_runtime_query_t` | Status and topology queries |

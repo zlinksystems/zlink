@@ -25,7 +25,7 @@ directly.
 | [Spot instance](04-spot-instance.en.md) | Drafted | 12-spot-messaging, 15-spot-actor, 16-spot-address-messaging, 17-stage-wrapper-on-spot |
 | [Actor relocation](05-actor-relocation.en.md) | Drafted | 14-actor-model, 15-spot-actor, 20-session-actor-dispatch, 30-host-relocation-flow |
 | [Stream session](06-stream-session.en.md) | Drafted | 19-stream-session, 20-session-actor-dispatch |
-| [Location authority](07-location-authority.en.md) | Drafted | 21-location-runtime, 22-location-store-redis, 23-relocation-store-redis, 30-host-relocation-flow |
+| [Location authority](07-location-authority.en.md) | Drafted | 01-location-runtime, 02-location-store, 07-location-store-etcd |
 | [Observability diagnostics](08-observability-diagnostics.en.md) | Drafted | 24-runtime-monitoring, 25-runtime-metrics, 26-message-flow-tracing, 27-flow-correlation, 29-transport-liveness |
 
 **C++-specific scope decision.** The C++ guide has HTTP Hosting (chapters 18-21) beyond the
