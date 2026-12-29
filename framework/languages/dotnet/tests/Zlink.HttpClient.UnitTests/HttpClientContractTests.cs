@@ -871,6 +871,130 @@ public sealed class HttpClientContractTests
         Assert.IsType<TimeoutException>(failure.InnerException);
     }
 
+    // One attempt must end by its own timeout in every stage, and the elapsed
+    // time must show the deadline was the attempt budget rather than a hang.
+    private static async Task AssertAttemptDeadlineExceededAsync(Func<Task> run, int timeoutMs)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(run);
+        stopwatch.Stop();
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+        Assert.IsType<TimeoutException>(failure.InnerException);
+        Assert.True(
+            stopwatch.ElapsedMilliseconds >= timeoutMs - 25,
+            $"elapsed={stopwatch.ElapsedMilliseconds}ms is below timeout {timeoutMs}ms"
+        );
+        Assert.True(
+            stopwatch.ElapsedMilliseconds < timeoutMs + 2000,
+            $"elapsed={stopwatch.ElapsedMilliseconds}ms exceeds timeout {timeoutMs}ms"
+        );
+    }
+
+    [Fact]
+    public async Task Request_timeout_covers_a_stalled_response_body()
+    {
+        var head = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1024\r\nConnection: keep-alive\r\n\r\nx"
+        );
+        using var server = new StalledRawServer(head);
+        using var client = ZLinkHttpClient
+            .Create(server.BaseUrl)
+            .Timeout(TimeSpan.FromMilliseconds(150))
+            .Build();
+
+        await AssertAttemptDeadlineExceededAsync(
+            async () => await client.Get("/stalled").AsyncRaw(),
+            150
+        );
+    }
+
+    [Fact]
+    public async Task Request_timeout_covers_redirect_hops_within_one_attempt()
+    {
+        var hops = 0;
+        using var server = new TestHttpServer(async ctx =>
+        {
+            await Task.Delay(120);
+            hops++;
+            if (hops == 1)
+            {
+                ctx.Response.StatusCode = 302;
+                ctx.Response.Headers.Append("Location", "/second");
+                return;
+            }
+
+            await ctx.Response.WriteAsync(200, "{}");
+        });
+        using var client = ZLinkHttpClient
+            .Create(server.BaseUrl)
+            .Timeout(TimeSpan.FromMilliseconds(200))
+            .FollowRedirects(2)
+            .Build();
+
+        await AssertAttemptDeadlineExceededAsync(
+            async () => await client.Get("/first").AsyncRaw(),
+            200
+        );
+    }
+
+    [Fact]
+    public async Task Request_timeout_covers_connection_setup()
+    {
+        using var serverCert = TestCertificates.CreateSelfSigned(
+            "zlink-server",
+            TestCertificatePurpose.Server
+        );
+        var certPath = TestCertificates.WriteCertificatePem(serverCert);
+        try
+        {
+            using var server = new StalledRawServer(null);
+            using var client = ZLinkHttpClient
+                .Create($"https://127.0.0.1:{server.Port}")
+                .Timeout(TimeSpan.FromMilliseconds(150))
+                .TrustCertificateFile(certPath)
+                .Build();
+
+            await AssertAttemptDeadlineExceededAsync(
+                async () => await client.Get("/secure").AsyncRaw(),
+                150
+            );
+        }
+        finally
+        {
+            File.Delete(certPath);
+        }
+    }
+
+    [Fact]
+    public async Task Request_timeout_covers_proxied_connection_setup()
+    {
+        using var serverCert = TestCertificates.CreateSelfSigned(
+            "zlink-server",
+            TestCertificatePurpose.Server
+        );
+        var certPath = TestCertificates.WriteCertificatePem(serverCert);
+        try
+        {
+            using var target = new TlsTestServer(serverCert);
+            using var proxy = new StalledRawServer(null);
+            using var client = ZLinkHttpClient
+                .Create(target.BaseUrl)
+                .Timeout(TimeSpan.FromMilliseconds(150))
+                .TrustCertificateFile(certPath)
+                .Proxy($"http://127.0.0.1:{proxy.Port}")
+                .Build();
+
+            await AssertAttemptDeadlineExceededAsync(
+                async () => await client.Get("/secure").AsyncRaw(),
+                150
+            );
+        }
+        finally
+        {
+            File.Delete(certPath);
+        }
+    }
+
     [Fact]
     public async Task Max_response_body_size_is_enforced()
     {
