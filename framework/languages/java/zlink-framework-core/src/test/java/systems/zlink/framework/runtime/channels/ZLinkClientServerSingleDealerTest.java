@@ -46,6 +46,10 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.testsupport.ZLinkTestPorts;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -431,31 +435,22 @@ final class ZLinkClientServerSingleDealerTest {
                         Duration.ofSeconds(3),
                         "removed registration must be forgotten after disconnect");
 
-                DefaultZLinkFrameworkOptions replacementOptions =
-                        new DefaultZLinkFrameworkOptions();
-                replacementOptions
-                        .addClientServerChannel("replacement")
-                        .server()
-                        .setBindHost("127.0.0.1")
-                        .listen(port)
-                        .setWeight(100)
-                        .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
-                try (ZLinkFrameworkRuntime replacement = start(replacementOptions)) {
-                    long initialSequence =
-                            replacement.clientServerRuntime().snapshot("replacement").sequence();
-                    Thread.sleep(500);
+                try (ServerSocket listener = new ServerSocket()) {
+                    listener.bind(new InetSocketAddress("127.0.0.1", port));
+                    listener.setSoTimeout(500);
                     assertEquals(
                             0,
                             clientRuntime.connectedEndpointCount(),
                             "same-port listener must not trigger Core reconnect without a descriptor");
-                    ZLinkClientServerStatus replacementStatus =
-                            replacement.clientServerRuntime().snapshot("replacement");
-                    assertEquals(
-                            initialSequence,
-                            replacementStatus.sequence(),
-                            "replacement server must not observe an accepted Core connection during the 500 ms window");
-                    assertEquals(0, replacementStatus.readyTargetCount());
-                    assertTrue(replacementStatus.targets().isEmpty());
+                    assertThrows(
+                            SocketTimeoutException.class,
+                            () -> {
+                                try (Socket ignored = listener.accept()) {
+                                    // A Core reconnect attempt is a test failure; close the
+                                    // accepted socket.
+                                }
+                            },
+                            "Core must not attempt to reconnect to the same port without a descriptor");
                 }
             }
         } finally {
