@@ -43,17 +43,11 @@ internal sealed class ZLinkAdmissionQueueNode(
         internal CancellationTokenSource? Attempt;
     }
 
-    private sealed class Waiter(
-        PendingEnqueue pending,
-        long arrival,
-        CancellationToken token,
-        CancellationToken sessionStop
-    )
+    private sealed class Waiter(PendingEnqueue pending, long arrival, CancellationToken token)
     {
         internal PendingEnqueue Pending => pending;
         internal long Arrival => arrival;
         internal CancellationToken Token => token;
-        internal CancellationToken SessionStop => sessionStop;
         internal LinkedListNode<Waiter> Deadline = null!;
         internal LinkedListNode<Waiter> Member = null!;
         internal TaskCompletionSource<AdmissionDelivery> Reply { get; } =
@@ -72,32 +66,17 @@ internal sealed class ZLinkAdmissionQueueNode(
 
     private ulong Generation => mesh.Node.MeshStatus().LifecycleGeneration;
 
-    internal AdmissionConnection Connection(
-        string streamName,
-        RoutingId sessionRid,
-        string? sessionId = null
-    ) =>
-        new(
-            _nodeRid,
-            Generation,
-            streamName,
-            ZLinkAdmissionTicket.Encode(sessionRid.ToBytes()),
-            sessionId
-        );
+    internal AdmissionConnection Connection(string streamName, RoutingId sessionRid) =>
+        new(_nodeRid, Generation, streamName, ZLinkAdmissionTicket.Encode(sessionRid.ToBytes()));
 
-    internal ulong Verify(
-        string? ticket,
-        string streamName,
-        RoutingId sessionRid,
-        string? sessionId = null
-    )
+    internal ulong Verify(string? ticket, string streamName, RoutingId sessionRid)
     {
         var epoch = Volatile.Read(ref _epoch);
         if (epoch == 0 || ticket is null)
             return 0;
         return configuration.Ticket.Verify(
             ticket,
-            Connection(streamName, sessionRid, sessionId),
+            Connection(streamName, sessionRid),
             epoch,
             state.Registration.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
         )
@@ -109,8 +88,7 @@ internal sealed class ZLinkAdmissionQueueNode(
         string streamName,
         RoutingId sessionRid,
         CancellationToken cancellationToken,
-        CancellationToken sessionStop = default,
-        string? sessionId = null
+        CancellationToken sessionStop = default
     )
     {
         if (Volatile.Read(ref _disposed))
@@ -132,18 +110,15 @@ internal sealed class ZLinkAdmissionQueueNode(
                     EnsureStopRegistered();
                     token.ThrowIfCancellationRequested();
                     state.StopTokenSource.Token.ThrowIfCancellationRequested();
-                    var session = Session(streamName, sessionRid, sessionId);
+                    var session = Session(streamName, sessionRid);
                     if (!_bySession.TryGetValue(session, out var pending))
                     {
-                        pending = new PendingEnqueue(
-                            session,
-                            Connection(streamName, sessionRid, sessionId)
-                        );
+                        pending = new PendingEnqueue(session, Connection(streamName, sessionRid));
                         _bySession.Add(session, pending);
                         pending.Position = _pending.AddLast(pending);
                     }
 
-                    var caller = new Waiter(pending, arrival, token, sessionStop);
+                    var caller = new Waiter(pending, arrival, token);
                     caller.Member = pending.Waiters.AddLast(caller);
                     caller.Deadline = _deadlines.AddLast(caller);
                     if (_deadlines.First == caller.Deadline)
@@ -381,8 +356,7 @@ internal sealed class ZLinkAdmissionQueueNode(
         string streamName,
         RoutingId sessionRid,
         ulong epoch,
-        CancellationToken cancellationToken,
-        string? sessionId = null
+        CancellationToken cancellationToken
     )
     {
         if (configuration.GlobalLimit is null)
@@ -392,7 +366,7 @@ internal sealed class ZLinkAdmissionQueueNode(
         if (!location.IsOwnerLeaseValid(owner))
             return default;
 
-        var connection = Connection(streamName, sessionRid, sessionId);
+        var connection = Connection(streamName, sessionRid);
         var sequence = await _lane.RunAsync(() => checked(++_nextRequestSeq)).ConfigureAwait(false);
         ulong permit = 0;
         try
@@ -406,8 +380,7 @@ internal sealed class ZLinkAdmissionQueueNode(
                         streamName,
                         connection.SessionRid,
                         epoch,
-                        sequence,
-                        sessionId
+                        sequence
                     ),
                     cancellationToken
                 )
@@ -437,34 +410,20 @@ internal sealed class ZLinkAdmissionQueueNode(
         }
     }
 
-    internal ValueTask UsedAsync(
-        string streamName,
-        RoutingId sessionRid,
-        string? sessionId = null
-    ) =>
+    internal ValueTask UsedAsync(string streamName, RoutingId sessionRid) =>
         _lane.RunAsync(() =>
         {
-            _used.Add(Session(streamName, sessionRid, sessionId));
+            _used.Add(Session(streamName, sessionRid));
         });
 
-    internal ValueTask EndedAsync(
-        string streamName,
-        RoutingId sessionRid,
-        CancellationToken sessionStop,
-        string? sessionId = null
-    ) =>
+    internal ValueTask EndedAsync(string streamName, RoutingId sessionRid) =>
         _lane.RunAsync(() =>
         {
-            var session = Session(streamName, sessionRid, sessionId);
+            var session = Session(streamName, sessionRid);
             _ended.Add(session);
             if (_bySession.TryGetValue(session, out var pending))
-                for (var waiter = pending.Waiters.First; waiter is { } current; )
-                {
-                    var next = current.Next;
-                    if (current.Value.SessionStop == sessionStop)
-                        Cancel(current.Value);
-                    waiter = next;
-                }
+                while (pending.Waiters.First is { } first)
+                    Cancel(first.Value);
         });
 
     internal async ValueTask ReleaseAsync(ulong id)
@@ -571,11 +530,8 @@ internal sealed class ZLinkAdmissionQueueNode(
         return await call.Async<TReply>(cancellationToken);
     }
 
-    private static AdmissionSession Session(
-        string streamName,
-        RoutingId sessionRid,
-        string sessionId
-    ) => new(streamName, ZLinkAdmissionTicket.Encode(sessionRid.ToBytes()), sessionId);
+    private static AdmissionSession Session(string streamName, RoutingId sessionRid) =>
+        new(streamName, ZLinkAdmissionTicket.Encode(sessionRid.ToBytes()));
 
     internal readonly record struct PermitDecision(bool Granted, bool QueueRequired, ulong Id);
 }

@@ -182,8 +182,7 @@ internal sealed class ZLinkAdmissionQueue(
             request.NodeRid,
             request.NodeLifecycleGeneration,
             request.StreamName,
-            request.SessionRid,
-            request.SessionId
+            request.SessionRid
         );
 
     private AdmissionOwnerLease[] PermitOwners() =>
@@ -255,8 +254,7 @@ internal sealed class ZLinkAdmissionQueue(
                 connection.SessionRid,
                 "ticket",
                 Ticket: ticket,
-                ExpiresInMs: ZLinkAdmissionTicket.LifetimeMs,
-                SessionId: connection.SessionId
+                ExpiresInMs: ZLinkAdmissionTicket.LifetimeMs
             );
         }
 
@@ -269,8 +267,7 @@ internal sealed class ZLinkAdmissionQueue(
             connection.SessionRid,
             "position",
             position,
-            estimate,
-            SessionId: connection.SessionId
+            estimate
         );
     }
 
@@ -411,7 +408,7 @@ internal sealed class ZLinkAdmissionQueue(
 internal readonly record struct AdmissionNodeIdentity(string NodeRid, ulong Generation)
 {
     internal AdmissionConnection Connection(AdmissionSession session) =>
-        new(NodeRid, Generation, session.StreamName, session.SessionRid, session.SessionId);
+        new(NodeRid, Generation, session.StreamName, session.SessionRid);
 }
 
 internal readonly record struct AdmissionOwnerLease(string OwnerId, ulong Generation);

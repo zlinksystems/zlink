@@ -436,7 +436,6 @@
         <Compile Include="Runtime/StreamByteStreamUnreliableTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.PacketOrder.cs"/>
-        <Compile Include="Runtime/StreamSessionForcedCleanupTests.DisconnectedTombstone.cs"/>
         <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueWireTests.cs"/>
         <Compile Include="Runtime/AdmissionQueueFixtureTests.cs"/>

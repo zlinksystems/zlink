@@ -12,9 +12,7 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 {
     private readonly ZLinkSessionContext _context;
-    internal string AdmissionSessionId { get; } = Guid.NewGuid().ToString("N");
     internal bool AdmissionWasEnqueued => _enqueuedForAdmission;
-    internal CancellationToken AdmissionStopToken => _admissionClosed;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly string? _streamName;
     private bool _enqueuedForAdmission;
@@ -26,7 +24,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private LivenessTimer? _livenessTimer;
     private readonly ZLinkScopedHandlerInstanceOwner _handlerInstances;
     private IZLinkSession _handler = null!;
-    private readonly Action<ZLinkStreamSessionRuntime> _removeSession;
+    private readonly Action<string> _removeSession;
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly AsyncServiceScope _scope;
     private readonly ZLinkSessionSerialExecutor _serial;
@@ -68,7 +66,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
         Type? headerSessionType,
-        Action<ZLinkStreamSessionRuntime> removeSession,
+        Action<string> removeSession,
         string transport,
         TimeProvider timeProvider,
         bool actorDispatchEnabled = true,
@@ -125,7 +123,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         AsyncServiceScope scope,
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
-        Action<ZLinkStreamSessionRuntime> removeSession,
+        Action<string> removeSession,
         string transport,
         TimeProvider timeProvider,
         bool actorDispatchEnabled,
@@ -263,15 +261,10 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
         await CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
         await CaptureAsync(() => new ValueTask(cleanup)).ConfigureAwait(false);
-        Capture(() => _removeSession(this));
+        Capture(() => _removeSession(Stream.SessionId));
         if (_enqueuedForAdmission)
             await CaptureAsync(() =>
-                    _admissionQueue!.EndedAsync(
-                        _streamName!,
-                        Stream.RoutingId!.Value,
-                        _admissionClosed,
-                        AdmissionSessionId
-                    )
+                    _admissionQueue!.EndedAsync(_streamName!, Stream.RoutingId!.Value)
                 )
                 .ConfigureAwait(false);
         await CaptureAsync(_handlerInstances.DisposeAsync).ConfigureAwait(false);
@@ -871,8 +864,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                             _streamName!,
                             Stream.RoutingId!.Value,
                             lease.QueueEpoch,
-                            cancellationToken,
-                            AdmissionSessionId
+                            cancellationToken
                         )
                         .ConfigureAwait(false);
                     if (!decision.Granted)
@@ -893,7 +885,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     }
                     permit = decision.Id;
                     await admissionQueue
-                        .UsedAsync(_streamName!, Stream.RoutingId!.Value, AdmissionSessionId)
+                        .UsedAsync(_streamName!, Stream.RoutingId!.Value)
                         .ConfigureAwait(false);
                 }
                 if (_flow.Enabled(ZLinkMessageFlowOutcome.Dispatched))
@@ -972,8 +964,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     _streamName!,
                     Stream.RoutingId!.Value,
                     cancellationToken,
-                    _admissionClosed,
-                    AdmissionSessionId
+                    _admissionClosed
                 )
                 .ConfigureAwait(false);
             await ZLinkAdmissionStreamPackets

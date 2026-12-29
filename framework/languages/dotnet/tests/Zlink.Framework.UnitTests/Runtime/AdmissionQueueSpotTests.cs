@@ -5,26 +5,6 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class AdmissionQueueSpotTests
 {
-    [Fact]
-    public void Ending_previous_session_does_not_remove_reconnected_waiter_ticket()
-    {
-        var harness = new QueueHarness(1);
-        harness.Report("node", limit: 1);
-        var oldSession = Guid.NewGuid().ToString("N");
-        var newSession = Guid.NewGuid().ToString("N");
-        var previousTicket = harness.Enqueue("node", "same-rid", sessionId: oldSession);
-        var reconnected = harness.Enqueue("node", "same-rid", sessionId: newSession);
-        Assert.Equal("ticket", previousTicket.Kind);
-        Assert.Equal("position", reconnected.Kind);
-
-        var report = harness.Report("node", limit: 1, endedSessions: [("same-rid", oldSession)]);
-
-        var delivered = Assert.Single(report.Deliveries);
-        Assert.Equal(newSession, delivered.SessionId);
-        Assert.Equal("ticket", delivered.Kind);
-        Assert.True(harness.Admit("node", "same-rid", 1, sessionId: newSession).Granted);
-    }
-
     [Theory]
     [MemberData(nameof(Scenarios))]
     public void QueueScenario(string name, string json)
@@ -653,22 +633,11 @@ public sealed class AdmissionQueueSpotTests
             );
         }
 
-        internal AdmissionDelivery Enqueue(
-            string node,
-            string session,
-            ulong generation = 1,
-            string? sessionId = null
-        ) =>
+        internal AdmissionDelivery Enqueue(string node, string session, ulong generation = 1) =>
             Queue
                 .Enqueue(
                     new AdmissionEnqueue(
-                        new AdmissionConnection(
-                            Rid(node),
-                            generation,
-                            "login",
-                            Rid(session),
-                            sessionId
-                        )
+                        new AdmissionConnection(Rid(node), generation, "login", Rid(session))
                     )
                 )
                 .Delivery;
@@ -679,7 +648,6 @@ public sealed class AdmissionQueueSpotTests
             int inFlight = 0,
             string[]? used = null,
             string[]? ended = null,
-            (string Value, string SessionId)[]? endedSessions = null,
             ulong generation = 1,
             ulong[]? held = null,
             ulong resolved = 0
@@ -692,7 +660,7 @@ public sealed class AdmissionQueueSpotTests
                         Math.Max(limit, 1),
                         limit == 0 ? 1 : inFlight,
                         Sessions(used),
-                        Sessions(ended).Concat(Sessions(endedSessions)).ToArray(),
+                        Sessions(ended),
                         held ?? [],
                         resolved
                     ),
@@ -728,12 +696,8 @@ public sealed class AdmissionQueueSpotTests
             Assert.True(Admit(node, label, seq, _epoch, owner, lease, label).Granted);
         }
 
-        internal AdmissionPermitResult Admit(
-            string node,
-            string session,
-            ulong seq,
-            string? sessionId = null
-        ) => Admit(node, session, seq, _epoch, "o1", 3, session, sessionId);
+        internal AdmissionPermitResult Admit(string node, string session, ulong seq) =>
+            Admit(node, session, seq, _epoch, "o1", 3, session);
 
         internal AdmissionPermitResult Admit(
             string node,
@@ -742,8 +706,7 @@ public sealed class AdmissionQueueSpotTests
             ulong epoch,
             string owner,
             ulong lease,
-            string label,
-            string? sessionId = null
+            string label
         )
         {
             var result = Queue.Admit(
@@ -755,8 +718,7 @@ public sealed class AdmissionQueueSpotTests
                     "login",
                     Rid(session),
                     epoch,
-                    seq,
-                    sessionId
+                    seq
                 )
             );
             if (result.PermitId is { } id)
@@ -769,11 +731,5 @@ public sealed class AdmissionQueueSpotTests
 
         private static AdmissionSession[] Sessions(string[]? values) =>
             values?.Select(value => new AdmissionSession("login", Rid(value))).ToArray() ?? [];
-
-        private static AdmissionSession[] Sessions((string Value, string SessionId)[]? values) =>
-            values
-                ?.Select(value => new AdmissionSession("login", Rid(value.Value), value.SessionId))
-                .ToArray()
-            ?? [];
     }
 }

@@ -58,27 +58,45 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Ready_reconnect_during_disconnected_callback_keeps_the_new_session()
+    public async Task Disconnected_rid_with_queued_packet_survives_more_than_4096_disconnects()
     {
-        await using var fixture = new PacketOrderFixture();
-        var peer = RoutingId.From("packet-order-reconnect-during-close");
-        await fixture.ConnectAsync(peer);
-        await fixture.WaitCreatedAsync(peer);
-        var hold = fixture.HoldDisconnected(peer);
+        var registration = new ZLinkFrameworkRegistration();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var table = new ZLinkStreamSessionTable(
+            provider,
+            new TestStreamSocket(),
+            typeof(DrainRaceSession),
+            runtime.DrainAdmission,
+            "test",
+            TimeProvider.System,
+            actorDispatchEnabled: false,
+            errorSink: runtime.ErrorSink
+        );
+        var protectedPeer = RoutingId.From("protected-disconnected-peer");
 
-        fixture.EmitDisconnected(peer);
-        await hold.Entered.Task.WaitAsync(PacketOrderWait);
-        fixture.EmitReady(peer);
-        await fixture.WaitCreatedAsync(peer);
-        await fixture.WaitConnectedAsync(peer);
+        Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+        await table.TryResolveMonitorSessionAsync(protectedPeer);
+        for (var index = 0; index < 4097; index++)
+            await table.TryResolveMonitorSessionAsync(RoutingId.From($"ended-peer-{index}"));
 
-        await hold.ReleaseCallbackAsync();
-        await fixture.AdmitAsync(peer, "new-session");
-        Assert.Equal(new[] { "new-session" }, await fixture.ReceiveAsync(1));
+        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+        await table.CompleteQueuedPacketAsync(protectedPeer);
+        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+
+        for (var index = 0; index < 4095; index++)
+            await table.TryResolveMonitorSessionAsync(RoutingId.From($"ended-peer-later-{index}"));
+        Assert.False((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
+        await table.TryResolveMonitorSessionAsync(RoutingId.From("ended-peer-later-boundary"));
+        Assert.True((await table.TryGetOrQueuePacketAsync(protectedPeer)).Accepted);
     }
 
     [Fact]
-    public async Task Packet_received_while_disconnected_is_not_delivered_after_ready()
+    public async Task Packet_received_while_disconnected_is_rejected()
     {
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-disconnected-packet");
@@ -92,11 +110,11 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
 
         await hold.ReleaseCallbackAsync();
-        fixture.EmitReady(peer);
-        await fixture.WaitCreatedAsync(peer);
-        await fixture.WaitConnectedAsync(peer);
-        await fixture.AdmitAsync(peer, "after-ready");
-        Assert.Equal(new[] { "after-ready" }, await fixture.ReceiveAsync(1));
+        var barrier = RoutingId.From("packet-order-disconnected-packet-barrier");
+        await fixture.ConnectAsync(barrier);
+        await fixture.AdmitAsync(barrier, "barrier");
+        Assert.Equal(new[] { "barrier" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(1, fixture.CreatedCount(peer));
     }
 
     [Fact]
@@ -123,7 +141,7 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Packet_queued_before_disconnect_is_not_delivered_to_session_after_ready()
+    public async Task Packet_queued_before_disconnect_is_not_delivered_after_disconnect()
     {
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-queued-before-disconnect");
@@ -132,18 +150,17 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             await fixture.AdmitAsync(peer, "stale-before-disconnect");
             fixture.EmitDisconnected(peer);
-            await fixture.ConnectAsync(RoutingId.From("packet-order-disconnect-barrier"));
-            fixture.EmitReady(peer);
-            await fixture.WaitCreatedAsync(peer);
-            await fixture.WaitConnectedAsync(peer);
-            await fixture.AdmitAsync(peer, "fresh-after-ready");
+            var barrier = RoutingId.From("packet-order-disconnect-barrier");
+            await fixture.ConnectAsync(barrier);
+            await fixture.AdmitAsync(barrier, "barrier");
         }
 
-        Assert.Equal(new[] { "fresh-after-ready" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(new[] { "barrier" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(0, fixture.CreatedCount(peer));
     }
 
     [Fact]
-    public async Task Disconnect_during_session_creation_detaches_old_packet_from_ready_session()
+    public async Task Disconnect_during_session_creation_drops_the_old_packet()
     {
         await using var fixture = new PacketOrderFixture();
         var peer = RoutingId.From("packet-order-creation-disconnect");
@@ -152,45 +169,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
 
         fixture.EmitDisconnected(peer);
-        await fixture.ConnectAsync(RoutingId.From("packet-order-creation-barrier"));
-        fixture.EmitReady(peer);
-        await fixture.WaitCreatedCountAsync(peer, 2);
-        Assert.Equal(2, fixture.CreatedCount(peer));
-        await fixture.WaitConnectedAsync(peer);
-        await fixture.AdmitAsync(peer, "fresh-after-creation-ready");
-        await fixture.AdmitAsync(peer, "after-stale-packet-barrier");
-
+        var barrier = RoutingId.From("packet-order-creation-barrier");
+        await fixture.ConnectAsync(barrier);
+        await fixture.AdmitAsync(barrier, "barrier");
         hold.Released.Set();
-        Assert.Equal(
-            new[] { "fresh-after-creation-ready", "after-stale-packet-barrier" },
-            await fixture.ReceiveAsync(2)
-        );
-    }
-
-    [Fact]
-    public async Task Previous_session_creation_failure_does_not_close_reconnected_session()
-    {
-        await using var fixture = new PacketOrderFixture();
-        var peer = RoutingId.From("packet-order-creation-failure-disconnect");
-        var hold = fixture.HoldCreation(peer, failAfterRelease: true);
-        await fixture.AdmitAsync(peer, "stale-failing-creation");
-        await hold.Entered.Task.WaitAsync(PacketOrderWait);
-
-        fixture.EmitDisconnected(peer);
-        await fixture.ConnectAsync(RoutingId.From("packet-order-failure-barrier"));
-        fixture.EmitReady(peer);
-        await fixture.WaitCreatedCountAsync(peer, 2);
-        Assert.Equal(2, fixture.CreatedCount(peer));
-        await fixture.WaitConnectedAsync(peer);
-        await fixture.AdmitAsync(peer, "fresh-after-ready");
-        await fixture.AdmitAsync(peer, "packet-after-failed-creation");
-
-        hold.Released.Set();
-        await hold.Failed.Task.WaitAsync(PacketOrderWait);
-        Assert.Equal(
-            new[] { "fresh-after-ready", "packet-after-failed-creation" },
-            await fixture.ReceiveAsync(2)
-        );
+        Assert.Equal(new[] { "barrier" }, await fixture.ReceiveAsync(1));
+        Assert.Equal(1, fixture.CreatedCount(peer));
     }
 
     [Fact]
@@ -206,8 +190,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         await hold.Failed.Task.WaitAsync(PacketOrderWait);
         await fixture.Socket.DisconnectStarted.Task.WaitAsync(PacketOrderWait);
 
-        // No Disconnected event is sent: this Ready belongs to the same connection
-        // generation as the failed packet and must not clear its rejection.
+        // No Disconnected event is sent: this Ready belongs to the failed connection and must
+        // not clear its rejected creation.
         fixture.EmitReady(peer);
         await fixture.ConnectAsync(RoutingId.From("packet-order-delayed-ready-barrier"));
 

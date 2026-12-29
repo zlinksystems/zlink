@@ -107,7 +107,7 @@ public sealed class AdmissionQueueNodeTests
                 .AsTask();
             var repeat = node.EnqueueAsync("login", RoutingId.From("session-0"), token).AsTask();
             sessionEnded.Cancel();
-            await node.EndedAsync("login", RoutingId.From("end"), sessionEnded.Token);
+            await node.EndedAsync("login", RoutingId.From("end"));
             cancel.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 canceled.WaitAsync(token)
@@ -137,40 +137,6 @@ public sealed class AdmissionQueueNodeTests
             }
             Assert.Equal(delivery, await repeat.WaitAsync(token));
             Assert.Equal(0, spot.Enqueues.Reader.Count);
-        }
-        finally
-        {
-            await host.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task EndOfPreviousSessionDoesNotCancelReconnectedSessionWaiter()
-    {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        var token = deadline.Token;
-        var spot = new ScriptedSpotClient(42, null);
-        using var host = CreateNodeHost(spot);
-        await host.StartAsync(token);
-        try
-        {
-            var node = await QueueAsync(host, token);
-            using var oldSession = CancellationTokenSource.CreateLinkedTokenSource(token);
-            using var newSession = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var routingId = RoutingId.From("reconnected");
-
-            var oldWaiter = node.EnqueueAsync("login", routingId, token, oldSession.Token).AsTask();
-            var newWaiter = node.EnqueueAsync("login", routingId, token, newSession.Token).AsTask();
-            await node.EndedAsync("login", routingId, oldSession.Token);
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                oldWaiter.WaitAsync(token)
-            );
-            Assert.False(newWaiter.IsCompleted);
-            newSession.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                newWaiter.WaitAsync(token)
-            );
         }
         finally
         {
@@ -472,7 +438,7 @@ public sealed class AdmissionQueueNodeTests
             var survivors = Enumerable.Range(0, 16).Select(Join).ToArray();
             var shared = Join(16);
             var ended = Join(500);
-            await node.EndedAsync("login", RoutingId.From("id-500"), SessionStop(500));
+            await node.EndedAsync("login", RoutingId.From("id-500"));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ended.WaitAsync(token));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 initial[500].WaitAsync(token)
@@ -492,7 +458,7 @@ public sealed class AdmissionQueueNodeTests
             await shared.WaitAsync(token);
             for (var i = 1; i < 16; i++)
             {
-                await node.EndedAsync("login", RoutingId.From($"id-{i}"), SessionStop(i));
+                await node.EndedAsync("login", RoutingId.From($"id-{i}"));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     survivors[i].WaitAsync(token)
                 );
@@ -698,15 +664,10 @@ public sealed class AdmissionQueueNodeTests
             var report = await NextReportAsync();
             if (epoch is not null)
                 report = await NextReportAsync();
-            var streamNode = Assert.IsType<ZLinkStreamNodeRuntime>(
-                state.StreamNodes.Values.Single()
-            );
-            var sessionId = (await streamNode.TryGetSessionAsync(rid))!.AdmissionSessionId;
             var ticket = MakeTicket(
                 given.GetProperty("ticketState").GetString()!,
                 report,
                 rid,
-                sessionId,
                 epoch ?? 42,
                 time.GetUtcNow()
             );
@@ -798,7 +759,6 @@ public sealed class AdmissionQueueNodeTests
         string status,
         AdmissionReport report,
         RoutingId session,
-        string sessionId,
         ulong epoch,
         DateTimeOffset utcNow
     )
@@ -815,8 +775,7 @@ public sealed class AdmissionQueueNodeTests
                 report.NodeRid,
                 report.NodeLifecycleGeneration,
                 "login",
-                ZLinkAdmissionTicket.Encode(session.ToBytes()),
-                sessionId
+                ZLinkAdmissionTicket.Encode(session.ToBytes())
             ),
             status == "wrong-epoch" ? epoch + 1 : epoch,
             now + (status == "expired" ? -10000 : 30000)
@@ -898,8 +857,7 @@ public sealed class AdmissionQueueNodeTests
                         connection.SessionRid,
                         "position",
                         1,
-                        0,
-                        SessionId: connection.SessionId
+                        0
                     );
                     return (TReply)(object)new AdmissionEnqueued(spot.Epoch!.Value, delivery);
                 }

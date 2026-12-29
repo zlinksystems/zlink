@@ -133,9 +133,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     internal int SessionCount => AwaitStateLane(_sessions.GetCountAsync());
 
-    internal ValueTask<ZLinkStreamSessionRuntime?> TryGetSessionAsync(RoutingId routingId) =>
-        _sessions.TryGetAsync(routingId);
-
     internal ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(
         int maxSampleCount = 16
     ) => _sessions.SnapshotPendingSessionsAsync(maxSampleCount);
@@ -736,11 +733,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     epoch = queue.Verify(
                         decoded.Metadata.Get(ZLinkAdmissionQueueNode.TicketKey),
                         NodeName,
-                        routingId,
-                        (
-                            await TryGetSessionAsync(routingId).ConfigureAwait(false)
-                        )?.AdmissionSessionId
-                            ?? default
+                        routingId
                     );
                     if (epoch == 0)
                     {
@@ -853,8 +846,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     )
     {
         ZLinkAdmissionTicket.TryDecode(delivery.SessionRid, out var bytes);
-        var session = await TryGetSessionAsync(RoutingId.From(bytes)).ConfigureAwait(false);
-        if (session is null || session.AdmissionSessionId != delivery.SessionId)
+        var session = await _sessions.TryGetAsync(RoutingId.From(bytes)).ConfigureAwait(false);
+        if (session is null)
             return;
         ZLinkUnawaitedSubmit.Observe(
             ZLinkAdmissionStreamPackets.DeliverAsync(
@@ -908,12 +901,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             try
             {
                 var session = await _sessions
-                    .GetOrCreateAsync(
-                        routingId,
-                        cancellationToken,
-                        decoded,
-                        packetAdmission.Generation
-                    )
+                    .GetOrCreateAsync(routingId, cancellationToken, decoded)
                     .ConfigureAwait(false);
                 if (session is not null)
                 {
@@ -964,9 +952,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     var connectedAdmission = _controlIngress.ExecuteControl(
                         async cancellationToken =>
                         {
-                            await _sessions
-                                .ObserveConnectionReadyAsync(readyRoutingId)
-                                .ConfigureAwait(false);
                             var session = await _sessions
                                 .GetOrCreateAsync(readyRoutingId, cancellationToken)
                                 .ConfigureAwait(false);
@@ -1000,19 +985,14 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 {
                     if (
                         await _sessions
-                            .RetireDisconnectedAsync(monitorEvent.RoutingId)
+                            .TryResolveMonitorSessionAsync(monitorEvent.RoutingId)
                             .ConfigureAwait(false) is
                         { } disconnectedSession
                     )
                     {
                         if (disconnectedSession.AdmissionWasEnqueued)
                             await _admissionQueue!
-                                .EndedAsync(
-                                    NodeName,
-                                    monitorEvent.RoutingId!.Value,
-                                    disconnectedSession.AdmissionStopToken,
-                                    disconnectedSession.AdmissionSessionId
-                                )
+                                .EndedAsync(NodeName, monitorEvent.RoutingId!.Value)
                                 .ConfigureAwait(false);
                         disconnectedSession.EnqueueDisconnected(
                             new ZLinkStreamError(
