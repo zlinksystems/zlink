@@ -793,6 +793,46 @@ test('STREAM admission progresses between monitor turns', async (t) => {
   flood = false;
 });
 
+test('STREAM admission preserves pending decisions', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let reads = 0;
+  let report;
+  const runtime = createStreamRuntime({
+    socket, livenessClock: clock, applicationJobQueue: queue,
+    monitor: {
+      onEvent(handler) { report = handler; },
+      drain() {
+        if (clock.current < 5000) return 0;
+        if (++reads === 2) report({
+          nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady, readyEdge: true,
+          routingId: 'one', localAddr: 'tcp://local', remoteAddr: 'tcp://remote', value: 1n
+        });
+        throw new Error('monitor read');
+      }
+    },
+    onError() {},
+    sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  for (const id of ['one', 'two']) {
+    socket.emitPacket(id, fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+    await waitForReceive(socket);
+  }
+  await clock.advance(5000);
+  assert.deepEqual(socket.disconnects, []);
+  await waitForCondition(() => runtime.findSession('one'), 'monitor resumed');
+  await clock.advance(4999);
+  assert.deepEqual(socket.disconnects, []);
+  socket.emitPacket('one', fakeHeader({ name: 'More' }), fakeJsonMessage('2'));
+  await waitForReceive(socket);
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['two']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
 test('STREAM admission observes the monitor clock', async (t) => {
   const socket = new FakeStreamSocket();
   const clock = new FakeLivenessClock();

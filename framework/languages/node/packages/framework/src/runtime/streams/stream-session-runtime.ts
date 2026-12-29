@@ -1780,13 +1780,13 @@ export class ZLinkStreamSessionNodeRuntime {
   // read covers all decisions that started before that read.
   private drainMonitorTurn(timer = false): number {
     const monitor = this.options.monitor;
-    if (!this.deadlines.size && !this.confirming.size)
-      return monitor?.drain(withinMonitorBatch) ?? 0;
     let full = false;
-    this.observeDeadlines();
-    if (timer && !this.confirming.size) return 0;
-    let count = 0;
+    let count: number;
     try {
+      if (!this.deadlines.size && !this.confirming.size)
+        return monitor?.drain(withinMonitorBatch) ?? 0;
+      this.observeDeadlines();
+      if (timer && !this.confirming.size) return 0;
       count =
         monitor?.drain((read) => {
           full = !withinMonitorBatch(read);
@@ -1794,7 +1794,10 @@ export class ZLinkStreamSessionNodeRuntime {
           return !full && (!timer || this.confirming.size > 0);
         }) ?? 0;
     } catch (error) {
+      // Retry through the normal monitor loop. A failed read proves nothing
+      // about queued Ready edges, so leave the decision deadlines intact.
       this.options.onError?.(error);
+      return 0;
     }
     if (!full) this.finishDecisions(Infinity);
     return count;
