@@ -720,8 +720,22 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     ASSERT_TRUE (
       observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }))
       << scenario.executions.describe ();
-    if (!requested)
+    if (!requested) {
         ASSERT_NO_FATAL_FAILURE (submit (4));
+        // A send confirms submission only. Observe the target's acceptance before
+        // allowing the next message to take the direct route (relocation flow §5.1).
+        namespace sf = fw::runtime::stateful;
+        const auto target =
+          fw::detail::spot_node_runtime_t::from (hosts.target.app.advanced ().zlink (), mesh_name);
+        ASSERT_TRUE (target);
+        auto &objects = target->native_node ()->objects ();
+        const auto room =
+          objects.find (sf::object_kind_t::user_spot, room_id, sf::object_state_t::recovering);
+        ASSERT_TRUE (room);
+        ASSERT_TRUE (observe ([&] {
+            return objects.pending (*room, sf::turn_domain_t::application) == items.size ();
+        }));
+    }
     ASSERT_FALSE (scenario.committed ());
 
     // Step 4: the commit is final and the source Spot is not closed yet. Its cleanup needs the
@@ -774,10 +788,7 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
           << "item " << item << " must run on the target\n"
           << scenario.executions.describe ();
     }
-    // The saved queue precedes the items the source held while it was sealed.
-    auto order = scenario.executions.target_order ();
-    std::erase_if (order, [] (int item) { return item > 3; });
-    EXPECT_EQ (order, (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ (scenario.executions.target_order (), items);
     for (auto &entry : requests) {
         const int item = entry.first;
         ASSERT_TRUE (observe ([&] { return entry.second.await_ready (); }))
