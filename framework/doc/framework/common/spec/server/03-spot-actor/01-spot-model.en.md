@@ -224,17 +224,26 @@ finished.** This holds for every termination reason. A worker job can keep
 running after its caller has already returned because of a timeout or
 cancellation. Calling the callback before then would let it clean up resources
 that the job is still using. The jobs to wait for are the CPU and I/O worker
-jobs started from the context of the Spot or of an Actor that belongs to it. The
-job itself must finish; whether the caller received a result doesn't matter.
+jobs handed over from the context of the Spot or of an Actor that belongs to it.
 
+- A job the runtime has accepted counts as unfinished until it ends. This
+  includes a job still waiting for its turn to run and a job whose caller doesn't
+  await completion. A job whose outcome is settled by a timeout or cancellation
+  before it starts ends at that point. A job that has started ends only when its
+  body actually returns.
+- A job handed over by an Actor is awaited by the local Spot instance the Actor
+  belonged to when the job was accepted. This doesn't change when the Actor later
+  moves or leaves.
 - The framework sets no upper bound on this wait, and it doesn't request
   cancellation of the jobs because of it. A Spot with a job that never finishes
   doesn't close. The wait doesn't delay the closing of other Spots.
 - Time spent in this wait doesn't shorten the deadline passed to the callback.
   The deadline is set when the callback is called.
-- When host `Shutdown` starts during the wait, the deadline and the cancellation
-  request follow
-  [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#shutdown-after-deadline).
+- Once host `Shutdown` has started, the deadline and the cancellation request
+  follow
+  [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#shutdown-after-deadline),
+  whether or not this wait began first. When the shutdown deadline passes during
+  the wait, the callback receives a value that has already expired.
 - Worker jobs started by the callback aren't part of this wait.
 
 If a User Spot still has Actor membership and explicit close ends `false`,
@@ -537,7 +546,7 @@ Cleanup only starts when both of the following conditions are met
 | Condition | Content |
 |---|---|
 | Idle time | `InstanceSpotIdleTimeout` has passed since the last application work, including worker jobs, finished. The default is `0`, meaning no cleanup. |
-| No in-progress work | The application queue and timer queue are empty, and there's no running worker job, operation waiting for completion, or relocation participation. |
+| No in-progress work | The application queue and timer queue are empty, and there's no unfinished worker job (§3.4), operation waiting for completion, or relocation participation. |
 
 Cleanup calls `OnClosingAsync` with `IdleEvicted`, then evicts the local
 instance and removes the owner record from the Location Store. Since
@@ -680,8 +689,9 @@ application observes).
 - When a Spot is closed while a worker job is still running after its handler
   returned on a timeout, `OnClosingAsync` isn't called until the job finishes,
   and is then called once. This applies to `ExplicitClose`, `HostShutdown`, and
-  `RelocationOut`, and to both CPU and I/O workers. Other Spots close meanwhile.
-- Cleanup doesn't start for an Instance Spot with a running worker job, even when
+  `RelocationOut`, and to both CPU and I/O workers. Other Spots close meanwhile. The same
+  holds for a job that was still waiting for its turn to run.
+- Cleanup doesn't start for an Instance Spot with an unfinished worker job, even when
   its idle time has passed the limit.
 
 The verification requirements for the Entry Spot ID format, replacement

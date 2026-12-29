@@ -195,14 +195,17 @@ absolute deadline을 전달한다.
 <a id="closing-waits-for-workers"></a>
 **`OnClosingAsync`는 그 Spot의 worker 작업이 모두 끝난 뒤에 호출한다.** 종료 이유와 상관없다. Worker를 부른 쪽이 timeout이나
 취소로 먼저 돌아와도 worker 작업은 계속 실행될 수 있다. 그 전에 callback을 호출하면 작업이 사용 중인 resource를 callback이
-정리하게 된다. 기다리는 대상은 그 Spot의 context와 그 Spot에 속한 Actor의 context에서 시작한 CPU·I/O worker 작업이다. 작업이
-실제로 끝나야 하며, 부른 쪽이 결과를 받았는지는 보지 않는다.
+정리하게 된다. 기다리는 대상은 그 Spot의 context와 그 Spot에 속한 Actor의 context에서 맡긴 CPU·I/O worker 작업이다.
 
+- Runtime이 받은 작업은 끝날 때까지 미완료 작업으로 센다. 실행 차례를 기다리는 작업과 부른 쪽이 완료를 기다리지 않는 작업도 센다.
+  시작하기 전에 timeout이나 취소로 끝이 정해진 작업은 그때 끝난 것이다. 시작한 작업은 본문이 실제로 돌아와야 끝난 것이다.
+- Actor가 맡긴 작업은 받은 시점에 그 Actor가 속한 local Spot instance가 기다린다. 그 뒤 Actor가 이동하거나 떠나도 바뀌지 않는다.
 - Framework는 이 대기에 상한을 두지 않고, 기다린다는 이유로 작업에 취소를 요청하지도 않는다. 끝나지 않는 작업이 있으면 그 Spot은
   닫히지 않는다. 다른 Spot의 종료는 늦추지 않는다.
 - 이 대기에 쓴 시간은 callback에 전달하는 deadline을 줄이지 않는다. Callback을 호출할 때 deadline을 정한다.
-- 기다리는 동안 host `Shutdown`이 시작되면 deadline과 취소 요청은
-  [Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#shutdown-after-deadline)를 따른다.
+- Host `Shutdown`이 시작된 뒤에는 이 대기가 먼저 시작했는지와 상관없이 deadline과 취소 요청이
+  [Host relocation §14](../05-location-relocation/05-host-relocation-flow.ko.md#shutdown-after-deadline)를 따른다. 기다리는 동안
+  shutdown deadline이 지나면 callback에 이미 만료된 값을 전달한다.
 - Callback이 시작한 worker 작업은 이 대기에 들지 않는다.
 
 User Spot에 Actor membership이 남아 있어 explicit close가 `false`로 끝나면
@@ -456,7 +459,7 @@ cold activation하므로 정리해도 다음 call에서 복구된다.
 | 조건 | 내용 |
 |---|---|
 | 사용하지 않고 남아 있는 시간 | 마지막 application 작업(worker 작업 포함) 완료 이후 `InstanceSpotIdleTimeout`을 넘겼다. 기본값은 `0`이며 `0`은 정리하지 않음을 뜻한다. |
-| 진행 중 작업 없음 | application queue와 timer queue가 비어 있고, 실행 중인 worker 작업, 완료를 기다리는 operation과 relocation 참여가 없다. |
+| 진행 중 작업 없음 | application queue와 timer queue가 비어 있고, 끝나지 않은 worker 작업(§3.4), 완료를 기다리는 operation과 relocation 참여가 없다. |
 
 정리는 `IdleEvicted`로 `OnClosingAsync`를 호출한 뒤 local instance를 내리고 Location
 Store의 owner record를 제거한다. Application 상태를 보존하지 않으므로, 유지해야 하는
@@ -588,8 +591,8 @@ relocation 결과)만으로 다음을 확인한다.
   요청되지 않았다. 이 callback이 실패해도 `Relocate`의 결과는 같다.
 - Worker를 부른 handler가 timeout으로 먼저 돌아오고 작업은 실행 중일 때 Spot을 닫으면, 작업이 끝날 때까지
   `OnClosingAsync`를 호출하지 않고 끝난 뒤 한 번 호출한다. `ExplicitClose`, `HostShutdown`, `RelocationOut`과 CPU·I/O
-  worker에 모두 적용한다. 그동안 다른 Spot은 닫힌다.
-- Worker 작업이 실행 중인 Instance Spot은 사용하지 않은 시간이 기준을 넘어도 정리를 시작하지 않는다.
+  worker에 모두 적용한다. 그동안 다른 Spot은 닫힌다. 실행 차례를 기다리던 작업도 같다.
+- 끝나지 않은 worker 작업이 있는 Instance Spot은 사용하지 않은 시간이 기준을 넘어도 정리를 시작하지 않는다.
 
 Entry Spot ID 형식, replacement lifecycle과 active conflict의 검증 요구는
 [MeshNode 「구현 및 contract test 검증 요구」](03-mesh-node.ko.md)가 소유한다.
