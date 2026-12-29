@@ -473,7 +473,7 @@ public sealed class SingleDealerClientTests
                 .Server()
                 .Listen(0)
                 .SetBindHost("127.0.0.1")
-                .SetWeight(100)
+                .SetWeight(0)
                 .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
         });
         await using var healthyServer = healthyServices.BuildServiceProvider();
@@ -501,39 +501,54 @@ public sealed class SingleDealerClientTests
         try
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(() => transport.ReadyCount == 2, TimeSpan.FromSeconds(5));
+            bool BothReady(int healthyWeight)
+            {
+                var peers = transport.SnapshotConnections();
+                return peers.Any(t => t.Ready && t.Endpoint == blockedEndpoint && t.Weight == 100)
+                    && peers.Any(t =>
+                        t.Ready && t.Endpoint == healthyEndpoint && t.Weight == healthyWeight
+                    );
+            }
 
-            // Flood one-way sends to saturate blockedRouter's HWM=1 pipe, then pause it via weight=0
-            // or rely on HWM bypass; verify requests complete promptly on healthy-b!
-            blockedRouter.Options.SendHighWaterMark = 1;
+            // Only A can accept probes. A transient full pipe can drain into TCP buffers.
+            await WaitUntilAsync(() => BothReady(0), TimeSpan.FromSeconds(5));
+            var dealer = (IDealerSocket)transport.GetMonitoringSocket();
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var payload = new byte[64 * 1024];
+            while (true)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                using var probe = Message.From(payload);
+                var send = dealer.Send().Message(probe).Async(budget.Token);
+                if (
+                    send.Result == SubmitResult.Backpressured
+                    && await Task.WhenAny(send.Admitted, Task.Delay(100, budget.Token))
+                        != send.Admitted
+                )
+                {
+                    budget.Token.ThrowIfCancellationRequested();
+                    await budget.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.Admitted);
+                    break;
+                }
+                await send.Admitted;
+            }
+
+            healthyServer
+                .GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+                .Channel("work")
+                .Weight = 100;
+            await WaitUntilAsync(() => BothReady(100), TimeSpan.FromSeconds(5));
             var route = client.GetRequiredService<IZLinkRouteClient>();
-            var bigNotice = new NoticeMsg(new string('p', 64 * 1024));
-            for (var i = 0; i < 64; i++)
-                await route.SendToChannel("work", bigNotice).Async();
-
-            // Even with blockedRouter completely unread and HWM saturated, healthy-b replies!
-            var healthyReplies = 0;
             for (var i = 0; i < 10; i++)
             {
-                try
-                {
-                    var rep = await route
-                        .RequestToChannel("work", new EchoReq($"r{i}"))
-                        .Timeout(TimeSpan.FromMilliseconds(500))
-                        .Async<EchoRep>();
-                    if (rep.Value.StartsWith("healthy-b:", StringComparison.Ordinal))
-                        healthyReplies++;
-                }
-                catch (ZLinkFrameworkException ex)
-                    when (ex.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded)
-                {
-                    // Any single request that slipped into blockedRouter before its HWM filled.
-                }
+                var rep = await route
+                    .RequestToChannel("work", new EchoReq($"r{i}"))
+                    .Timeout(TimeSpan.FromMilliseconds(500))
+                    .Async<EchoRep>();
+                Assert.Equal($"healthy-b:r{i}", rep.Value);
             }
-            Assert.True(
-                healthyReplies >= 5,
-                $"Expected healthy-b bypass replies, got {healthyReplies}."
-            );
+            Assert.True(BothReady(100));
         }
         finally
         {
