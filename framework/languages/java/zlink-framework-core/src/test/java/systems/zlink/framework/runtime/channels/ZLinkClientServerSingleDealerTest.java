@@ -900,6 +900,12 @@ final class ZLinkClientServerSingleDealerTest {
                                     .get(3, TimeUnit.SECONDS);
                     assertEquals("B:r" + i, reply.text());
                 }
+                while (true) {
+                    try (Received observed = new Received()) {
+                        if (!routerA.recv(observed, RecvFlags.DONT_WAIT)) break;
+                        assertArrayEquals(payload, observed.singlePartOrThrow().toByteArray());
+                    }
+                }
             }
         }
     }

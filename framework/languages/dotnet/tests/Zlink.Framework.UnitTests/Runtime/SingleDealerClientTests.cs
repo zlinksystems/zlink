@@ -612,6 +612,10 @@ public sealed class SingleDealerClientTests
                 Assert.Equal($"healthy-b:r{i}", rep.Value);
             }
             Assert.True(BothReady(100));
+
+            using var observed = Received.Create();
+            while (blockedRouter.Recv(observed, RecvFlags.DontWait))
+                Assert.True(Assert.Single(observed.Parts).AsReadOnlySpan().SequenceEqual(payload));
         }
         finally
         {

@@ -912,6 +912,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
         request.catch(() => undefined);
         await waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000);
         const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
+        assert.equal(env.header.kind, 1);
         const replyParts = encodeChannelReplyParts(env.header, { from: 'B', n }, undefined, 'record');
         routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
         assert.deepEqual(await request, { from: 'B', n });
@@ -935,6 +936,10 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
 
       // Follow-up request on the SAME connection succeeds (connection was NOT closed).
       await requestViaB(11);
+      while (routerA.recv(received, zlink.RecvFlags.DontWait)) {
+        assert.equal(received.parts.length, 1);
+        assert.deepEqual(received.parts[0].data(), probe);
+      }
     } finally {
       received.close();
     }
