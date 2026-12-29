@@ -259,7 +259,8 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
         remainingJoinTimeout(deadline.atMs),
         deadline.signal,
         operationId,
-        deadline.atMs
+        deadline.atMs,
+        releaseClaim
       ] as const;
       return spotId === undefined
         ? coordinator.joinEntrySpot(actor, state, undefined, ...args)
@@ -560,7 +561,7 @@ function joinReply(
 }
 
 async function completeRelayedJoin(
-  sourceCleanup: (releaseClaim?: () => void) => Promise<void>,
+  sourceCleanup: () => Promise<void>,
   turn: ZLinkSpotSerialTurn | undefined,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
@@ -568,7 +569,7 @@ async function completeRelayedJoin(
   releaseClaim: () => void
 ): Promise<void> {
   try {
-    const cleanup = sourceCleanup(releaseClaim);
+    const cleanup = sourceCleanup();
     await (turn === undefined ? cleanup : turn.yieldFrameworkPromise(cleanup));
   } catch (error) {
     if (isActorJoinSourcePreserved(error)) {

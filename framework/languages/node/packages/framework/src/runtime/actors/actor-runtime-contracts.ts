@@ -29,7 +29,7 @@ import type { ZLinkActivationAdmission } from '../activation-admission';
 
 export interface ZLinkActorJoinRuntimeResult<TReply> {
   /** Relay-ready transferred completion; this continuation only releases source work. */
-  readonly sourceCleanup?: (releaseClaim?: () => void) => Promise<void>;
+  readonly sourceCleanup?: () => Promise<void>;
   readonly accepted: boolean;
   readonly actor?: import('../../contracts').ActorRef;
   readonly reply?: TReply;
@@ -141,7 +141,8 @@ export interface ZLinkActorJoinCoordinator {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
   joinEntrySpot(
     actor: ZLinkActor,
@@ -151,6 +152,7 @@ export interface ZLinkActorJoinCoordinator {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
 }

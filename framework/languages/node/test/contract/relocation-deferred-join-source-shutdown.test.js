@@ -190,6 +190,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
 
     const runtime = source.host.serviceRelocation;
     const relocate = t.mock.method(runtime, 'relocateActorJoin');
+    const relocateSource = t.mock.method(runtime, 'relocateStandaloneActor');
     const settle = runtime.settleSourceAuthority.bind(runtime);
     t.mock.method(runtime, 'settleSourceAuthority', async (...args) => {
       try {
@@ -447,6 +448,9 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
       );
     }
     assert.equal(relocate.mock.callCount(), 1);
+    const profile = relocateSource.mock.calls[0].arguments[7];
+    assert.equal(typeof profile.releaseClaim, 'function');
+    assert.equal(profile.releaseClaim, relocate.mock.calls[0].arguments[0].releaseClaim);
     const [
       {
         arguments: [{ operationId, completionRequested }]

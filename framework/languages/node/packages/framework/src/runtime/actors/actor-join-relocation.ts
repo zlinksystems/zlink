@@ -15,6 +15,7 @@ export interface ZLinkActorJoinRelocation {
     readonly relocationId: string;
     readonly operationId: ZLinkActorJoinOperationId;
     readonly completionRequested: boolean;
+    readonly releaseClaim?: () => void;
     readonly canonicalRecovery?: {
       readonly handoffId: string;
       readonly requestContentType: string;
@@ -34,7 +35,7 @@ export interface ZLinkActorJoinRelocation {
     readonly signal?: AbortSignal;
   }): Promise<{
     /** Source-only terminal after relay readiness transferred public completion. */
-    readonly sourceCleanup?: (releaseClaim?: () => void) => Promise<void>;
+    readonly sourceCleanup?: () => Promise<void>;
     readonly actorRef: ZLinkBackendActorRef;
     readonly membershipEpoch: bigint;
     readonly spotGeneration: bigint;

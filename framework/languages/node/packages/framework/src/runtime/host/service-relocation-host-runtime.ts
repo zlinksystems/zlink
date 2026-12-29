@@ -548,7 +548,7 @@ interface SourceActorJoinProfile {
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
   relayAccepted?: boolean;
-  releaseClaim?: () => void;
+  readonly releaseClaim?: () => void;
   sourcePreservedNotified?: boolean;
   sourceMembership?: PreviousActorMembership;
   sourceAuthorityOwnerGeneration?: bigint;
@@ -779,6 +779,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           : RECREATE_RELOCATION_CONTENT_TYPE,
       operationId: input.operationId,
       completionRequested: input.completionRequested,
+      releaseClaim: input.releaseClaim,
       canonicalRecovery: input.canonicalRecovery,
       relayReady: () => {
         profile.relayAccepted = true;
@@ -832,8 +833,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const settledCleanup = Promise.allSettled([cleanup]);
     await Promise.race([relayReady, cleanup]);
     return {
-      sourceCleanup: async (releaseClaim) => {
-        profile.releaseClaim = releaseClaim;
+      sourceCleanup: async () => {
         const [outcome] = await settledCleanup;
         if (outcome.status === 'rejected') throw outcome.reason;
       },
