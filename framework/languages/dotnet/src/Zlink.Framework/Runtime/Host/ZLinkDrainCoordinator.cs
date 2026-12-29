@@ -184,6 +184,8 @@ internal sealed class ZLinkDrainForceException(
 
 internal sealed class ZLinkDrainCoordinator : IDisposable
 {
+    internal static readonly TimeSpan OwnerSnapshotTimeout = TimeSpan.FromMilliseconds(350);
+
     internal static readonly TimeSpan DefaultDeadline = TimeSpan.FromSeconds(30);
 
     private readonly ZLinkDrainAdmissionGate _admission;
@@ -564,7 +566,18 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             IReadOnlyList<ZLinkUnfinishedOperation> unfinished;
             try
             {
-                unfinished = await _snapshotUnfinished().ConfigureAwait(false);
+                var snapshotTask = _snapshotUnfinished().AsTask();
+                if (
+                    await Task.WhenAny(snapshotTask, Task.Delay(OwnerSnapshotTimeout))
+                        .ConfigureAwait(false) != snapshotTask
+                )
+                {
+                    unfinished = [new("owner snapshot pending", "framework-runtime")];
+                }
+                else
+                {
+                    unfinished = await snapshotTask.ConfigureAwait(false);
+                }
             }
             catch (Exception error)
             {

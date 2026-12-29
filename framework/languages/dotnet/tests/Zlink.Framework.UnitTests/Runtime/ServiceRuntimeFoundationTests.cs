@@ -3521,10 +3521,23 @@ public sealed class ServiceRuntimeFoundationTests
             );
 
             // Peer admission does not prove that the channel subscription has
-            // reached the publisher. Observe one event at this owner first.
-            using (var payload = Message.From(new byte[] { 8 }))
+            // reached the publisher. Retry warmup events until this owner sees
+            // one, so propagation delay cannot lose the only readiness signal.
+            using var warmupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!subscriptionObserved.Task.IsCompleted)
+            {
+                using var payload = Message.From(new byte[] { 8 });
                 source.EntrySpot().Publish("events", "created", [payload]);
-            await subscriptionObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await subscriptionObserved.Task.WaitAsync(
+                        TimeSpan.FromMilliseconds(50),
+                        warmupDeadline.Token
+                    );
+                }
+                catch (TimeoutException) { }
+            }
+            await subscriptionObserved.Task.WaitAsync(warmupDeadline.Token);
 
             // Everything arrives before the target reads the first record.
             receivePoller.PauseNextReceive();

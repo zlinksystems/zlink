@@ -1076,10 +1076,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return new ZLinkDrainRemainderCounts(actors, spots, requests, sessions);
     }
 
-    internal async ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>> SnapshotUnfinishedOperationsAsync()
+    internal async ValueTask<
+        IReadOnlyList<ZLinkUnfinishedOperation>
+    > SnapshotUnfinishedOperationsAsync()
     {
         var unfinished = new List<ZLinkUnfinishedOperation>();
-        var actors = await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false);
+        var actors = await SnapshotOwnerAsync(
+            () => _actorSessionManager.SnapshotStatesAsync(),
+            Array.Empty<ZLinkActorRuntimeState>(),
+            "actor-session-manager"
+        );
         foreach (var actor in actors)
         {
             var pending = actor.PendingLifecycleCount;
@@ -1089,9 +1095,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 );
         }
 
-        var activeRequests = await _stateLane
-            .RunAsync(() => Volatile.Read(ref _activeRequests))
-            .ConfigureAwait(false);
+        var activeRequests = await SnapshotOwnerAsync(
+            () => _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests)),
+            0,
+            "state-lane:active-requests"
+        );
         if (activeRequests != 0)
             unfinished.Add(new($"pending-request count={activeRequests}", "framework-runtime"));
 
@@ -1104,25 +1112,33 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var state = _state;
         if (state is not null)
         {
-            var nodes = await state
-                .RunStateAsync(() =>
-                    (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
-                )
-                .ConfigureAwait(false);
+            var nodes = await SnapshotOwnerAsync(
+                () =>
+                    state.RunStateAsync(() =>
+                        (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
+                    ),
+                (Array.Empty<ZLinkSpotNodeRuntime>(), Array.Empty<ZLinkStreamNodeRuntime>()),
+                "runtime-state-lane"
+            );
             foreach (var node in nodes.Item1)
-                foreach (
-                    var spot in await node.Catalog
-                        .SnapshotPendingCloseNamesAsync()
-                        .ConfigureAwait(false)
-                )
+            {
+                var closeNames = await SnapshotOwnerAsync(
+                    () => node.Catalog.SnapshotPendingCloseNamesAsync(),
+                    Array.Empty<string>(),
+                    $"spot-node-catalog:{node.Name}"
+                );
+                foreach (var spot in closeNames)
                     unfinished.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
+            }
 
             foreach (var streamNode in nodes.Item2)
             {
                 var owner = $"stream-node:{streamNode.NodeName}";
-                var pending = await streamNode
-                    .SnapshotPendingSessionsAsync()
-                    .ConfigureAwait(false);
+                var pending = await SnapshotOwnerAsync(
+                    () => streamNode.SnapshotPendingSessionsAsync(),
+                    (TotalCount: 0, SampleIds: Array.Empty<string>()),
+                    owner
+                );
                 foreach (var sessionId in pending.SampleIds)
                     unfinished.Add(new($"stream-session:{sessionId}", owner));
                 if (pending.TotalCount > pending.SampleIds.Length)
@@ -1136,6 +1152,27 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
 
         return unfinished;
+
+        async ValueTask<T> SnapshotOwnerAsync<T>(
+            Func<ValueTask<T>> snapshot,
+            T timeoutValue,
+            string owner
+        )
+        {
+            var snapshotTask = snapshot().AsTask();
+            if (
+                await Task.WhenAny(
+                        snapshotTask,
+                        Task.Delay(ZLinkDrainCoordinator.OwnerSnapshotTimeout)
+                    )
+                    .ConfigureAwait(false) != snapshotTask
+            )
+            {
+                unfinished.Add(new("owner snapshot pending", owner));
+                return timeoutValue;
+            }
+            return await snapshotTask.ConfigureAwait(false);
+        }
     }
 
     internal void TraceUnfinishedDrain(string message)
