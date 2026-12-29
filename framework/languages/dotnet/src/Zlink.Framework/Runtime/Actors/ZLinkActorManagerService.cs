@@ -490,22 +490,33 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             if (reservationRemaining <= TimeSpan.Zero)
                 throw CreateActorCreationDeadlineException(actorId);
             using var reservationDeadline = new CancellationTokenSource(reservationRemaining);
-            var reserve = await store
-                .ReserveAsync(
-                    new ZLinkObjectReservationRequest(
-                        ZLinkPlacementObjectKind.Actor,
-                        key,
-                        actorType,
-                        applicationPayload,
-                        new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
-                        target.LifecycleGeneration,
-                        owner,
-                        creating,
-                        new ZLinkCapacityVector(1, 0, null)
-                    ),
-                    reservationDeadline.Token
+            ZLinkObjectReserveResult reserve;
+            try
+            {
+                reserve = await store
+                    .ReserveAsync(
+                        new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.Actor,
+                            key,
+                            actorType,
+                            applicationPayload,
+                            new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
+                            target.LifecycleGeneration,
+                            owner,
+                            creating,
+                            new ZLinkCapacityVector(1, 0, null)
+                        ),
+                        reservationDeadline.Token
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error)
+                when (reservationDeadline.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested
                 )
-                .ConfigureAwait(false);
+            {
+                throw CreateActorCreationDeadlineException(actorId, error);
+            }
             if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
             {
                 excluded.ExcludeNode(target);

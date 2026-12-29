@@ -304,30 +304,41 @@ internal sealed class ZLinkSpotRuntimeManager(
                 if (reservationRemaining <= TimeSpan.Zero)
                     throw CreateUserSpotCreationDeadlineException(requestedSpotId);
                 using var reservationDeadline = new CancellationTokenSource(reservationRemaining);
-                var reserved = await locationStore
-                    .ReserveAsync(
-                        new ZLinkObjectReservationRequest(
-                            ZLinkPlacementObjectKind.UserSpot,
-                            key,
-                            stableType,
-                            applicationPayload,
-                            new ZLinkMeshNodeDescriptorKey(meshName, target.Rid),
-                            target.LifecycleGeneration,
-                            owner,
-                            creating,
-                            new ZLinkCapacityVector(
-                                0,
-                                1,
-                                new ZLinkSpotTypeCapacityDelta(
-                                    ZLinkPlacementObjectKind.UserSpot,
-                                    stableType,
-                                    1
+                ZLinkObjectReserveResult reserved;
+                try
+                {
+                    reserved = await locationStore
+                        .ReserveAsync(
+                            new ZLinkObjectReservationRequest(
+                                ZLinkPlacementObjectKind.UserSpot,
+                                key,
+                                stableType,
+                                applicationPayload,
+                                new ZLinkMeshNodeDescriptorKey(meshName, target.Rid),
+                                target.LifecycleGeneration,
+                                owner,
+                                creating,
+                                new ZLinkCapacityVector(
+                                    0,
+                                    1,
+                                    new ZLinkSpotTypeCapacityDelta(
+                                        ZLinkPlacementObjectKind.UserSpot,
+                                        stableType,
+                                        1
+                                    )
                                 )
-                            )
-                        ),
-                        reservationDeadline.Token
+                            ),
+                            reservationDeadline.Token
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException error)
+                    when (reservationDeadline.IsCancellationRequested
+                        && !cancellationToken.IsCancellationRequested
                     )
-                    .ConfigureAwait(false);
+                {
+                    throw CreateUserSpotCreationDeadlineException(requestedSpotId, error);
+                }
                 if (reserved is ZLinkObjectReserveResult.Reserved reservation)
                 {
                     snapshot = reservation.Reservation;
