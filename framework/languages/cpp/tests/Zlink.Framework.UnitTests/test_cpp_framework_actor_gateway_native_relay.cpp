@@ -669,10 +669,19 @@ int local_turn_registers_reply_before_followup_push ()
         auto request_parts =
           encode_actor_packet (request_header, zlink::message_t::from ("request")).take_items ();
         auto request_terminal = fixture.start_dispatch_parts (spots, request, request_parts);
-        if (!request_terminal
-            || slot_reserved_future.wait_for (std::chrono::seconds (2)) != std::future_status::ready
-            || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
-                 == std::future_status::ready)
+        if (!request_terminal)
+            return fail ("request-dispatch");
+        const bool overlapping = relay_scenario == 2;
+        const auto limit = std::chrono::seconds (2);
+        if (overlapping) {
+            // Neither overlapping relay owns the final reply slot.
+            if (fixture.reply.wait_for (limit) != std::future_status::ready
+                || slot_reserved_future.wait_for (std::chrono::milliseconds::zero ())
+                     == std::future_status::ready)
+                return fail ("overlapping-reply");
+        } else if (slot_reserved_future.wait_for (limit) != std::future_status::ready
+                   || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
+                        == std::future_status::ready)
             return fail ("reply-submit");
 
         host::receive_record_t followup{.kind = host::record_kind_t::actor_send,
@@ -683,25 +692,22 @@ int local_turn_registers_reply_before_followup_push ()
         push_header.message_name = "ReplyOrderPush";
         auto push_parts = encode_actor_packet (push_header, zlink::message_t{}).take_items ();
         auto push_terminal = fixture.start_dispatch_parts (spots, followup, push_parts);
-        const bool request_done = request_terminal->wait_for (std::chrono::milliseconds::zero ())
-                                  == std::future_status::ready;
-        const bool push_started =
-          push_entered_future.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
-        if (!push_terminal || request_done || !push_started
-            || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
-                 == std::future_status::ready) {
-            std::cerr << "reply_order released request_done=" << request_done
-                      << " push_started=" << push_started
-                      << " token_claimed=" << reply_submission->claimed () << '\n';
+        if (!push_terminal || push_entered_future.wait_for (limit) != std::future_status::ready)
             return fail ("turn-release");
-        }
 
+        if (!overlapping) {
+            if (request_terminal->wait_for (std::chrono::milliseconds::zero ())
+                  == std::future_status::ready
+                || fixture.reply.wait_for (std::chrono::milliseconds::zero ())
+                     == std::future_status::ready)
+                return fail ("premature-reply");
+            if (!*admit_reply)
+                return fail ("reply-slot");
+            (*admit_reply) ();
+        }
         relay_guard = {};
         overlapping_relay_guard = {};
-        if (!*admit_reply)
-            return fail ("reply-slot");
-        (*admit_reply) ();
-        if (fixture.reply.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
+        if (fixture.reply.wait_for (limit) != std::future_status::ready)
             return fail ("reply-admission");
         const auto response =
           decode_actor_reply (runtime::messaging::message_parts_t (fixture.reply.get ()));
@@ -716,7 +722,6 @@ int local_turn_registers_reply_before_followup_push ()
             closed->request_stop ();
         else
             reply_submission->complete ();
-        const auto limit = std::chrono::seconds (2);
         if (request_terminal->wait_for (limit) != std::future_status::ready
             || push_terminal->wait_for (limit) != std::future_status::ready
             || push_entered_future.wait_for (limit) != std::future_status::ready

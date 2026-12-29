@@ -399,6 +399,12 @@ int session_actor_relay_requests_complete_with_bound_push ()
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
 
+    configure_stream_dispatch_executor ();
+    struct executor_guard_t
+    {
+        ~executor_guard_t () { shutdown_stream_dispatch_executor (); }
+    } executor_guard;
+
     for (const bool concurrent : {false, true}) {
         serializer_registry_t serializers;
         auto builder = test::runtime_failure_builder ();
@@ -407,8 +413,7 @@ int session_actor_relay_requests_complete_with_bound_push ()
         auto streams = stream_runtime_t::from (builder);
         auto stream = streams.open_session ("relay-push-order");
 
-        auto state = std::make_shared<actor_gateway_state_t> ();
-        actor_gateway_runtime_t gateway (state);
+        actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
                                                      "player", "relay-push-actor", 7);
@@ -426,12 +431,9 @@ int session_actor_relay_requests_complete_with_bound_push ()
               actor, zlink::routing_id_t::from ("relay-client"), 19))
             return 1;
 
-        state->sync ([&] {
-            state->actors_by_id.at (std::string (actor.actor_id ().value ()))
-              .bound_session_stream_sink = true;
-        });
+        // The registered sink observes pushes. A STREAM bind would replace it
+        // and write Actor control packets into the reply capture.
         auto actors = gateway.manager ();
-        session_actor_manager_access_t::attach (actors, stream);
         auto actor_result = actors.bind (actor).async ().result ();
         if (!actor_result)
             return 2;
@@ -511,6 +513,7 @@ int session_actor_relay_requests_complete_with_bound_push ()
             || replies.front ().to_string () != "\"second\"") {
             std::cerr << "session relay push order concurrent=" << concurrent
                       << " dispatch=" << static_cast<bool> (dispatched)
+                      << " error=" << (dispatched ? "" : dispatched.error ()->what ())
                       << " pushes=" << push_calls->load (std::memory_order_acquire)
                       << " replies=" << replies.size () << " reply_payload="
                       << (replies.empty () ? std::string{} : replies.front ().to_string ()) << '\n';
@@ -607,7 +610,6 @@ int session_relay_other_path_observation ()
                                           {zlink::message_t::from (std::string ("actor request"))});
     });
     auto actors = gateway.manager ();
-    session_actor_manager_access_t::attach (actors, stream);
     auto actor_result = actors.bind (local_actor_ref).async ().result ();
     if (!actor_result)
         return 4;
@@ -787,12 +789,15 @@ int session_relay_other_path_observation ()
         || !observation->first_ok.load (std::memory_order_acquire)
         || !observation->push_first_ok.load (std::memory_order_acquire) || replies.size () != 1)
         return 6;
-    const bool waited = !observation->second_completed.load (std::memory_order_acquire)
-                        && observation->second_error_kind.load (std::memory_order_acquire)
-                             == static_cast<int> (framework_error_kind_t::deadline_exceeded)
-                        && observation->second_elapsed_ms.load (std::memory_order_acquire) >= 1000
-                        && !observation->push_second_before_reply.load (std::memory_order_acquire);
-    return waited ? 0 : 7;
+    // Only the SessionActor relay carries the reply submission. The independent
+    // ActorClient request and its push must finish before this handler replies.
+    const bool completed = observation->second_submitted.load (std::memory_order_acquire)
+                           && observation->second_completed.load (std::memory_order_acquire)
+                           && observation->push_second_before_reply.load (std::memory_order_acquire)
+                           && observation->push_second_ok.load (std::memory_order_acquire)
+                           && push_calls->load (std::memory_order_acquire) == 2
+                           && replies.front ().to_string () == "reply";
+    return completed ? 0 : 7;
 }
 
 int reliable_bound_session_push_failure_rows ()
