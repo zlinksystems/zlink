@@ -3047,6 +3047,8 @@ export class ZLinkFrameworkRuntimeHost
     this.actorPlacement ??= new ZLinkActorPlacementCoordinator({
       store: locationStore,
       leaseTracker,
+      shutdownSignal: () => this.executionState?.abortController.signal,
+      admission: this.admission,
       remoteCreate: (meshName, targetNodeRid, request, timeoutMs) => {
         const node = this.spotNodeRuntime?.meshNode(meshName);
         if (node === undefined) {
@@ -3173,6 +3175,7 @@ export class ZLinkFrameworkRuntimeHost
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
       store: locationStore,
       leaseTracker,
+      shutdownSignal: () => this.executionState?.abortController.signal,
       admission: this.admission,
       joinPendingClose: (record, signal) =>
         this.spotManager?.joinCloseOperation(
@@ -3495,7 +3498,8 @@ export class ZLinkFrameworkRuntimeHost
                       entrySpotId,
                       entrySpotGeneration: entrySpot.lifecycleGeneration,
                       ...(reply === undefined ? {} : { reply }),
-                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready)
+                      onPublished: (ready) => actors.adoptCreatedAuthority(record.actorId, ready),
+                      onDiscarded: () => actors.rollbackTransferredActor(local.actor)
                     };
                   },
                   signal

@@ -19,6 +19,30 @@ internal sealed class ZLinkActorOperationTarget(
         CancellationToken cancellationToken
     )
     {
+        return await CreateCoreAsync(
+                operation,
+                acceptedCreationTerm: null,
+                cancellationToken: cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<ActorCreateOperationTerminal> CreateAcceptedAsync(
+        ActorCreateOperation operation,
+        long creationTerm,
+        CancellationToken cancellationToken
+    )
+    {
+        return await CreateCoreAsync(operation, creationTerm, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ActorCreateOperationTerminal> CreateCoreAsync(
+        ActorCreateOperation operation,
+        long? acceptedCreationTerm,
+        CancellationToken cancellationToken
+    )
+    {
         var operationId = new ZLinkCreationOperationId(
             operation.SourceNodeRid,
             operation.SourceNodeGeneration,
@@ -27,6 +51,21 @@ internal sealed class ZLinkActorOperationTarget(
         );
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(operation.ActorId);
         var reservation = operation.Reservation.ToReservation(key, meshName);
+        var locationLifecycle = runtime.LocationLifecycle;
+        var creationTerm = acceptedCreationTerm ?? runtime.CurrentLocationExecutionTerm;
+        ZLinkFrameworkException? closedAtReceipt = null;
+        if (locationLifecycle is not null && acceptedCreationTerm is null)
+        {
+            try
+            {
+                creationTerm = locationLifecycle.CaptureOwnerExecutionTerm();
+            }
+            catch (ZLinkFrameworkException closed)
+            {
+                closedAtReceipt = closed;
+            }
+        }
+        var createdAttempt = runtime.CurrentLocationAttemptNumber;
         var (retained, snapshot) = await reservation
             .ReadCreationStateAsync(authorityStore, operationId, cancellationToken)
             .ConfigureAwait(false);
@@ -48,6 +87,13 @@ internal sealed class ZLinkActorOperationTarget(
                 operation.ActorId,
                 "The Actor creation reservation no longer matches."
             );
+        if (closedAtReceipt is not null)
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            throw closedAtReceipt;
+        }
         if (
             !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Creating
@@ -121,15 +167,17 @@ internal sealed class ZLinkActorOperationTarget(
             );
             CreateActorResult prepared;
             ZLinkActorRuntimeState? reserved = null;
-            var creationTerm = runtime.CurrentLocationExecutionTerm;
-            var createdAttempt = runtime.CurrentLocationAttemptNumber;
             try
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_start actor={operation.ActorId} target={node.RoutingId} generation={snapshot.ObjectGeneration} authority_generation={snapshot.AuthorityOwnerGeneration}"
                 );
                 cancellationToken.ThrowIfCancellationRequested();
-                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                if (locationLifecycle is not null)
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                        .ConfigureAwait(false);
+                ThrowIfDeadlineElapsed(operation, "local activation");
                 admission = runtime
                     .GetMeshNodeRuntime(meshName)
                     .ActivationAdmission.Acquire("ACTOR '" + operation.ActorId + "'");
@@ -148,14 +196,10 @@ internal sealed class ZLinkActorOperationTarget(
                 if (prepared.Response is not { Accepted: false })
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (
-                        runtime.CheckLocationExecutionTerm(creationTerm)
-                        != ZLinkObjectExecutionStatus.Allowed
-                    )
-                        throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.ShuttingDown,
-                            $"Actor '{operation.ActorId}' execution right changed before creation completed."
-                        );
+                    if (locationLifecycle is not null)
+                        await locationLifecycle
+                            .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                            .ConfigureAwait(false);
                     reserved = runtime.RequireReservedActor(published);
                 }
             }
@@ -262,6 +306,19 @@ internal sealed class ZLinkActorOperationTarget(
         }
     }
 
+    private static void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
+    {
+        if (
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            >= checked((long)operation.DeadlineUnixMs)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                $"Actor '{operation.ActorId}' creation deadline elapsed before {phase}.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+    }
+
     private async ValueTask<ActorCreateOperationTerminal> CommitReadyAsync(
         ActorCreateOperation operation,
         ZLinkCreationOperationId operationId,
@@ -274,6 +331,7 @@ internal sealed class ZLinkActorOperationTarget(
         ActorCreateOperationTerminal? terminal = null;
         ZLinkObjectCreationCompleteResult.Created? committed = null;
         ExceptionDispatchInfo? failure = null;
+        var commitSubmitted = false;
         try
         {
             await runtime
@@ -293,6 +351,9 @@ internal sealed class ZLinkActorOperationTarget(
                     ZLinkFrameworkErrorKind.ShuttingDown,
                     $"Actor '{operation.ActorId}' execution right changed before Ready write."
                 );
+            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfDeadlineElapsed(operation, "Ready commit");
+            commitSubmitted = true;
             committed =
                 await authorityStore
                     .CompleteCreationAsync(
@@ -301,7 +362,7 @@ internal sealed class ZLinkActorOperationTarget(
                             ready.Snapshot.Payload,
                             Publication(operation, operationId, terminal)
                         ),
-                        cancellationToken
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false) as ZLinkObjectCreationCompleteResult.Created;
         }
@@ -318,6 +379,23 @@ internal sealed class ZLinkActorOperationTarget(
             return terminal!;
         }
 
+        if (!commitSubmitted)
+        {
+            await ZLinkCreationSettlement
+                .AbortBeforeCommitAsync(
+                    authorityStore,
+                    reservation,
+                    () => runtime.DiscardReservedActorAsync(ready.State, ready.Snapshot),
+                    ready.Admission.Release
+                )
+                .ConfigureAwait(false);
+            failure?.Throw();
+            throw CreationStale(
+                operation.ActorId,
+                "Actor creation lost its reservation before Ready commit."
+            );
+        }
+
         var settled = await runtime
             .SettleCreationAsync(
                 authorityStore,
@@ -325,7 +403,6 @@ internal sealed class ZLinkActorOperationTarget(
                 operationId,
                 outcome => ConcludeAsync(outcome?.Committed)
             )
-            .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (settled.Terminal is { } retained)
             return DecodeTerminal(retained, operation.ActorId);
