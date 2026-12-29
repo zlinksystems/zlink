@@ -260,7 +260,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             }
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -279,7 +279,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             return reconcileEndpointsCore();
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -304,7 +304,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             return reconcileEndpointsCore();
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -335,7 +335,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             return metadataChanged || endpointsChanged;
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 

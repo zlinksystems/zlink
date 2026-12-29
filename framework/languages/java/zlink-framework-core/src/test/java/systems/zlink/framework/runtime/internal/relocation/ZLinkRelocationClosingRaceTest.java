@@ -8,6 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -17,10 +21,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -35,47 +35,106 @@ final class ZLinkRelocationClosingRaceTest {
     private static final ZLinkAuthorityMissing MISSING = new ZLinkAuthorityMissing(Instant.EPOCH);
 
     @Test
-    void closingAuthorityIncarnationMismatchFailsInsteadOfAllowingRelocation() {
+    void closingAuthorityIncarnationMismatchDoesNotLookLikeClosingThisIncarnation() {
         var snapshot = instanceSpotSnapshot(18, 7);
 
-        var failure =
-                assertThrows(
-                        ZLinkFrameworkException.class,
-                        () ->
-                                ZLinkRelocationClosingRace.isClosingOrMissing(
-                                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
-                                        "room-a",
-                                        17,
-                                        "mesh",
-                                        RoutingId.from("local-node"),
-                                        7,
-                                        false,
-                                        ignored -> true,
-                                        snapshot));
-
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+        assertFalse(
+                ZLinkRelocationClosingRace.isClosingOrMissing(
+                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                        "room-a",
+                        17,
+                        "mesh",
+                        RoutingId.from("local-node"),
+                        7,
+                        false,
+                        ignored -> true,
+                        snapshot));
     }
 
     @Test
-    void closingSpotPayloadOwnerGenerationMismatchFails() {
+    void closingSpotPayloadOwnerGenerationMismatchDoesNotLookLikeClosingThisIncarnation() {
         var snapshot = instanceSpotSnapshot(17, 8);
 
+        assertFalse(
+                ZLinkRelocationClosingRace.isClosingOrMissing(
+                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                        "room-a",
+                        17,
+                        "mesh",
+                        RoutingId.from("local-node"),
+                        7,
+                        false,
+                        ignored -> true,
+                        snapshot));
+    }
+
+    @Test
+    void closingMismatchFailsRelocationButExtraMatchDoesNotReplaceOriginalFailure() {
+        var wrongGeneration = instanceSpotSnapshot(18, 7);
+        var unavailable =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                ZLinkRelocationClosingRace.settle(
+                                                () -> null,
+                                                () ->
+                                                        CompletableFuture.completedFuture(
+                                                                wrongGeneration),
+                                                current ->
+                                                        ZLinkRelocationClosingRace
+                                                                .isClosingOrMissingForRelocation(
+                                                                        ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT,
+                                                                        "room-a",
+                                                                        17,
+                                                                        "mesh",
+                                                                        RoutingId.from(
+                                                                                "local-node"),
+                                                                        7,
+                                                                        false,
+                                                                        ignored -> false,
+                                                                        current),
+                                                () -> false,
+                                                () ->
+                                                        CompletableFuture.failedFuture(
+                                                                new IllegalStateException(
+                                                                        "unrelated failure")))
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                ((ZLinkFrameworkException) unavailable.getCause()).kind());
+
+        var sameIncarnation = instanceSpotSnapshot(17, 7);
+        var original = new IllegalStateException("unrelated failure");
         var failure =
                 assertThrows(
-                        ZLinkFrameworkException.class,
+                        CompletionException.class,
                         () ->
-                                ZLinkRelocationClosingRace.isClosingOrMissing(
-                                        ZLinkPlacementObjectKind.INSTANCE_SPOT,
-                                        "room-a",
-                                        17,
-                                        "mesh",
-                                        RoutingId.from("local-node"),
-                                        7,
-                                        false,
-                                        ignored -> true,
-                                        snapshot));
-
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+                                ZLinkRelocationClosingRace.settle(
+                                                () -> null,
+                                                () ->
+                                                        CompletableFuture.completedFuture(
+                                                                sameIncarnation),
+                                                current ->
+                                                        ZLinkRelocationClosingRace
+                                                                .isClosingOrMissingForRelocation(
+                                                                        ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT,
+                                                                        "room-a",
+                                                                        17,
+                                                                        "mesh",
+                                                                        RoutingId.from(
+                                                                                "local-node"),
+                                                                        7,
+                                                                        false,
+                                                                        ignored -> false,
+                                                                        current),
+                                                () -> false,
+                                                () -> CompletableFuture.failedFuture(original))
+                                        .toCompletableFuture()
+                                        .join());
+        assertSame(original, failure.getCause());
     }
 
     private static ZLinkAuthoritySnapshot instanceSpotSnapshot(
@@ -305,5 +364,28 @@ final class ZLinkRelocationClosingRaceTest {
         assertEquals(
                 ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN,
                 failed.outcome());
+
+        var mismatchedClosing =
+                ZLinkRelocationClosingRace.resolveUncertainClosing(
+                                () ->
+                                        CompletableFuture.completedFuture(
+                                                instanceSpotSnapshot(18, 7)),
+                                current ->
+                                        ZLinkRelocationClosingRace.isClosingOrMissing(
+                                                ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                                "room-a",
+                                                17,
+                                                "mesh",
+                                                RoutingId.from("local-node"),
+                                                7,
+                                                false,
+                                                ignored -> true,
+                                                current),
+                                ignored -> false)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        assertEquals(
+                ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN,
+                mismatchedClosing.outcome());
     }
 }

@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,7 +12,6 @@ import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFix
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -169,9 +167,9 @@ final class ZLinkTargetRelocationRepliesTest {
             var failure = new ZLinkFrameworkException(kind, "relay failed");
             var completion =
                     replies.complete(
-                            row,
-                            () -> row,
-                            ignored -> CompletableFuture.failedFuture(failure))
+                                    row,
+                                    () -> row,
+                                    ignored -> CompletableFuture.failedFuture(failure))
                             .toCompletableFuture();
             if (retry) {
                 assertTrue(!completion.isDone());

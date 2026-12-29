@@ -250,7 +250,9 @@ final class ZLinkChannelSocketRegistry {
     }
 
     void markClientServerDraining(Long deadlineNanos) {
-        clientServerClients.values().forEach(ZLinkClientServerClientRuntime::beginClientServerDrain);
+        clientServerClients
+                .values()
+                .forEach(ZLinkClientServerClientRuntime::beginClientServerDrain);
         for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
             serverState.markDraining();
             if (deadlineNanos != null) {

@@ -69,17 +69,17 @@ final class ZLinkTargetRelocationReplies {
         var source = stored.source();
         CompletionStage<State> delivery =
                 locations
-                .readOwnerLease(source.ownerId())
-                .thenCompose(
-                        lease ->
-                                lease instanceof ZLinkOwnerLeaseFound found
-                                                && found.isLiveFor(
-                                                        source.ownerId(), source.leaseGeneration())
-                                        ? send.apply(stored)
-                                        : CompletableFuture.completedFuture(
-                                                State.SOURCE_LEASE_EXPIRED));
-        return delivery
-                .handle(
+                        .readOwnerLease(source.ownerId())
+                        .thenCompose(
+                                lease ->
+                                        lease instanceof ZLinkOwnerLeaseFound found
+                                                        && found.isLiveFor(
+                                                                source.ownerId(),
+                                                                source.leaseGeneration())
+                                                ? send.apply(stored)
+                                                : CompletableFuture.completedFuture(
+                                                        State.SOURCE_LEASE_EXPIRED));
+        return delivery.handle(
                         (state, failure) -> {
                             if (failure == null) {
                                 return retry(
@@ -99,8 +99,7 @@ final class ZLinkTargetRelocationReplies {
                                                                     State.ALREADY_TERMINAL),
                                                             OPEN))
                                     .thenCompose(
-                                            ignored ->
-                                                    CompletableFuture.<Void>failedFuture(cause));
+                                            ignored -> CompletableFuture.<Void>failedFuture(cause));
                         })
                 .thenCompose(Function.identity());
     }
