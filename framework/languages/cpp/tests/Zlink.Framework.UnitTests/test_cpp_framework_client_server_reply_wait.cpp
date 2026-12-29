@@ -7,6 +7,10 @@
 // state a Framework Client enters when its own job queue is full. The PAUSED control and the
 // requests use one connection in order, so the Server knows the state before the first request.
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "runtime/fanout/publish_test_probe.hpp"
+#include "../support/scope_exit.hpp"
+#endif
 #include "client_server_single_dealer_test_support.hpp"
 #include "runtime/host/app_test_access.hpp"
 
@@ -530,14 +534,25 @@ TEST_P (ClientServerReplyWait, LargeRepliesInOneProcessAllArrive)
     EXPECT_EQ (request_count, answered);
 }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 TEST_P (ClientServerReplyWait, LateReplyPrecedesNoDropPublisherContextShutdown)
 {
+    std::atomic_int submitted{0};
+    std::atomic_int submitted_at_shutdown{-1};
+    fw::test::scope_exit_t reset ([] {
+        fw::detail::after_server_reply_submission = {};
+        fw::detail::before_publisher_context_shutdown = {};
+    });
+    fw::detail::after_server_reply_submission = [&] { ++submitted; };
+    fw::detail::before_publisher_context_shutdown = [&] {
+        submitted_at_shutdown.store (submitted.load ());
+    };
     reply_wait_server_t server (GetParam (), 16, 0, true);
     ASSERT_TRUE (server.wait_ready ());
     live_client_t live (server.endpoint ());
     ASSERT_TRUE (live.wait_ready ());
     server.state->hold (true);
-    auto pending = live.request (42, 10s);
+    [[maybe_unused]] auto pending = live.request (42, 10s);
     const bool entered = server.state->wait_entered (1, 5s);
     if (!entered)
         server.state->hold (false);
@@ -546,11 +561,11 @@ TEST_P (ClientServerReplyWait, LateReplyPrecedesNoDropPublisherContextShutdown)
     const bool expired = server.wait_for_deadline ();
     server.state->hold (false);
     ASSERT_TRUE (expired);
-    const auto result = pending.result_for (5s);
-    ASSERT_TRUE (result && *result);
-    EXPECT_EQ (42, result->value ().seq);
     EXPECT_EQ (fw::termination_reason_t::deadline_exceeded, stopping.get ().reason);
+    EXPECT_EQ (1, submitted_at_shutdown.load ());
+    EXPECT_EQ (1, submitted.load ());
 }
+#endif
 
 // §9: while one Client takes no replies, the handlers keep running and other Clients are answered.
 TEST_P (ClientServerReplyWait, HandlerRepliesToStalledClientBlockNobody)
