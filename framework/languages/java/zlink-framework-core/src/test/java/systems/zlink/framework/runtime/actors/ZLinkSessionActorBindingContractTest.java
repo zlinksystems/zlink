@@ -388,6 +388,27 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void destroyAfterNativeBindingWasAlreadyRemovedCompletesWithoutAnotherUnbind() {
+        var stream = new FakeStream();
+        var runtime = runtime(stream);
+        var actor = new ActorRef("actor-1", 7, MESH, NODE_A);
+        runtime.bind(actor).toCompletableFuture().join();
+        long bindingGeneration = runtime.boundBindingGeneration(actor.actorId()).orElseThrow();
+        stream.nativeBindingGeneration = 0;
+
+        assertTrue(
+                runtime.unbindActorForDestroy(
+                                new ZLinkBackendActorRef(NODE_A, actor.actorId(), 7),
+                                bindingGeneration)
+                        .toCompletableFuture()
+                        .join());
+
+        assertTrue(runtime.find(actor.actorId()).isEmpty());
+        assertTrue(stream.unbinds.isEmpty());
+        runtime.notifyDisconnectedAll().toCompletableFuture().join();
+    }
+
+    @Test
     void destroyDoesNotWaitForUnboundControlDelivery() throws Exception {
         var stream = new FakeStream();
         var runtime = runtime(stream);

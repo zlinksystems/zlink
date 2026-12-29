@@ -104,7 +104,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return 0;
     }
 
-    /** Returns the exact generation of the current bound-Actor route. */
+    /** Returns the exact generation of the current bound-Actor route, or zero when absent. */
     default long boundActorBindingGeneration(RoutingId sessionRid, String actorId) {
         return 0;
     }
@@ -258,6 +258,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
                     Duration timeout,
                     java.util.concurrent.CompletableFuture<Void> requestAdmission) {
                 if (boundActorBindingGeneration(sessionRid, actorId) != expectedBindingGeneration) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
                     return java.util.concurrent.CompletableFuture.completedFuture(null);
                 }
                 return unbindActor(sessionRid, actorId).submit(timeout, requestAdmission);

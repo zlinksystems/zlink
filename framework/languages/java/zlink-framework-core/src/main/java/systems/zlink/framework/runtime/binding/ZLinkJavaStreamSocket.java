@@ -1030,9 +1030,18 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             public CompletionStage<Void> submit(
                     Duration timeout, CompletableFuture<Void> requestAdmission) {
                 BindingKey key = new BindingKey(sessionRid, actorId);
-                SessionBinding binding = requireBinding(sessionRid, actorId);
+                SessionBinding binding = bindings.get(key);
+                if (binding == null) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                }
                 if (expectedBindingGeneration > 0
                         && binding.generation() != expectedBindingGeneration) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                }
+                if (!bindings.remove(key, binding)) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
                     return CompletableFuture.completedFuture(null);
                 }
                 CompletableFuture<Void> unbound =
@@ -1370,7 +1379,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public long boundActorBindingGeneration(RoutingId sessionRid, String actorId) {
-        return requireBinding(sessionRid, actorId).generation();
+        requireSessionRuntime();
+        SessionBinding binding = bindings.get(new BindingKey(sessionRid, actorId));
+        return binding == null ? 0 : binding.generation();
     }
 
     @Override

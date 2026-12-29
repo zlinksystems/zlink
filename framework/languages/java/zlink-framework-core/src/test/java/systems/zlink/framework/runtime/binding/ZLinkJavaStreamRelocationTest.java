@@ -26,6 +26,54 @@ final class ZLinkJavaStreamRelocationTest {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(1);
 
     @Test
+    void removedNativeBindingHasNoGenerationAndGenerationUnbindIsIdempotent() {
+        try (var fixture = new Fixture()) {
+            long generation = fixture.generation();
+            fixture.allowSourceUnbind = true;
+            fixture.stream
+                    .unbindActor(fixture.session, "player", generation)
+                    .submit(REQUEST_TIMEOUT)
+                    .toCompletableFuture()
+                    .join();
+
+            assertEquals(0, fixture.stream.boundActorBindingGeneration(fixture.session, "player"));
+            assertDoesNotThrow(
+                    () ->
+                            fixture.stream
+                                    .unbindActor(fixture.session, "player", generation)
+                                    .submit(REQUEST_TIMEOUT)
+                                    .toCompletableFuture()
+                                    .join());
+        }
+    }
+
+    @Test
+    void concurrentGenerationUnbindsSubmitOnlyOneNativeRemoval() throws Exception {
+        try (var fixture = new Fixture()) {
+            long generation = fixture.generation();
+            fixture.holdSourceUnbind = true;
+
+            var first =
+                    fixture.stream
+                            .unbindActor(fixture.session, "player", generation)
+                            .submit(REQUEST_TIMEOUT)
+                            .toCompletableFuture();
+            fixture.sourceUnbindStarted.get(REQUEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            var second =
+                    fixture.stream
+                            .unbindActor(fixture.session, "player", generation)
+                            .submit(REQUEST_TIMEOUT)
+                            .toCompletableFuture();
+
+            assertEquals(1, fixture.unbinds.get());
+            assertTrue(second.isDone());
+            fixture.sourceUnbind.complete(null);
+            first.join();
+            second.join();
+        }
+    }
+
+    @Test
     void sameGenerationPublicationRejectsADifferentSession() {
         try (var fixture = new Fixture()) {
             var spots = (ZLinkJavaRawSpotNode) fixture.node.spotNode();
@@ -305,6 +353,10 @@ final class ZLinkJavaStreamRelocationTest {
         final ZLinkBackendActorRef target;
         final AtomicInteger unbinds = new AtomicInteger();
         final AtomicInteger binds = new AtomicInteger();
+        final CompletableFuture<Void> sourceUnbindStarted = new CompletableFuture<>();
+        final CompletableFuture<Void> sourceUnbind = new CompletableFuture<>();
+        boolean allowSourceUnbind;
+        boolean holdSourceUnbind;
         CompletionStage<Void> preparation = CompletableFuture.completedFuture(null);
         boolean nativeTarget;
         final ZLinkJavaStreamSocket stream;
@@ -361,6 +413,13 @@ final class ZLinkJavaStreamRelocationTest {
                                         long generation,
                                         Duration timeout) {
                                     unbinds.incrementAndGet();
+                                    if (holdSourceUnbind) {
+                                        sourceUnbindStarted.complete(null);
+                                        return sourceUnbind;
+                                    }
+                                    if (allowSourceUnbind) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
                                     return CompletableFuture.failedFuture(
                                             new IllegalStateException(
                                                     "source owner already retired"));
