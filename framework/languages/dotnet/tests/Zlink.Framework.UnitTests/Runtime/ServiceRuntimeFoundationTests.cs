@@ -3320,7 +3320,7 @@ public sealed class ServiceRuntimeFoundationTests
             ),
             jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(capacity)
         );
-        var resumePermitCount = applicationJobQueue.GetStatus().ResumePermitCount;
+        var pausePermitCount = applicationJobQueue.GetStatus().PausePermitCount;
         await using var source = new ZLinkManagedMeshNode(context, "orders");
         await using var target = new ZLinkManagedMeshNode(
             context,
@@ -3401,7 +3401,7 @@ public sealed class ServiceRuntimeFoundationTests
             lease.Dispose();
         Assert.Equal(0UL, target.Status().PendingApplicationMessages);
         var batchReady = WaitUntilAsync(() =>
-            target.Status().PendingApplicationMessages > resumePermitCount
+            target.Status().PendingApplicationMessages >= pausePermitCount
         );
         await resumedFlow.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var resumed = applicationJobQueue.GetStatus();
@@ -3490,6 +3490,9 @@ public sealed class ServiceRuntimeFoundationTests
         var spot = (ZLinkManagedSpot)target.GetOrCreateSpot($"other-{suffix}", out _);
         spot.SetSubscription("events", "created");
         var state = pump.RegisterSpot(spot.SpotId);
+        var subscriptionObserved = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump.SetDispatchHandler(
             spot.SpotId,
@@ -3497,9 +3500,13 @@ public sealed class ServiceRuntimeFoundationTests
             {
                 if (state.Subscriptions.TryDequeue(out var message))
                 {
+                    var marker = message.Parts[0].AsSpan()[0];
                     message.ApplicationJobAdmission?.Dispose();
                     message.Dispose();
-                    other.TrySetResult();
+                    if (marker == 8)
+                        subscriptionObserved.TrySetResult();
+                    else if (marker == 9)
+                        other.TrySetResult();
                 }
                 return (ValueTask.CompletedTask, null);
             }
@@ -3512,6 +3519,25 @@ public sealed class ServiceRuntimeFoundationTests
             await WaitUntilAsync(() =>
                 source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
             );
+
+            // Peer admission does not prove that the channel subscription has
+            // reached the publisher. Retry warmup events until this owner sees
+            // one, so propagation delay cannot lose the only readiness signal.
+            using var warmupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!subscriptionObserved.Task.IsCompleted)
+            {
+                using var payload = Message.From(new byte[] { 8 });
+                source.EntrySpot().Publish("events", "created", [payload]);
+                try
+                {
+                    await subscriptionObserved.Task.WaitAsync(
+                        TimeSpan.FromMilliseconds(50),
+                        warmupDeadline.Token
+                    );
+                }
+                catch (TimeoutException) { }
+            }
+            await subscriptionObserved.Task.WaitAsync(warmupDeadline.Token);
 
             // Everything arrives before the target reads the first record.
             receivePoller.PauseNextReceive();
