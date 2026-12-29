@@ -638,17 +638,6 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
     const auto preflight_deadline_at = std::chrono::steady_clock::now () + *options.deadline;
 
     auto &operation = _state->relocation_operation;
-    std::thread completed_worker;
-    {
-        std::lock_guard lock (operation.mutex);
-        if (!operation.started && operation.worker.joinable ()) {
-            completed_worker = std::move (operation.worker);
-        }
-    }
-    if (completed_worker.joinable ()) {
-        completed_worker.join ();
-    }
-
     relocation_preflight_t preflight;
     if (runtime_state () != framework_runtime_state_t::serving) {
         preflight.blocker = relocation_reason_t::runtime_not_ready;
@@ -711,10 +700,27 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
             operation.result.effective_target_application_version =
               preflight.effective_target_application_version;
             auto *state = _state.get ();
-            operation.worker = std::thread ([state] {
-                auto running = std::make_shared<task_t<void>> (run_shared_relocation (*state));
-                detail::observe_task_completion (*running, [running] (const result_t<void> &) {});
-            });
+            // A completion can await the next request. The new worker must
+            // publish its own result before joining the previous worker.
+            auto previous = std::make_shared<std::thread> ();
+            previous->swap (operation.worker);
+            try {
+                operation.worker = std::thread ([state, previous] {
+                    (void) run_shared_relocation (*state).result ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                    if (!previous->joinable () && runtime::before_relocation_worker_exit)
+                        runtime::before_relocation_worker_exit ();
+#endif
+                    if (previous->joinable ())
+                        previous->join ();
+                });
+            }
+            catch (...) {
+                operation.worker.swap (*previous);
+                operation.started = false;
+                operation.deadline_at.reset ();
+                throw;
+            }
         }
         task = operation.register_terminal_waiter_locked (waiter);
     }

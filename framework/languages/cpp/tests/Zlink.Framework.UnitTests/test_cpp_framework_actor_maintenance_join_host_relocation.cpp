@@ -16,6 +16,8 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <future>
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -30,6 +32,85 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 constexpr std::size_t status_observation_capacity = 32;
+
+class publication_gate_t final : public fw::hosted_service_t,
+                                 public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool publish_descriptor_state (fw::framework_runtime_state_t state) noexcept override
+    {
+        if (state != fw::framework_runtime_state_t::relocating || attempts.fetch_add (1) != 0)
+            return true;
+        entered.set_value ();
+        release.get_future ().wait ();
+        return false;
+    }
+
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::atomic<int> attempts{0};
+};
+
+void verify_relocation_callback (bool await_inside)
+{
+    std::promise<void> worker_release;
+    auto release = worker_release.get_future ().share ();
+    struct reset_t
+    {
+        ~reset_t () { fw::runtime::before_relocation_worker_exit = {}; }
+    } reset;
+    fw::runtime::before_relocation_worker_exit = [&] { release.wait (); };
+    host_t host;
+    auto service = std::make_unique<publication_gate_t> ();
+    auto &gate = *service;
+    host.app.add_hosted_service (std::move (service));
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    const auto request = [&] {
+        return host.app.relocate (
+          {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    };
+    auto first = request ();
+    auto entered = gate.entered.get_future ().wait_for (wait_budget);
+    std::promise<fw::task_t<fw::relocation_result_t>> next;
+    auto follow_up = next.get_future ();
+    fw::detail::observe_task_terminal (first, [&] (const auto &result) {
+        try {
+            EXPECT_EQ (result.value ().outcome, fw::relocation_outcome_t::blocked);
+            EXPECT_EQ (result.value ().reason, fw::relocation_reason_t::store_unavailable);
+            auto task = request ();
+            if (await_inside)
+                EXPECT_TRUE (task.result_for (wait_budget).has_value ());
+            next.set_value (std::move (task));
+        }
+        catch (...) {
+            next.set_exception (std::current_exception ());
+        }
+    });
+    gate.release.set_value ();
+    EXPECT_EQ (entered, std::future_status::ready);
+    const auto status = follow_up.wait_for (wait_budget * 2);
+    worker_release.set_value ();
+    EXPECT_EQ (status, std::future_status::ready);
+    const auto moved = follow_up.get ().result_for (wait_budget);
+    ASSERT_TRUE (moved && *moved);
+    EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated);
+    EXPECT_EQ (gate.attempts.load (), 2);
+    EXPECT_EQ (host.app.shutdown (wait_budget).result ().value ().outcome,
+               fw::termination_outcome_t::stopped);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallback)
+{
+    verify_relocation_callback (false);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallbackResult)
+{
+    verify_relocation_callback (true);
+}
 
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
@@ -922,14 +1003,17 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
     // Complete a competing authority write independently of the local Close queue.
     fw::runtime::provider_location_repository_t repository (*store);
     const auto key = fw::runtime::spot_authority_key (local_spot);
-    const auto snapshot = std::get<fw::authority_snapshot_t> (
-      repository.read_authority (key).result ().value ());
+    const auto snapshot =
+      std::get<fw::authority_snapshot_t> (repository.read_authority (key).result ().value ());
     auto payload = fw::runtime::decode_ready_user_spot_authority_payload (snapshot.payload);
     ASSERT_TRUE (payload);
     payload->state = fw::runtime::user_spot_authority_state_t::closing;
-    const auto written = repository.compare_exchange_authority (
-      key, snapshot.store_version,
-      fw::authority_put_t{fw::runtime::encode_user_spot_authority_payload (*payload)}).result ();
+    const auto written =
+      repository
+        .compare_exchange_authority (
+          key, snapshot.store_version,
+          fw::authority_put_t{fw::runtime::encode_user_spot_authority_payload (*payload)})
+        .result ();
     ASSERT_TRUE (written && std::holds_alternative<fw::authority_stored_t> (written.value ()));
     store->preparing_release.complete (fw::result_t<void>::success ());
     const auto moved = moving.result_for (wait_budget);
