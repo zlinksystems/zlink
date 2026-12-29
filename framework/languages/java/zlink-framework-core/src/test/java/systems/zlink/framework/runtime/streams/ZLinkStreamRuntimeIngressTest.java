@@ -1589,9 +1589,9 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ready", "empty", "failure", "turn"})
+    @ValueSource(strings = {"ready", "empty", "failure", "turn", "resume"})
     void streamAdmissionDeadline(String result) throws Exception {
-        boolean ready = result.equals("ready");
+        boolean ready = result.equals("ready") || result.equals("resume");
         var stream = new FakeStream();
         stream.manualReady = true;
         var clock = new AtomicLong();
@@ -1619,13 +1619,25 @@ final class ZLinkStreamRuntimeIngressTest {
                                     PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
         if (result.equals("turn"))
             stream.monitorTurn = () -> clock.addAndGet(Duration.ofSeconds(3).toNanos());
-        if (result.equals("failure"))
+        if (result.equals("failure") || result.equals("resume"))
             stream.monitorDrain =
                     () -> {
                         throw new IllegalStateException("monitor");
                     };
         clock.set(Duration.ofSeconds(8).toNanos());
         runLivenessTimers(runtime);
+        if (result.equals("resume")) {
+            assertEquals(0, closes.get());
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+        }
+        if (result.equals("failure")) {
+            assertEquals(0, closes.get());
+            clock.set(Duration.ofSeconds(11).toNanos() - 1);
+            fireLivenessTimers(runtime);
+            assertEquals(0, closes.get());
+            clock.incrementAndGet();
+            fireLivenessTimers(runtime);
+        }
         awaitCondition(() -> closes.get() == 2);
         assertEquals(0, lastRegistration.applicationJobQueue().snapshot().queuedApplicationJobs());
         if (ready) {

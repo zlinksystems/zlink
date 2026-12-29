@@ -2747,19 +2747,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         confirmation.whenComplete(
                 (ignored, failure) -> {
                     if (draining || forcedStop.isDone()) return;
-                    var packets =
-                            inStateLane(
-                                    () -> {
-                                        var ledger = ledger(node);
-                                        if (draining
-                                                || ledger.peers.get(rid) != admission
-                                                || admission.state != AdmissionState.WAITING)
-                                            return null;
-                                        ledger.retain(rid, admission);
-                                        return admission.takePackets();
-                                    });
-                    if (packets == null) return;
-                    packets.forEach(WaitingPacket::discard);
                     if (failure != null)
                         ZLinkTelemetryOwner.log(
                                 flow.telemetryHost(),
@@ -2767,24 +2754,62 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 Level.WARNING,
                                 () -> "STREAM monitor receive failed",
                                 failure);
-                    ZLinkRuntimeMetrics.increment(
-                            ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_CLOSED.metricName(),
-                            Map.of(
-                                    ZLinkRuntimeMetrics.Tag.TRANSPORT.wire(),
-                                    node.metricTags().get(ZLinkRuntimeMetrics.Tag.TRANSPORT.wire()),
-                                    ZLinkRuntimeMetrics.Tag.CLOSE_REASON.wire(),
-                                    "heartbeat_timeout"));
-                    try {
-                        stream.disconnectPeer(rid);
-                    } catch (RuntimeException error) {
-                        ZLinkTelemetryOwner.log(
-                                flow.telemetryHost(),
-                                LOGGER,
-                                Level.FINE,
-                                () -> "STREAM disconnect failed: " + rid,
-                                error);
-                    }
+                    settleReady(
+                            node, stream, rid, admission, failure == null ? null : started + limit);
                 });
+    }
+
+    private void settleReady(
+            StreamNodeRegistration node,
+            ZLinkBackendStreamSocket stream,
+            RoutingId rid,
+            SessionAdmission admission,
+            Long retryDeadline) {
+        var packets =
+                inStateLane(
+                        () -> {
+                            var ledger = ledger(node);
+                            if (draining
+                                    || ledger.peers.get(rid) != admission
+                                    || admission.state != AdmissionState.WAITING) return null;
+                            // The regular monitor can still deliver Ready after a read
+                            // failure. Keep the original limit and cancel on admission.
+                            long remaining =
+                                    retryDeadline == null
+                                            ? 0
+                                            : retryDeadline - nanoTime.getAsLong();
+                            if (remaining > 0) {
+                                admission.timer =
+                                        livenessExecutor.schedule(
+                                                () ->
+                                                        settleReady(
+                                                                node, stream, rid, admission, null),
+                                                remaining,
+                                                TimeUnit.NANOSECONDS);
+                                return null;
+                            }
+                            ledger.retain(rid, admission);
+                            return admission.takePackets();
+                        });
+        if (packets == null) return;
+        packets.forEach(WaitingPacket::discard);
+        ZLinkRuntimeMetrics.increment(
+                ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_CLOSED.metricName(),
+                Map.of(
+                        ZLinkRuntimeMetrics.Tag.TRANSPORT.wire(),
+                        node.metricTags().get(ZLinkRuntimeMetrics.Tag.TRANSPORT.wire()),
+                        ZLinkRuntimeMetrics.Tag.CLOSE_REASON.wire(),
+                        "heartbeat_timeout"));
+        try {
+            stream.disconnectPeer(rid);
+        } catch (RuntimeException error) {
+            ZLinkTelemetryOwner.log(
+                    flow.telemetryHost(),
+                    LOGGER,
+                    Level.FINE,
+                    () -> "STREAM disconnect failed: " + rid,
+                    error);
+        }
     }
 
     private void connectionReady(
