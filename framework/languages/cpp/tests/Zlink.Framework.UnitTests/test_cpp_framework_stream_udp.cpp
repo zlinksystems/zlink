@@ -392,10 +392,11 @@ void reliable_send (std::string_view scheme,
                            return base + std::chrono::milliseconds (tick.load ());
                        checking = elapsed.load ();
                        return std::chrono::steady_clock::now () + (checking ? 12s : 0s)
-                              + monitor_turns * 5s;
+                              + (contract == "admission-expiry" ? monitor_turns * 5s : 0s);
                    },
                  .admission_monitor = [&] () -> std::optional<zlink::monitor_event_t> {
-                     if (progress && tick >= 5000 && tick <= 10001) {
+                     if ((progress && tick >= 5000 && tick <= 10001)
+                         || (contract == "admission-failure" && creations != 0)) {
                          if (monitor_turns++ == 0)
                              guard = std::chrono::steady_clock::now () + 5s;
                          if (std::chrono::steady_clock::now () >= guard) {
@@ -407,6 +408,8 @@ void reliable_send (std::string_view scheme,
                          unrelated.routing_id = zlink::routing_id_t::from ("other");
                          return unrelated;
                      }
+                     if (checking && contract == "admission-order" && monitor_turns++ == 0)
+                         throw std::runtime_error ("monitor read");
                      if (checking && contract == "admission-expiry") {
                          if (monitor_turns == 0) {
                              ++monitor_turns;
@@ -556,7 +559,7 @@ void reliable_send (std::string_view scheme,
                      "admission reply");
             require (next ().first.name == "session-closing", "admission close order");
             host.stop ();
-            require (before == 0 && creations == 1 && waiting == 2
+            require (!exceeded && before == 0 && creations == 1 && waiting == 2
                        && jobs->snapshot ().queued_application_jobs == 0,
                      "admission failure cleanup");
             return;
@@ -970,9 +973,9 @@ int main (int argc, char **argv)
             reliable_send ("tcp", "", "", false, argv[1]);
             if (std::string_view (argv[1]) == "delayed-ready")
                 for (const auto scenario :
-                     {"admission-order", "admission-retirement", "admission-expiry",
-                      "admission-stop", "admission-failure", "admission-ended",
-                      "admission-progress"})
+                     {"admission-retirement", "admission-expiry", "admission-stop",
+                      "admission-failure", "admission-ended", "admission-progress",
+                      "admission-order"})
                     reliable_send ("tcp", "", "", false, scenario);
             return 0;
         }

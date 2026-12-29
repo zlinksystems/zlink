@@ -680,20 +680,27 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
             }
             expire_pending_connections (now);
         }
-        auto monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
+        std::optional<zlink::monitor_event_t> monitor_event;
+        try {
+            monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        if (!monitor_event && _shutdown_test_hooks.admission_monitor)
-            monitor_event = _shutdown_test_hooks.admission_monitor ();
+            if (!monitor_event && _shutdown_test_hooks.admission_monitor)
+                monitor_event = _shutdown_test_hooks.admission_monitor ();
 #endif
+        }
+        catch (const std::exception &) {
+            // A failed read leaves the outstanding decisions for the next turn.
+            _monitor_more = !_core_confirming.empty ();
+            break;
+        }
         if (_stop->load (std::memory_order_acquire))
             return;
         if (!monitor_event) {
             if (!_core_confirming.empty ())
                 expire_pending_connections (session_liveness_t::clock_t::time_point::max ());
-            if (!_core_creation_failures.empty ())
-                finish_creation_failures ();
-            return;
+            break;
         }
+        _monitor_more = count + 1 == dispatch_limits::receive_batch_messages;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (stream_host_connection_ready (*monitor_event)
             && _shutdown_test_hooks.defer_connection_ready
@@ -702,7 +709,8 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
 #endif
         handle_core_monitor_event (*monitor_event);
     }
-    _monitor_more = true;
+    if (!_core_creation_failures.empty ())
+        finish_creation_failures ();
 }
 
 void stream_host_service_t::listener_t::handle_core_monitor_event (
