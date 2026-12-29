@@ -105,6 +105,16 @@ Which call to use depends on whether the work is **synchronous code that occupie
 The worker thread pool itself — minimum and maximum threads, idle time, queue length — is set in
 the root options.
 
+### 2.1 When the Spot Closes
+
+**The framework calls `OnClosing` only after every worker job the Spot handed over has finished.** This
+holds even when the call timed out and the handler returned first. `OnClosing` can therefore safely
+close a connection or a file that a worker was using.
+
+A Spot with a job that never finishes does not close. Do not hand a continuously running job to a
+worker and rely on `OnClosing` to stop it: `OnClosing` is called only after the job finishes. Stop such
+a job before closing the Spot, and use a timer for work that repeats at an interval.
+
 ## 3. The Terminator That Gives the Turn Back
 
 Which terminator closes a worker call decides **whether the Spot's turn is held while waiting.**
