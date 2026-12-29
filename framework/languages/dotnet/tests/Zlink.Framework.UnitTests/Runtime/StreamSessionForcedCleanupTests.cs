@@ -4196,10 +4196,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             errorSink: runtime.ErrorSink
         );
         var session = Assert.IsType<ZLinkStreamSessionRuntime>(
-            await table.GetOrCreateAsync(
-                RoutingId.From("server-drain-submit-failure"),
-                CancellationToken.None
-            )
+            await OpenSessionAsync(table, RoutingId.From("server-drain-submit-failure"))
         );
 
         try
@@ -4245,8 +4242,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         try
         {
-            var rejection = table
-                .GetOrCreateAsync(RoutingId.From("shutdown-seal-rejection"), CancellationToken.None)
+            var rejection = OpenSessionAsync(table, RoutingId.From("shutdown-seal-rejection"))
                 .AsTask();
             await socket.SendAsyncStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.False(rejection.IsCompleted);
@@ -5519,10 +5515,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                 () => Interlocked.Increment(ref _waitCount)
             );
 
-        public void Emit(ZLinkBackendSocketMonitorEvent monitorEvent)
+        public void Emit(ZLinkBackendSocketMonitorEvent monitorEvent, bool wake = true)
         {
             _events.Enqueue(monitorEvent);
-            _poller?.Wake();
+            if (wake)
+                _poller?.Wake();
         }
 
         public async Task WaitReceivedAsync(int count)
