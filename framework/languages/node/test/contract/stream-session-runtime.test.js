@@ -607,6 +607,178 @@ test('stream session node runtime dispatches framed packets through one session 
   ]);
 });
 
+test('STREAM ingress and lifecycle execution retain ordered admission', async (t) => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const packetHandledPromise = new Promise((resolve) => { packetHandled = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          events.push('connected:start');
+          connectedStarted();
+          await connectedGate;
+          events.push('connected:end');
+        },
+        async onDispatch() {
+          events.push('packet');
+          packetHandled();
+        }
+      };
+    }
+  });
+
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('first-packet-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+  try {
+    await waitForReceive(socket);
+    await waitForCondition(
+      () => runtime.findSession('first-packet-peer') !== undefined,
+      'session creation from first packet'
+    );
+    monitorHandler({
+      nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      value: 1n,
+      routingId: 'first-packet-peer',
+      localAddr: 'tcp://local',
+      remoteAddr: 'tcp://remote'
+    });
+    await connectedStartedPromise;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    releaseConnected();
+    await packetHandledPromise;
+    assert.deepEqual(events, ['connected:start', 'connected:end', 'packet']);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+  }
+});
+
+test('STREAM lifecycle shutdown releases pending application admission', async () => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled = 0;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          connectedStarted();
+          await connectedGate;
+        },
+        async onDispatch() { packetHandled += 1; }
+      };
+    }
+  });
+
+  runtime.start();
+  socket.emitPacket('shutdown-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+  try {
+    await waitForReceive(socket);
+    await waitForCondition(() => runtime.findSession('shutdown-peer') !== undefined, 'session creation');
+    monitorHandler({
+      nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      value: 1n,
+      routingId: 'shutdown-peer',
+      localAddr: 'tcp://local',
+      remoteAddr: 'tcp://remote'
+    });
+    await connectedStartedPromise;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    const closing = runtime.dispose();
+    releaseConnected();
+    await closing;
+    assert.equal(packetHandled, 1);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+    await runtime.dispose();
+  }
+});
+
+test('ConnectionReady-first STREAM lifecycle retains the packet permit', async (t) => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const packetHandledPromise = new Promise((resolve) => { packetHandled = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          events.push('connected:start');
+          connectedStarted();
+          await connectedGate;
+          events.push('connected:end');
+        },
+        async onDispatch() { events.push('packet'); packetHandled(); }
+      };
+    }
+  });
+  runtime.start();
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'ready-first-peer',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  await connectedStartedPromise;
+  try {
+    socket.emitPacket('ready-first-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+    await waitForReceive(socket);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    releaseConnected();
+    await packetHandledPromise;
+    assert.deepEqual(events, ['connected:start', 'connected:end', 'packet']);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+    await runtime.dispose();
+  }
+});
+
 test('reserved STREAM metadata reaches the handler only as an application snapshot', async (t) => {
   const socket = new FakeStreamSocket();
   let resolveDispatch;
