@@ -36,19 +36,27 @@ internal abstract partial class ZLinkSpotActivation
         {
             var state = _runtime.GetOrCreateActorState(actor.Context.ActorId);
             cancellationToken.ThrowIfCancellationRequested();
-            if (state.LiveActivation is null)
+            var dispatch = state.CurrentDispatch;
+            var ownsTransition = dispatch?.TryUseJoinedTurn() != true;
+            if (ownsTransition)
+                state.ReserveMembershipTransition();
+
+            // Read the source only while holding this Actor's transition.
+            var source = state.LiveActivation;
+            if (!ReferenceEquals(source, this))
             {
+                if (ownsTransition)
+                    state.ReleaseMembershipTransition();
+                else
+                    dispatch!.BeginJoined();
+                if (source is not null)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.NotFound,
+                        "Actor is not a member of this Spot."
+                    );
                 leaveLease.Dispose();
                 return ValueTask.CompletedTask;
             }
-            if (!ReferenceEquals(state.LiveActivation, this))
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    "Actor is not a member of this Spot."
-                );
-            var ownsTransition = state.CurrentDispatch?.TryUseJoinedTurn() != true;
-            if (ownsTransition)
-                state.ReserveMembershipTransition();
 
             void Release()
             {
