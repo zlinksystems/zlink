@@ -23,6 +23,7 @@ import systems.zlink.framework.spots.ZLinkWorkerTask;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
@@ -176,34 +177,55 @@ class DefaultZLinkWorkerCallTest {
 
     @Test
     void shutdownAlsoWaitsForWorkersSubmittedWithoutAwaitingInClosing() throws Exception {
-        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
-        var owner = new ZLinkWorkerShutdown.Owner("one");
-        var release = new CompletableFuture<Integer>();
-        var io = new CompletableFuture<Integer>();
-        try {
-            owner.beforeClosing(
-                            () -> {
-                                new DefaultZLinkWorkerCall<Integer>(
-                                                pool, token -> release.join(), owner)
-                                        .submit();
-                                new DefaultZLinkIoWorkerCall<Integer>(pool, token -> io, owner)
-                                        .submit();
-                                return CompletableFuture.completedFuture(null);
-                            })
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
-            var returned =
-                    systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess
-                            .awaitWorkers(pool)
-                            .toCompletableFuture();
-            assertFalse(returned.isDone());
-            release.complete(1);
-            assertFalse(returned.isDone());
-            io.complete(2);
-            returned.get(5, TimeUnit.SECONDS);
-        } finally {
-            release.complete(0);
-            io.complete(0);
+        for (boolean failed : new boolean[] {false, true}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var owner = new ZLinkWorkerShutdown.Owner("one");
+                var other = new ZLinkWorkerShutdown.Owner("two");
+                var release = new CompletableFuture<Integer>();
+                var io = new CompletableFuture<Integer>();
+                var error = new IllegalStateException("closing failed");
+                try {
+                    var first =
+                            owner.beforeClosing(
+                                    () -> {
+                                        new DefaultZLinkWorkerCall<Integer>(
+                                                        workers, token -> release.join(), owner)
+                                                .submit();
+                                        new DefaultZLinkIoWorkerCall<Integer>(
+                                                        workers, token -> io, owner)
+                                                .submit();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                    var second =
+                            other.beforeClosing(
+                                    () ->
+                                            failed
+                                                    ? CompletableFuture.failedFuture(error)
+                                                    : CompletableFuture.completedFuture(null));
+                    var returned =
+                            ZLinkSpotRuntime.finishClosing(
+                                            workers,
+                                            List.of(
+                                                    first.toCompletableFuture(),
+                                                    second.toCompletableFuture()))
+                                    .toCompletableFuture();
+                    assertFalse(returned.isDone());
+                    release.complete(1);
+                    assertFalse(returned.isDone());
+                    io.complete(2);
+                    if (failed)
+                        assertEquals(
+                                error,
+                                assertThrows(
+                                                ExecutionException.class,
+                                                () -> returned.get(5, TimeUnit.SECONDS))
+                                        .getCause());
+                    else returned.get(5, TimeUnit.SECONDS);
+                } finally {
+                    release.complete(0);
+                    io.complete(0);
+                }
+            }
         }
     }
 

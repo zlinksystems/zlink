@@ -404,6 +404,19 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownClosingFailureReportsTeardownF
     }
 }
 
+TEST (ZLinkFrameworkSpotCloseConformance, HostShutdownClosingWorkers)
+{
+    run_and_check (nlohmann::json{
+      {"name", "shutdown-closing-workers"},
+      {"given", {{"authority", "Ready"}, {"onClosing", "throws"}, {"closingWorker", true}}},
+      {"act", "shutdownWithOtherRooms"},
+      {"expect",
+       {{"teardownFailed", true},
+        {"onClosingCalls", 3},
+        {"workerCompleted", true},
+        {"diagnostics", nlohmann::json::array ({"onClosingFailed"})}}}});
+}
+
 TEST (ZLinkFrameworkSpotCloseConformance, ShutdownFinishesOtherSpotsWhenOneCloseFails)
 {
     run_and_check (nlohmann::json{{"name", "shutdown-close-fails"},

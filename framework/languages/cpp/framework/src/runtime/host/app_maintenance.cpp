@@ -1494,6 +1494,13 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
             force ();
             cancel_waits ();
         };
+        // A failed Spot changes the result, but other closing callbacks can
+        // still submit work until the shared deadline.
+        const auto close_failed = [&] {
+            force ();
+            if (deadline_expired ())
+                cancel_waits ();
+        };
         for (auto &node : nodes) {
             try {
                 closes.push_back (node.begin_close_all_spots (
@@ -1501,14 +1508,14 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                   state.termination_operation.cleanup_cancellation, force_and_cancel));
             }
             catch (const std::exception &error) {
-                force_and_cancel ();
+                close_failed ();
                 state.monitoring->diagnostics_logger.error (
                   std::string ("Host shutdown Spot teardown failed: ") + error.what ());
             }
         }
         for (auto &wait : closes) {
             if (!wait ()) {
-                force_and_cancel ();
+                close_failed ();
                 state.monitoring->diagnostics_logger.error (
                   "Host shutdown Spot teardown did not complete");
             }

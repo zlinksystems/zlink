@@ -900,9 +900,25 @@ class scenario_client_t final : public zf::hosted_service_t
             (void) create_room (services, other_id);
             (void) create_room (services, annex_id, "annex", annex_mesh_name);
             const auto closed_before_owner_cleanup = std::make_shared<std::atomic_int> (0);
+            const bool submit_worker = given.value ("closingWorker", false);
+            auto release = std::make_shared<zf::task_completion_source_t<void>> ();
+            auto entered = std::make_shared<std::promise<void>> ();
+            auto finished = std::make_shared<std::promise<bool>> ();
             current ().lifecycle_close_probe =
-              [&store, closed_before_owner_cleanup] (zf::spot_context_t &,
-                                                     std::string_view phase) -> zf::task_t<void> {
+              [&store, closed_before_owner_cleanup, submit_worker, other_id, release, entered,
+               finished] (zf::spot_context_t &context, std::string_view phase) -> zf::task_t<void> {
+                if (submit_worker && phase == "closing" && context.spot_id () == other_id) {
+                    auto worker = context
+                                    .run_io_worker ([entered, release] {
+                                        entered->set_value ();
+                                        return release->task ();
+                                    })
+                                    .async ();
+                    zf::detail::observe_task_terminal (
+                      worker, [finished] (const zf::result_t<void> &r) {
+                          finished->set_value (static_cast<bool> (r));
+                      });
+                }
                 if (phase == "closing" && !store.owner_lease_released.load ())
                     ++*closed_before_owner_cleanup;
                 co_return;
@@ -923,6 +939,20 @@ class scenario_client_t final : public zf::hosted_service_t
             if (close_fails) {
                 wait_for_shutdown_to_join_close (room_state);
                 store.release_held_commit (true);
+            }
+            if (submit_worker) {
+                auto started = entered->get_future ();
+                auto result = finished->get_future ();
+                const bool running = started.wait_for (3s) == std::future_status::ready;
+                const bool failed = wait_until ([] {
+                    std::lock_guard lock (current ().mutex);
+                    return !current ().diagnostics.empty ();
+                });
+                const bool pending = result.wait_for (300ms) == std::future_status::timeout;
+                release->complete (zf::result_t<void>::success ());
+                actual["workerCompleted"] = running && failed && pending
+                                            && result.wait_for (3s) == std::future_status::ready
+                                            && result.get ();
             }
             const auto terminal = shutdown.result ();
             if (!terminal)

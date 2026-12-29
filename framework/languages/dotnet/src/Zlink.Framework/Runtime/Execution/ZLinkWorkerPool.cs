@@ -276,6 +276,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
     }
 
     private TaskCompletionSource? _idle;
+    internal bool IsDraining => Volatile.Read(ref _idle) is not null;
 
     // No Spot can submit more work once all closing callbacks have returned.
     internal Task DrainAsync()

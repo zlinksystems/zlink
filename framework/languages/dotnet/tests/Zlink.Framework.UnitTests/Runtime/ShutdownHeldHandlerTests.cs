@@ -424,10 +424,12 @@ public sealed class ShutdownHeldHandlerTests
         );
     }
 
-    [Fact]
-    public async Task HostShutdown_EntryAndOtherSpotCanCloseWhileOneWorkerIsHeld()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostShutdown_EntryAndOtherSpotCanCloseWhileOneWorkerIsHeld(bool fails)
     {
-        var probe = new Probe();
+        var probe = new Probe { FailClosing = fails };
         using var server = new HostBuilder()
             .ConfigureServices(services =>
             {
@@ -473,10 +475,24 @@ public sealed class ShutdownHeldHandlerTests
             Assert.Equal(42, await held.WaitAsync(AfterDeadline));
             await probe.HeldClosed.Task.WaitAsync(AfterDeadline);
             Assert.False(shutdown.IsCompleted);
+            var pool = server.Services.GetRequiredService<ZLinkFrameworkRuntime>().WorkerPool;
+            using var bound = new CancellationTokenSource(AfterDeadline);
+            while (!pool.IsDraining && !probe.FromClosing!.IsCompleted)
+                await Task.Delay(1, bound.Token);
+            Assert.False(probe.FromClosing!.IsCompleted);
             probe.ReleaseClosing.TrySetResult();
+            var result = await shutdown.WaitAsync(Limit);
             Assert.Equal(
-                ZLinkFrameworkTerminationOutcome.Stopped,
-                (await shutdown.WaitAsync(Limit)).Outcome
+                fails
+                    ? ZLinkFrameworkTerminationOutcome.ForceStopped
+                    : ZLinkFrameworkTerminationOutcome.Stopped,
+                result.Outcome
+            );
+            Assert.Equal(
+                fails
+                    ? ZLinkFrameworkTerminationReason.TeardownFailed
+                    : ZLinkFrameworkTerminationReason.None,
+                result.Reason
             );
             Assert.Equal(1, probe.HeldClosing);
             Assert.Equal(44, await probe.FromClosing!.WaitAsync(AfterDeadline));
@@ -610,6 +626,7 @@ public sealed class ShutdownHeldHandlerTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource HeldClosed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool FailClosing;
         internal int OtherClosing;
         internal int HeldClosing;
         internal TaskCompletionSource OtherClosed { get; } =
@@ -712,6 +729,8 @@ public sealed class ShutdownHeldHandlerTests
             {
                 Interlocked.Increment(ref probe.OtherClosing);
                 probe.OtherClosed.TrySetResult();
+                if (probe.FailClosing)
+                    throw new InvalidOperationException("closing failed");
             }
             return ValueTask.CompletedTask;
         }

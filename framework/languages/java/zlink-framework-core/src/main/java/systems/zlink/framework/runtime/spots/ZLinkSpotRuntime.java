@@ -2505,11 +2505,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             .closingStage(ZLinkSpotCloseReason.HOST_SHUTDOWN, deadline)
                             .toCompletableFuture());
         }
-        return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new))
-                .thenCompose(
-                        ignored ->
+        return finishClosing(workerPool, closing);
+    }
+
+    static CompletionStage<Void> finishClosing(
+            ZLinkWorkerPool pool, List<CompletableFuture<Void>> closing) {
+        var callbacks = CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new));
+        // Preserve the callback outcome until work submitted by its peers has returned.
+        return callbacks
+                .handle(
+                        (ignored, failure) ->
                                 systems.zlink.framework.runtime.internal.execution
-                                        .ZLinkSpotCloseCallAccess.awaitWorkers(workerPool));
+                                        .ZLinkSpotCloseCallAccess.awaitWorkers(pool))
+                .thenCompose(workers -> workers)
+                .thenCompose(ignored -> callbacks);
     }
 
     public CompletionStage<Void> continueDrain(ZLinkSpotCloseReason reason, Instant deadline) {

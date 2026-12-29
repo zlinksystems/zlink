@@ -406,12 +406,19 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     node.DrainShutdownAsync(absoluteDeadline, cancellationToken)
                 )
             );
-            var results = await closures.WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (results.Any(static complete => !complete))
-                return new ZLinkSpotDrainResult(false, 0, SourceTerminalized: true);
-            if (_workerPool is { } pool)
-                await pool.DrainAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            return new ZLinkSpotDrainResult(true, 0, SourceTerminalized: true);
+            var retry = false;
+            try
+            {
+                var results = await closures.WaitAsync(cancellationToken).ConfigureAwait(false);
+                retry = results.Any(static complete => !complete);
+            }
+            finally
+            {
+                // A callback failure does not cancel work submitted by its peers.
+                if (!retry && !cancellationToken.IsCancellationRequested && _workerPool is { } pool)
+                    await pool.DrainAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return new ZLinkSpotDrainResult(!retry, 0, SourceTerminalized: true);
         }
         foreach (var spotNode in spotNodes)
         {
