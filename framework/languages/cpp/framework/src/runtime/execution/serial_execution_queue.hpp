@@ -281,6 +281,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     task_t<std::shared_ptr<const void>> first_pending_message_or_close ();
     task_t<std::vector<std::shared_ptr<const void>>> pending_messages () const;
     bool is_current_lifecycle_turn () const noexcept;
+    // A reserved lifecycle item lets application work run until it calls
+    // application code itself (execution gate §7).
+    void begin_lifecycle_callback ();
     bool allows_yield () const noexcept { return _lane_policy.allows_turn_yield (); }
     using application_start_policy_t = std::function<bool (const std::shared_ptr<const void> &)>;
     void set_application_start_policy (application_start_policy_t policy);

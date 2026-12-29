@@ -773,10 +773,10 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 result.instance = instance->second;
             const auto entry = detail::entry_spot_state_on_lane (*node);
             const auto member = node->actor_spot_ids.find (key);
-            if (member == node->actor_spot_ids.end ()
-                || (entry && member->second == entry->spot_id)) {
-                result.acceptance = leave_acceptance_t::already_left;
-            } else if (member->second != state->spot_id) {
+            if (member == node->actor_spot_ids.end ())
+                return result;
+            const bool in_entry = entry && member->second == entry->spot_id;
+            if (!in_entry && member->second != state->spot_id) {
                 result.acceptance = leave_acceptance_t::not_in_source;
             } else if (const auto generation = node->actor_generations.find (key);
                        generation != node->actor_generations.end ()
@@ -784,7 +784,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 result.acceptance = leave_acceptance_t::stale_generation;
             } else if (const auto rejected = node->host_relocation_admission_rejection ()) {
                 result.rejected = rejected;
-            } else {
+            } else if (!in_entry) {
                 if (const auto epoch = node->actor_membership_epochs.find (key);
                     epoch != node->actor_membership_epochs.end ())
                     result.source_membership_epoch = epoch->second;

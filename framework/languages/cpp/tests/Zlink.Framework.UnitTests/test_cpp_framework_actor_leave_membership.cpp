@@ -940,6 +940,26 @@ TEST_F (ActorLeaveMembership, EntryCallbackSeesTheNativeMembership)
     ASSERT_TRUE (shared->room_leave_finished.reached ());
 }
 
+TEST_P (ActorLeaveModes, SourceApplicationTurn)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    shared->entry_joined_work = [this] (member_t &) -> fw::task_t<void> {
+        entered.set ();
+        co_await go.wait ();
+    };
+    const auto left_room = leave ().result_for (signal_limit);
+    ASSERT_TRUE (left_room && *left_room);
+    ASSERT_TRUE (entered.reached ());
+    run_in_room ([this] () -> fw::task_t<void> {
+        next_ran.set ();
+        go.set ();
+        co_return;
+    });
+    ASSERT_TRUE (next_ran.reached ());
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+}
+
 TEST_P (ActorLeaveModes, CloseWhileEntryIsJoiningPreservesTheSourceCallback)
 {
     ASSERT_NO_FATAL_FAILURE (join_room ());

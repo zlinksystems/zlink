@@ -513,8 +513,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
     // returns its source callback to the Join completion owner.
     std::shared_ptr<deferred_barrier_t> departure;
     if (on_leave_commit && leave.callback && leave.context->serial_queue) {
-        auto reserved =
-          leave.context->serial_queue->reserve_barrier_next ("spot-actor-leave", true);
+        auto reserved = leave.context->serial_queue->reserve_barrier_next ("spot-actor-leave");
         if (reserved)
             departure = reserved.value ();
     }
@@ -556,8 +555,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
         };
         if (departure) {
             auto pending = departure->terminal ();
-            const auto started =
-              departure->activate_async ([notify = std::move (notify)] (auto complete) {
+            const auto started = departure->activate_async (
+              [queue = leave.context->serial_queue, notify = std::move (notify)] (auto complete) {
+                  queue->begin_lifecycle_callback ();
                   auto callback = notify ();
                   detail::observe_task_terminal (
                     callback, [notify, complete = std::move (complete)] (

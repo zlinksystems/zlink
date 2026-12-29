@@ -1144,6 +1144,14 @@ class serial_turn_handle_impl_t final
     phase_t _phase = phase_t::open;
 };
 
+void serial_execution_queue_t::begin_lifecycle_callback ()
+{
+    assert (is_current_lifecycle_turn ());
+    auto turn =
+      std::static_pointer_cast<serial_turn_handle_impl_t> (detail::capture_current_serial_turn ());
+    turn->set_holds_application_while_waiting (true);
+}
+
 bool serial_execution_queue_t::is_current_lifecycle_turn () const noexcept
 {
     const auto turn =
