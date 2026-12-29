@@ -359,17 +359,32 @@ public final class ZLinkClientServerFailurePropagationTest {
     @Test
     void clientServerFailureRepliesObserveReleasedPermitsAtSubmission() throws Exception {
         for (String failure :
-                List.of("malformed", "missing", "sync-filter", "async-filter", "drain")) {
+                List.of(
+                        "malformed",
+                        "missing",
+                        "sync-filter",
+                        "async-filter",
+                        "sync-short-circuit",
+                        "async-short-circuit",
+                        "drain")) {
             try (var queue = newQueue(4)) {
                 var workers = new ZLinkManualDispatchExecutor();
                 var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+                PendingFilterStage pendingFailure =
+                        failure.equals("async-filter") ? new PendingFilterStage() : null;
+                if (pendingFailure != null) AsynchronousFailureFilter.install(pendingFailure);
                 Map<String, ChannelRequestHandlerRegistration> handlers;
                 List<Class<? extends ZLinkHandlerFilter>> filters =
                         switch (failure) {
                             case "sync-filter" -> List.of(SynchronousFailureFilter.class);
                             case "async-filter" -> List.of(AsynchronousFailureFilter.class);
+                            case "sync-short-circuit" ->
+                                    List.of(SynchronousShortCircuitFilter.class);
+                            case "async-short-circuit" ->
+                                    List.of(AsynchronousShortCircuitFilter.class);
                             default -> List.of();
                         };
+                EchoHandler.calls.set(0);
                 if (failure.equals("missing")) {
                     handlers = Map.of();
                 } else {
@@ -402,6 +417,7 @@ public final class ZLinkClientServerFailurePropagationTest {
                         new ZLinkChannelMessageDispatcher(
                                 registry, invoker, reporter, errors.flow());
                 var atReply = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
+                var replyCode = new AtomicReference<String>();
                 var replySubmitted = new CountDownLatch(1);
                 Message requestPart =
                         failure.equals("malformed")
@@ -412,6 +428,11 @@ public final class ZLinkClientServerFailurePropagationTest {
                                 requestPart,
                                 parts -> {
                                     atReply.set(queue.snapshot());
+                                    replyCode.set(
+                                            ZLinkChannelEnvelope.decodeRecord(
+                                                            ZLinkRecordCodec.messages(parts), false)
+                                                    .header()
+                                                    .errorCode());
                                     replySubmitted.countDown();
                                 });
                 var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
@@ -419,11 +440,32 @@ public final class ZLinkClientServerFailurePropagationTest {
                 dispatcher.dispatchClientServerRaw("orders", request, permit);
                 workers.drain();
 
+                if (pendingFailure != null) {
+                    assertTrue(
+                            pendingFailure.downstreamAttached.await(2, TimeUnit.SECONDS),
+                            "async filter has its downstream continuation");
+                    assertEquals(1L, queue.snapshot().permitsInUse(), failure);
+                    Thread completionThread =
+                            new Thread(
+                                    () ->
+                                            pendingFailure.completeExceptionally(
+                                                    new IllegalStateException(
+                                                            "async filter failure")),
+                                    "client-server-filter-failure-completion");
+                    completionThread.start();
+                    completionThread.join(TimeUnit.SECONDS.toMillis(2));
+                    assertTrue(!completionThread.isAlive(), "filter completion returned");
+                }
+
                 assertTrue(replySubmitted.await(2, TimeUnit.SECONDS), failure);
                 assertEquals(0, atReply.get().permitsInUse(), failure);
                 assertEquals(0, atReply.get().queuedApplicationJobs(), failure);
                 assertEquals(0, queue.snapshot().permitsInUse(), failure);
                 assertEquals(0, queue.snapshot().queuedApplicationJobs(), failure);
+                if (failure.endsWith("short-circuit")) {
+                    assertEquals("rejected", replyCode.get());
+                    assertEquals(0, EchoHandler.calls.get(), "filter did not call next");
+                }
                 registry.sealClosingAdmission();
                 registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
             }
@@ -461,6 +503,13 @@ public final class ZLinkClientServerFailurePropagationTest {
                             new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration()),
                             errors.flow());
             EchoSendHandler.sent = new AtomicInteger();
+            var atHandler = new AtomicReference<Long>();
+            var handlerEntered = new CountDownLatch(1);
+            EchoSendHandler.onEnter =
+                    () -> {
+                        atHandler.set(queue.snapshot().permitsInUse());
+                        handlerEntered.countDown();
+                    };
             var request = new Received();
             ContractAccess.receivedPopulateRoutedSinglePart(
                     request,
@@ -475,11 +524,14 @@ public final class ZLinkClientServerFailurePropagationTest {
             assertTrue(dispatcher.dispatchClientServerRaw("orders", request, permit));
             workers.drain();
 
+            assertTrue(handlerEntered.await(2, TimeUnit.SECONDS));
+            assertEquals(0L, atHandler.get(), "one-way handler starts after permit release");
             assertEquals(1, EchoSendHandler.sent.get());
             assertEquals(0, queue.snapshot().permitsInUse());
             assertEquals(0, queue.snapshot().queuedApplicationJobs());
             registry.sealClosingAdmission();
             registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            EchoSendHandler.onEnter = () -> {};
         }
     }
 
@@ -698,20 +750,35 @@ public final class ZLinkClientServerFailurePropagationTest {
 
     public record SamplePayload(String text) {}
 
+    private static final class PendingFilterStage extends CompletableFuture<Object> {
+        final CountDownLatch downstreamAttached = new CountDownLatch(1);
+
+        @Override
+        public <T> CompletableFuture<T> newIncompleteFuture() {
+            downstreamAttached.countDown();
+            return new CompletableFuture<>();
+        }
+    }
+
     public static final class EchoHandler
             implements ZLinkRequestHandler<SamplePayload, SamplePayload> {
+        private static final AtomicInteger calls = new AtomicInteger();
+
         @Override
         public CompletionStage<SamplePayload> handle(
                 SamplePayload request, ZLinkMessageContext context) {
+            calls.incrementAndGet();
             return CompletableFuture.completedFuture(request);
         }
     }
 
     public static final class EchoSendHandler implements ZLinkSendHandler<SamplePayload> {
         private static AtomicInteger sent = new AtomicInteger();
+        private static volatile Runnable onEnter = () -> {};
 
         @Override
         public CompletionStage<Void> handle(SamplePayload message, ZLinkMessageContext context) {
+            onEnter.run();
             sent.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
@@ -726,11 +793,33 @@ public final class ZLinkClientServerFailurePropagationTest {
     }
 
     public static final class AsynchronousFailureFilter implements ZLinkHandlerFilter {
+        private static final AtomicReference<PendingFilterStage> PENDING = new AtomicReference<>();
+
+        static void install(PendingFilterStage stage) {
+            PENDING.set(stage);
+        }
+
+        @SuppressWarnings("unchecked")
         @Override
         public <T> CompletionStage<T> invoke(
                 ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("async filter failure"));
+            return (CompletionStage<T>) PENDING.getAndSet(null);
+        }
+    }
+
+    public static final class SynchronousShortCircuitFilter implements ZLinkHandlerFilter {
+        @Override
+        public <T> CompletionStage<T> invoke(
+                ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class AsynchronousShortCircuitFilter implements ZLinkHandlerFilter {
+        @Override
+        public <T> CompletionStage<T> invoke(
+                ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
+            return CompletableFuture.supplyAsync(() -> null);
         }
     }
 }

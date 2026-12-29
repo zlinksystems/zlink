@@ -147,6 +147,11 @@ final class ZLinkRemoteSpotFirstRequestTest {
                     var queue = ownerOptions.registration().applicationJobQueue();
                     var atReply = new AtomicReference<Long>();
                     var replied = new java.util.concurrent.CountDownLatch(1);
+                    final PendingFilterStage pendingFailure =
+                            scenario == 3 ? new PendingFilterStage() : null;
+                    if (pendingFailure != null) {
+                        AsynchronousFailureFilter.install(pendingFailure);
+                    }
                     try (var observer =
                             new ZLinkJavaRawMeshNodeTestAccess.ReplyObserver(
                                     ownerNode,
@@ -170,7 +175,7 @@ final class ZLinkRemoteSpotFirstRequestTest {
                             assertFalse(replied.await(100, TimeUnit.MILLISECONDS));
                             continue;
                         }
-                        var terminal =
+                        var terminalFuture =
                                 requester
                                         .route()
                                         .requestToNode(
@@ -181,8 +186,24 @@ final class ZLinkRemoteSpotFirstRequestTest {
                                                         : new Probe("permit"))
                                         .submit(String.class)
                                         .handle(Reply::new)
-                                        .toCompletableFuture()
-                                        .get(6, TimeUnit.SECONDS);
+                                        .toCompletableFuture();
+                        if (scenario == 3) {
+                            assertTrue(
+                                    pendingFailure.downstreamAttached.await(2, TimeUnit.SECONDS),
+                                    "filter future has its downstream continuation");
+                            assertEquals(1L, queue.snapshot().permitsInUse());
+                            Thread completionThread =
+                                    new Thread(
+                                            () ->
+                                                    pendingFailure.completeExceptionally(
+                                                            new IllegalStateException(
+                                                                    "asynchronous handler filter failure")),
+                                            "route-filter-failure-completion");
+                            completionThread.start();
+                            completionThread.join(TimeUnit.SECONDS.toMillis(2));
+                            assertFalse(completionThread.isAlive(), "filter completion returned");
+                        }
+                        var terminal = terminalFuture.get(6, TimeUnit.SECONDS);
                         assertTrue(
                                 replied.await(2, TimeUnit.SECONDS), "MeshNode reply was submitted");
                         assertEquals(
@@ -305,13 +326,28 @@ final class ZLinkRemoteSpotFirstRequestTest {
     }
 
     public static final class AsynchronousFailureFilter implements ZLinkHandlerFilter {
+        private static final AtomicReference<PendingFilterStage> PENDING = new AtomicReference<>();
+
+        static void install(PendingFilterStage stage) {
+            PENDING.set(stage);
+        }
+
+        @SuppressWarnings("unchecked")
         @Override
         public <T> CompletionStage<T> invoke(
                 ZLinkHandlerFilterContext context, ZLinkHandlerFilterNext<T> next) {
-            return CompletableFuture.supplyAsync(
-                    () -> {
-                        throw new IllegalStateException("asynchronous handler filter failure");
-                    });
+            return (CompletionStage<T>) PENDING.getAndSet(null);
+        }
+    }
+
+    static final class PendingFilterStage extends CompletableFuture<Object> {
+        final java.util.concurrent.CountDownLatch downstreamAttached =
+                new java.util.concurrent.CountDownLatch(1);
+
+        @Override
+        public <U> CompletableFuture<U> newIncompleteFuture() {
+            downstreamAttached.countDown();
+            return new CompletableFuture<>();
         }
     }
 }
