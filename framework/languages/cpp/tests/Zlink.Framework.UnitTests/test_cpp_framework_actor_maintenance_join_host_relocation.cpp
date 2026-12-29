@@ -835,14 +835,16 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveActor)
     const auto destroyed = services.get_required<fw::actor_manager_t> ().destroy (*found);
     const auto accepted = destroyed.result_for (wait_budget);
     ASSERT_TRUE (accepted.has_value () && *accepted && accepted->value ());
-    ASSERT_TRUE (host_lifecycle::wait_until (
-      [&] { return store->delete_entered.task ().await_ready (); }, wait_budget));
+    // The destroy finish steps need the Actor turn, so the authority delete
+    // follows the seal release that the Preparing conflict aborts into.
     store->preparing_release.complete (fw::result_t<void>::success ());
     const auto moved = moving.result_for (wait_budget);
     ASSERT_TRUE (moved.has_value () && *moved);
     EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (moved->value ().reason);
     EXPECT_EQ (moved->value ().reason, fw::relocation_reason_t::none);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->delete_entered.task ().await_ready (); }, wait_budget));
     auto target_services = target.app.advanced ().services ().build_provider ();
     EXPECT_FALSE (target_services.get_required<fw::actor_manager_t> ()
                     .find (fw::actor_id_t (actor_id))
