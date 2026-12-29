@@ -1388,6 +1388,13 @@ final class ZLinkProviderAuthorityRepository {
                                                                     request.creationRequest(),
                                                                     null));
                                                 }
+                                                if (stopRetry.getAsBoolean()
+                                                        || cancellation.isCancellationRequested()) {
+                                                    return CompletableFuture.failedFuture(
+                                                            new java.util.concurrent
+                                                                    .CancellationException(
+                                                                    "Reservation retry stopped"));
+                                                }
                                                 return write(
                                                                 new ZLinkStoreWriteRequest(
                                                                         conditions, mutations),

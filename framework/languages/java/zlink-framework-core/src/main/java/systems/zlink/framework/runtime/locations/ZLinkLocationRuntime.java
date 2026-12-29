@@ -546,6 +546,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 throw new CancellationException("Creation has ended");
         }
 
+        /** Whether this accepted creation has ended, including a caller cancellation. */
+        public boolean isEnded() {
+            return ended || lost.isDone();
+        }
+
         /** Placement starts new work on this host even when the next target is remote (§5). */
         public static CompletionStage<Void> beforePlacement(
                 Creation creation, CompletableFuture<?> caller, long deadline) {
