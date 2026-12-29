@@ -32,6 +32,19 @@ struct pooled_connection_t
     boost::beast::flat_buffer buffer;
 };
 
+//  Runs one async phase to completion on the stream's io_context. Callers set the stream
+//  expiry to the shared request deadline first, so expiry cancels the phase at the deadline.
+template <typename TStream, typename TStarter>
+boost::system::error_code run_io_phase (TStream &stream, TStarter &&starter)
+{
+    auto &io = static_cast<boost::asio::io_context &> (stream.get_executor ().context ());
+    boost::system::error_code error;
+    io.restart ();
+    starter ([&error] (boost::system::error_code ec, auto &&...) { error = ec; });
+    io.run ();
+    return error;
+}
+
 class connection_pool_t
 {
   public:
