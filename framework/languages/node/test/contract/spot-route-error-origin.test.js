@@ -130,6 +130,7 @@ test('D5 application handler failure reply never carries the framework origin ma
   const header = decodeReplyHeader(replies);
   assert.equal(header.kind, 5);
   assert.equal(header.errorMessage, 'The request failed.');
+  assert.equal(header.errorMessage.includes('application failure'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(header.metadata ?? {}, ORIGIN_KEY), false);
 });
 

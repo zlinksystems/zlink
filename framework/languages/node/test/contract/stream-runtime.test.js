@@ -8426,6 +8426,11 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
         rejected
           ? { code: 'rejected', message: 'Join denied' }
           : { code: 'internal_failure', message: 'The request failed.' });
+      if (!rejected) {
+        const response = JSON.parse(new TextDecoder().decode(frame.payload));
+        assert.equal(response.code, 'internal_failure');
+        assert.equal(response.message.includes('private'), false);
+      }
     }
   }
   for (const wireError of [{ code: 'future_error', message: 'server detail' }, { code: 'rejected' }]) {

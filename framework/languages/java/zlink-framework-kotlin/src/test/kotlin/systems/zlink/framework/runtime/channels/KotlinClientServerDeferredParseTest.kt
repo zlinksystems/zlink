@@ -15,13 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.RepeatedTest
 import systems.zlink.contracts.core.RoutingId
 import systems.zlink.contracts.messaging.Message
 import systems.zlink.contracts.messaging.Received
 import systems.zlink.contracts.messaging.ReceivedTesting
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.kotlin.ZLinkCoroutineSuspendHandlerInvoker
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter
@@ -39,7 +41,7 @@ import zlink.framework.channel.v1.ChannelHeaderV1
  * Received/Permit/lock-free-drain path (C11+C10+C13).
  */
 class KotlinClientServerDeferredParseTest {
-    @Test
+    @RepeatedTest(10)
     fun kotlinSuspendHandlerRunsThroughDirectReceivedAndDeferredParsePath() {
         Executors.newFixedThreadPool(2).use { workers ->
             ZLinkApplicationJobQueue(
@@ -137,6 +139,36 @@ class KotlinClientServerDeferredParseTest {
                         errorReply.get(5, TimeUnit.SECONDS),
                     )
 
+                    val frameworkErrorReply = CompletableFuture<Pair<String?, String?>>()
+                    val frameworkFailure =
+                        singlePartRequest(
+                            encodedRequest("orders", "SuspendEcho", "framework-fail", "corr-k4")
+                        ) { parts ->
+                            val header =
+                                ZLinkChannelEnvelope.decodeRecord(
+                                        ZLinkRecordCodec.messages(parts),
+                                        false,
+                                    )
+                                    .header()
+                            frameworkErrorReply.complete(
+                                header.errorCode() to header.errorMessage()
+                            )
+                            parts.forEach(Message::close)
+                        }
+                    val frameworkPermit =
+                        queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    assertTrue(
+                        dispatcher.dispatchClientServerRaw(
+                            "orders",
+                            frameworkFailure,
+                            frameworkPermit,
+                        )
+                    )
+                    assertEquals(
+                        "rejected" to "Kotlin framework rejection",
+                        frameworkErrorReply.get(5, TimeUnit.SECONDS),
+                    )
+
                     // Uncorrelatable malformed header does not reply and releases cleanly.
                     val badReplies = AtomicInteger()
                     val badFrame =
@@ -174,6 +206,12 @@ class KotlinClientServerDeferredParseTest {
         @Suppress("UNUSED_PARAMETER")
         suspend fun handle(request: SamplePayload, context: ZLinkMessageContext?): SamplePayload {
             if (request.text == "fail") throw IllegalStateException("kotlin-handler-secret")
+            if (request.text == "framework-fail") {
+                throw ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.REJECTED,
+                    "Kotlin framework rejection",
+                )
+            }
             if (request.text == "first") {
                 assertEquals(0, queue.snapshot().permitsInUse())
                 suspendCoroutine<Unit> {

@@ -3850,7 +3850,8 @@ test('DERR-007 ZLinkFrameworkRuntimeHost replies error and reports provider reco
           .submit(),
       (error) =>
         error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
-        error.message === 'The request failed.'
+        error.message === 'The request failed.' &&
+        !error.message.includes('DERR-007 handler exception')
     );
 
     await telemetry.observed();
