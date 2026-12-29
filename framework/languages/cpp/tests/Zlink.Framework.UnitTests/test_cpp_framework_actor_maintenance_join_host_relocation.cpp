@@ -767,7 +767,7 @@ class gated_location_store_t final : public fw::location_store_t
                     return false;
                 const auto relocation = aggregate->find ("relocation");
                 return relocation != aggregate->end ()
-                       && relocation->value ("phase", "") == "prepared";
+                       && relocation->value ("phase", "") == "preparing";
             }
             catch (...) {
                 return false;

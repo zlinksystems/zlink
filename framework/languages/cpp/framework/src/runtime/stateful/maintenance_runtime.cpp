@@ -1054,8 +1054,12 @@ maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_sta
         if (preparing_attempted)
             resumed = co_await abort_relocation_before_cutover (state, true, participants);
         // Host relocation §12: when the Closing CAS settled first, the unit
-        // is excluded instead of failing the relocation.
-        const auto settlement = co_await settle_relocation (state, participants, true);
+        // is excluded instead of failing the relocation. Observe the Store
+        // once: a seal that failed before Preparing committed has no fence
+        // to settle, so waiting for settlement would block the aggregate
+        // until the host stop deadline instead of reporting the failure.
+        const auto settlement =
+          _authority->settle_source_relocation (source_fence (*state), participants, false);
         if (settlement.outcome == relocation_authority_t::closed_before_relocation) {
             state->metric->complete (settlement.outcome);
             state->result.emplace (finish ({relocation_terminal_t::closed_before_relocation,
