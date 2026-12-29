@@ -29,6 +29,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private Task? _disposeTask;
     private IDisposable? _manualConnectionAttachment;
     private bool _stopSourceDisposed;
+    private ZLinkPeerOwnerValues? _peerOwnerValues;
+    private Action? _peerOwnerPlanRefresh;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
     private ZLinkUserSpotOperationTarget? _userSpotOperationTarget;
@@ -167,9 +169,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 {
                     wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
-                    leases.PeerOwners.TargetEligibilityChanged += wrapper
-                        .NativeNode
-                        .RefreshChannelSelectionPlans;
+                    _peerOwnerValues = leases.PeerOwners;
+                    _peerOwnerPlanRefresh = wrapper.NativeNode.RefreshChannelSelectionPlans;
+                    _peerOwnerValues.TargetEligibilityChanged += _peerOwnerPlanRefresh;
                 }
             }
         }
@@ -1010,6 +1012,12 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         var failures = new ZLinkFailureCollector();
         var reportTaskFailure = _runtime.ErrorSink.CaptureRuntimeTaskReporter();
         var deferSpotCleanup = false;
+        if (_peerOwnerValues is { } peerOwnerValues && _peerOwnerPlanRefresh is { } refreshPlans)
+        {
+            peerOwnerValues.TargetEligibilityChanged -= refreshPlans;
+            _peerOwnerValues = null;
+            _peerOwnerPlanRefresh = null;
+        }
         failures.Capture(DetachManualConnections);
         if (
             _instanceSpotActivationTarget is not null

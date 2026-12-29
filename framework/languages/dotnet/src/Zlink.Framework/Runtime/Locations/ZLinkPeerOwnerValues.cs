@@ -106,7 +106,8 @@ internal sealed class ZLinkPeerOwnerValues
         string meshName,
         ReadIdentity readIdentity,
         IReadOnlyList<ZLinkMeshNodeDescriptor> descriptors,
-        bool trackNew = true
+        bool trackNew = true,
+        bool deferMissingUntilRecoveryGrace = false
     )
     {
         var currentState = _state;
@@ -154,7 +155,13 @@ internal sealed class ZLinkPeerOwnerValues
             lock (entry)
             {
                 if (IsCurrentEntry(currentState, entry))
-                    ApplyMissingDescriptor(currentState, key, entry, readIdentity.Sequence);
+                    ApplyMissingDescriptor(
+                        currentState,
+                        key,
+                        entry,
+                        readIdentity.Sequence,
+                        deferMissingUntilRecoveryGrace
+                    );
             }
         }
         TargetEligibilityChanged?.Invoke();
@@ -623,14 +630,16 @@ internal sealed class ZLinkPeerOwnerValues
         StoreState currentState,
         Key key,
         PeerEntry entry,
-        long sequence
+        long sequence,
+        bool deferMissingUntilRecoveryGrace
     )
     {
         if (!ShouldApply(entry.AppliedDescriptorSequence, sequence))
             return;
         var previous = entry.Descriptor;
         if (
-            previous is not null
+            deferMissingUntilRecoveryGrace
+            && previous is not null
             && entry.Verified is { } verified
             && !HasStoreTimeReached(verified.ExpiresAt)
         )

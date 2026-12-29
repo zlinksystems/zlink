@@ -14793,11 +14793,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 !peer.Admitted
                 || peer.State == MeshPeerState.Draining
-                || PeerOwnerValues?.IsTargetOwnerKnownInvalid(
-                    _meshName,
-                    peer.RoutingId,
-                    peer.LifecycleGeneration
-                ) == true
+                || (
+                    _peerExpectations.ContainsKey(peer.RoutingId)
+                    && PeerOwnerValues?.IsTargetOwnerKnownInvalid(
+                        _meshName,
+                        peer.RoutingId,
+                        peer.LifecycleGeneration
+                    ) == true
+                )
                 || !peer.Channels.TryGetValue(channelName, out var weight)
                 || weight == 0
             )

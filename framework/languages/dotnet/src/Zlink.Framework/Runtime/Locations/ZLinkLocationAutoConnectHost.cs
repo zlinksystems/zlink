@@ -828,10 +828,6 @@ internal sealed class ZLinkLocationAutoConnectHost
         public bool Disconnect(ZLinkAutoConnectTarget target)
         {
             node.ForgetPeerExpectation(target);
-            if (!target.InitiatesConnection)
-                return node.DisconnectPeerBeforeAdmission(target);
-            if (!connectRouter)
-                return true;
             return node.DisconnectPeerAuto(target.NodeRid, target.Endpoint);
         }
 

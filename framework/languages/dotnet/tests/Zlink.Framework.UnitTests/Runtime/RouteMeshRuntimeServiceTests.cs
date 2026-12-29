@@ -171,32 +171,18 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             CancellationToken.None
         );
 
-        Assert.Contains(
+        Assert.DoesNotContain(
             second.LocalNodeRid,
             first
                 .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
                 .Select(static peer => peer.RoutingId)
         );
-        Assert.Contains(
+        Assert.DoesNotContain(
             first.LocalNodeRid,
             second
                 .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
                 .Select(static peer => peer.RoutingId)
         );
-        Assert.True(
-            first.NativeNode._channelSelection.TrySelect(
-                RuntimeFixture.MeshName,
-                out var firstSelected
-            )
-        );
-        Assert.Equal(second.LocalNodeRid, firstSelected);
-        Assert.True(
-            second.NativeNode._channelSelection.TrySelect(
-                RuntimeFixture.MeshName,
-                out var secondSelected
-            )
-        );
-        Assert.Equal(first.LocalNodeRid, secondSelected);
         Assert.Same(
             firstPeer,
             await first.NativeNode._lane.RunAsync(() =>
@@ -229,8 +215,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             ZLinkMeshNodeObjectRole.Server,
             target.LocalNodeRid,
             target.ListenEndpoint,
-            registerServerChannel: true,
-            locationStore: store
+            registerServerChannel: true
         );
 
         await WaitForStatusAsync(
@@ -242,10 +227,13 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         );
 
         Assert.NotNull(source.NativeNode.PeerOwnerValues);
+        await source
+            .FrameworkRuntime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
+            .ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
         var admitted = await source.NativeNode._lane.RunAsync(() =>
             source.NativeNode._peersByRid[target.LocalNodeRid]
         );
-        Assert.False(
+        Assert.True(
             source.NativeNode.PeerOwnerValues.IsTargetOwnerKnownInvalid(
                 RuntimeFixture.MeshName,
                 target.LocalNodeRid,
@@ -301,21 +289,14 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, descriptor.Rid),
                 new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration)
             );
+        await second.StopLocationRuntimeAsync();
+        await first
+            .FrameworkRuntime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
+            .ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
         await first.AutoConnect.ReconcilePeerAsync(
             RuntimeFixture.MeshName,
             second.LocalNodeRid,
             CancellationToken.None
-        );
-        await second.AutoConnect.ReconcilePeerAsync(
-            RuntimeFixture.MeshName,
-            first.LocalNodeRid,
-            CancellationToken.None
-        );
-        Assert.Contains(
-            second.LocalNodeRid,
-            first
-                .NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName)
-                .Select(static peer => peer.RoutingId)
         );
 
         if (forceStop)
@@ -330,13 +311,311 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
 
         await WaitForStatusAsync(
             first.Runtime,
-            status => status.Peers.All(peer => peer.NodeRid != second.LocalNodeRid),
+            status =>
+                status.Peers.All(peer =>
+                    peer.NodeRid != second.LocalNodeRid || peer.State != ZLinkPeerState.Ready
+                ),
             TimeSpan.FromSeconds(5)
         );
         await Task.Delay(250);
         Assert.DoesNotContain(
             first.NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName),
             peer => peer.RoutingId == second.LocalNodeRid
+        );
+    }
+
+    [Fact]
+    public async Task DescriptorOnlyRemoval_ExcludesObjectPlacement_AndReturnsWithoutReconnect()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            locationStore: store,
+            configureObjects: server =>
+            {
+                server.AddEntrySpot<BoundSessionDisconnect.DEntry>();
+                server.AddSpotFactory<BoundSessionDisconnect.DRoom>(
+                    "room",
+                    factory => factory.DisableRelocation()
+                );
+            }
+        );
+        await using var source = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Client,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            locationStore: store
+        );
+        await WaitForStatusAsync(
+            source.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == target.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        var peer = await source.NativeNode._lane.RunAsync(() =>
+            source.NativeNode._peersByRid[target.LocalNodeRid]
+        );
+        var resolvers =
+            source.FrameworkRuntime.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
+        var sourceNode = source.FrameworkRuntime.GetMeshNodeRuntime(RuntimeFixture.MeshName).Node;
+        var placement = await resolvers.SelectPlacementAsync(
+            RuntimeFixture.MeshName,
+            ZLinkPlacementObjectKind.UserSpot,
+            "room",
+            sourceNode,
+            new ZLinkPlacementExclusions(),
+            CancellationToken.None
+        );
+        Assert.Equal(target.LocalNodeRid, placement?.Rid);
+
+        var row = (
+            await source.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
+        ).Items.Single(descriptor => descriptor.Rid == target.LocalNodeRid);
+        var ownerLease = Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+            await source.Store.ReadOwnerLeaseAsync(row.OwnerId)
+        );
+        Assert.True(ownerLease.LeaseExpiresAt > ownerLease.StoreNow);
+        await source.Store.RemoveMeshNodeAsync(
+            new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, row.Rid),
+            new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
+        );
+        await resolvers.ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
+        Assert.Null(
+            await resolvers.SelectPlacementAsync(
+                RuntimeFixture.MeshName,
+                ZLinkPlacementObjectKind.UserSpot,
+                "room",
+                sourceNode,
+                new ZLinkPlacementExclusions(),
+                CancellationToken.None
+            )
+        );
+
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await source.Store.UpdateMeshNodeAsync(
+                    row with
+                    {
+                        DescriptorRevision = row.DescriptorRevision + 1,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+        await resolvers.ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
+        placement = await resolvers.SelectPlacementAsync(
+            RuntimeFixture.MeshName,
+            ZLinkPlacementObjectKind.UserSpot,
+            "room",
+            sourceNode,
+            new ZLinkPlacementExclusions(),
+            CancellationToken.None
+        );
+
+        Assert.Equal(target.LocalNodeRid, placement?.Rid);
+        Assert.Same(
+            peer,
+            await source.NativeNode._lane.RunAsync(() =>
+                source.NativeNode._peersByRid[target.LocalNodeRid]
+            )
+        );
+    }
+
+    [Fact]
+    public async Task SameEndpoint_NewRid_Replaces_AdmittedPeer_WithoutWaitingForDisconnect()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var first = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("aa-route-replacement-first"),
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await using var second = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("bb-route-replacement-second"),
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == second.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        var oldPeer = await first.NativeNode._lane.RunAsync(() =>
+            first.NativeNode._peersByRid[second.LocalNodeRid]
+        );
+        var remoteRow = (
+            await first.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
+        ).Items.Single(row => row.Rid == second.LocalNodeRid);
+        await second.StopLocationRuntimeAsync();
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await first.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, second.LocalNodeRid),
+                new ZLinkLocationOwnerToken(remoteRow.OwnerId, remoteRow.LeaseGeneration)
+            )
+        );
+        var replacementOwner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+            await first.Store.ClaimOwnerLeaseAsync(
+                "route-endpoint-replacement",
+                TimeSpan.FromMinutes(1)
+            )
+        );
+        var replacementRid = RoutingId.From($"{second.LocalNodeRid.ToHex()}-new");
+        var replacement = remoteRow with
+        {
+            Rid = replacementRid,
+            OwnerId = replacementOwner.Token.OwnerId,
+            LeaseGeneration = replacementOwner.Token.LeaseGeneration,
+            LifecycleGeneration = 1,
+            DescriptorRevision = 1,
+            UpdatedAt = replacementOwner.StoreNow,
+        };
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await first.Store.UpdateMeshNodeAsync(
+                    replacement,
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+        await first
+            .FrameworkRuntime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
+            .ReadAllMeshNodesRawAsync(RuntimeFixture.MeshName);
+
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            replacementRid,
+            CancellationToken.None
+        );
+
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.All(peer =>
+                    peer.NodeRid != second.LocalNodeRid || peer.State != ZLinkPeerState.Ready
+                ),
+            TimeSpan.FromSeconds(5)
+        );
+        Assert.NotNull(oldPeer);
+        Assert.DoesNotContain(
+            first.NativeNode._channelSelection.Candidates(RuntimeFixture.MeshName),
+            peer => peer.RoutingId == second.LocalNodeRid
+        );
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == replacementRid && peer.State != ZLinkPeerState.Ready
+                ),
+            TimeSpan.FromSeconds(5)
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await first.Store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(RuntimeFixture.MeshName, replacementRid),
+                new ZLinkLocationOwnerToken(replacement.OwnerId, replacement.LeaseGeneration)
+            )
+        );
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            replacementRid,
+            CancellationToken.None
+        );
+        Assert.False(
+            await first.NativeNode._lane.RunAsync(() =>
+                first.NativeNode._peersByRid.ContainsKey(replacementRid)
+            )
+        );
+    }
+
+    [Fact]
+    public async Task SameRid_EndpointChange_And_ManualRemoval_DisconnectImmediately()
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        await using var first = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("aa-route-endpoint-first"),
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await using var second = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            listenEndpoint: "tcp://127.0.0.1:0",
+            routingId: RoutingId.From("bb-route-endpoint-second"),
+            registerServerChannel: true,
+            locationStore: store
+        );
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == second.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        var remoteRow = (
+            await first.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, new ZLinkPageRequest(16))
+        ).Items.Single(row => row.Rid == second.LocalNodeRid);
+        await second.StopLocationRuntimeAsync();
+        var targetOwner = Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+            await first.Store.ClaimOwnerLeaseAsync(remoteRow.OwnerId, TimeSpan.FromMinutes(1))
+        );
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await first.Store.UpdateMeshNodeAsync(
+                    remoteRow with
+                    {
+                        LeaseGeneration = targetOwner.Token.LeaseGeneration,
+                        DescriptorRevision = remoteRow.DescriptorRevision + 1,
+                        Endpoint = "tcp://127.0.0.1:1",
+                        UpdatedAt = targetOwner.StoreNow,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+        await first.AutoConnect.ReconcilePeerAsync(
+            RuntimeFixture.MeshName,
+            second.LocalNodeRid,
+            CancellationToken.None
+        );
+        await WaitForStatusAsync(
+            first.Runtime,
+            status =>
+                status.Peers.All(peer =>
+                    peer.NodeRid != second.LocalNodeRid || peer.State != ZLinkPeerState.Ready
+                ),
+            TimeSpan.FromSeconds(5)
+        );
+
+        await using var manual = await RuntimeFixture.StartManualAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            second.LocalNodeRid,
+            second.ListenEndpoint,
+            registerServerChannel: true
+        );
+        await WaitForStatusAsync(
+            manual.Runtime,
+            status =>
+                status.Peers.Any(peer =>
+                    peer.NodeRid == second.LocalNodeRid && peer.State == ZLinkPeerState.Ready
+                )
+        );
+        manual.NativeNode.DisconnectPeer(second.LocalNodeRid);
+        await WaitForStatusAsync(
+            manual.Runtime,
+            status => status.Peers.All(peer => peer.NodeRid != second.LocalNodeRid),
+            TimeSpan.FromSeconds(5)
         );
     }
 
@@ -2271,6 +2550,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         }
 
         internal IZLinkLocationRepository Store => _locations.Store;
+
+        internal ValueTask StopLocationRuntimeAsync() => _locations.StopAsync();
 
         internal ZLinkLocationAutoConnectHost AutoConnect =>
             _provider.GetRequiredService<ZLinkLocationAutoConnectHost>();

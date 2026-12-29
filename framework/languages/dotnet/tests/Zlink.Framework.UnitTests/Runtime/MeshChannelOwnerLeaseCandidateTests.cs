@@ -11,6 +11,24 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
     private const string MeshName = "lease-candidates";
 
     [Fact]
+    public void Store_Health_Identifies_Recovery_Grace_From_Scan_Start()
+    {
+        var time = new ManualTimeProvider();
+        var health = new ZLinkLocationStoreHealth(time);
+        var ttl = TimeSpan.FromSeconds(10);
+        health.ReportFailure("mesh-node-resolver-read", new IOException("store unavailable"));
+        var outageScanStartedAt = time.GetTimestamp();
+        Assert.True(health.ShouldDeferMissingDescriptors(outageScanStartedAt, ttl));
+
+        health.ReportSuccess("mesh-node-resolver-read");
+        var recoveryScanStartedAt = time.GetTimestamp();
+        Assert.True(health.ShouldDeferMissingDescriptors(recoveryScanStartedAt, ttl));
+
+        time.Advance(ttl);
+        Assert.False(health.ShouldDeferMissingDescriptors(time.GetTimestamp(), ttl));
+    }
+
+    [Fact]
     public async Task RouteMeshSelection_Excludes_Confirmed_Expiry_And_Rebuilds_On_Lease_Refresh()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -139,14 +157,14 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
         Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
 
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
-        Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
         now += TimeSpan.FromSeconds(10);
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
         Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
     }
 
     [Fact]
-    public void Descriptor_Omission_During_Remembered_Lease_Grace_Keeps_Target_Eligible()
+    public void Healthy_Scan_Omission_Excludes_Target_Even_While_Owner_Lease_Is_Valid()
     {
         var now = DateTimeOffset.UnixEpoch;
         var owners = new ZLinkPeerOwnerValues();
@@ -166,9 +184,43 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
 
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
 
+        Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+    }
+
+    [Fact]
+    public void Recovery_Scan_Omission_Defers_Only_Until_Owner_Lease_Expiry()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var owners = new ZLinkPeerOwnerValues();
+        owners.BindStoreTimeObserver(expiry => now >= expiry);
+        var peerRid = RoutingId.From("recovery-lease-grace-peer");
+        var descriptor = Descriptor(peerRid);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                now + TimeSpan.FromSeconds(10),
+                now
+            )
+        );
+
+        owners.ObserveDescriptors(
+            MeshName,
+            owners.BeginRead(),
+            [],
+            deferMissingUntilRecoveryGrace: true
+        );
         Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
+
         now += TimeSpan.FromSeconds(10);
-        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        owners.ObserveDescriptors(
+            MeshName,
+            owners.BeginRead(),
+            [],
+            deferMissingUntilRecoveryGrace: true
+        );
         Assert.True(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, 1));
     }
 

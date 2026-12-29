@@ -68,6 +68,9 @@ internal sealed class ZLinkSpotPeerConnector(
                 if (claim.Kind == ZLinkSpotAutoPeerClaimKind.AlreadyOwned)
                     return true;
 
+                if (claim.Kind == ZLinkSpotAutoPeerClaimKind.Replaced)
+                    node.DisconnectPeer(endpoint);
+
                 try
                 {
                     var accepted = peerRid is { Size: > 0 } rid
@@ -86,10 +89,7 @@ internal sealed class ZLinkSpotPeerConnector(
                     if (accepted)
                         return true;
 
-                    if (claim.Kind == ZLinkSpotAutoPeerClaimKind.Replaced)
-                        connections.RestorePeerAuto(endpoint, claim.PreviousPeerRid);
-                    else
-                        connections.RollbackPeerAuto(endpoint);
+                    connections.RollbackPeerAuto(endpoint);
                     return false;
                 }
                 catch
