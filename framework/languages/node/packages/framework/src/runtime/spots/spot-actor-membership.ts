@@ -26,7 +26,7 @@ import {
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { routingIdsEqual } from '../routing-id';
 import { awaitWithAbort, throwIfAborted } from '../abort';
-import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '../actors';
+import { ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY, ZLinkSpotActorDispatcher } from '../actors';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import { ZLinkDispatchErrorReporter } from '../channels';
 import { ZLinkConfigurationException } from '../configuration';
@@ -227,17 +227,15 @@ export class ZLinkSpotActorMembership {
     const request = RuntimeMessage.from(Buffer.alloc(0));
     try {
       const context = actor.context as typeof actor.context & {
-        [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
+        [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
           nodeRid: RoutingId | undefined,
           request: unknown,
-          signal: AbortSignal | undefined,
           ensureSource: () => void
         ): Promise<boolean>;
       };
-      const joinEntry = context[ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
+      const joinEntry = context[ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
         entryNodeRid,
         ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(request.data())),
-        undefined,
         ensureSource
       );
       // An Actor request may leave its Spot before producing its terminal

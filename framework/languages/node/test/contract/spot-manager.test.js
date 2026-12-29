@@ -19,7 +19,7 @@ const {
   ZLinkSpotActorMembership
 } = require('../../packages/framework/dist/runtime/spots/spot-actor-membership');
 const {
-  ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME
+  ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY
 } = require('../../packages/framework/dist/internal');
 const streamProtocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const channelProtocol = require('../../packages/framework/dist/runtime/channels/channel-envelope');
@@ -360,7 +360,7 @@ test('Actor membership §4.1 Entry admission', async () => {
     context: {
       actorId: 'player-1',
       spotId: 'room',
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME]() { return false; }
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY]() { return false; }
     }
   };
   await assert.rejects(membership.leaveActor('room', actor),
@@ -380,7 +380,7 @@ test('an Actor created on another node returns to the current node Entry Spot', 
         actorId: 'player-2',
         generation: 1n
       },
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid, request) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid, request) {
         events.push(['join-entry', String(nodeRid), request]);
         await activation.spot.onLeaveActor(actor);
         activation.commitActorDeparture(actor.context.actorId);
@@ -421,7 +421,7 @@ test('spot actor leave completes inside the current owner turn without nested ad
     actorId: 'player-1',
     context: {
       actorId: 'player-1',
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid) {
         events.push(`join-entry:${String(nodeRid)}`);
         events.push('entry-commit', 'entry-joined');
         void membership.notifyActorLeftAfterTransfer('tictactoe-room', actor).then(sourceNotified);
@@ -478,7 +478,7 @@ test('spot actor leave yields its current turn while the Entry rejoin is pending
     actorId: 'player-1',
     context: {
       actorId: 'player-1',
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid) {
         events.push(`join-entry:${String(nodeRid)}`);
         return await new Promise(( resolve ) => {
           completeJoin = () => {
