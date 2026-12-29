@@ -1159,11 +1159,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         var routingId = RoutingId.From("disconnect-contract");
         node.Start();
+        var failedPeer = RoutingId.From("failed-handshake");
         // A handshake failure and disconnect before session creation have no callback target.
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.HandshakeFailedProtocol,
-                routingId,
+                failedPeer,
                 "tcp://local",
                 "remote",
                 3
@@ -1172,7 +1173,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
-                routingId,
+                failedPeer,
                 "tcp://local",
                 "remote",
                 reason
@@ -1351,22 +1352,23 @@ public sealed partial class StreamSessionForcedCleanupTests
         await lifetime.WaitConnectedAsync(edge);
         Assert.Empty(lifetime.Events(snapshot));
         Assert.Equal(1, node.SessionCount);
+        var edgeAfterSnapshotDisconnect = RoutingId.From("actual-ready-edge-after-snapshot");
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
-                snapshot,
-                "tcp://local-snapshot",
-                "remote-snapshot",
+                edgeAfterSnapshotDisconnect,
+                "tcp://local-edge-after-snapshot",
+                "remote-edge-after-snapshot",
                 2,
                 MonitorEventFlags.ConnectionReadyEdge
             )
         );
-        await lifetime.WaitConnectedAsync(snapshot);
-        EmitJson(socket, snapshot, new SessionOrderingMessage());
-        await lifetime.WaitDispatchCompletedAsync(snapshot);
+        await lifetime.WaitConnectedAsync(edgeAfterSnapshotDisconnect);
+        EmitJson(socket, edgeAfterSnapshotDisconnect, new SessionOrderingMessage());
+        await lifetime.WaitDispatchCompletedAsync(edgeAfterSnapshotDisconnect);
         Assert.Equal(
             new[] { "connected", "dispatch-start", "dispatch-end" },
-            lifetime.Events(snapshot)
+            lifetime.Events(edgeAfterSnapshotDisconnect)
         );
         Assert.Equal(2, node.SessionCount);
     }
