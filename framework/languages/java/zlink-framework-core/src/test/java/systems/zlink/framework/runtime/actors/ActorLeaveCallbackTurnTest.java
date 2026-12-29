@@ -95,6 +95,12 @@ final class ActorLeaveCallbackTurnTest {
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
                                 .spotTimerExecutor(scheduler))) {
             probe.spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            probe.requestSource =
+                    () ->
+                            runtime.route()
+                                    .requestToSpot(ROOM_ID, new Ping())
+                                    .timeout(LIMIT)
+                                    .submit(String.class);
             assertTrue(
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
                             .toCompletableFuture()
@@ -158,6 +164,7 @@ final class ActorLeaveCallbackTurnTest {
                 probe.entryStarted.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
                 probe.leaveReturned.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
                 assertFalse(probe.entryRelease.isDone());
+                assertEquals("pong", probe.sourceReply.get(LIMIT.toSeconds(), TimeUnit.SECONDS));
                 probe.entryRelease.complete(null);
                 probe.leaveEntered.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
                 assertTrue(
@@ -294,6 +301,8 @@ final class ActorLeaveCallbackTurnTest {
     public record AfterLeave() {}
 
     public static final class Probe {
+        java.util.function.Supplier<CompletionStage<String>> requestSource;
+        final CompletableFuture<String> sourceReply = new CompletableFuture<>();
         final CompletableFuture<Void> entryStarted = new CompletableFuture<>();
         final CompletableFuture<Void> entryRelease = new CompletableFuture<>();
         final CompletableFuture<Void> joined = new CompletableFuture<>();
@@ -388,7 +397,14 @@ final class ActorLeaveCallbackTurnTest {
         public CompletionStage<Void> onJoinedActor(Player actor) {
             if (actor.probe.member != actor) return CompletableFuture.completedFuture(null);
             actor.probe.entryStarted.complete(null);
-            return actor.probe.entryRelease;
+            return actor.probe
+                    .requestSource
+                    .get()
+                    .thenCompose(
+                            reply -> {
+                                actor.probe.sourceReply.complete(reply);
+                                return actor.probe.entryRelease;
+                            });
         }
 
         @Override
