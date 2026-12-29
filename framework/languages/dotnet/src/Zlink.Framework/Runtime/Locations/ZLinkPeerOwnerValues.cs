@@ -671,7 +671,10 @@ internal sealed class ZLinkPeerOwnerValues
         if (
             deferMissingUntilRecoveryGrace
             && previous is not null
-            && entry.AppliedLeaseSequence == 0
+            && (
+                entry.AppliedLeaseSequence == 0
+                || (entry.Verified is { } verified && !HasStoreTimeReached(verified.ExpiresAt))
+            )
         )
             return;
         entry.AppliedDescriptorSequence = sequence;

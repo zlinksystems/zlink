@@ -49,6 +49,7 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
             Channels = new Dictionary<string, uint>(StringComparer.Ordinal) { ["events"] = 100 },
         };
         node._peersByRid.Add(peerRid, peer);
+        node.SetPeerExpectation(peerRid, descriptor.Endpoint, descriptor.SecurityIdentity, 1);
 
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
         owners.ObserveOwnerLease(
@@ -299,6 +300,13 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
             };
             owners.ObserveDescriptors(MeshName, owners.BeginRead(), [next]);
             owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+            node._peersByRid[peerRid] = new ZLinkMeshPeer(1)
+            {
+                RoutingId = peerRid,
+                LifecycleGeneration = generation,
+                State = MeshPeerState.Connecting,
+                Admitted = false,
+            };
             node.RefreshChannelSelectionPlans();
             Assert.False(owners.IsTargetOwnerKnownInvalid(MeshName, peerRid, generation));
         }
@@ -356,6 +364,7 @@ public sealed class MeshChannelOwnerLeaseCandidateTests
                 },
             }
         );
+        node.SetPeerExpectation(peerRid, descriptor.Endpoint, descriptor.SecurityIdentity, 1);
         owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
         owners.ObserveOwnerLease(
             descriptor.OwnerId,
