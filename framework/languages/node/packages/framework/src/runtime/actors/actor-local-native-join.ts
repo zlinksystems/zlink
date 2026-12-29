@@ -120,7 +120,8 @@ export class ZLinkLocalNativeActorJoin {
       target,
       target.spotId,
       request,
-      signal
+      signal,
+      deadlineAtMs
     );
   }
 
@@ -176,7 +177,8 @@ export class ZLinkLocalNativeActorJoin {
       target,
       spotRouteTarget?.spotId ?? target.spotId,
       request,
-      signal
+      signal,
+      deadlineAtMs
     );
   }
 
@@ -188,17 +190,23 @@ export class ZLinkLocalNativeActorJoin {
     target: ZLinkSpotRouteTarget,
     storeSpotId: RoutingId,
     request: Message,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    deadlineAtMs?: number
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
+    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
+    const location = node.actorLookup(actor.context.actorId);
+    if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
+      return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
+    }
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
-      signal
+      signal,
+      deadlineAtMs
     );
-    const location = node.actorLookup(actor.context.actorId);
-    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
-    if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
+    const locationAfterPrevious = node.actorLookup(actor.context.actorId);
+    if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
       return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
     }
     if (state.actorType === undefined)

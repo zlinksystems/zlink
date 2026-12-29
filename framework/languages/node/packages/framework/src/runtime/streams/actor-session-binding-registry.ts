@@ -885,17 +885,13 @@ export class ZLinkActorSessionBindingRegistry<
     value: ServiceSessionRelocationSeal,
     signal?: AbortSignal
   ): Promise<ZLinkPreparedSessionRelocationSeal | undefined> {
-    for (;;) {
-      const step = await this.lane.run(() => this.prepareSessionRelocationSealCore(value, signal));
-      if (step === undefined || !('predecessor' in step)) return step;
-      await waitForSessionRelocation(step.predecessor, signal);
-    }
+    return await this.lane.run(() => this.prepareSessionRelocationSealCore(value, signal));
   }
 
   private prepareSessionRelocationSealCore(
     value: ServiceSessionRelocationSeal,
     signal?: AbortSignal
-  ): ZLinkPreparedSessionRelocationSeal | { readonly predecessor: Promise<void> } | undefined {
+  ): ZLinkPreparedSessionRelocationSeal | undefined {
     const actorId = value.actor.actor.actorId;
     const key = serviceSessionRelocationIdentityKey(value);
     const fingerprint = encodeSessionRelocationSeal(value).toString('base64');
@@ -983,7 +979,6 @@ export class ZLinkActorSessionBindingRegistry<
       expected,
       signal
     );
-    if (step.kind === 'predecessor') return { predecessor: step.wait };
     const result: SessionRelocationResult = {
       key,
       fingerprint,
@@ -1033,20 +1028,13 @@ export class ZLinkActorSessionBindingRegistry<
     expected: ZLinkActorSessionRouteFence,
     signal?: AbortSignal
   ): Promise<void> {
-    for (;;) {
-      throwIfAborted(signal);
-      const step = await this.lane.run(() => this.prepareRelocationSeal(claim, expected, signal));
-      if (step.kind === 'existing') {
-        await waitForSessionRelocation(step.wait, signal);
-        return;
-      }
-      if (step.kind === 'predecessor') {
-        await waitForSessionRelocation(step.wait, signal);
-        continue;
-      }
-      await step.wait;
+    throwIfAborted(signal);
+    const step = await this.lane.run(() => this.prepareRelocationSeal(claim, expected, signal));
+    if (step.kind === 'existing') {
+      await waitForSessionRelocation(step.wait, signal);
       return;
     }
+    await step.wait;
   }
 
   private prepareRelocationSeal(
@@ -1054,7 +1042,7 @@ export class ZLinkActorSessionBindingRegistry<
     expected: ZLinkActorSessionRouteFence,
     signal?: AbortSignal
   ):
-    | { readonly kind: 'existing' | 'predecessor'; readonly wait: Promise<void> }
+    | { readonly kind: 'existing'; readonly wait: Promise<void> }
     | { readonly kind: 'new'; readonly wait: Promise<void> } {
     const queue = this.relocations.get(claim.actorId);
     const existing = queue?.seals.get(claim.sealId);
@@ -1062,20 +1050,6 @@ export class ZLinkActorSessionBindingRegistry<
       assertRelocationClaim(existing, claim);
       return { kind: 'existing', wait: existing.ready };
     }
-    const predecessor =
-      queue?.activeSealId === undefined ? undefined : queue.seals.get(queue.activeSealId);
-    if (predecessor !== undefined && predecessor.phase !== 'terminal') {
-      if (predecessor.sessionIdentity === undefined || claim.sessionIdentity === undefined) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorLocationStale,
-          `Actor '${claim.actorId}' session ingress is sealed by another relocation.`,
-          true
-        );
-      }
-      assertSuccessorSessionIdentity(predecessor, claim);
-      return { kind: 'predecessor', wait: predecessor.terminal };
-    }
-
     this.sealCore(claim.actorId, claim.sealId, expected);
     let resolveTerminal!: () => void;
     const terminal = new Promise<void>((resolve) => {
@@ -1612,23 +1586,6 @@ function assertRelocationClaim(
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.ActorLocationStale,
       `Actor '${claim.actorId}' repeated Session seal changed its exact identity.`,
-      true
-    );
-  }
-}
-
-function assertSuccessorSessionIdentity(
-  predecessor: ZLinkActorSessionRelocationState,
-  successor: ZLinkActorSessionRelocationClaim
-): void {
-  if (
-    predecessor.actorGeneration !== successor.actorGeneration ||
-    predecessor.bindingGeneration !== successor.bindingGeneration ||
-    !routingIdsEqual(predecessor.sessionIdentity, successor.sessionIdentity)
-  ) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.ActorLocationStale,
-      `Actor '${successor.actorId}' successor Session seal changed its exact Session identity.`,
       true
     );
   }

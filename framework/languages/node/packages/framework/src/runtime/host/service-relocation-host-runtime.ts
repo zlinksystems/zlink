@@ -450,7 +450,6 @@ interface LocalStage {
   ingress?: Promise<void>;
   fallback?: ReturnType<typeof scheduleDeadline>;
   finalize?: Promise<void>;
-  terminal?: Promise<void>;
   /** Tells the records that the source relayed under its own owner whether this stage committed. */
   outcome?: { readonly committed: Promise<boolean>; settle(committed: boolean): void };
   /** The Restore's activation admission (MeshNode §5.1); held until target commit or abort. */
@@ -2688,7 +2687,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       throw new Error(`Authority '${spotKey.value}' is missing.`);
     }
-    const spotAuthority = readSpotAuthority;
+    const spotAuthority = await this.waitForPreviousTarget(
+      spotKey,
+      readSpotAuthority,
+      undefined,
+      signal
+    );
     if (this.isLocalClosingAuthority(spotAuthority, meshName, activation, 'user_spot')) {
       return 'skipped';
     }
@@ -3047,13 +3051,16 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.sourceRelocationIds.add(id);
   }
 
-  async awaitPreviousActorRelocation(actorId: string, signal?: AbortSignal): Promise<void> {
-    if (this.targetStages.size === 0) return;
+  async awaitPreviousActorRelocation(
+    actorId: string,
+    signal?: AbortSignal,
+    deadlineAtMs?: number
+  ): Promise<void> {
     const store = this.options.locationStore();
     if (store === undefined) return;
     const key = encodeAuthorityKey('actor', actorId);
     const current = await requireAuthority(store, key, signal);
-    await this.waitForPreviousTarget(key, current, undefined, signal);
+    await this.waitForPreviousTarget(key, current, undefined, signal, deadlineAtMs);
   }
 
   private findTargetStage(relocationId: string): LocalStage | undefined {
@@ -3087,11 +3094,35 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             (stage) => stage.committedRows !== undefined && stage.staging.hidden.has(key.value)
           )
         : this.findTargetStage(previous.relocationId);
-    const terminal = targetStage?.terminal;
+    const terminal = targetStage?.finalize;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
+    let deadlineTimer: ReturnType<typeof scheduleDeadline> | undefined;
     try {
       if (terminal !== undefined) {
-        await (signal === undefined ? terminal : raceAbort(terminal, signal));
+        let wait = terminal;
+        if (deadlineAtMs !== undefined) {
+          const remainingMs = deadlineAtMs - performance.now();
+          if (remainingMs <= 0) {
+            throw new ZLinkFrameworkException(
+              ZLinkFrameworkErrorKind.DeadlineExceeded,
+              'Actor Join exceeded its deadline waiting for the previous relocation.'
+            );
+          }
+          const deadline = new Promise<never>((_resolve, reject) => {
+            deadlineTimer = scheduleDeadline(
+              () =>
+                reject(
+                  new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    'Actor Join exceeded its deadline waiting for the previous relocation.'
+                  )
+                ),
+              remainingMs
+            );
+          });
+          wait = Promise.race([wait, deadline]);
+        }
+        await (signal === undefined ? wait : raceAbort(wait, signal));
       }
 
       if (this.relocationStopping() || this.cleanupStop.signal.aborted) {
@@ -3119,12 +3150,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       return current;
     } finally {
-      if (deadlineAtMs !== undefined && performance.now() >= deadlineAtMs) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.DeadlineExceeded,
-          'Actor Join exceeded its deadline waiting for the previous relocation.'
-        );
-      }
+      deadlineTimer?.cancel();
     }
   }
 
@@ -4787,12 +4813,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       this.finalizeTargetStage(meshName, stagingId, stage, signal)
     );
     stage.finalize = finalize;
-    // Finalization retains its errors for the target owner. A waiting source
-    // only needs the terminal signal and reads the resulting Store authority.
-    stage.terminal = finalize.then(
-      () => undefined,
-      () => undefined
-    );
     return finalize;
   }
 
