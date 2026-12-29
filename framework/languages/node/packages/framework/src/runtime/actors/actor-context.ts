@@ -653,7 +653,7 @@ function traceJoinError(
     actorId: actor.context.actorId,
     errorReason: ZLinkDispatchErrorReason.HandlerException,
     errorAction,
-    correlationId: operationId && `${operationId.high}:${operationId.low}`,
+    correlationId: operationId === undefined ? undefined : `${operationId.high}:${operationId.low}`,
     errorType: errorDetails?.errorType,
     errorMessage: errorDetails?.errorMessage
   });
