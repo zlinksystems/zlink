@@ -363,6 +363,7 @@ void reliable_send (std::string_view scheme,
         bool second = true;
         bool checking = false;
         int monitor_turns = 0;
+        bool poll_wait = false;
         bool exceeded = false;
         std::promise<void> disconnected;
         auto ended = disconnected.get_future ();
@@ -408,7 +409,8 @@ void reliable_send (std::string_view scheme,
                          unrelated.routing_id = zlink::routing_id_t::from ("other");
                          return unrelated;
                      }
-                     if (checking && contract == "admission-order" && monitor_turns++ == 0)
+                     if (checking && contract == "admission-order" && !poll_wait
+                         && monitor_turns++ < 1024)
                          throw std::runtime_error ("monitor read");
                      if (checking && contract == "admission-expiry") {
                          if (monitor_turns == 0) {
@@ -426,7 +428,12 @@ void reliable_send (std::string_view scheme,
                          return std::exchange (queued, std::nullopt);
                      }
                      return checking ? std::exchange (queued, std::nullopt) : std::nullopt;
-                 }});
+                 },
+                 .admission_poll =
+                   [&] (auto timeout) {
+                       if (monitor_turns > 0 && timeout > 0ms)
+                           poll_wait = true;
+                   }});
         const auto port = std::stoul (endpoint.substr (endpoint.rfind (':') + 1));
         using boost::asio::ip::tcp;
         const tcp::endpoint address (boost::asio::ip::address_v4::loopback (),
@@ -580,6 +587,8 @@ void reliable_send (std::string_view scheme,
         std::cout << "delayed RID dispatched early: " << held_dispatched
                   << "; other RID dispatched: " << other_dispatched
                   << "; delayed RID resumed: " << resumed << '\n';
+        if (contract == "admission-order")
+            require (poll_wait, "admission monitor poll");
         require (before == 0 && creations == 2, "STREAM session admission count");
         require (waiting == 2 && jobs->snapshot ().queued_application_jobs == 0,
                  "STREAM admission permits");

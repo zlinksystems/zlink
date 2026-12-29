@@ -469,13 +469,25 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 auto timeout = _core_expiry.poll_timeout (pollin_armed, started);
                 if (_monitor_more)
                     timeout = std::chrono::milliseconds::zero ();
-                else if (!_core_waiting.empty ()) {
-                    const auto due = _core_waiting.front ().due;
-                    const auto delay = std::chrono::ceil<std::chrono::milliseconds> (
-                      std::max (due, started) - started);
+                else if (!_core_waiting.empty () || !_core_confirming.empty ()) {
+                    const auto now = admission_now ();
+                    auto due = _core_waiting.empty () ? clock::time_point::max ()
+                                                      : _core_waiting.front ().due;
+                    if (!_core_confirming.empty ()) {
+                        // A failed monitor read leaves decisions open. Wait for activity
+                        // or a bounded retry without passing either admission deadline.
+                        due = std::min ({due, _core_confirming.front ().due,
+                                         now + dispatch_limits::management_retry_interval});
+                    }
+                    const auto delay =
+                      std::chrono::ceil<std::chrono::milliseconds> (std::max (due, now) - now);
                     if (timeout.count () < 0 || delay < timeout)
                         timeout = delay;
                 }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                if (!_core_confirming.empty () && _shutdown_test_hooks.admission_poll)
+                    _shutdown_test_hooks.admission_poll (timeout);
+#endif
                 const bool probe = timeout == std::chrono::milliseconds::zero ();
                 auto cut = probe ? started : clock::time_point::min ();
                 auto revents = poll_stream (timeout);
@@ -566,7 +578,7 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 _core_expiry.finish_turn (cut, settle);
                 _core_expiry.advance (clock::now (), settle);
                 drain_pending_core_work ();
-                if (_monitor_more
+                if (_monitor_more || !_core_confirming.empty ()
                     || (!_core_waiting.empty ()
                         && (draining () || _core_waiting.front ().due <= admission_now ())))
                     drain_core_monitor_events ();
@@ -690,7 +702,6 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
         }
         catch (const std::exception &) {
             // A failed read leaves the outstanding decisions for the next turn.
-            _monitor_more = !_core_confirming.empty ();
             break;
         }
         if (_stop->load (std::memory_order_acquire))

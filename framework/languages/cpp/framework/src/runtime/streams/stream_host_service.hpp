@@ -218,6 +218,7 @@ struct stream_host_shutdown_test_hooks_t
     std::function<bool (const zlink::monitor_event_t &)> defer_connection_ready = {};
     std::function<std::chrono::steady_clock::time_point ()> admission_now = {};
     std::function<std::optional<zlink::monitor_event_t> ()> admission_monitor = {};
+    std::function<void (std::chrono::milliseconds)> admission_poll = {};
 };
 #endif
 
