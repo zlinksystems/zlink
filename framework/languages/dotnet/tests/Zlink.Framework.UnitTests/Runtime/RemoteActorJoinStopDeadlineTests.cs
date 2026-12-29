@@ -5,7 +5,9 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -308,35 +310,19 @@ public sealed class RemoteActorJoinStopDeadlineTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Remote_join_reports_unavailable_when_authority_is_unsettled_at_stop_deadline(
-        bool usePublicShutdown
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Stop_deadline_notifies_source_only_for_confirmed_preserve(
+        bool usePublicShutdown,
+        bool preserved
     )
     {
         var timeout = TimeSpan.FromSeconds(5);
         var sourceTimers = new SourceJoinTimerProvider();
         var actorId = $"stop-deadline-actor-{Guid.NewGuid():N}";
-        var dispatchErrorQueued = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        using var flowListener = Environment.GetEnvironmentVariable(
-            RelocationBehaviorHost.FlowPathEnvironmentVariable
-        )
-            is { } flowPath
-            ? new TestHostMessageFlowListener(
-                flowPath,
-                activity =>
-                {
-                    if (
-                        activity.OperationName == ZLinkTraceFormat.DispatchErrorEventName
-                        && Equals(activity.GetTagItem(ZLinkTraceFormat.PacketNameField), "JoinSpot")
-                        && Equals(activity.GetTagItem(ZLinkTraceFormat.ActorIdField), actorId)
-                    )
-                        dispatchErrorQueued.TrySetResult();
-                }
-            )
-            : null;
+        using var diagnostics = new JoinDiagnostics(actorId);
         var spotId = $"stop-deadline-spot-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace
         {
@@ -347,7 +333,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var transport = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace)
         {
-            SourceAbortWriteFailure = new IOException("The Preserve outcome is unknown."),
+            HoldSourcePreserve = !preserved,
+            SourceAbortWriteFailure = new IOException("Store write did not return a result."),
         };
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var sourceStore = new ActorAuthorityCallCounter(store, key);
@@ -360,6 +347,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             roots,
             registerTargetSpot: false,
             timeProvider: sourceTimers,
+            beforeStart: JoinDiagnostics.Enable,
             canonicalTransportProbe: transport
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -392,15 +380,6 @@ public sealed class RemoteActorJoinStopDeadlineTests
 
         Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceActor));
         var handoff = sourceActor.Handoff;
-        var backlogAtCompletion = new TaskCompletionSource<ZLinkActorHandoffFrame[]>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        trace.OnPublicJoinCompleted = async _ =>
-        {
-            backlogAtCompletion.SetResult(
-                await handoff._lane.RunAsync(() => handoff._sourceHoldFrames.ToArray())
-            );
-        };
         var sourceState = await source.Runtime.EnsureStartedStateAsync(CancellationToken.None);
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
@@ -421,7 +400,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             transport.ReleasePrepareCall.SetResult();
 
             // Holding cutover keeps Target from committing while the Restore deadline
-            // brings Source to Preserve. The in-flight write fails at the stop deadline.
+            // brings Source to Preserve. Stop either its first write or the subsequent cleanup.
             await WaitForJoinPhaseAsync(
                 transport.CutoverSendStarted.Task,
                 nameof(transport.CutoverSendStarted),
@@ -474,38 +453,41 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 var stopped = await shutdown.WaitAsync(timeout);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
                 Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, stopped.Reason);
-                Assert.True(backlogAtCompletion.Task.IsCompletedSuccessfully);
             }
             else
                 sourceState.ForceStopTokenSource.Cancel();
-            await trace.WaitAsync("publicJoinCompleted");
-            Assert.Same(queued, Assert.Single(await backlogAtCompletion.Task.WaitAsync(timeout)));
-
+            var operation = await diagnostics.First.Task.WaitAsync(timeout);
+            Assert.Matches(@"^\d+:\d+$", operation);
+            Assert.Equal(1, diagnostics.Count);
+            if (preserved)
+            {
+                await trace.WaitAsync("publicJoinCompleted");
+                var completion = Assert.Single(trace.JoinCompletions);
+                Assert.Equal("source", completion.Node);
+                var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion);
+                Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failed.Kind);
+                Assert.Equal($"{failed.OperationId.High}:{failed.OperationId.Low}", operation);
+            }
+            else
+                Assert.Empty(trace.JoinCompletions);
             Assert.Empty(trace.DeliveredMarkers);
             Assert.False(backlogReply.Task.IsCompleted);
-            var completion = Assert.Single(trace.JoinCompletions);
-            Assert.Equal("source", completion.Node);
-            Assert.Equal(
-                ZLinkFrameworkErrorKind.Unavailable,
-                Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion).Kind
-            );
-            if (flowListener is not null)
-            {
-                // The delivery worker queues the file write before notifying the listener.
-                await dispatchErrorQueued.Task.WaitAsync(timeout);
-                Assert.Contains(
-                    flowListener.ReadLines(),
-                    line =>
-                        line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
-                        && line.Contains("reason=handler_exception", StringComparison.Ordinal)
-                        && line.Contains(actorId, StringComparison.Ordinal)
+            if (!usePublicShutdown)
+                Assert.Same(
+                    queued,
+                    Assert.Single(
+                        await handoff._lane.RunAsync(() => handoff._sourceHoldFrames.ToArray())
+                    )
                 );
-            }
             Assert.Equal(callsBeforeStop, sourceStore.Calls);
             var unsettled = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)
             );
             Assert.Equal(store.CapturedSourceAbort!.StoreVersion, unsettled.Snapshot.StoreVersion);
+            Assert.Equal(
+                preserved ? Pb.RelocationPhase.Aborted : Pb.RelocationPhase.Prepared,
+                unsettled.Snapshot.Relocation?.Phase
+            );
         }
         finally
         {
@@ -521,7 +503,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
     }
 
     [Fact]
-    public async Task Source_stop_deadline_failure_uses_the_committed_target_join_operation_id()
+    public async Task Source_stop_diagnostic_matches_the_single_committed_target_join()
     {
         using var flowListener = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
@@ -538,15 +520,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var sourceStore = new SourceSettlementReadGate(store, actorId);
         var roots = new SynchronizedRelocationStore();
-        var sourceCompleted = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        trace.OnPublicJoinCompleted = _ =>
-        {
-            if (trace.JoinCompletions.Any(completion => completion.Node == "source"))
-                sourceCompleted.TrySetResult();
-            return ValueTask.CompletedTask;
-        };
+        using var diagnostics = new JoinDiagnostics(actorId);
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -559,6 +533,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             roots,
             registerTargetSpot: false,
             timeProvider: sourceTimers,
+            beforeStart: JoinDiagnostics.Enable,
             canonicalTransportProbe: transport
         );
         var actor = Assert.IsType<ZLinkActorCreateResult.Created>(
@@ -624,17 +599,12 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.False(stopRead.IsCancellationRequested);
             sourceState.ForceStopTokenSource.Cancel();
             Assert.True(stopRead.IsCancellationRequested);
-            await sourceCompleted.Task.WaitAsync(timeout);
-
-            var sourceCompletion = Assert.Single(
-                trace.JoinCompletions,
-                completion => completion.Node == "source"
+            Assert.Equal(
+                $"{accepted.OperationId.High}:{accepted.OperationId.Low}",
+                await diagnostics.First.Task.WaitAsync(timeout)
             );
-            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(
-                sourceCompletion.Completion
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failed.Kind);
-            Assert.Equal(accepted.OperationId, failed.OperationId);
+            Assert.Equal(1, diagnostics.Count);
+            Assert.Equal(targetCompletion, Assert.Single(trace.JoinCompletions));
         }
         finally
         {
@@ -721,6 +691,49 @@ public sealed class RemoteActorJoinStopDeadlineTests
             await Task.Delay(1);
         }
         Assert.Fail("The stopping node did not publish its Draining state and serving weight.");
+    }
+
+    private sealed class JoinDiagnostics : IDisposable
+    {
+        private readonly ActivityListener _listener;
+        private int _count;
+        internal int Count => Volatile.Read(ref _count);
+        internal TaskCompletionSource<string?> First { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal static void Enable(IServiceProvider services) =>
+            services
+                .GetRequiredService<ZLinkFrameworkRuntime>()
+                .Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+
+        internal JoinDiagnostics(string actorId)
+        {
+            _listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Zlink.Framework",
+                Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                    ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (
+                        activity.OperationName != ZLinkTraceFormat.DispatchErrorEventName
+                        || !Equals(
+                            activity.GetTagItem(ZLinkTraceFormat.PacketNameField),
+                            "JoinSpot"
+                        )
+                        || !Equals(activity.GetTagItem(ZLinkTraceFormat.ActorIdField), actorId)
+                    )
+                        return;
+                    Interlocked.Increment(ref _count);
+                    First.TrySetResult(
+                        activity.GetTagItem(ZLinkTraceFormat.CorrelationIdField) as string
+                    );
+                },
+            };
+            ActivitySource.AddActivityListener(_listener);
+        }
+
+        public void Dispose() => _listener.Dispose();
     }
 
     private static async Task WaitForJoinPhaseAsync(

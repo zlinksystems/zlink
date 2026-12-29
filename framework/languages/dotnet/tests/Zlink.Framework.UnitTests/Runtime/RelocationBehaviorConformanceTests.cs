@@ -4672,6 +4672,7 @@ internal sealed class RecordingLocationStore(
     }
 
     internal Guid? HeldSourceAbort { get; set; }
+    internal bool HoldSourcePreserve { get; set; }
     internal TaskCompletionSource SourceAbortWriteStarted { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleaseSourceAbortWrite { get; } =
@@ -4779,16 +4780,20 @@ internal sealed class RecordingLocationStore(
             )
             {
                 using var incoming = JsonDocument.Parse(put.Bytes);
+                // The first write changes Prepared to Aborted. The next clears the
+                // relocation metadata after Preserve has already succeeded.
                 if (
-                    (
-                        !incoming.RootElement.TryGetProperty("aggregate", out var aggregate)
-                        || !aggregate.TryGetProperty("relocation", out _)
-                    )
-                    && incoming
-                        .RootElement.GetProperty("payload")
-                        .GetBytesFromBase64()
-                        .AsSpan()
-                        .SequenceEqual(projection.SteadyAuthorityPayload.Span)
+                    HoldSourcePreserve
+                        ? current.Snapshot.Relocation?.Phase == Pb.RelocationPhase.Prepared
+                        : (
+                            !incoming.RootElement.TryGetProperty("aggregate", out var aggregate)
+                            || !aggregate.TryGetProperty("relocation", out _)
+                        )
+                            && incoming
+                                .RootElement.GetProperty("payload")
+                                .GetBytesFromBase64()
+                                .AsSpan()
+                                .SequenceEqual(projection.SteadyAuthorityPayload.Span)
                 )
                 {
                     captured = current.Snapshot;
