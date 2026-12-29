@@ -16,6 +16,7 @@ public sealed partial class SessionActorCoordinatorTests
     [InlineData(36)]
     [InlineData(54)]
     [InlineData(56)]
+    [InlineData(3654)]
     public Task Held_relay_precedes_later_session_records(int command) => RunRelayAsync(command);
 
     [Fact]
@@ -396,21 +397,24 @@ public sealed partial class SessionActorCoordinatorTests
             else
             {
                 Task? closing = null;
+                Task? pushing = null;
                 if (command == 36)
-                    await owner.SendBoundSessionDirectAsync(
-                        session.RoutingId,
-                        BoundSessionSendFixture.Record(
-                            "first",
-                            11,
-                            owner.RoutingId,
-                            owner.LifecycleGeneration,
-                            13,
-                            17,
-                            5
-                        ),
-                        ActorFrame([36]),
-                        token
-                    );
+                    pushing = owner
+                        .SendBoundSessionDirectAsync(
+                            session.RoutingId,
+                            BoundSessionSendFixture.Record(
+                                "first",
+                                11,
+                                owner.RoutingId,
+                                owner.LifecycleGeneration,
+                                13,
+                                17,
+                                5
+                            ),
+                            ActorFrame([36]),
+                            token
+                        )
+                        .AsTask();
                 else if (command == 54)
                     closing = owner
                         .CloseBoundSessionAsync(
@@ -437,6 +441,50 @@ public sealed partial class SessionActorCoordinatorTests
                             token
                         )
                         .AsTask();
+                else if (command == 3654)
+                {
+                    pushing = owner
+                        .SendBoundSessionDirectAsync(
+                            session.RoutingId,
+                            BoundSessionSendFixture.Record(
+                                "first",
+                                11,
+                                owner.RoutingId,
+                                owner.LifecycleGeneration,
+                                13,
+                                17,
+                                5
+                            ),
+                            ActorFrame([36]),
+                            token
+                        )
+                        .AsTask();
+                    closing = owner
+                        .CloseBoundSessionAsync(
+                            new Pb.BoundSessionClose
+                            {
+                                Correlation = 1,
+                                ActorId = "first",
+                                ActorObjectGeneration = 11,
+                                Session = new()
+                                {
+                                    SessionOwnerNodeRid = ByteString.CopyFrom(
+                                        source.NodeRid.ToBytes()
+                                    ),
+                                    SessionOwnerNodeGeneration = source.NodeGeneration,
+                                    SessionOwnerId = source.OwnerId,
+                                    SessionOwnerLeaseGeneration = source.LeaseGeneration,
+                                    SessionRid = ByteString.CopyFrom(
+                                        seal.Session.SessionRid.ToBytes()
+                                    ),
+                                    RetiredBindingGeneration = 5,
+                                },
+                            },
+                            timeout,
+                            token
+                        )
+                        .AsTask();
+                }
                 else
                 {
                     var operation = reject ? reply : second;
@@ -466,13 +514,24 @@ public sealed partial class SessionActorCoordinatorTests
                 {
                     Assert.Empty(Order());
                     Assert.False(closed.Task.IsCompleted);
+                    if (command == 3654)
+                    {
+                        await pushing!.WaitAsync(token);
+                        Assert.Empty(Order());
+                        Assert.False(closing!.IsCompleted);
+                    }
                     resume.TrySetResult();
                 }
                 if (closing is not null)
                 {
                     await closing.WaitAsync(token);
                     await closed.Task.WaitAsync(token);
-                    Assert.Equal(new byte[] { 33 }, Order());
+                    Assert.Equal(
+                        command == 3654 ? new byte[] { 33, 36 } : new byte[] { 33 },
+                        Order()
+                    );
+                    if (pushing is not null)
+                        await pushing.WaitAsync(token);
                 }
                 else
                 {

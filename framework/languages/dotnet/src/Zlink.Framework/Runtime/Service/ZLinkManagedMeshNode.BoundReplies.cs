@@ -40,7 +40,117 @@ internal sealed partial class ZLinkManagedMeshNode
         Action? ReleaseReplyReservation
     )
     {
+        private enum ReplyReservationState
+        {
+            Active,
+            Completed,
+            Closed,
+        }
+
+        internal sealed class ReplyReservation(
+            Action release,
+            Action releaseCore,
+            bool relocationRow
+        )
+        {
+            private Action? _release = release;
+            private Action? _releaseCore = releaseCore;
+            internal bool RelocationRow { get; } = relocationRow;
+
+            internal void Release() => Interlocked.Exchange(ref _release, null)?.Invoke();
+
+            internal void ReleaseCore() => Interlocked.Exchange(ref _releaseCore, null)?.Invoke();
+        }
+
+        private readonly object _replyReservationLock = new();
+        private readonly HashSet<ReplyReservation> _replyReservations = [];
+        private ReplyReservationState _replyReservationState;
         internal CancellationTokenRegistration Registration { get; set; }
+
+        internal async Task<ReplyReservation?> ReserveReplyAsync(
+            bool relocationRow = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Task? reservation;
+            ReplyReservation? replyReservation = null;
+            lock (_replyReservationLock)
+            {
+                if (
+                    _replyReservationState == ReplyReservationState.Closed
+                    || (_replyReservationState == ReplyReservationState.Completed && relocationRow)
+                )
+                    return null;
+                if (ReserveReply is null)
+                    return null;
+                replyReservation = new ReplyReservation(
+                    () => ReleaseReservation(replyReservation!),
+                    ReleaseReplyReservation!,
+                    relocationRow
+                );
+                _replyReservations.Add(replyReservation);
+                try
+                {
+                    reservation = ReserveReply();
+                }
+                catch
+                {
+                    _replyReservations.Remove(replyReservation);
+                    throw;
+                }
+            }
+            try
+            {
+                await reservation!.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return replyReservation;
+            }
+            catch
+            {
+                replyReservation.Release();
+                throw;
+            }
+        }
+
+        private void ReleaseReservation(ReplyReservation reservation)
+        {
+            lock (_replyReservationLock)
+            {
+                if (!_replyReservations.Remove(reservation))
+                    return;
+            }
+            reservation.ReleaseCore();
+        }
+
+        internal void ReleaseRelocationReplyReservations()
+        {
+            ReplyReservation[] reservations;
+            lock (_replyReservationLock)
+            {
+                _replyReservationState = ReplyReservationState.Completed;
+                reservations = _replyReservations
+                    .Where(static item => item.RelocationRow)
+                    .ToArray();
+                foreach (var reservation in reservations)
+                    _replyReservations.Remove(reservation);
+            }
+            foreach (var reservation in reservations)
+                reservation.ReleaseCore();
+        }
+
+        internal void End(bool releaseReplyReservations)
+        {
+            if (!releaseReplyReservations)
+                return;
+            ReplyReservation[] reservations;
+            lock (_replyReservationLock)
+            {
+                _replyReservationState = ReplyReservationState.Closed;
+                reservations = [.. _replyReservations];
+                _replyReservations.Clear();
+            }
+            foreach (var reservation in reservations)
+                reservation.ReleaseCore();
+        }
     }
 
     internal PendingBoundRequest RegisterBoundRequest(
@@ -65,7 +175,9 @@ internal sealed partial class ZLinkManagedMeshNode
             throw new InvalidOperationException("Duplicate bound session request.");
 
         // The Session owns the deadline, cancellation and disconnect lifetime.
-        pending.Registration = lifetime.Register(() => RemoveBoundRequest(pending));
+        pending.Registration = lifetime.Register(() =>
+            RemoveBoundRequest(pending, releaseReplyReservations: true)
+        );
         if (!_boundRequests.ContainsKey(pending.Operation))
         {
             pending.Registration.Dispose();
@@ -74,7 +186,7 @@ internal sealed partial class ZLinkManagedMeshNode
         return pending;
     }
 
-    internal bool RemoveBoundRequest(PendingBoundRequest pending)
+    internal bool RemoveBoundRequest(PendingBoundRequest pending, bool releaseReplyReservations)
     {
         if (
             !_boundRequests.TryRemove(
@@ -83,7 +195,25 @@ internal sealed partial class ZLinkManagedMeshNode
         )
             return false;
         pending.Registration.Unregister();
+        pending.End(releaseReplyReservations);
         return true;
+    }
+
+    internal async Task<Action?> ReserveBoundReplyAsync(
+        MeshOperationId operation,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_boundRequests.TryGetValue(operation, out var pending))
+            return null;
+        if (
+            await pending
+                .ReserveReplyAsync(relocationRow: true, cancellationToken)
+                .ConfigureAwait(false)
+            is not { } reservation
+        )
+            return null;
+        return reservation.Release;
     }
 
     internal PendingBoundRequest? MatchBoundReply(Pb.BoundSessionReply reply)
@@ -135,15 +265,25 @@ internal sealed partial class ZLinkManagedMeshNode
         if (
             !RunRoutedOperation(async () =>
             {
-                if (RemoveBoundRequest(pending))
-                    await pending.Deliver(frame, failure).ConfigureAwait(false);
+                if (RemoveBoundRequest(pending, releaseReplyReservations: false))
+                    try
+                    {
+                        await pending.Deliver(frame, failure).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        pending.ReleaseRelocationReplyReservations();
+                    }
             })
         )
-            RemoveBoundRequest(pending);
+            RemoveBoundRequest(pending, releaseReplyReservations: true);
     }
 
     // Keep the encoded record through ACK, including the interval between store polls.
-    internal sealed class BindingRelay((string ActorId, ulong Generation) binding) : IDisposable
+    internal sealed class BindingRelay(
+        (string ActorId, ulong Generation) binding,
+        Action? releaseReplyReservation = null
+    ) : IDisposable
     {
         internal (string ActorId, ulong Generation) Binding { get; } = binding;
         internal TaskCompletionSource Submitted { get; } =
@@ -152,6 +292,7 @@ internal sealed partial class ZLinkManagedMeshNode
         internal byte[] Record { get; set; } = [];
         internal CancellationToken Connection { get; set; }
         internal Action? Retire;
+        private Action? _releaseReplyReservation = releaseReplyReservation;
         private int _finished;
         internal bool Finished => Volatile.Read(ref _finished) != 0;
 
@@ -160,6 +301,7 @@ internal sealed partial class ZLinkManagedMeshNode
             Interlocked.Exchange(ref _finished, 1);
             Submitted.TrySetResult();
             Interlocked.Exchange(ref Retire, null)?.Invoke();
+            Interlocked.Exchange(ref _releaseReplyReservation, null)?.Invoke();
         }
     }
 
@@ -333,6 +475,155 @@ internal sealed partial class ZLinkManagedMeshNode
                 return;
             }
             complete([]);
+        }
+    }
+
+    internal ValueTask<SubmitResult> SubmitBoundReplyAsync(
+        RoutingId target,
+        ulong ownerGeneration,
+        string actorId,
+        MeshOperationId operation,
+        Pb.BoundSessionTail tail,
+        Func<byte[]> buildFrame,
+        Func<IReadOnlyList<Message>, SubmitResult> complete,
+        CancellationToken cancellationToken
+    ) =>
+        target == _routingId
+            ? SubmitLocalBoundReplyAsync(
+                ownerGeneration,
+                actorId,
+                operation,
+                tail,
+                buildFrame,
+                complete,
+                cancellationToken
+            )
+            : ValueTask.FromResult(
+                SubmitBoundReply(
+                    target,
+                    ownerGeneration,
+                    actorId,
+                    operation,
+                    tail,
+                    buildFrame,
+                    complete,
+                    cancellationToken
+                )
+            );
+
+    private async ValueTask<SubmitResult> SubmitLocalBoundReplyAsync(
+        ulong ownerGeneration,
+        string actorId,
+        MeshOperationId operation,
+        Pb.BoundSessionTail tail,
+        Func<byte[]> buildFrame,
+        Func<IReadOnlyList<Message>, SubmitResult> complete,
+        CancellationToken cancellationToken
+    )
+    {
+        if (ownerGeneration != _lifecycleGeneration)
+        {
+            complete(RouteFailure);
+            return SubmitResult.Ok;
+        }
+
+        var reply = new Pb.BoundSessionReply
+        {
+            Operation = new() { High = operation.High, Low = operation.Low },
+            SourceBindingGeneration = tail.SourceBindingGeneration,
+            SourceSessionSequence = tail.SourceSessionSequence,
+        };
+        var pending = MatchBoundReply(reply);
+        if (pending is null)
+        {
+            complete([]);
+            return SubmitResult.Ok;
+        }
+
+        byte[]? frame = null;
+        Exception? failure = null;
+        try
+        {
+            frame = buildFrame();
+        }
+        catch (Exception error)
+            when (error is ZLinkFrameworkException or ArgumentException or InvalidDataException)
+        {
+            var mapped = ZLinkRequestFailureMapper.TargetFailureReply(error);
+            failure = ZLinkRequestFailureMapper.CreateCompletionException(
+                mapped.Result,
+                (int)mapped.FailureCode,
+                "Bound-session reply"
+            );
+        }
+
+        PendingBoundRequest.ReplyReservation? reservation = null;
+        var completionStarted = false;
+        try
+        {
+            reservation = await pending
+                .ReserveReplyAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            if (reservation is null)
+            {
+                completionStarted = true;
+                complete([]);
+                return SubmitResult.Ok;
+            }
+            if (!RemoveBoundRequest(pending, releaseReplyReservations: false))
+            {
+                completionStarted = true;
+                complete([]);
+                return SubmitResult.Ok;
+            }
+
+            var delivery = pending.Deliver(frame, failure).AsTask();
+            _ = FinishLocalBoundReplyDeliveryAsync(reservation, delivery);
+            reservation = null;
+            completionStarted = true;
+            return complete([]);
+        }
+        catch (OperationCanceledException) when (!completionStarted)
+        {
+            complete(RouteFailure);
+            return SubmitResult.Ok;
+        }
+        catch (Exception error)
+            when (!completionStarted
+                && error is ZlinkException or ZLinkFrameworkException or ObjectDisposedException
+            )
+        {
+            complete(RouteFailure);
+            return SubmitResult.Ok;
+        }
+        finally
+        {
+            reservation?.Release();
+        }
+    }
+
+    private async Task FinishLocalBoundReplyDeliveryAsync(
+        PendingBoundRequest.ReplyReservation reservation,
+        Task delivery
+    )
+    {
+        try
+        {
+            await delivery.ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error
+                    is ZlinkException
+                        or ZLinkFrameworkException
+                        or OperationCanceledException
+                        or ObjectDisposedException
+            )
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("bound-session-local-reply", error);
+        }
+        finally
+        {
+            reservation.Release();
         }
     }
 }

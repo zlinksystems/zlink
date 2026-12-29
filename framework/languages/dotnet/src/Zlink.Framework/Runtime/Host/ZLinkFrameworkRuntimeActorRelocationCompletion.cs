@@ -103,7 +103,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             RetainAcceptedRepliesUntilReplayEnds(prefix, acceptedRows, replyDeliveries);
         return prefix;
 
-        ValueTask Complete(
+        async ValueTask Complete(
             ZLinkActorHandoffFrame accepted,
             ZLinkSpotActorFrame replay,
             ZLinkActorReply? reply
@@ -119,20 +119,36 @@ internal sealed partial class ZLinkFrameworkRuntime
                 target.TargetAttemptGeneration,
                 accepted
             );
-            var entry = CreateRelocationCompletionEntry(
-                key,
-                relay,
-                source,
-                [reply.ToFrame(replay.Header)]
-            );
-            replyDeliveries.Add(
-                ScheduleRelocationReply(
-                    new(identity.AggregateId, writer, entry),
+            Action? releaseReplyReservation = null;
+            if (accepted.BoundSessionSource is not null)
+            {
+                var replyNode = GetSpotNodeRuntime(relay.Coordinator.NodeRid).Node;
+                releaseReplyReservation = await replyNode
+                    .RequestOperations.ReserveBoundReplyAsync(relay.OperationId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            try
+            {
+                var entry = CreateRelocationCompletionEntry(
+                    key,
                     relay,
-                    accepted.BoundSessionSource
-                )
-            );
-            return ValueTask.CompletedTask;
+                    source,
+                    [reply.ToFrame(replay.Header)]
+                );
+                replyDeliveries.Add(
+                    ScheduleRelocationReply(
+                        new(identity.AggregateId, writer, entry),
+                        relay,
+                        accepted.BoundSessionSource,
+                        releaseReplyReservation
+                    )
+                );
+            }
+            catch
+            {
+                releaseReplyReservation?.Invoke();
+                throw;
+            }
         }
     }
 
@@ -249,7 +265,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     private Task ScheduleRelocationReply(
         ZLinkRelocationReplyRow result,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
-        ZLinkActorBoundSessionHandoffFence? binding = null
+        ZLinkActorBoundSessionHandoffFence? binding = null,
+        Action? releaseReplyReservation = null
     )
     {
         var completion = new TaskCompletionSource(
@@ -259,7 +276,10 @@ internal sealed partial class ZLinkFrameworkRuntime
         // Delivery retains ownership of the row after the first Core submission.
         var submitted = binding is null
             ? null
-            : new ZLinkManagedMeshNode.BindingRelay((binding.ActorId, binding.BindingGeneration));
+            : new ZLinkManagedMeshNode.BindingRelay(
+                (binding.ActorId, binding.BindingGeneration),
+                releaseReplyReservation
+            );
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (binding is not null)
         {

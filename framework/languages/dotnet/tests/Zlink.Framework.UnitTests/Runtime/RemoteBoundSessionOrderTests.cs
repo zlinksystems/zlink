@@ -12,6 +12,673 @@ namespace Zlink.Framework.UnitTests;
 public sealed class RemoteBoundSessionOrderTests
 {
     [Fact]
+    public async Task Bound_reply_to_same_session_owner_completes_once_on_the_binding_lane()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "mesh");
+        node.SetRoutingId(RoutingId.From("local-owner"));
+        node.SetBind($"inproc://local-owner-{Guid.NewGuid():N}");
+        node.Start();
+        var routedSchedulerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseRoutedScheduler = new ManualResetEventSlim();
+        var routedSchedulerBlocker = Task.Factory.StartNew(
+            () =>
+            {
+                routedSchedulerEntered.SetResult();
+                releaseRoutedScheduler.Wait();
+            },
+            CancellationToken.None,
+            TaskCreationOptions.None,
+            node._routedSubmitScheduler.ExclusiveScheduler
+        );
+        await routedSchedulerEntered.Task;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var delivered = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStream = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var order = new ConcurrentQueue<string>();
+        var reserveCount = 0;
+        var releaseCount = 0;
+        var finishCount = 0;
+        var terminal = default((RequestResult Result, uint FailureCode));
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 81, Low = 82 },
+            BoundSessionTail = new() { SourceBindingGeneration = 9, SourceSessionSequence = 4 },
+        };
+        _ = node.RegisterBoundRequest(
+            request,
+            (frame, failure) =>
+            {
+                if (failure is not null)
+                    delivered.TrySetException(failure);
+                else
+                    delivered.TrySetResult(Assert.IsType<byte[]>(frame));
+                order.Enqueue("reply");
+                return new ValueTask(releaseStream.Task);
+            },
+            lifetime.Token,
+            reserveReply: () =>
+            {
+                Interlocked.Increment(ref reserveCount);
+                order.Enqueue("reserve");
+                return Task.CompletedTask;
+            },
+            releaseReplyReservation: () =>
+            {
+                Interlocked.Increment(ref releaseCount);
+                released.TrySetResult();
+            }
+        );
+
+        try
+        {
+            var accepted = await node.SubmitBoundReplyAsync(
+                node.RoutingId,
+                node.Status().LifecycleGeneration,
+                "actor",
+                new(request.Operation.High, request.Operation.Low),
+                request.BoundSessionTail,
+                () => [5, 6],
+                parts =>
+                {
+                    finishCount++;
+                    terminal = ZLinkManagedMeshNode.ResolveReplyTerminal(
+                        parts,
+                        RequestResult.Ok,
+                        0
+                    );
+                    order.Enqueue("finish");
+                    return SubmitResult.Ok;
+                },
+                lifetime.Token
+            );
+
+            Assert.Equal(SubmitResult.Ok, accepted);
+            Assert.Equal(RequestResult.Ok, terminal.Result);
+            Assert.Equal(new byte[] { 5, 6 }, await delivered.Task.WaitAsync(lifetime.Token));
+            Assert.Equal(new[] { "reserve", "reply", "finish" }, order.ToArray());
+            order.Enqueue("push");
+            Assert.Equal(new[] { "reserve", "reply", "finish", "push" }, order.ToArray());
+            releaseStream.TrySetResult();
+            await released.Task.WaitAsync(lifetime.Token);
+            Assert.Equal(1, reserveCount);
+            Assert.Equal(1, Volatile.Read(ref releaseCount));
+            Assert.Equal(1, finishCount);
+        }
+        finally
+        {
+            releaseStream.TrySetResult();
+            releaseRoutedScheduler.Set();
+            await routedSchedulerBlocker;
+        }
+    }
+
+    [Fact]
+    public async Task Non_ok_core_completion_keeps_local_reply_reservation_until_delivery_finishes()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-non-ok");
+        node.SetRoutingId(RoutingId.From("local-reply-non-ok"));
+        node.SetBind($"inproc://local-reply-non-ok-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var delivered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseDelivery = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 91, Low = 92 },
+            BoundSessionTail = new() { SourceBindingGeneration = 15, SourceSessionSequence = 11 },
+        };
+        _ = node.RegisterBoundRequest(
+            request,
+            (_, _) =>
+            {
+                delivered.TrySetResult();
+                return new ValueTask(releaseDelivery.Task);
+            },
+            lifetime.Token,
+            reserveReply: static () => Task.CompletedTask,
+            releaseReplyReservation: () =>
+            {
+                Interlocked.Increment(ref releaseCount);
+                released.TrySetResult();
+            }
+        );
+
+        try
+        {
+            var result = await node.SubmitBoundReplyAsync(
+                node.RoutingId,
+                node.Status().LifecycleGeneration,
+                "actor",
+                new(request.Operation.High, request.Operation.Low),
+                request.BoundSessionTail,
+                () => [5, 6],
+                static _ => SubmitResult.NotConnected,
+                lifetime.Token
+            );
+
+            Assert.Equal(SubmitResult.NotConnected, result);
+            await delivered.Task.WaitAsync(lifetime.Token);
+            Assert.Equal(0, Volatile.Read(ref releaseCount));
+            releaseDelivery.TrySetResult();
+            await released.Task.WaitAsync(lifetime.Token);
+            Assert.Equal(1, Volatile.Read(ref releaseCount));
+        }
+        finally
+        {
+            releaseDelivery.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Bound_reply_to_local_owner_with_ended_request_releases_its_slot_once()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "mesh");
+        node.SetRoutingId(RoutingId.From("local-expired-owner"));
+        node.SetBind($"inproc://local-expired-owner-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var reserveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCount = 0;
+        var finishCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 83, Low = 84 },
+            BoundSessionTail = new() { SourceBindingGeneration = 10, SourceSessionSequence = 5 },
+        };
+        _ = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token,
+            reserveReply: () =>
+            {
+                reserveStarted.TrySetResult();
+                return Task.Delay(Timeout.InfiniteTimeSpan, lifetime.Token);
+            },
+            releaseReplyReservation: () =>
+            {
+                Interlocked.Increment(ref releaseCount);
+                released.TrySetResult();
+            }
+        );
+
+        var submit = node.SubmitBoundReplyAsync(
+                node.RoutingId,
+                node.Status().LifecycleGeneration,
+                "actor",
+                new(request.Operation.High, request.Operation.Low),
+                request.BoundSessionTail,
+                () => [7, 8],
+                parts =>
+                {
+                    Assert.Empty(parts);
+                    Interlocked.Increment(ref finishCount);
+                    return SubmitResult.Ok;
+                },
+                CancellationToken.None
+            )
+            .AsTask();
+        await reserveStarted.Task.WaitAsync(lifetime.Token);
+        lifetime.Cancel();
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(SubmitResult.Ok, await submit.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, Volatile.Read(ref releaseCount));
+        Assert.Equal(1, finishCount);
+    }
+
+    [Fact]
+    public async Task Local_reply_reservation_cancellation_delivers_unavailable_once()
+    {
+        await Local_reply_reservation_failure_delivers_unavailable_once(cancelReservation: true);
+    }
+
+    [Fact]
+    public async Task Local_reply_reservation_exception_delivers_unavailable_once()
+    {
+        await Local_reply_reservation_failure_delivers_unavailable_once(cancelReservation: false);
+    }
+
+    private static async Task Local_reply_reservation_failure_delivers_unavailable_once(
+        bool cancelReservation
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-reservation-failure");
+        node.SetRoutingId(RoutingId.From("local-reply-reservation-failure"));
+        node.SetBind($"inproc://local-reply-reservation-failure-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var reservationCancellation = new CancellationTokenSource();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var reserveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var terminal = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var delivery = new TaskCompletionSource<Exception?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var deliveryCount = 0;
+        var finishCount = 0;
+        _ = node.RegisterBoundRequest(
+            new Pb.ActorRequest
+            {
+                Operation = new() { High = 101, Low = cancelReservation ? 1UL : 2UL },
+                BoundSessionTail = new()
+                {
+                    SourceBindingGeneration = 21,
+                    SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+                },
+            },
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token,
+            reserveReply: () =>
+            {
+                reserveStarted.TrySetResult();
+                return cancelReservation
+                    ? Task.Delay(Timeout.InfiniteTimeSpan, reservationCancellation.Token)
+                    : Task.FromException(
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "Reply reservation failed."
+                        )
+                    );
+            },
+            releaseReplyReservation: static () => { }
+        );
+        var observe = node.ObserveActorReplyAsync(
+            1,
+            bound: true,
+            new ValueTask<IReadOnlyList<Message>>(terminal.Task),
+            Task.CompletedTask,
+            (frame, failure) =>
+            {
+                Assert.Null(frame);
+                Interlocked.Increment(ref deliveryCount);
+                delivery.TrySetResult(failure);
+                return ValueTask.CompletedTask;
+            },
+            node.MatchBoundReply(
+                new Pb.BoundSessionReply
+                {
+                    Operation = new() { High = 101, Low = cancelReservation ? 1UL : 2UL },
+                    SourceBindingGeneration = 21,
+                    SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+                }
+            )
+        );
+
+        var accepted = node.SubmitBoundReplyAsync(
+            node.RoutingId,
+            node.Status().LifecycleGeneration,
+            "actor",
+            new(101, cancelReservation ? 1UL : 2UL),
+            new()
+            {
+                SourceBindingGeneration = 21,
+                SourceSessionSequence = cancelReservation ? 1UL : 2UL,
+            },
+            static () => [1],
+            parts =>
+            {
+                Interlocked.Increment(ref finishCount);
+                var resolved = ZLinkManagedMeshNode.ResolveReplyTerminal(
+                    parts,
+                    RequestResult.Ok,
+                    0
+                );
+                if (
+                    resolved.FailureCode
+                    == (uint)
+                        ZLinkRequestFailureMapper.TargetFailureCode(
+                            new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.Unavailable,
+                                "Unavailable."
+                            )
+                        )
+                )
+                    terminal.TrySetException(
+                        new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            "The bound session reply route closed before submission."
+                        )
+                    );
+                else
+                    terminal.TrySetResult([]);
+                return SubmitResult.Ok;
+            },
+            testTimeout.Token
+        );
+        await reserveStarted.Task.WaitAsync(testTimeout.Token);
+        if (cancelReservation)
+            reservationCancellation.Cancel();
+
+        Assert.Equal(SubmitResult.Ok, await accepted);
+        await observe.WaitAsync(testTimeout.Token);
+        var deliveredFailure = await delivery.Task.WaitAsync(testTimeout.Token);
+        Assert.IsType<ZLinkFrameworkException>(deliveredFailure);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ((ZLinkFrameworkException)deliveredFailure!).Kind
+        );
+        Assert.Equal(1, Volatile.Read(ref deliveryCount));
+        Assert.Equal(1, Volatile.Read(ref finishCount));
+    }
+
+    [Fact]
+    public async Task Local_reply_releases_its_reservation_when_an_earlier_56_removed_the_request()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-after-56");
+        node.SetRoutingId(RoutingId.From("local-reply-after-56"));
+        node.SetBind($"inproc://local-reply-after-56-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var localReservationStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowLocalReservation = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reserveCount = 0;
+        var slotCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 87, Low = 88 },
+            BoundSessionTail = new() { SourceBindingGeneration = 12, SourceSessionSequence = 8 },
+        };
+        var pending = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            lifetime.Token,
+            reserveReply: () =>
+            {
+                Interlocked.Increment(ref slotCount);
+                if (Interlocked.Increment(ref reserveCount) == 2)
+                {
+                    localReservationStarted.TrySetResult();
+                    return allowLocalReservation.Task;
+                }
+                return Task.CompletedTask;
+            },
+            releaseReplyReservation: () => Interlocked.Decrement(ref slotCount)
+        );
+        var rowReservation = await pending.ReserveReplyAsync(relocationRow: true);
+        Assert.NotNull(rowReservation);
+        var finishCount = 0;
+        var submit = Task.Run(async () =>
+            await node.SubmitBoundReplyAsync(
+                node.RoutingId,
+                node.Status().LifecycleGeneration,
+                "actor",
+                new(request.Operation.High, request.Operation.Low),
+                request.BoundSessionTail,
+                () => [9],
+                parts =>
+                {
+                    Assert.Empty(parts);
+                    Interlocked.Increment(ref finishCount);
+                    return SubmitResult.Ok;
+                },
+                CancellationToken.None
+            )
+        );
+        await localReservationStarted.Task.WaitAsync(testTimeout.Token);
+
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        pending.ReleaseRelocationReplyReservations();
+        allowLocalReservation.TrySetResult();
+        Assert.Equal(SubmitResult.Ok, await submit.WaitAsync(testTimeout.Token));
+
+        Assert.Equal(1, finishCount);
+        Assert.Equal(0, Volatile.Read(ref slotCount));
+        Assert.Equal("push", await AdmitPushAsync());
+
+        ValueTask<string> AdmitPushAsync() =>
+            Volatile.Read(ref slotCount) == 0
+                ? ValueTask.FromResult("push")
+                : ValueTask.FromException<string>(
+                    new InvalidOperationException("Reply lane stayed held.")
+                );
+    }
+
+    [Fact]
+    public async Task Cancelled_reply_reservation_releases_after_the_request_was_removed()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "cancelled-reply-reservation");
+        using var cancellation = new CancellationTokenSource();
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var reserveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowReservationCompletion = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var slotCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 89, Low = 90 },
+            BoundSessionTail = new() { SourceBindingGeneration = 13, SourceSessionSequence = 9 },
+        };
+        var pending = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None,
+            reserveReply: () =>
+            {
+                Interlocked.Increment(ref slotCount);
+                reserveStarted.TrySetResult();
+                return allowReservationCompletion.Task;
+            },
+            releaseReplyReservation: () => Interlocked.Decrement(ref slotCount)
+        );
+        var reserve = Task.Run(() =>
+            node.ReserveBoundReplyAsync(
+                new(request.Operation.High, request.Operation.Low),
+                cancellation.Token
+            )
+        );
+        await reserveStarted.Task.WaitAsync(testTimeout.Token);
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await reserve.WaitAsync(testTimeout.Token)
+        );
+
+        Assert.Equal(0, Volatile.Read(ref slotCount));
+        Assert.Equal("push", await AdmitPushAsync());
+        allowReservationCompletion.TrySetResult();
+
+        ValueTask<string> AdmitPushAsync() =>
+            Volatile.Read(ref slotCount) == 0
+                ? ValueTask.FromResult("push")
+                : ValueTask.FromException<string>(
+                    new InvalidOperationException("Reply lane stayed held.")
+                );
+    }
+
+    [Fact]
+    public async Task Completed_request_rejects_relocation_reservation_from_stale_pending_reference()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "completed-reply-reservation");
+        var reserveCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 90, Low = 91 },
+            BoundSessionTail = new() { SourceBindingGeneration = 14, SourceSessionSequence = 10 },
+        };
+        var pending = node.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None,
+            reserveReply: () =>
+            {
+                Interlocked.Increment(ref reserveCount);
+                return Task.CompletedTask;
+            },
+            releaseReplyReservation: static () => { }
+        );
+
+        Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: false));
+        pending.ReleaseRelocationReplyReservations();
+        Assert.Null(await pending.ReserveReplyAsync(relocationRow: true));
+        Assert.Equal(0, Volatile.Read(ref reserveCount));
+    }
+
+    [Fact]
+    public async Task Duplicate_reply_relay_releases_only_its_own_reservation()
+    {
+        var slotCount = 0;
+        var reserveCount = 0;
+        var firstRelayStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowFirstRelay = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var pending = new ZLinkManagedMeshNode.PendingBoundRequest(
+            new(3, 4),
+            5,
+            6,
+            static (_, _) => ValueTask.CompletedTask,
+            () =>
+            {
+                Interlocked.Increment(ref slotCount);
+                if (Interlocked.Increment(ref reserveCount) == 2)
+                {
+                    firstRelayStarted.TrySetResult();
+                    return allowFirstRelay.Task;
+                }
+                return Task.CompletedTask;
+            },
+            () => Interlocked.Decrement(ref slotCount)
+        );
+
+        var row = await pending.ReserveReplyAsync(relocationRow: true);
+        var firstRelay = Task.Run(() => pending.ReserveReplyAsync());
+        await firstRelayStarted.Task;
+        var duplicateRelay = await pending.ReserveReplyAsync();
+        duplicateRelay!.Release();
+        Assert.Equal(2, slotCount);
+
+        pending.ReleaseRelocationReplyReservations();
+        Assert.Equal(1, slotCount);
+        allowFirstRelay.TrySetResult();
+        var firstReservation = await firstRelay;
+        firstReservation!.Release();
+        row!.Release();
+        Assert.Equal(0, slotCount);
+    }
+
+    [Fact]
+    public async Task Bound_reply_to_local_owner_without_pending_request_only_finishes_core_request()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "mesh");
+        node.SetRoutingId(RoutingId.From("local-unmatched-owner"));
+        node.SetBind($"inproc://local-unmatched-owner-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var finishCount = 0;
+        var terminal = default((RequestResult Result, uint FailureCode));
+
+        var accepted = await node.SubmitBoundReplyAsync(
+            node.RoutingId,
+            node.Status().LifecycleGeneration,
+            "actor",
+            new(85, 86),
+            new() { SourceBindingGeneration = 11, SourceSessionSequence = 6 },
+            () => throw new InvalidOperationException("An unmatched reply must be dropped."),
+            parts =>
+            {
+                Interlocked.Increment(ref finishCount);
+                terminal = ZLinkManagedMeshNode.ResolveReplyTerminal(parts, RequestResult.Ok, 0);
+                return SubmitResult.Ok;
+            },
+            lifetime.Token
+        );
+
+        Assert.Equal(SubmitResult.Ok, accepted);
+        Assert.Equal(RequestResult.Ok, terminal.Result);
+        Assert.Equal(1, finishCount);
+    }
+
+    [Fact]
+    public async Task Saved_reply_releases_binding_lane_before_relay_ack_for_push_and_close()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-before-ack");
+        node.SetRoutingId(RoutingId.From("local-reply-before-ack"));
+        node.SetBind($"inproc://local-reply-before-ack-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var binding = (ActorId: "actor", Generation: 7UL);
+        using var relay = new ZLinkManagedMeshNode.BindingRelay(binding);
+        var order = new ConcurrentQueue<string>();
+        var replyStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var reply = node.ScheduleBindingSubmissionAsync(
+            binding,
+            async token =>
+            {
+                order.Enqueue("reply");
+                replyStarted.TrySetResult();
+                await relay.Submitted.Task.WaitAsync(token);
+            },
+            lifetime.Token
+        );
+        await replyStarted.Task.WaitAsync(lifetime.Token);
+        relay.Submitted.TrySetResult();
+
+        await node.ScheduleBindingSubmissionAsync(
+            binding,
+            _ =>
+            {
+                order.Enqueue("push");
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        await node.ScheduleBindingSubmissionAsync(
+            binding,
+            _ =>
+            {
+                order.Enqueue("close");
+                return ValueTask.CompletedTask;
+            },
+            lifetime.Token
+        );
+        await reply.WaitAsync(lifetime.Token);
+
+        Assert.False(relay.Finished);
+        Assert.Equal(new[] { "reply", "push", "close" }, order.ToArray());
+    }
+
+    [Fact]
     public async Task Disconnected_session_consumes_the_core_terminal_once()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -210,7 +877,7 @@ public sealed class RemoteBoundSessionOrderTests
             Assert.Empty(frames);
         else
             Assert.Equal(new byte[] { 5, 6 }, Assert.Single(frames));
-        Assert.False(session.RemoveBoundRequest(pending));
+        Assert.False(session.RemoveBoundRequest(pending, releaseReplyReservations: true));
     }
 
     [Theory]
@@ -250,10 +917,10 @@ public sealed class RemoteBoundSessionOrderTests
         if (cancel)
             lifetime.Cancel();
         if (cancel)
-            Assert.False(node.RemoveBoundRequest(pending));
+            Assert.False(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
         else
-            Assert.True(node.RemoveBoundRequest(pending));
-        Assert.False(node.RemoveBoundRequest(pending));
+            Assert.True(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
+        Assert.False(node.RemoveBoundRequest(pending, releaseReplyReservations: true));
         Assert.Null(node.MatchBoundReply(reply));
     }
 
@@ -485,6 +1152,108 @@ public sealed class RemoteBoundSessionOrderTests
         Assert.Equal(new byte[] { 9 }, frames[^1]);
         Assert.Equal(acknowledged ? 2 : 1, frames.Count);
         Assert.Equal(acknowledged ? 0 : 1, failures.Count);
+    }
+
+    [Fact]
+    public async Task Failed_relay_reservation_does_not_enter_target_or_consume_caller_payload()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var session = new ZLinkManagedMeshNode(context, "relay-reservation-failure");
+        await using var owner = new ZLinkManagedMeshNode(context, "relay-reservation-failure");
+        session.SetRoutingId(RoutingId.From("relay-reservation-session"));
+        owner.SetRoutingId(RoutingId.From("relay-reservation-owner"));
+        var suffix = Guid.NewGuid().ToString("N");
+        var sessionAddress = $"inproc://relay-reservation-session-{suffix}";
+        var ownerAddress = $"inproc://relay-reservation-owner-{suffix}";
+        session.SetBind(sessionAddress);
+        owner.SetBind(ownerAddress);
+        session.ConnectPeer(ownerAddress, owner.RoutingId);
+        owner.ConnectPeer(sessionAddress, session.RoutingId);
+
+        var operation = session.AllocateOperationId();
+        var source = new ZLinkServiceWireCodec.RequestSourceFence(
+            "session-owner",
+            1,
+            session.RoutingId,
+            session.Status().LifecycleGeneration
+        );
+        session.SetLocalRequestSourceFence(source);
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = operation.High, Low = operation.Low },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        var reservationEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var relayCount = 0;
+        session.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None,
+            reserveReply: () =>
+            {
+                reservationEntered.TrySetResult();
+                return Task.FromException(new ObjectDisposedException("reply reservation"));
+            },
+            releaseReplyReservation: static () => { }
+        );
+        session.SetRelocationReplyRelayTarget(
+            new ZLinkRelocationReplyTarget(
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref relayCount);
+                    return new ZLinkRelocationReplyCompletion(
+                        ZLinkRelocationReplyCompletionState.TerminalReceived,
+                        source,
+                        null
+                    );
+                }
+            )
+        );
+        session.Start();
+        owner.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        while (session.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
+            operation,
+            operation.Low,
+            new(4, 7),
+            owner.Status().LifecycleGeneration,
+            new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+                "owner",
+                2,
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                "store"
+            ),
+            1,
+            1,
+            (uint)RequestResult.Ok,
+            default
+        );
+        using var payload = Message.From("reply payload");
+        var send = owner
+            .RelayRelocationReplyAsync(
+                session.RoutingId,
+                relay,
+                source,
+                [payload],
+                TimeSpan.FromSeconds(5),
+                token
+            )
+            .AsTask();
+
+        await reservationEntered.Task.WaitAsync(token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(token));
+        Assert.Equal(0, Volatile.Read(ref relayCount));
+        Assert.False(MessageTestAssertions.IsDisposed(payload));
     }
 
     [Theory]

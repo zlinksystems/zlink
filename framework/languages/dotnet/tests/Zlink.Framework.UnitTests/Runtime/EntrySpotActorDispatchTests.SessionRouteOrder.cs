@@ -1410,8 +1410,12 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Standalone_actor_relocation_sends_command44_after_prefix_merge_and_before_dispatch_open()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Standalone_actor_relocation_sends_command44_after_prefix_merge_and_before_dispatch_open(
+        bool failReplyFrameCreation
+    )
     {
         var node = new RouteBarrierCapturingSpotNode();
         var probe = new DispatchProbe();
@@ -1455,7 +1459,23 @@ public sealed partial class EntrySpotActorDispatchTests
                     ownerLease,
                     node.LifecycleGeneration
                 ),
-            };
+            }
+                .Concat(
+                    failReplyFrameCreation
+                        ? new[]
+                        {
+                            CreateRouteOrderReplyFrame(
+                                node.RoutingId,
+                                actorRef.ActorId,
+                                actorRef.Generation,
+                                ownerToken.OwnerId,
+                                ownerLease,
+                                node.LifecycleGeneration
+                            ),
+                        }
+                        : Array.Empty<ZLinkActorHandoffFrame>()
+                )
+                .ToArray();
             var acceptedPrefixRecords = prefixFrames
                 .Select(frame => new ZLinkActorAcceptedRecord(frame, frame.RequestSource!.Value))
                 .ToArray();
@@ -1556,6 +1576,34 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
             );
             _ = RegisterProbeActor(runtime, actorRef);
+            var reservationReleases = 0;
+            if (failReplyFrameCreation)
+            {
+                var route = prefixFrames[^1].RouteContext;
+                var request = new Pb.ActorRequest
+                {
+                    Operation = new()
+                    {
+                        High = route.OperationId.High,
+                        Low = route.OperationId.Low,
+                    },
+                    BoundSessionTail = new()
+                    {
+                        SourceBindingGeneration = 2,
+                        SourceSessionSequence = 3,
+                    },
+                };
+                runtime
+                    .GetSpotNodeRuntime("entry")
+                    .Node.RequestOperations.RegisterBoundRequest(
+                        request,
+                        static (_, _) => ValueTask.CompletedTask,
+                        CancellationToken.None,
+                        reserveReply: static () => Task.CompletedTask,
+                        releaseReplyReservation: () =>
+                            Interlocked.Increment(ref reservationReleases)
+                    );
+            }
             var actorState = runtime.GetOrCreateActorState(actorRef.ActorId);
             actorState.Handoff.BeginCanonicalMaintenanceImport(handoffId, prefixFrames);
             actorState.Handoff.MarkAuthorityCommitted(
@@ -1598,6 +1646,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 return ValueTask.CompletedTask;
             };
 
+            if (failReplyFrameCreation)
+                probe.ReleaseActorAFirst.TrySetResult();
+
             await runtime.CompleteStandaloneActorRelocationTargetAsync(
                 actorState,
                 targetAuthority,
@@ -1608,6 +1659,17 @@ public sealed partial class EntrySpotActorDispatchTests
                 acceptedFrames: prefixFrames,
                 dispatchOpened: () => Interlocked.Increment(ref dispatchOpenedCount)
             );
+
+            if (failReplyFrameCreation)
+            {
+                Assert.NotNull(drainAtSend);
+                await Assert.ThrowsAsync<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamException>(
+                    () =>
+                        drainAtSend!.WaitAsync(TimeSpan.FromSeconds(5))
+                );
+                Assert.Equal(1, Volatile.Read(ref reservationReleases));
+                return;
+            }
 
             Assert.NotNull(drainAtSend);
             Assert.Equal(true, prefixMergedAtSend);
@@ -2175,6 +2237,78 @@ public sealed partial class EntrySpotActorDispatchTests
         );
     }
 
+    private static ZLinkActorHandoffFrame CreateRouteOrderReplyFrame(
+        RoutingId sourceNode,
+        string actorId,
+        ulong actorGeneration,
+        string ownerId,
+        ulong ownerLease,
+        ulong nodeGeneration
+    )
+    {
+        var source = new ZLinkServiceWireCodec.RequestSourceFence(
+            ownerId,
+            ownerLease,
+            sourceNode,
+            nodeGeneration
+        );
+        var operation = new MeshOperationId(91, 92);
+        var replyRouteId = operation.Low;
+        var validHeader = ZLinkStreamProtocolDefaults
+            .EncodeHeader(
+                new Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeader(
+                    Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessageKind.Request,
+                    Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamCodec.Json,
+                    Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeaderFlags.HasRequestSeq,
+                    new Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamRequestSeq(
+                        replyRouteId
+                    ),
+                    "relocation-reply",
+                    Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMetadata.Empty
+                )
+            )
+            .ToArray();
+        var header = new byte[validHeader.Length + 1 + byte.MaxValue];
+        validHeader.CopyTo(header, 0);
+        header[3] |= (byte)
+            Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeaderFlags.HasCorrelationId;
+        header[validHeader.Length] = byte.MaxValue;
+        Array.Fill(header, (byte)0xff, validHeader.Length + 1, byte.MaxValue);
+        return new ZLinkActorHandoffFrame(
+            Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+            [],
+            0,
+            sourceNode.ToBytes().ToArray(),
+            [],
+            replyRouteId,
+            1,
+            header,
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes("payload"),
+            3,
+            new ZLinkBackendActorRouteContext(
+                operation,
+                0,
+                nodeGeneration,
+                1,
+                ownerLease,
+                ReplyRequestId: replyRouteId,
+                IsBoundSessionRoute: true
+            ),
+            nodeGeneration,
+            source,
+            replyRouteId,
+            BoundSessionSource: new ZLinkActorBoundSessionHandoffFence(
+                actorId,
+                actorGeneration,
+                RoutingId.From("standalone-session"),
+                "standalone-token",
+                2,
+                3
+            ),
+            CanonicalEncodedLength: 1
+        );
+    }
+
     private sealed class RouteOrderProbeEntrySpot(IZLinkEntrySpotContext context)
         : IZLinkEntrySpot<ProbeActor>
     {
@@ -2183,10 +2317,17 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public IZLinkEntrySpotContext Context { get; } = context;
 
-        public void Configure() =>
+        public void Configure() => ConfigureHandlers();
+
+        private void ConfigureHandlers()
+        {
             Context.Handlers.AddActorPacket<RouteOrderProbeEntrySendHandler, ProbeActor>(
                 "prefix-work"
             );
+            Context.Handlers.AddActorPacket<RouteOrderProbeEntryRequestHandler, ProbeActor>(
+                "relocation-reply"
+            );
+        }
 
         public async ValueTask OnJoinedActorAsync(
             ProbeActor actor,
@@ -2225,6 +2366,18 @@ public sealed partial class EntrySpotActorDispatchTests
             RouteOrderProbeEntrySpot.SharedEvents?.Enqueue($"work:{message}");
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class RouteOrderProbeEntryRequestHandler
+        : IZLinkEntrySpotActorRequestHandler<RouteOrderProbeEntrySpot, ProbeActor, string, string>
+    {
+        public ValueTask<string> HandleAsync(
+            RouteOrderProbeEntrySpot entrySpot,
+            ProbeActor actor,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(request);
     }
 
     private sealed class ProbeStateAdapter<TSpot> : IZLinkSpotRelocationAdapter<TSpot>

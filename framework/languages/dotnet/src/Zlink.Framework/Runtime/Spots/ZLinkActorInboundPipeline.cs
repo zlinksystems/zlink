@@ -956,28 +956,29 @@ internal sealed class ZLinkActorInboundPipeline(
                     var mesh = runtime.GetMeshNodeRuntime(binding.MeshName.Value).Node;
                     var owner = binding.SessionNodeRid ?? frame.SourceNodeRid;
                     var finish = frame.DirectReply;
-                    submitOrdered = (result, token) =>
+                    submitOrdered = async (result, token) =>
                     {
                         if (finish is null)
                             throw new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.ProtocolError,
                                 "A bound Actor request has no preserved Core completion callback."
                             );
-                        var accepted = mesh.RequestOperations.SubmitBoundReply(
-                            owner,
-                            binding.SessionOwnerNodeGeneration,
-                            frame.Actor.ActorId,
-                            frame.RouteContext.OperationId,
-                            tail,
-                            () => result.ToFrame(frame.Header),
-                            finish,
-                            token
-                        );
+                        var accepted = await mesh
+                            .RequestOperations.SubmitBoundReplyAsync(
+                                owner,
+                                binding.SessionOwnerNodeGeneration,
+                                frame.Actor.ActorId,
+                                frame.RouteContext.OperationId,
+                                tail,
+                                () => result.ToFrame(frame.Header),
+                                finish,
+                                token
+                            )
+                            .ConfigureAwait(false);
                         if (accepted != SubmitResult.Ok)
                             throw new ZlinkSubmitException(
                                 (ZlinkSubmitException.ErrorCode)(int)accepted
                             );
-                        return ValueTask.CompletedTask;
                     };
                 }
                 ValueTask submission = default;

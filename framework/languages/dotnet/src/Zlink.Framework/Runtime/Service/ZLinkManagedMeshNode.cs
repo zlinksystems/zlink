@@ -6637,7 +6637,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             catch
             {
                 if (pending is not null)
-                    RemoveBoundRequest(pending);
+                    RemoveBoundRequest(pending, releaseReplyReservations: true);
                 throw;
             }
             _ = ObserveActorReplyAsync(
@@ -6710,13 +6710,24 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             // The submitter observes admission failure.
             if (pending is not null)
-                RemoveBoundRequest(pending);
+                RemoveBoundRequest(pending, releaseReplyReservations: true);
             return;
         }
         try
         {
-            if (pending is null || RemoveBoundRequest(pending))
+            if (pending is null)
                 await deliver(frame, failure).ConfigureAwait(false);
+            else if (RemoveBoundRequest(pending, releaseReplyReservations: false))
+            {
+                try
+                {
+                    await deliver(frame, failure).ConfigureAwait(false);
+                }
+                finally
+                {
+                    pending.ReleaseRelocationReplyReservations();
+                }
+            }
         }
         catch (Exception error)
         {
@@ -7471,7 +7482,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (
             matchesLocalLifecycle
             && _boundRequests.TryGetValue(relay.OperationId, out var bound)
-            && RemoveBoundRequest(bound)
+            && RemoveBoundRequest(bound, releaseReplyReservations: false)
         )
         {
             var frame = payload.Count == 1 ? payload[0].ToArray() : null;
@@ -7485,7 +7496,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return new(
                 ZLinkRelocationReplyCompletionState.TerminalReceived,
                 physicalSource,
-                bound.Deliver(frame, failure).AsTask()
+                DeliverBoundReplyAndReleaseRowAsync(bound, frame, failure)
             );
         }
 
@@ -7536,6 +7547,22 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             physicalSource,
             completionTask
         );
+    }
+
+    private static async Task DeliverBoundReplyAndReleaseRowAsync(
+        PendingBoundRequest pending,
+        byte[]? frame,
+        Exception? failure
+    )
+    {
+        try
+        {
+            await pending.Deliver(frame, failure).ConfigureAwait(false);
+        }
+        finally
+        {
+            pending.ReleaseRelocationReplyReservations();
+        }
     }
 
     private static bool IsRelocatableRequest(MeshOperationKind kind) =>
@@ -14375,15 +14402,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (
             !RunRoutedOperation(async () =>
             {
-                var reservation = pending?.ReserveReply?.Invoke();
                 await ProcessReplyRelayAsync(
                         target,
                         sourceNodeRid,
                         sourceGeneration,
                         relay,
                         payload,
-                        reservation,
-                        pending?.ReleaseReplyReservation
+                        pending
                     )
                     .ConfigureAwait(false);
             })
@@ -14399,14 +14424,18 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ulong sourceNodeGeneration,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         IReadOnlyList<Message> payload,
-        Task? reservation,
-        Action? releaseReservation
+        PendingBoundRequest? pending
     )
     {
+        PendingBoundRequest.ReplyReservation? reservation = null;
+        var payloadTransferred = false;
         try
         {
-            if (reservation is not null)
-                await reservation.ConfigureAwait(false);
+            if (pending is not null)
+                reservation = await pending
+                    .ReserveReplyAsync(cancellationToken: _stop?.Token ?? CancellationToken.None)
+                    .ConfigureAwait(false);
+            payloadTransferred = true;
             var ack = await target
                 .RelayAsync(
                     relay,
@@ -14416,9 +14445,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     _stop?.Token ?? CancellationToken.None
                 )
                 .ConfigureAwait(false);
-            var release = releaseReservation;
-            releaseReservation = null;
-            release?.Invoke();
+            reservation?.Release();
+            reservation = null;
             if (ack is { } accepted)
             {
                 var delivered = await SendServiceTerminalAsync(
@@ -14437,7 +14465,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         finally
         {
-            releaseReservation?.Invoke();
+            reservation?.Release();
+            if (!payloadTransferred)
+                DisposeParts(payload);
         }
     }
 
