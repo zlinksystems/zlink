@@ -455,6 +455,29 @@ for (const mode of ['SpotWide', 'PerActor']) {
     return turns.executeActor('alice', (serial) => serial.execute(action));
   }
 
+  test(`Actor membership §4.1 source application turn (${mode})`, async () => {
+    const owner = new framework.ZLinkSpotSerialTurnExecutor();
+    const turns = new framework.ZLinkSpotSerialExecutor(
+      owner, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+    );
+    const f = createFixture({
+      owner,
+      async onJoined() {
+        const reply = await turns.executeSpot(() => 'source');
+        f.events.push(reply);
+      }
+    });
+    try {
+      await f.leave();
+      await f.leaveEntered.promise;
+      assert.ok(f.events.includes('source'));
+      assert.ok(f.events.indexOf('source') < f.events.indexOf('leave:start'));
+    } finally {
+      f.leaveRelease.resolve();
+      await turns.close();
+    }
+  });
+
   test(`Actor membership §4.1 source ownership (${mode})`, async () => {
     const failure = new Error('membership unavailable');
     const f = createFixture({ onCommit() { throw failure; } });
