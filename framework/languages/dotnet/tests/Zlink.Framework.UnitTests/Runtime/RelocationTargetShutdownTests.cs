@@ -491,7 +491,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                         stored.Snapshot.Relocation!.Phase
                     );
                     Assert.Equal(0, admission.Active);
-                    await StopSourceAsync();
                     return;
                 }
                 await slot.RunAsync(() =>
@@ -507,16 +506,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                         )
                     )
                 );
-            }
-            async Task StopSourceAsync()
-            {
-                var sourceState = await source.Runtime.EnsureStartedStateAsync(
-                    CancellationToken.None
-                );
-                using var release = sourceState.ForceStopTokenSource.Token.Register(() =>
-                    probe.ReleaseCutoverSend.TrySetResult()
-                );
-                await source.Runtime.ForceStopAsync(CancellationToken.None);
             }
             Task? cutover = null;
             if (order is 1 or 2)
@@ -607,7 +596,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await settlement.Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(1, settlement.AbortCount);
                 Assert.Equal(0, admission.Active);
-                await StopSourceAsync();
                 return;
             }
             if (order is 0 or 3)
@@ -742,11 +730,23 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace.ReleaseShutdownSaved.TrySetResult();
             settlement?.Release.TrySetResult();
             trace.ReleaseTargetLifecycle.TrySetResult();
-            probe.ReleaseCutoverSend.TrySetResult();
-            relocationCancellation.Cancel();
-            // Cancel the source's held wire send through its existing shutdown
-            // path; the target's local discard cannot authorize source resume.
-            await source.Runtime.ForceStopAsync(CancellationToken.None);
+            if (holdAbort || failRollback)
+            {
+                // The source cannot publish the held cutover after this target has retired.
+                var sourceState = await source.Runtime.EnsureStartedStateAsync(
+                    CancellationToken.None
+                );
+                using var release = sourceState.ForceStopTokenSource.Token.Register(() =>
+                    probe.ReleaseCutoverSend.TrySetResult()
+                );
+                await source.Runtime.ForceStopAsync(CancellationToken.None);
+            }
+            else
+            {
+                probe.ReleaseCutoverSend.TrySetResult();
+                relocationCancellation.Cancel();
+                await source.Runtime.ForceStopAsync(CancellationToken.None);
+            }
             try
             {
                 _ = await relocate;

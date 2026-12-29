@@ -3210,25 +3210,28 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stop = runtime.ForceStopToken;
         _targetDiscards.TryAdd(done, 0);
+        // A detached completion enters the attempt lane in its own turn.
+        // Do not carry the submitting lane's AsyncLocal into the callback.
         if (
-            runtime.TryRunDetached(
-                "standalone-actor-target-abort",
-                async _ =>
-                {
-                    try
-                    {
-                        await discard(stop).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        Finish();
-                    }
-                }
+            ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                runtime.TryRunDetached("standalone-actor-target-abort", RunAsync)
             )
         )
             return true;
         Finish();
         return false;
+
+        async ValueTask RunAsync(CancellationToken _)
+        {
+            try
+            {
+                await discard(stop).ConfigureAwait(false);
+            }
+            finally
+            {
+                Finish();
+            }
+        }
 
         void Finish()
         {
