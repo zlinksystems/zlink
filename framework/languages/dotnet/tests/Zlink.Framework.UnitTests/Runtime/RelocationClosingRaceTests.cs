@@ -29,6 +29,119 @@ public sealed class RelocationClosingRaceTests
     private const string InstanceSpotType = "closing-race-instance-spot";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
 
+    [Theory]
+    [InlineData("generation")]
+    [InlineData("owner")]
+    public async Task Standalone_actor_closing_authority_mismatch_fails_relocation_decision(
+        string mismatch
+    )
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var actorId = $"mismatch-actor-{Guid.NewGuid():N}";
+        _ = await source.CreateActorAsync(actorId);
+
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actorState));
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var payload)
+        );
+        var closing = found.Snapshot with
+        {
+            Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                payload with { State = ZLinkActorAuthorityState.Closing }
+            ),
+        };
+        closing = mismatch switch
+        {
+            "generation" => closing with { ObjectGeneration = closing.ObjectGeneration + 1 },
+            "owner" => closing with
+            {
+                Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                    payload with
+                    {
+                        State = ZLinkActorAuthorityState.Closing,
+                        OwnerLeaseGeneration = payload.OwnerLeaseGeneration + 1,
+                    }
+                ),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await actorState
+                .WaitForRelocationDecisionAsync(
+                    CancellationToken.None,
+                    new ZLinkAuthorityReadResult.Found(closing)
+                )
+                .AsTask()
+        );
+    }
+
+    [Theory]
+    [InlineData("generation")]
+    [InlineData("owner")]
+    public async Task Spot_closing_authority_mismatch_fails_relocation_decision(string mismatch)
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var spotId = $"mismatch-instance-{Guid.NewGuid():N}";
+        _ = await source.SpotClient
+            .RequestToSpot(spotId, new RacePing("init"))
+            .InstanceSpot(InstanceSpotType)
+            .InMesh(MeshName)
+            .Timeout(Wait)
+            .Async<RacePong>();
+
+        var activation = Assert.IsType<ZLinkInstanceSpotActivation>(
+            await source.Catalog.TryGetInstanceActivationAsync(spotId, InstanceSpotType, null)
+        );
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+            )
+        );
+        Assert.True(
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                found.Snapshot.Payload.Span,
+                out var payload
+            )
+        );
+        var closing = found.Snapshot with
+        {
+            Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                payload with { State = ZLinkInstanceSpotAuthorityState.Closing }
+            ),
+        };
+        closing = mismatch switch
+        {
+            "generation" => closing with { ObjectGeneration = closing.ObjectGeneration + 1 },
+            "owner" => closing with
+            {
+                Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                    payload with
+                    {
+                        State = ZLinkInstanceSpotAuthorityState.Closing,
+                        OwnerLeaseGeneration = payload.OwnerLeaseGeneration + 1,
+                    }
+                ),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await activation
+                .WaitForRelocationDecisionAsync(CancellationToken.None, closing)
+                .AsTask()
+        );
+    }
+
     public enum ObjectKind
     {
         Actor,
