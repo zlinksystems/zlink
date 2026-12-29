@@ -5405,6 +5405,15 @@ internal sealed class BehaviorEntrySpot(
     public ValueTask OnJoinedActorAsync(BehaviorActor actor, CancellationToken cancellationToken) =>
         ValueTask.CompletedTask;
 
+    public ValueTask OnDisconnectActorAsync(
+        BehaviorActor actor,
+        CancellationToken cancellationToken
+    )
+    {
+        trace.Record($"actorDisconnected:{actor.Context.ActorId}");
+        return ValueTask.CompletedTask;
+    }
+
     public async ValueTask OnLeaveActorAsync(
         BehaviorActor actor,
         CancellationToken cancellationToken
@@ -5484,6 +5493,7 @@ internal sealed class BehaviorTargetSpot(IZLinkSpotContext context, RelocationBe
         CancellationToken cancellationToken
     )
     {
+        trace.Record($"actorDisconnected:{actor.Context.ActorId}");
         trace.Record("targetDisconnected");
         return ValueTask.CompletedTask;
     }

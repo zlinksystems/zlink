@@ -2601,6 +2601,8 @@ public sealed partial class SessionActorCoordinatorTests
 
         Assert.Equal(1, Volatile.Read(ref closeCount));
         Assert.True(await routeWait.WaitAsync(TimeSpan.FromSeconds(1)));
+        _ = await table.UnbindAsync(route.Ref.ActorId, context, actor.BindingToken);
+        _ = await table.UnbindAsync(siblingRoute.Ref.ActorId, context, sibling.BindingToken);
         Assert.Null(await table.GetBindingAsync(route.Ref.ActorId, actor.BindingToken));
         Assert.Null(await table.GetBindingAsync(siblingRoute.Ref.ActorId, sibling.BindingToken));
         Assert.NotNull(

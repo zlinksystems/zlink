@@ -505,12 +505,6 @@ internal sealed class ZLinkSessionActorBindingTable
                                 sessionEntry.BindingToken
                             );
                             CancelCanonicalSealTimeout(sessionKey);
-                            RemoveEntry(
-                                sessionKey,
-                                sessionEntry,
-                                ZLinkMessageFlowReason.StaleTarget
-                            );
-                            DropHeldRelays(sessionKey, ZLinkMessageFlowReason.TargetClosed);
                             timedOut.Add(sessionEntry);
                         }
                     }
@@ -541,6 +535,20 @@ internal sealed class ZLinkSessionActorBindingTable
                     failure
                 );
         }
+
+        await _lane
+            .RunAsync(() =>
+            {
+                foreach (var entry in timedOut)
+                {
+                    var sessionKey = ZLinkSessionBindingKey.FromBoundary(
+                        entry.ActorRef.ActorId,
+                        entry.BindingToken
+                    );
+                    DropHeldRelays(sessionKey, ZLinkMessageFlowReason.TargetClosed);
+                }
+            })
+            .ConfigureAwait(false);
     }
 
     private bool TryGetCurrentEntry(ZLinkActorId actorId, out ZLinkSessionBindingEntry entry)
