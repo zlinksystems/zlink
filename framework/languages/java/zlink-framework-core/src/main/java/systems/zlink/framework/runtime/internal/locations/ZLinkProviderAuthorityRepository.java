@@ -1156,14 +1156,21 @@ final class ZLinkProviderAuthorityRepository {
 
     CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request, ZLinkStoreCancellation cancellation) {
-        return reserve(request, cancellation, UUID.randomUUID().toString());
+        return reserve(request, cancellation, () -> false);
+    }
+
+    CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier stopRetry) {
+        return reserve(request, cancellation, UUID.randomUUID().toString(), null, stopRetry);
     }
 
     private CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request,
             ZLinkStoreCancellation cancellation,
             String reservationVersion) {
-        return reserve(request, cancellation, reservationVersion, null);
+        return reserve(request, cancellation, reservationVersion, null, () -> false);
     }
 
     private CompletionStage<ZLinkObjectReserveResult> reserve(
@@ -1171,6 +1178,15 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreCancellation cancellation,
             String reservationVersion,
             String reclaimVersion) {
+        return reserve(request, cancellation, reservationVersion, reclaimVersion, () -> false);
+    }
+
+    private CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationVersion,
+            String reclaimVersion,
+            java.util.function.BooleanSupplier stopRetry) {
         Objects.requireNonNull(request, "request");
         var opaqueCancellation = adapt(cancellation);
         ZLinkStoreKey key = authorityKey(request.authorityKey());
@@ -1251,7 +1267,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                     key,
                                                                     reservationVersion,
                                                                     conditions,
-                                                                    opaqueCancellation)
+                                                                    opaqueCancellation,
+                                                                    stopRetry)
                                                             : completed(
                                                                     new ZLinkObjectConflict(
                                                                             missingAuthority(
@@ -1286,7 +1303,8 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey key,
             String reservationVersion,
             List<ZLinkStoreCondition> conditions,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation) {
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation,
+            java.util.function.BooleanSupplier stopRetry) {
         return descriptors
                 .readMeshNode(request.targetDescriptor(), conditions, opaqueCancellation)
                 .thenCompose(
@@ -1391,7 +1409,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                             key,
                                                                             reservationVersion,
                                                                             conditions,
-                                                                            opaqueCancellation);
+                                                                            opaqueCancellation,
+                                                                            stopRetry);
                                                                 });
                                             });
                         });
@@ -1403,7 +1422,8 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey key,
             String reservationVersion,
             List<ZLinkStoreCondition> conditions,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation) {
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation opaqueCancellation,
+            java.util.function.BooleanSupplier stopRetry) {
         return readAuthority(key, opaqueCancellation)
                 .thenComposeAsync(
                         exact -> {
@@ -1421,7 +1441,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                         key,
                                                                         reservationVersion,
                                                                         conditions,
-                                                                        opaqueCancellation)
+                                                                        opaqueCancellation,
+                                                                        stopRetry)
                                                                 : completed(
                                                                         new ZLinkObjectConflict(
                                                                                 visible)));
@@ -1440,14 +1461,27 @@ final class ZLinkProviderAuthorityRepository {
                                                 return capacityAvailable(
                                                                 conditions, opaqueCancellation)
                                                         .thenCompose(
-                                                                available ->
-                                                                        available
-                                                                                ? reserve(
-                                                                                        request,
-                                                                                        cancellation,
-                                                                                        reservationVersion)
-                                                                                : completed(
-                                                                                        new ZLinkPlacementCapacityExhausted()));
+                                                                available -> {
+                                                                    if (!available)
+                                                                        return completed(
+                                                                                new ZLinkPlacementCapacityExhausted());
+                                                                    if (stopRetry.getAsBoolean()
+                                                                            || cancellation
+                                                                                    .isCancellationRequested())
+                                                                        return CompletableFuture
+                                                                                .failedFuture(
+                                                                                        new java
+                                                                                                .util
+                                                                                                .concurrent
+                                                                                                .CancellationException(
+                                                                                                "Reservation retry stopped"));
+                                                                    return reserve(
+                                                                            request,
+                                                                            cancellation,
+                                                                            reservationVersion,
+                                                                            null,
+                                                                            stopRetry);
+                                                                });
                                             });
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor());

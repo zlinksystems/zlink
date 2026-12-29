@@ -444,7 +444,10 @@ task_t<void> spot_node_runtime_t::discard_actor_join_recovery_async (
         const auto discarded = co_await discard_actor_join_recovery_on_node_async (
           node, stable_type + ":" + target.key, {}, std::move (handoff_id));
         if (discarded) {
-            auto terminal = fail_handoff_backlog (node, std::move (*discarded));
+            const auto actor =
+              actor_ref_access_t::make (node_rid_t::from_string (target.node_id), stable_type,
+                                        target.key, target.object_generation);
+            auto terminal = fail_handoff_backlog (node, std::move (*discarded), &actor);
             detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
         }
     };

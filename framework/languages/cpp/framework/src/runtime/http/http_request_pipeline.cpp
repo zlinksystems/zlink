@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/http/http_request_pipeline.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/configuration/service_scope.hpp"
 
 #include <zlink/json_profile.hpp>
@@ -55,13 +56,13 @@ class http_route_invoker_access_t
                   }();
                   co_return co_await await_task_result (std::move (pending));
               }
-              catch (const framework_exception_t &error) {
-                  co_return detail::result_access_t::failure<http_response_t> (error);
+              catch (const framework_exception_t &) {
+                  co_return detail::result_access_t::failure<http_response_t> (
+                    runtime::messaging::handler_failure (std::current_exception ()));
               }
               catch (...) {
-                  co_return result_t<http_response_t>::failure (
-                    framework_error_kind_t::internal_failure,
-                    "HTTP route handler threw an exception");
+                  co_return detail::result_access_t::failure<http_response_t> (
+                    runtime::messaging::application_failure_from_current_exception ());
               }
           });
     }
@@ -556,10 +557,11 @@ void apply_framework_error (http::response<http::string_body> &response,
             break;
     }
     response.result (status);
-    response.body () = nlohmann::json{{"error", error_name},
-                                      {"message", error.what ()},
-                                      {"correlationId", context.correlation_id}}
-                         .dump ();
+    response.body () =
+      nlohmann::json{{"error", error_name},
+                     {"message", runtime::messaging::remote_failure_message (error)},
+                     {"correlationId", context.correlation_id}}
+        .dump ();
     apply_context_response (response, context, false);
 }
 
@@ -631,14 +633,16 @@ void run_route_after_middleware (const std::vector<middleware_invocation_t> &mid
 }
 
 void apply_unhandled_route_error (http::response<http::string_body> &response,
-                                  const std::exception &error,
+                                  const std::exception &,
                                   const http_context_t &context)
 {
     response.result (http::status::internal_server_error);
-    response.body () = nlohmann::json{{"error", "request_failed"},
-                                      {"message", error.what ()},
-                                      {"correlationId", context.correlation_id}}
-                         .dump ();
+    response.body () =
+      nlohmann::json{
+        {"error", "request_failed"},
+        {"message", std::string (runtime::messaging::remote_application_failure_message)},
+        {"correlationId", context.correlation_id}}
+        .dump ();
     apply_context_response (response, context, false);
 }
 
@@ -689,9 +693,6 @@ void invoke_matched_route (http::response<http::string_body> &response,
               http_route_invoker_access_t::invoke (handler_executor, *match.route, request_services,
                                                    context, http_request, request.body ())
                 .result ();
-            if (!route_result) {
-                throw *route_result.error ();
-            }
             apply_http_response (response, route_result.value (), context,
                                  match.route->context_response_precedence);
         }

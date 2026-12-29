@@ -349,9 +349,10 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                                    : "User Spot create submission failed")));
         });
     }
-    catch (const framework_exception_t &error) {
+    catch (const framework_exception_t &) {
         (void) cleanup_source_created_reservation (_location_store, key, fence, true);
-        completion->complete (detail::result_access_t::failure<spot_create_result_t> (error));
+        completion->complete (
+          detail::result_access_t::failure<spot_create_result_t> (std::current_exception ()));
     }
     catch (const std::exception &error) {
         (void) cleanup_source_created_reservation (_location_store, key, fence, true);

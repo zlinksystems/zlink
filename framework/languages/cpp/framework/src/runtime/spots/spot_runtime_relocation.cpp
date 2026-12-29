@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/application_failure.hpp"
 #include "spot_runtime_internal.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
@@ -304,24 +305,9 @@ std::string actor_request_dedup_prefix (std::string_view actor_key)
     return std::to_string (actor_key.size ()) + ":" + std::string (actor_key);
 }
 
-framework_exception_t spot_application_failure (const result_t<zlink::message_t> &result)
+std::exception_ptr spot_application_failure (const result_t<zlink::message_t> &result)
 {
-    const auto application_error = [] (framework_error_kind_t kind, std::string message) {
-        return detail::with_error_origin (framework_exception_t (kind, std::move (message)),
-                                          detail::error_origin_t::application);
-    };
-    if (const auto *error = result.error ())
-        return application_error (error->kind (), error->what ());
-    try {
-        std::rethrow_exception (result.exception ());
-    }
-    catch (const std::exception &error) {
-        return application_error (framework_error_kind_t::internal_failure, error.what ());
-    }
-    catch (...) {
-        return application_error (framework_error_kind_t::internal_failure,
-                                  "Spot handler threw a non-standard exception");
-    }
+    return runtime::messaging::handler_failure (result.exception (), true);
 }
 
 void report_spot_handler_completed (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
@@ -575,37 +561,33 @@ bool spot_node_runtime_t::adopt_committed_actor_relocation_authority (
       .get ();
 }
 
-task_t<bool> spot_node_runtime_t::activate_session_relocation_route (const std::string &transfer_id)
+void spot_node_runtime_t::submit_session_relocation_route (
+  const pending_actor_admission_t &admission)
 {
-    const auto admission =
-      _state->actor_transfer_coordinator->session_relocation_admission (transfer_id);
-    if (!admission || admission->session_relocation_route.empty ())
-        co_return false;
-    runtime::protocol::session_relocation_route_t route;
+    if (admission.session_relocation_route.empty ())
+        return;
     try {
-        route =
-          runtime::protocol::decode_session_relocation_route (admission->session_relocation_route);
+        auto route =
+          runtime::protocol::decode_session_relocation_route (admission.session_relocation_route);
+        route.route.previous_authority_owner_generation =
+          admission.session_relocation_committed_previous_authority_owner_generation;
+        route.route.target_authority_owner_generation =
+          admission.session_relocation_committed_target_authority_owner_generation;
+        route.route.target_owner_lease_generation =
+          admission.session_relocation_target_owner_lease_generation;
+        const auto native = native_node ();
+        if (!native)
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Session relocation transport is unavailable");
+        native->submit_session_route_commit (route);
     }
     catch (...) {
-        co_return false;
+        report_spot_dispatch_trace (
+          _state, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
+          dispatch_message_kind_t::control, "sessionRelocationRoute", {}, {},
+          admission.source_actor.actor_id ().value (), {}, message_flow_result_t::failed,
+          std::nullopt, "send_failed", std::current_exception ());
     }
-    if (route.route.action != runtime::protocol::session_relocation_route_action_t::commit
-        || admission->session_relocation_committed_previous_authority_owner_generation == 0
-        || admission->session_relocation_committed_target_authority_owner_generation
-             <= admission->session_relocation_committed_previous_authority_owner_generation) {
-        co_return false;
-    }
-    route.route.previous_authority_owner_generation =
-      admission->session_relocation_committed_previous_authority_owner_generation;
-    route.route.target_authority_owner_generation =
-      admission->session_relocation_committed_target_authority_owner_generation;
-    route.route.target_owner_lease_generation =
-      admission->session_relocation_target_owner_lease_generation;
-    const auto native = co_await native_node_async ();
-    if (!native)
-        co_return false;
-    const auto session_owner = zlink::routing_id_t::from (route.session_owner_node_routing_id);
-    co_return co_await native->route_session_remote (session_owner, std::move (route));
 }
 
 std::optional<std::string> spot_node_runtime_t::resolve_actor_type (std::string_view actor_id) const

@@ -3848,7 +3848,9 @@ test('DERR-007 ZLinkFrameworkRuntimeHost replies error and reports provider reco
           .requestToChannel('play', typedPacket('ThrowReq', { value: 'boom' }))
           .timeout(1000)
           .submit(),
-      /DERR-007 handler exception/
+      (error) =>
+        error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
+        error.message === 'The request failed.'
     );
 
     await telemetry.observed();
@@ -6047,7 +6049,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
   const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-backpressured-error');
-  assert.match(replyEnvelope.header.errorMessage, /deterministic handler failure/);
+  assert.equal(replyEnvelope.header.errorMessage, 'The request failed.');
 });
 
 test('self-RID RouteMesh waits on the shared application job queue without local backpressure', async () => {

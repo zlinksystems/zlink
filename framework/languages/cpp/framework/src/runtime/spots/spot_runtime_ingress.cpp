@@ -3,7 +3,9 @@
 #include "service_wire_validator.generated.hpp"
 
 #include "spot_runtime_ingress_internal.hpp"
+#include "runtime/messaging/application_failure.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
+#include "runtime/diagnostics/actor_delivery_diagnostics.hpp"
 
 namespace zlink::framework
 {
@@ -285,6 +287,10 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                                    std::vector<detail::handoff_packet_t> discarded,
                                    const actor_ref_t *sealed_actor)
 {
+    if (sealed_actor) {
+        if (auto native = state->native_node.lock ())
+            native->fail_pending_actor_ingress (*sealed_actor);
+    }
     const auto report = [state] (const result_t<bool> &result) {
         if (!result || !result.value ())
             report_handoff_terminal_drop (state, "discarded_backlog_terminal_failed");
@@ -297,6 +303,10 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                                                  ? "Actor Join completion failed"
                                                  : "Actor transfer ended before backlog replay");
         if (sealed_actor) {
+            if (!packet.is_request)
+                detail::trace_actor_send_drop (state->dispatch, sealed_actor->actor_id ().value (),
+                                               packet.application_record.get (),
+                                               packet.packet_name);
             report_actor_packet_rejection (
               *state, sealed_actor->actor_id ().value (), packet.packet_name, packet.is_request,
               failure.exception (), [&] (message_dispatch_error_event_t &event) {
@@ -804,8 +814,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             auto failure = result_t<std::optional<zlink::message_t>>::failure (
               framework_error_kind_t::unavailable, "Actor Join completion failed");
             report_rejection (failure.exception ());
-            if (message_kind == stream_message_kind_t::send)
+            if (message_kind == stream_message_kind_t::send) {
+                detail::trace_actor_send_drop (state_owner->dispatch,
+                                               actor_ref.actor_id ().value (), nullptr, packet_name,
+                                               dispatch_flow ? &*dispatch_flow : nullptr);
                 return result_t<std::optional<zlink::message_t>>::success (zlink::message_t{});
+            }
             return failure;
         }
         return detail::result_access_t::failure<std::optional<zlink::message_t>> (
@@ -1307,12 +1321,13 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
               },
               actor_ref.actor_id ().value ()));
     }
-    catch (const framework_exception_t &error) {
-        invoked = detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        invoked = detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::handler_failure (std::current_exception ()));
     }
-    catch (const std::exception &error) {
-        invoked = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                       error.what ());
+    catch (...) {
+        invoked = detail::result_access_t::failure<zlink::message_t> (
+          runtime::messaging::application_failure_from_current_exception ());
     }
     if (invoked && final_admission && !final_admission->queue_submission) {
         if (final_admission->message_follow_source)
@@ -1337,6 +1352,22 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                                                invoked);
     }
     if (!invoked) {
+        if (const auto *failure = invoked.error ();
+            failure && detail::error_origin (*failure) == detail::error_origin_t::application) {
+            detail::dispatch_error_reporter_t (state_owner->dispatch).report_lazy ([&] {
+                return message_dispatch_error_event_t{
+                  .surface = dispatch_error_surface_t::spot_actor,
+                  .message_kind = dispatch_kind,
+                  .reason = detail::spot_handler_failure_reason (failure),
+                  .action = request_delivery ? dispatch_error_action_t::reply_error
+                                             : dispatch_error_action_t::drop,
+                  .packet_name = std::string (packet_name),
+                  .spot_id = current_spot_id,
+                  .actor_id = std::string (actor_ref.actor_id ().value ()),
+                  .exception = invoked.exception (),
+                  .mesh_name = state_owner->snapshot.name};
+            });
+        }
         if (dedup_operation && request_claim == runtime::exactly_once_claim_state::claimed)
             (void) state_owner->dispatched_request_replies.erase (
               actor_request_dedup_key (key, *dedup_operation));

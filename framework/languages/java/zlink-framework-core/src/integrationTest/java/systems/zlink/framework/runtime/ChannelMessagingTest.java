@@ -621,9 +621,9 @@ final class ChannelMessagingTest {
                                             .header();
                             assertTrue(replyHeader.isError());
                             String errorMessage = replyHeader.errorMessage();
-                            assertTrue(
-                                    errorMessage != null
-                                            && errorMessage.contains("PayloadDecodeFailed"),
+                            assertEquals(
+                                    "PayloadDecodeFailed: failed to decode payload for '"
+                                            + "profile:DecodeReq'.",
                                     errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
@@ -638,7 +638,11 @@ final class ChannelMessagingTest {
                 assertEquals(0, DecodeProbeHandler.invocations.get());
                 decodeFailureLogged.get(ASYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 assertTrue(
-                        logMessages.stream().anyMatch(decodeFailureDiagnostic),
+                        logMessages.stream()
+                                .anyMatch(
+                                        message ->
+                                                decodeFailureDiagnostic.test(message)
+                                                        && message.contains("PayloadDecodeFailed")),
                         "dispatch error log marker was not written");
 
                 String after =
@@ -729,7 +733,7 @@ final class ChannelMessagingTest {
                                                 .toCompletableFuture()
                                                 .join());
                 assertTrue(failure.getCause() instanceof ZLinkFrameworkException);
-                assertTrue(failure.getCause().getMessage().contains("DERR-007 handler exception"));
+                assertEquals("The request failed.", failure.getCause().getMessage());
 
                 assertFalse(dispatchLogWritten.isDone(), "dispatch log sink must remain buffered");
                 releaseDispatchLog.complete(null);
@@ -742,7 +746,9 @@ final class ChannelMessagingTest {
                                                 message.contains("reason=handler_exception")
                                                         && message.contains("action=reply_error")
                                                         && message.contains("packet=ThrowReq")
-                                                        && message.contains("channel=profile")),
+                                                        && message.contains("channel=profile")
+                                                        && message.contains(
+                                                                "DERR-007 handler exception")),
                         "dispatch error log marker was not written");
 
                 String after =
@@ -831,9 +837,9 @@ final class ChannelMessagingTest {
                                             .header();
                             assertTrue(replyHeader.isError());
                             String errorMessage = replyHeader.errorMessage();
-                            assertTrue(
-                                    errorMessage != null
-                                            && errorMessage.contains("PayloadDecodeFailed"),
+                            assertEquals(
+                                    "PayloadDecodeFailed: failed to decode payload for '"
+                                            + "profile:DecodeReq'.",
                                     errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
@@ -856,6 +862,7 @@ final class ChannelMessagingTest {
                                                 .toCompletableFuture()
                                                 .join());
                 assertTrue(thrown.getCause() instanceof ZLinkFrameworkException);
+                assertEquals("The request failed.", thrown.getCause().getMessage());
 
                 fileHandler.flush();
                 String logText = waitForFileLog(logPath, "event_id=zlink.dispatch_error", 3);
@@ -868,6 +875,8 @@ final class ChannelMessagingTest {
                 assertTrue(logText.contains("packet=MissingReq"));
                 assertTrue(logText.contains("packet=DecodeReq"));
                 assertTrue(logText.contains("packet=ThrowReq"));
+                assertTrue(logText.contains("PayloadDecodeFailed"));
+                assertTrue(logText.contains("DERR-007 handler exception"));
                 assertTrue(logText.contains("channel=profile"));
                 assertTrue(logText.contains("flow="));
             }

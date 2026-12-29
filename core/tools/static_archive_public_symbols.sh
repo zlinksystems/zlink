@@ -59,9 +59,9 @@ if [ -n "$globs" ]; then
     "$nm_tool" --defined-only --extern-only --format=posix "$archive" \
         | awk 'NF >= 2 && length($2) == 1 { print $1 }' \
         | sort -u \
-        | awk -v globs="$globs" '
+        | ZLINK_STATIC_ARCHIVE_PUBLIC_SYMBOL_GLOBS="$globs" awk '
             BEGIN {
-                n = split(globs, glob, "\n")
+                n = split(ENVIRON["ZLINK_STATIC_ARCHIVE_PUBLIC_SYMBOL_GLOBS"], glob, "\n")
                 for (i = 1; i <= n; i++) {
                     if (glob[i] == "") continue
                     gsub(/\*/, ".*", glob[i])

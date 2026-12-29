@@ -3,6 +3,7 @@
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_task.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -207,13 +208,203 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     session_owner.stop ();
 }
 
+static zlink::framework::runtime::host::bound_session_operations_t
+relocation_session_operations (zlink::framework::detail::actor_gateway_runtime_t target_gateway)
+{
+    namespace framework = zlink::framework;
+    namespace protocol = framework::runtime::protocol;
+    namespace host = framework::runtime::host;
+    return host::bound_session_operations_t{
+      .bind =
+        [] (const protocol::bound_session_bind_t &bind, const zlink::routing_id_t &, std::uint64_t,
+            const framework::location_owner_token_t &,
+            std::function<bool (std::uint32_t, std::uint32_t,
+                                std::optional<protocol::stream_bind_reply_tail_t>)>
+              submit_terminal_reply) {
+            (void) submit_terminal_reply (
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
+              protocol::stream_bind_reply_tail_t{bind.binding.generation,
+                                                 bind.actor.authority_owner_generation});
+            using bind_result_t = host::bound_session_bind_operation_result_t;
+            return framework::task_t<bind_result_t> (
+              framework::result_t<bind_result_t>::success (bind_result_t{}));
+        },
+      .send =
+        [] (const protocol::bound_session_send_t &, const auto &, auto, auto *) {
+            return framework::task_t<void> (framework::result_t<void>::failure (
+              framework::framework_error_kind_t::unavailable, "no STREAM writer"));
+        },
+      .replaced = [] (const protocol::bound_session_replaced_t &) {},
+      .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
+                                     const stream_binding_t &,
+                                     const stream_binding_t &) { return false; },
+      .prepare_relocation_target_route =
+        [target_gateway] (const protocol::session_relocation_route_t &route,
+                          std::uint64_t owner_lease_generation) mutable {
+            return target_gateway.prepare_session_relocation_target_route (route,
+                                                                           owner_lease_generation);
+        }};
+}
+
+void configure_aggregate_session_target (zlink::framework::detail::mesh_node_runtime_t &target)
+{
+    namespace detail = zlink::framework::detail;
+    target.configure_bound_session_operations (relocation_session_operations (
+      detail::actor_gateway_runtime_t (std::make_shared<detail::actor_gateway_state_t> ())));
+}
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+static void
+test_session_route_publication (test_context_t &test, object_kind_t kind, bool throw_on_first)
+{
+    namespace f = zlink::framework;
+    namespace host = f::runtime::host;
+    namespace protocol = f::runtime::protocol;
+    using namespace std::chrono_literals;
+
+    auto authority = std::make_shared<memory_authority_store_t> ();
+    host::host_options_t options;
+    options.mesh.runtime_failures = std::make_shared<f::runtime::runtime_failure_collector_t> ();
+    options.mesh.descriptor = {"mesh",
+                               {'t'},
+                               1,
+                               1,
+                               "tcp://127.0.0.1:0",
+                               {},
+                               f::runtime::mesh::service_node_state_t::preparing};
+    options.object_stable_types = {"production.actor", "production.spot"};
+    auto target = std::make_shared<host::public_host_runtime_t> (options);
+    target->configure_maintenance ({authority,
+                                    std::make_shared<memory_aggregate_authority_t> (authority),
+                                    std::make_shared<memory_relocation_repository_t> ()});
+    target->configure_session_route_owner (
+      [] { return std::optional<f::location_owner_token_t>{{"target-owner", 9}}; });
+
+    std::vector<frozen_object_state_t> frozen;
+    std::vector<object_ref_t> targets;
+    std::vector<protocol::session_relocation_route_t> routes;
+    const auto add = [&] (object_kind_t type, std::string name, bool bound) {
+        object_ref_t source{type, name, 1, 1, "mesh", "s"};
+        frozen.push_back (
+          {.owner = source,
+           .stable_type = type == object_kind_t::actor ? "production.actor" : "production.spot",
+           .application_state = {},
+           .pending_application = {{1, {1}}, {2, {2}}},
+           .timers = {}});
+        targets.push_back ({type, name, 1, 2, "mesh", "t"});
+        if (bound)
+            routes.push_back (
+              {{31, 37},
+               {"source-owner", 1, {'s'}, 1, "v1"},
+               protocol::pb::RELOCATION_ROLE_TARGET,
+               {name, 1},
+               {'o'},
+               1,
+               "session-owner",
+               17,
+               {static_cast<std::uint8_t> (targets.size ())},
+               11,
+               {protocol::session_relocation_route_action_t::commit, 1, 2, {'t'}, 1, 0, 9}});
+    };
+    add (kind, "primary", kind == object_kind_t::actor);
+    if (kind == object_kind_t::user_spot) {
+        add (object_kind_t::actor, "first", true);
+        add (object_kind_t::actor, "second", true);
+        add (object_kind_t::actor, "unbound", false);
+    }
+    auto &objects = target->objects ();
+    std::vector<protocol::session_relocation_route_t> prepared, submitted;
+    auto operations = relocation_session_operations (
+      f::detail::actor_gateway_runtime_t (std::make_shared<f::detail::actor_gateway_state_t> ()));
+    operations.prepare_relocation_target_route = [&] (const auto &route, auto lease) {
+        prepared.push_back (route);
+        return lease == 9;
+    };
+    target->configure_bound_session_operations (std::move (operations));
+    bool ready_at_submission = true;
+    target->session_route_submit_probe = [&] (const auto &route) -> f::task_t<bool> {
+        ready_at_submission = ready_at_submission && prepared == routes;
+        submitted.push_back (route);
+        if (routes.size () > 1 && submitted.size () == 1) {
+            if (throw_on_first)
+                throw std::runtime_error ("Session route submission");
+            return f::task_t<bool> (f::result_t<bool>::success (false));
+        }
+        return f::task_t<bool> (f::result_t<bool>::success (true));
+    };
+    std::promise<void> entered, resume;
+    auto paused = entered.get_future ();
+    auto release = resume.get_future ().share ();
+    objects.configure_relocation_materialization (
+      [] (const auto &, const auto &, const auto &, std::stop_token) -> f::task_t<bool> {
+          co_return true;
+      },
+      [&] (const auto &, const auto &before_lifecycle, const auto &) {
+          before_lifecycle (false);
+          entered.set_value ();
+          release.get ();
+          return true;
+      },
+      [] (const auto &) -> f::task_t<void> { co_return; });
+    const relocation_restore_identity_t identity{"route-root", 1};
+    const auto restored =
+      targets.size () == 1
+        ? objects.restore_relocation (frozen.front (), targets.front (), identity)
+            .result ()
+            .value ()
+        : objects.restore_relocation_aggregate (frozen, targets, identity).result ().value ();
+    test.require (restored == stateful_error_t::none,
+                  "Session publication requires restored participants");
+    if (restored != stateful_error_t::none)
+        return;
+    constexpr auto application = turn_domain_t::application;
+    for (const auto &owner : targets)
+        test.require (objects.enqueue (owner, application, {3, {3}}) == stateful_error_t::none,
+                      "temporary ingress must be accepted");
+    auto finalized = std::async (std::launch::async, [&] {
+        return host::public_host_runtime_test_access_t::finalize_session_routes (
+                 *target, frozen, targets, identity, routes)
+          .result ()
+          .value ();
+    });
+    const auto active = paused.wait_for (5s) == std::future_status::ready;
+    if (active) {
+        test.require (ready_at_submission && submitted == routes,
+                      "all bound routes must submit once before lifecycle");
+        for (const auto &owner : targets) {
+            test.require (objects.enqueue (owner, application, {4, {4}}) == stateful_error_t::none
+                            && objects.try_claim (owner, application).first
+                                 == stateful_error_t::moving,
+                          "post-route work must wait behind the restored prefix");
+        }
+    }
+    resume.set_value ();
+    const auto finished = finalized.get ();
+    test.require (active && finished && submitted == routes,
+                  "Session submission must preserve dispatch opening");
+    if (!finished)
+        return;
+    for (const auto &owner : targets) {
+        for (std::uint64_t seq = 1; seq <= 4; ++seq) {
+            const auto [error, turn] = objects.try_claim (owner, application);
+            test.require (error == stateful_error_t::none && turn && turn->sequence == seq,
+                          "Session publication must preserve FIFO order");
+            if (turn)
+                (void) objects.complete_claim (owner, application);
+        }
+    }
+}
+#endif
+
 void test_application_relocation_remote_production_path (test_context_t &test,
                                                          bool resolver_failure,
                                                          bool post_seal_lookup_failure,
                                                          bool missing_target_session_peer,
                                                          bool command44_order,
                                                          bool binding_absent,
-                                                         bool lose_first_seal)
+                                                         bool lose_first_seal,
+                                                         bool fail_restore)
 {
     using namespace std::chrono_literals;
     namespace detail = zlink::framework::detail;
@@ -222,6 +413,15 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     namespace host = zlink::framework::runtime::host;
 
     const auto core_context = std::make_shared<zlink::context_t> ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (command44_order) {
+        framework::runtime::install_host_context_hooks ();
+        test_session_route_publication (test, object_kind_t::user_spot, false);
+        test_session_route_publication (test, object_kind_t::user_spot, true);
+        test_session_route_publication (test, object_kind_t::actor, false);
+        test_session_route_publication (test, object_kind_t::instance_spot, false);
+    }
+#endif
     auto resolver_observations = std::make_shared<
       framework::test::telemetry_observations_t<framework::message_flow_event_t>> ();
     auto resolver_logs =
@@ -256,37 +456,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     detail::mesh_node_runtime_t session_owner (make_state ("production-session-owner"));
     detail::actor_gateway_runtime_t target_gateway (
       std::make_shared<detail::actor_gateway_state_t> ());
-    target.configure_bound_session_operations (host::bound_session_operations_t{
-      .bind =
-        [] (const protocol::bound_session_bind_t &bind, const zlink::routing_id_t &, std::uint64_t,
-            const framework::location_owner_token_t &,
-            std::function<bool (std::uint32_t, std::uint32_t,
-                                std::optional<protocol::stream_bind_reply_tail_t>)>
-              submit_terminal_reply) {
-            (void) submit_terminal_reply (
-              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
-              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
-              protocol::stream_bind_reply_tail_t{bind.binding.generation,
-                                                 bind.actor.authority_owner_generation});
-            using bind_result_t = host::bound_session_bind_operation_result_t;
-            return framework::task_t<bind_result_t> (
-              framework::result_t<bind_result_t>::success (bind_result_t{}));
-        },
-      .send =
-        [] (const protocol::bound_session_send_t &, const auto &, auto, auto *) {
-            return framework::task_t<void> (framework::result_t<void>::failure (
-              framework::framework_error_kind_t::unavailable, "no STREAM writer"));
-        },
-      .replaced = [] (const protocol::bound_session_replaced_t &) {},
-      .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
-                                     const stream_binding_t &,
-                                     const stream_binding_t &) { return false; },
-      .prepare_relocation_target_route =
-        [target_gateway] (const protocol::session_relocation_route_t &route,
-                          std::uint64_t owner_lease_generation) mutable {
-            return target_gateway.prepare_session_relocation_target_route (route,
-                                                                           owner_lease_generation);
-        }});
+    target.configure_bound_session_operations (relocation_session_operations (target_gateway));
     source.bind_delay_owner (delays);
     target.bind_delay_owner (delays);
     session_owner.bind_delay_owner (delays);
@@ -341,9 +511,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       [] { return std::optional<framework::location_owner_token_t>{{"source-owner", 1}}; });
     target.configure_session_route_owner (
       [] { return std::optional<framework::location_owner_token_t>{{"target-owner", 9}}; });
-    std::atomic<bool> route_owner_observed_target_ready{false};
+    std::atomic<bool> route_owner_observed_target{false};
     std::atomic<unsigned> route_commits_before_lifecycle{0};
-    std::atomic<bool> command44_observed_open_dispatch{true};
+    std::atomic<bool> command44_observed_closed_dispatch{true};
     std::atomic<bool> lifecycle_callback_entered{false};
     std::atomic<bool> relocation_completed{false};
     framework::task_completion_source_t<void> target_reconcile;
@@ -369,12 +539,11 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                 return item.owner.key == "production-remote-actor";
             });
           if (active != inventory.end ()) {
-              route_owner_observed_target_ready.store (active->state == object_state_t::ready,
-                                                       std::memory_order_release);
+              route_owner_observed_target.store (true, std::memory_order_release);
               if (command44_order) {
                   ++route_commits_before_lifecycle;
-                  if (active->state != object_state_t::ready)
-                      command44_observed_open_dispatch.store (false, std::memory_order_release);
+                  if (active->state != object_state_t::recovering)
+                      command44_observed_closed_dispatch.store (false, std::memory_order_release);
               }
           }
           return std::optional<framework::location_owner_token_t>{{"session-owner", 17}};
@@ -438,9 +607,13 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         target.native_node ().objects ().configure_relocation_materialization (
           [] (const auto &, const auto &, const auto &,
               std::stop_token) -> framework::task_t<bool> { co_return true; },
-          [&] (const auto &, const auto &, const auto &) {
+          [&] (const auto &, const auto &before_lifecycle, const auto &) {
+              if (before_lifecycle)
+                  before_lifecycle (false);
               lifecycle_callback_entered.store (true, std::memory_order_release);
               release.get ();
+              if (fail_restore)
+                  return false;
               return true;
           },
           [] (const auto &) -> framework::task_t<void> { co_return; });
@@ -654,8 +827,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
                 test.require (marker_received.wait_for (0s) == std::future_status::ready,
                               "command 44 order marker must reach the Session owner");
             }
-            test.require (route_commits_before_lifecycle == 0,
-                          "command 44 must follow lifecycle completion and dispatch opening");
+            test.require (
+              route_commits_before_lifecycle == 1,
+              "the Session owner must receive command 44 once while lifecycle is paused");
         }
         lifecycle_release.set_value ();
     }
@@ -828,6 +1002,29 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       object_kind_t::actor,         std::string (actor.actor_id ().value ()),
       actor.object_generation (),   2,
       "production-relocation-mesh", target.status ().routing_id ().to_string ()};
+    if (fail_restore) {
+        const auto binding =
+          session_owner.native_node ().sessions ().current_binding ("production-remote-actor");
+        const auto published = authority->read (expected_target.kind, expected_target.key);
+        test.require (route_commits_before_lifecycle == 1 && binding
+                        && binding->actor == expected_target && published
+                        && published->target == expected_target,
+                      "the committed Actor and Session route must survive lifecycle failure");
+        test.require (wait_until_bounded (
+                        [&] {
+                            return !host::public_host_runtime_test_access_t::holds_publication (
+                              target.native_node ());
+                        },
+                        1s),
+                      "Actor publication must finish after lifecycle failure");
+        source.stop ();
+        const auto start = std::chrono::steady_clock::now ();
+        target.stop ();
+        test.require (std::chrono::steady_clock::now () - start < 1s,
+                      "Actor target shutdown must finish promptly");
+        session_owner.stop ();
+        return;
+    }
     if (binding_absent) {
         const auto restored = target.native_node ().objects ().find (
           object_kind_t::actor, std::string (actor.actor_id ().value ()));
@@ -868,8 +1065,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
           "Session callbacks must observe only the registry's committed target binding");
 
     if (command44_order)
-        test.require (command44_observed_open_dispatch.load (std::memory_order_acquire),
-                      "command 44 must observe restored target dispatch open");
+        test.require (command44_observed_closed_dispatch.load (std::memory_order_acquire),
+                      "the target must hold application dispatch during lifecycle");
 
     const auto restored_target = target.native_node ().objects ().find (
       object_kind_t::actor, std::string (actor.actor_id ().value ()));
@@ -896,9 +1093,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
       "production relocation must complete the source handoff without committing source authority");
     test.require (restored_target == std::optional<object_ref_t>{expected_target},
                   "production relocation must restore the target without a Relocation Store");
-    // Relocation flow §4.6 requires target dispatch to open before command 44;
-    // source completion alone does not order independent completion turns (§11).
-    test.require (route_owner_observed_target_ready.load (std::memory_order_acquire),
+    test.require (route_owner_observed_target.load (std::memory_order_acquire),
                   "production relocation must restore the target before the one-way Session route");
     test.require (
       committed_binding && committed_binding->actor == expected_target

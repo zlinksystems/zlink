@@ -1152,6 +1152,10 @@ public sealed class SingleDealerClientTests
             var route = client.GetRequiredService<IZLinkRouteClient>();
 
             // Case 1: synchronous blocking inside an awaited continuation.
+            // The blocking waits below are a failsafe only: the releases are set in the
+            // finally after the bounded main flow (5s + 5s entry waits, then 8 replies with
+            // 3s timeouts = 34s worst case), so the bound must exceed that worst case or a
+            // slow machine fails the continuation instead of the product property.
             var cont1Entered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
@@ -1164,7 +1168,7 @@ public sealed class SingleDealerClientTests
                     .Async<EchoRep>();
                 Assert.Equal("srv:first", rep.Value);
                 cont1Entered.TrySetResult();
-                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(60)));
             });
 
             // Case 2: synchronous blocking inside ContinueWith(..., ExecuteSynchronously).
@@ -1182,7 +1186,7 @@ public sealed class SingleDealerClientTests
                     {
                         Assert.Equal("srv:second-sync", t.Result.Value);
                         cont2Entered.TrySetResult();
-                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(10)));
+                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(60)));
                     },
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,

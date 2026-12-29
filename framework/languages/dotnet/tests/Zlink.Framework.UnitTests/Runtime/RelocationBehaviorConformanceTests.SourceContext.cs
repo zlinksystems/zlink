@@ -41,13 +41,6 @@ public sealed partial class RelocationBehaviorConformanceTests
             registerTargetSpot: true,
             spotType: returnSpotType
         );
-        await using var target = await RelocationBehaviorHost.StartAsync(
-            "target",
-            trace,
-            locations,
-            relocations,
-            registerTargetSpot: true
-        );
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(
             await actorManager
@@ -57,9 +50,19 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Timeout(timeout)
                 .Async()
         );
+        Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
         var state = source.Runtime.GetOrCreateActorState(actorId);
         var previous = Assert.IsAssignableFrom<IZLinkActorContext>(state.Context);
         var preparedJoin = previous.JoinEntrySpot(ZLinkMessage.Empty);
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            locations,
+            relocations,
+            registerTargetSpot: true
+        );
+        await WaitForRelocationPeerPairAsync(source, target);
 
         var spots = source.Services.GetRequiredService<IZLinkSpotManager>();
         var outboundSpot = await spots

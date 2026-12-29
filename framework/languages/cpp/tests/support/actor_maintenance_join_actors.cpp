@@ -68,6 +68,18 @@ fw::task_t<void> actor_t::on_join_completed (const fw::actor_join_completion_t &
     co_return;
 }
 
+fw::task_t<std::optional<std::string>>
+actor_t::on_duplicate_bind (const fw::actor_session_binding_identity_t &,
+                            const fw::actor_session_binding_identity_t &,
+                            std::stop_token)
+{
+    if (observations->duplicate_bind_gate) {
+        observations->duplicate_bind_gate->entered.complete (fw::result_t<void>::success ());
+        co_await observations->duplicate_bind_gate->release.task ();
+    }
+    co_return std::nullopt;
+}
+
 factory_t::factory_t (std::shared_ptr<observations_t> evidence) :
     observations (std::move (evidence))
 {
@@ -265,7 +277,7 @@ fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)
 {
     const auto observation = observations->ordinary_spot;
     if (observation) {
-        if (request.value == 1) {
+        if (request.value == observation->held_value) {
             observation->entered.complete (fw::result_t<void>::success ());
             co_await observation->release.task ();
         }
@@ -276,6 +288,11 @@ fw::task_t<probe_t> room_t::ordinary_probe (const probe_t &request)
 
 fw::task_t<void> room_t::ready (const ready_t &)
 {
+    const auto observation = observations->ordinary_spot;
+    if (observation) {
+        observation->entered.complete (fw::result_t<void>::success ());
+        co_await observation->release.task ();
+    }
     _context.relocation_ready ().defer ();
     co_return;
 }

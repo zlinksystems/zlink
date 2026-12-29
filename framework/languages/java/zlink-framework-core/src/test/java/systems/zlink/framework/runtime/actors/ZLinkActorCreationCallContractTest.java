@@ -147,7 +147,7 @@ final class ZLinkActorCreationCallContractTest {
                             new ZLinkJsonMessageSerializer());
             runtime.setMeshName("mesh-a");
             runtime.setCreationSubmitter(
-                    (id, type, message, get, deadline) -> {
+                    (id, type, message, get, deadline, acceptedCreation) -> {
                         submissions++;
                         actorId = id;
                         actorType = type;

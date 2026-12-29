@@ -324,6 +324,7 @@ class spot_node_builder_state_t
         std::uint64_t generation;
         // A rolled-back transfer never installed authority and must leave ingress retryable.
         std::optional<framework_error_kind_t> disposal;
+        bool destroyed = false;
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
     bool actor_disposed (const std::string &key) const;
@@ -1084,6 +1085,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     bool admission_sealed = false;
     // 확정된 local Close의 사유가 기존 closed 상태를 함께 나타냅니다.
     std::optional<spot_close_reason_t> closed;
+    // The authority step ends before OnClosing. Local teardown has no such decision.
+    std::shared_ptr<task_completion_source_t<bool>> closing_decision;
     std::size_t actor_count = 0;
     // Node-lane ownership claim spanning an external close/store callback.
     // Actor membership publication is refused while it is non-zero
@@ -1170,6 +1173,12 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
      * cannot be refused once the authority is Closing. */
     bool idle_close_ready (std::uint64_t reservation);
 
+    std::shared_ptr<task_completion_source_t<bool>> begin_closing_decision_core ()
+    {
+        closing_decision = std::make_shared<task_completion_source_t<bool>> ();
+        return closing_decision;
+    }
+
     /* Local steps of an idle Close whose authority is Closing. */
     void commit_idle_close (std::uint64_t reservation);
 
@@ -1196,6 +1205,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         std::uint64_t token = 0;
         const char *kind = nullptr;
         service::spot_close_begin_t authority_begin;
+        std::shared_ptr<task_completion_source_t<bool>> decision;
     };
 
     // The Close result and, apart from it, whether OnClosing failed.
@@ -1327,6 +1337,11 @@ class spot_node_runtime_t
     friend struct spot_context_state_t;
 
   public:
+    struct actor_relocation_unit_t
+    {
+        actor_ref_t actor;
+        std::uint64_t authority_owner_generation;
+    };
     struct spot_relocation_unit_t
     {
         spot_id_t spot_id;
@@ -1334,12 +1349,14 @@ class spot_node_runtime_t
         std::string spot_type;
         std::uint64_t object_generation;
         bool per_actor_shell = false;
-        std::vector<actor_ref_t> actors;
+        std::vector<actor_relocation_unit_t> actors;
+        // Keep the inventoried activation's Close result even after local detachment.
+        std::shared_ptr<spot_context_state_t> activation;
     };
     struct relocation_units_t
     {
         std::vector<spot_relocation_unit_t> spots;
-        std::vector<actor_ref_t> standalone_actors;
+        std::vector<actor_relocation_unit_t> standalone_actors;
 
         bool empty () const noexcept { return spots.empty () && standalone_actors.empty (); }
     };
@@ -1513,6 +1530,10 @@ class spot_node_runtime_t
     std::vector<actor_ref_t> local_actor_refs () const;
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
+    task_t<bool> closed_before_relocation (const spot_relocation_unit_t &unit,
+                                           std::chrono::steady_clock::time_point deadline) const;
+    task_t<bool> closed_before_relocation (const actor_ref_t &actor,
+                                           std::chrono::steady_clock::time_point deadline) const;
     task_t<bool> has_inflight_relocation_work_async () const;
     task_t<relocation_units_t> relocation_units () const;
     task_t<relocation_units_t>
@@ -1754,7 +1775,7 @@ class spot_node_runtime_t
     bool adopt_committed_actor_relocation_authority (const runtime::stateful::object_ref_t &target,
                                                      std::uint64_t target_node_generation,
                                                      std::uint64_t target_owner_lease_generation);
-    task_t<bool> activate_session_relocation_route (const std::string &transfer_id);
+    void submit_session_relocation_route (const pending_actor_admission_t &admission);
     std::string next_actor_transfer_id ();
     // Transfer ID stamped on a still-reserved deferred join, so the remote
     // join reuses the correlation already carried by preserved handoff

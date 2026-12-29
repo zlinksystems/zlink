@@ -25,6 +25,7 @@ import {
   readZLinkMessageDeclaredType
 } from '../../contracts/Common/ZLinkMessage';
 import { ZLinkConfigurationException } from '../configuration';
+import { remoteErrorMessage } from '../remote-error';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -392,7 +393,10 @@ export function encodeChannelErrorReplyParts(
   const errorCode = channelErrorCodeName(
     error instanceof ZLinkFrameworkException ? error.kind : ZLinkFrameworkErrorKind.InternalFailure
   );
-  const errorMessage = error instanceof Error ? error.message : String(error);
+  const errorMessage = remoteErrorMessage(
+    error,
+    metadata[ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY] === ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+  );
   return writeChannelParts(
     ZLinkChannelMessageKind.Error,
     request.channelName,

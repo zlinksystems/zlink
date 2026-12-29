@@ -1524,13 +1524,17 @@ void spot_context_state_t::cancel_idle_close_reservation (std::uint64_t token) n
 {
     try {
         if (auto owner = state_lane_owner ()) {
-            state_sync ([this, token] {
+            const auto decision = state_sync ([this, token] {
                 if (!closed && close_reservation == token
                     && close_reservation_kind == close_reservation_kind_t::idle) {
                     clear_close_reservation_core (token);
                     admission_sealed = false;
+                    return std::exchange (closing_decision, nullptr);
                 }
+                return std::shared_ptr<task_completion_source_t<bool>>{};
             });
+            if (decision)
+                decision->complete (result_t<bool>::success (false));
         }
     }
     catch (...) {
@@ -1542,16 +1546,16 @@ bool spot_context_state_t::idle_close_ready (std::uint64_t reservation)
     auto owner = state_lane_owner ();
     if (!owner)
         return false;
-    const auto sealed = owner->lane
-                          .run ([this, &owner, reservation] {
-                              return reservation != 0 && close_reservation == reservation
-                                     && close_reservation_kind == close_reservation_kind_t::idle
-                                     && node.get () == owner.get () && !closed && actor_count == 0
-                                     && lifecycle_domain.allows_idle_eviction ()
-                                     && callback_depth == 0 && admission_sealed
-                                     && idle_age_allows_close_core (*owner);
-                          })
-                          .get ();
+    const auto sealed = state_sync ([this, &owner, reservation] {
+        if (!reservation || close_reservation != reservation
+            || close_reservation_kind != close_reservation_kind_t::idle
+            || node.get () != owner.get () || closed || actor_count != 0
+            || !lifecycle_domain.allows_idle_eviction () || callback_depth != 0 || !admission_sealed
+            || !idle_age_allows_close_core (*owner))
+            return false;
+        begin_closing_decision_core ();
+        return true;
+    });
     return sealed && idle_quiescent ();
 }
 
@@ -1560,19 +1564,17 @@ void spot_context_state_t::commit_idle_close (std::uint64_t reservation)
     auto owner = state_lane_owner ();
     if (!owner)
         return;
-    const auto committed =
-      owner->lane
-        .run ([this, reservation] {
-            if (close_reservation != reservation
-                || close_reservation_kind != close_reservation_kind_t::idle || closed)
-                return false;
-            closed = spot_close_reason_t::idle_evicted;
-            return true;
-        })
-        .get ();
-    if (committed)
-        close_application_then_release_location (owner, spot_close_reason_t::idle_evicted,
-                                                 reservation);
+    const auto decision = state_sync ([this, reservation] {
+        if (close_reservation != reservation
+            || close_reservation_kind != close_reservation_kind_t::idle || closed)
+            return std::shared_ptr<task_completion_source_t<bool>>{};
+        closed = spot_close_reason_t::idle_evicted;
+        return closing_decision;
+    });
+    if (!decision)
+        return;
+    decision->complete (result_t<bool>::success (true));
+    close_application_then_release_location (owner, spot_close_reason_t::idle_evicted, reservation);
 }
 
 std::uint64_t spot_context_state_t::reserve_close_core (spot_node_builder_state_t &owner,

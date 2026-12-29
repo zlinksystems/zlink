@@ -133,8 +133,8 @@ class client_call_codec_t
             return result_t<TReply>::success (
               serializers.get<TReply> ().deserialize (body.value ()));
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<TReply> (error);
+        catch (const framework_exception_t &) {
+            return detail::result_access_t::failure<TReply> (std::current_exception ());
         }
     }
 
