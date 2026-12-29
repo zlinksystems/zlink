@@ -76,7 +76,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var sourceActivation = actorState.LiveActivation;
         var actor = actorState.Actor;
         var sourceRef = actorState.NativeActorRef;
-        var sourceContext = actorState.Context;
         var actorType = actorState.ActorType;
         //  두 거부 조건이 같은 열거값으로 합쳐져 호출자는 무엇 때문인지 알 수
         //  없다. 특히 아래 동일-node 검사는 `Descriptor.Rid`로 하는데 후보를
@@ -132,10 +131,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             .ConfigureAwait(false);
         if (
             await actorState
-                .WaitForRelocationDecisionAsync(
-                    cancellationToken,
-                    read
-                )
+                .WaitForRelocationDecisionAsync(cancellationToken, read)
                 .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
         )
             return ZLinkStandaloneActorRelocationResult.Skipped;
