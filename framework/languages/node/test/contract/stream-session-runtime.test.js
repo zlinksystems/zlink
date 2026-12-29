@@ -839,6 +839,94 @@ test('STREAM admission lifecycle handles routing ids', async (t) => {
   ]);
 });
 
+test('STREAM creation rejection survives disconnected and Ready admission edges', async (t) => {
+  const socket = new FakeStreamSocket();
+  let monitorHandler;
+  let factoryCalls = 0;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) { monitorHandler = handler; }
+    },
+    sessionFactory() {
+      factoryCalls += 1;
+      throw new Error('factory failed');
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('factory-fails', 'tcp://local', 'tcp://remote');
+  await waitForCondition(() => runtime.findSession('factory-fails') === undefined, 'failed session retirement');
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId: 'factory-fails',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'factory-fails',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('factory-fails', fakeHeader({ name: 'AfterReady' }), fakeJsonMessage('{}'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(factoryCalls, 1);
+  assert.equal(runtime.findSession('factory-fails'), undefined);
+});
+
+test('STREAM retired admissions use a mixed 4096 entry FIFO bound', async (t) => {
+  const socket = new FakeStreamSocket();
+  let monitorHandler;
+  let rejectedFactoryCalls = 0;
+  let retainedFactoryCalls = 0;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) { monitorHandler = handler; }
+    },
+    sessionFactory(context) {
+      if (context.sessionId === 'rejected-old') {
+        rejectedFactoryCalls += 1;
+        if (rejectedFactoryCalls === 1) throw new Error('factory failed');
+      }
+      if (context.sessionId === 'disconnected-next') retainedFactoryCalls += 1;
+      return { context };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('rejected-old', 'tcp://local', 'tcp://rejected');
+  await waitForCondition(() => runtime.findSession('rejected-old') === undefined, 'first creation rejection');
+  const disconnect = (routingId) => monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId,
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  disconnect('disconnected-next');
+  for (let index = 2; index < 4096; index += 1) {
+    disconnect(`retired-${index}`);
+  }
+  disconnect('overflow');
+
+  socket.emitPacket('disconnected-next', fakeHeader({ name: 'BeforeReady' }), fakeJsonMessage('{}'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(retainedFactoryCalls, 0);
+
+  runtime.markConnected('rejected-old', 'tcp://local', 'tcp://new');
+  assert.equal(rejectedFactoryCalls, 2);
+});
+
 
 test('reserved STREAM metadata reaches the handler only as an application snapshot', async (t) => {
   const socket = new FakeStreamSocket();
