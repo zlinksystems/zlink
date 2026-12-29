@@ -228,8 +228,8 @@ gh workflow run framework-templates.yml --ref main -f source=public
 
 Java 열의 ✅는 binding JAR와 Framework core JAR가 같은 네 플랫폼을 지원한다는 뜻이지만 담은 native는 다르다. binding
 JAR(`systems.zlink:zlink`)는 Core runtime을 `native/linux-x86_64`·`native/linux-aarch64`·`native/darwin-aarch64`·
-`native/windows-x86_64`로 담고, Framework core JAR(`zlink-framework-core`)는 그 JAR이 Core를 참조하고 대신 Core UDP issuer를
-`native/linux-x64`·`native/linux-arm64`·`native/macos-arm64`·`native/win-x64`로 담는다.
+`native/windows-x86_64`로 담는다. Framework core JAR(`zlink-framework-core`)는 Core runtime을 담지 않고 binding JAR의 것을 쓴다.
+대신 Core UDP issuer를 `native/linux-x64`·`native/linux-arm64`·`native/macos-arm64`·`native/win-x64`로 담는다.
 
 `macos-arm64` 사전 빌드 패키지를 사용하려면 Xcode 16.4의 Apple Clang이 필요하다. 공개 헤더가
 `std::stop_token`을 사용하므로 설치된 `zlink::framework` CMake target이 소비자의 컴파일·링크 명령
