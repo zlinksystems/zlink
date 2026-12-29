@@ -425,6 +425,24 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(0, fixture.Socket.DisconnectCount);
     }
 
+    [Fact]
+    public async Task Stream_admission_observes_monitor_turns()
+    {
+        var time = new ControllableTimeProvider();
+        await using var fixture = new PacketOrderFixture(time);
+        var peer = RoutingId.From("turn");
+        await fixture.AdmitAsync(peer, "one");
+        await fixture.WaitForMonitorAsync();
+        fixture.AdvanceMonitor(time);
+        fixture.EmitReady(RoutingId.From("other"), wake: false);
+        fixture.EmitReady(peer, wake: false);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
+        await fixture.WaitForEventsAsync(2);
+        Assert.Equal(0, fixture.CreatedCount(peer));
+        Assert.Equal(1, fixture.Socket.DisconnectCount);
+    }
+
     private sealed class PacketOrderFixture : IAsyncDisposable
     {
         private readonly PacketOrderSessions _sessions = new();
@@ -522,6 +540,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                 await _sessions.Connected.Reader.ReadAsync().AsTask().WaitAsync(PacketOrderWait)
             );
         }
+
+        internal void AdvanceMonitor(ControllableTimeProvider time) =>
+            _monitor.EventRead = () => time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
+
+        internal Task WaitForEventsAsync(int count) => _monitor.WaitReceivedAsync(count);
 
         internal Task WaitForMonitorAsync() => WaitUntilAsync(() => _monitor.WaitCount > 0);
 

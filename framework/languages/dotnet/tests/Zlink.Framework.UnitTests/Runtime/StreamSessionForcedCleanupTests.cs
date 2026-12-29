@@ -5505,6 +5505,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         private int _emptyPollCount;
         private int _receivedCount;
 
+        public Action? EventRead;
+
         public int WaitCount => Volatile.Read(ref _waitCount);
 
         public int EmptyPollCount => Volatile.Read(ref _emptyPollCount);
@@ -5537,6 +5539,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             Interlocked.Increment(ref _waitCount);
             if (_events.TryDequeue(out monitorEvent))
             {
+                Interlocked.Exchange(ref EventRead, null)?.Invoke();
                 Interlocked.Increment(ref _receivedCount);
                 return true;
             }

@@ -1020,6 +1020,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         var monitor = Monitor!;
         await using var poller = monitor.CreateReceivePoller();
         _sessions.AttachMonitor(poller);
+        long? decisionStarted = null;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -1042,17 +1043,29 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     await poller.ResumeAsync().ConfigureAwait(false);
                     var expiring = _sessions.ExpiryDue;
                     var cut = expiring ? _timeProvider.GetTimestamp() : 0;
-                    if (!monitor.TryRecv(out var monitorEvent))
+                    // A decision spans receive batches. A busy monitor can settle only
+                    // deadlines that were due at its start. An empty read covers the current cut.
+                    var exhausted =
+                        decisionStarted is { } start
+                        && _timeProvider.GetElapsedTime(start, cut)
+                            >= _livenessOptions.HeartbeatTimeout;
+                    if (exhausted || !monitor.TryRecv(out var monitorEvent))
                     {
                         if (expiring)
                         {
+                            var confirmed = exhausted ? decisionStarted!.Value : cut;
+                            decisionStarted = null;
                             foreach (
-                                var id in await _sessions.ExpireAsync(cut).ConfigureAwait(false)
+                                var id in await _sessions
+                                    .ExpireAsync(confirmed)
+                                    .ConfigureAwait(false)
                             )
                                 ExpireConnection(id);
                         }
                         break;
                     }
+                    if (expiring)
+                        decisionStarted ??= cut;
                     await OnMonitorEventAsync(monitorEvent).ConfigureAwait(false);
                 }
             }
