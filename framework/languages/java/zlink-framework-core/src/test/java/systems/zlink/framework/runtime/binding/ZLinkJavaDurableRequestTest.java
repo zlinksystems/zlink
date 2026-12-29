@@ -9,23 +9,145 @@ import org.junit.jupiter.params.provider.EnumSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaDurableRequestTest {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aReplyDecodedAfterTheDeadlineReleasesItsApplicationMessages(boolean spot)
+            throws Exception {
+        try (var operations = new ZLinkServiceOperationRegistry();
+                var part = Message.from(new byte[] {1})) {
+            var caller = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
+            var submitted =
+                    new CompletableFuture<java.util.function.BiConsumer<Object, Throwable>>();
+            var pending = new CompletableFuture<Void>();
+            var result =
+                    ZLinkJavaDurableRequest.<Object, Object>request(
+                            Object::new,
+                            (prepared, remaining, admission, terminal) -> {
+                                submitted.complete(terminal);
+                                return pending;
+                            },
+                            () -> new PeerRouteObservation(1, true),
+                            (changed, ended) -> () -> {},
+                            action -> {
+                                action.run();
+                                return CompletableFuture.completedStage(null);
+                            },
+                            Duration.ofSeconds(1),
+                            operations,
+                            new CompletableFuture<>(),
+                            List::of,
+                            caller,
+                            null,
+                            () -> false);
+            var answer = submitted.get(5, TimeUnit.SECONDS);
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> result.toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(1, part.size());
+            answer.accept(
+                    spot
+                            ? new ZLinkInternalMeshNode.UserSpotCreateResponse(
+                                    ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED,
+                                    "late",
+                                    1,
+                                    List.of(part))
+                            : new ZLinkInternalMeshNode.CanonicalActorJoinReply(
+                                    true, 0, List.of(part), UUID.randomUUID()),
+                    null);
+            assertEquals(0, part.size());
+            pending.complete(null);
+        }
+    }
+
+    @Test
+    void aDeadlineCannotObserveAnInFlightSubmissionThatThenBacksOut() {
+        var deadline = new java.util.concurrent.TimeoutException();
+        var request =
+                new ZLinkServiceOperationRegistry.Operation<Void>(true, UUID.randomUUID()) {
+                    @Override
+                    public boolean isDone() {
+                        if (!wasDefinitelyNotSubmitted()) completeExceptionally(deadline);
+                        return super.isDone();
+                    }
+                };
+        var abort = request.handle((value, failure) -> request.wasDefinitelyNotSubmitted());
+        boolean submitting = request.tryMarkSubmissionStarted();
+        request.completeExceptionally(deadline);
+        assertEquals(!submitting, abort.join());
+        assertEquals(!submitting, request.wasDefinitelyNotSubmitted());
+    }
+
+    @Test
+    void submissionDispositionUsesStartAndAdmissionFacts() {
+        var waiting = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+
+        assertTrue(waiting.tryMarkSubmissionStarted());
+        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+        waiting.markSubmissionRejected();
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(waiting));
+
+        var accepted = ZLinkServiceOperationRegistry.<Object>prepareOperation(UUID.randomUUID());
+        assertTrue(accepted.tryMarkSubmissionStarted());
+        accepted.markSubmissionAccepted();
+        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(accepted));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void inFlightSubmissionRemainsReservedWhetherAdmissionIsUnknownOrAccepted(boolean admitted) {
+        try (var operations = new ZLinkServiceOperationRegistry()) {
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareOperation(UUID.randomUUID());
+            var admission = new CompletableFuture<Void>();
+            var pending = new CompletableFuture<List<byte[]>>();
+            var request =
+                    ZLinkJavaDurableRequest.<List<byte[]>, List<byte[]>>request(
+                            () -> List.of(new byte[] {1}),
+                            (frames, remaining, requestAdmission, terminal) -> pending,
+                            () -> new PeerRouteObservation(1, true),
+                            (changed, ended) -> () -> {},
+                            action -> {
+                                action.run();
+                                return CompletableFuture.completedStage(null);
+                            },
+                            Duration.ofSeconds(5),
+                            operations,
+                            admission,
+                            List::of,
+                            caller,
+                            null,
+                            () -> false);
+            assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request));
+            if (admitted) admission.complete(null);
+            caller.completeExceptionally(new TimeoutException("request ended"));
+            assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(request));
+            pending.completeExceptionally(new TimeoutException("late binding completion"));
+        }
+    }
+
     @Test
     void oneThousandReadinessWaitsUseOneEntryEachAndCancellationReleasesAllObservers()
             throws Exception {
@@ -117,9 +239,11 @@ final class ZLinkJavaDurableRequestTest {
                         .toCompletableFuture();
         assertEquals(0, attempts.get());
         assertFalse(result.isDone());
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(result));
         source.route = new PeerRouteObservation(1, true);
         source.signal();
         assertSame(terminal, result.join());
+        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(result));
         assertEquals(1, attempts.get());
     }
 
@@ -284,6 +408,7 @@ final class ZLinkJavaDurableRequestTest {
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
         assertEquals(1, attempts.get(), "removed target must not be resubmitted");
+        assertFalse(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -301,6 +426,7 @@ final class ZLinkJavaDurableRequestTest {
                                 Duration.ofSeconds(5));
         assertFailure(completion.toCompletableFuture(), ZLinkFrameworkErrorKind.UNAVAILABLE, null);
         assertEquals(0, attempts.get());
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
     }
 
     @ParameterizedTest
@@ -402,6 +528,32 @@ final class ZLinkJavaDurableRequestTest {
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, null);
         assertEquals(0, submits.get());
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
+    }
+
+    @Test
+    void connectionWaitDeadlineExpiresBeforeSubmission() {
+        var source = new Source();
+        source.route = new PeerRouteObservation(1, false);
+        var attempts = new AtomicInteger();
+        var completion =
+                ZLinkJavaDurableRequestTest.request(
+                        () -> List.of(new byte[] {1}),
+                        (frames, remaining, admission) -> {
+                            attempts.incrementAndGet();
+                            return CompletableFuture.completedFuture(List.of());
+                        },
+                        () -> source.route,
+                        (changed, ended) -> source.observe(changed),
+                        action -> {
+                            action.run();
+                            return CompletableFuture.completedStage(null);
+                        },
+                        Duration.ofMillis(30));
+        assertFailure(
+                completion.toCompletableFuture(), ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, null);
+        assertEquals(0, attempts.get());
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -442,6 +594,7 @@ final class ZLinkJavaDurableRequestTest {
         assertFailure(
                 completion.toCompletableFuture(), ZLinkFrameworkErrorKind.UNAVAILABLE, failure);
         assertEquals(1, attempts.get(), "tokenless capacity rejection must not replay");
+        assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(completion));
     }
 
     @Test
@@ -942,6 +1095,7 @@ final class ZLinkJavaDurableRequestTest {
             assertFalse(submitted.get());
             assertFalse(observed.get());
             assertTrue(abandoned.get());
+            assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(caller));
         }
     }
 
@@ -1150,6 +1304,7 @@ final class ZLinkJavaDurableRequestTest {
                         () -> entry.getKey() + " should stay pending before draining");
             }
 
+            assertTrue(ZLinkJavaDurableRequest.wasDefinitelyNotSubmitted(spotCreate));
             node.markServiceDraining();
 
             for (var entry : named) {

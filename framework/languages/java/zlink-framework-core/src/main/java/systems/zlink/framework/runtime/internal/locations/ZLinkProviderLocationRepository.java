@@ -504,9 +504,17 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     @Override
     public CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request, ZLinkStoreCancellation cancellation) {
+        return reserve(request, cancellation, () -> false);
+    }
+
+    @Override
+    public CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier stopRetry) {
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
-                () -> authority().reserve(request, cancellation));
+                () -> authority().reserve(request, cancellation, stopRetry));
     }
 
     @Override

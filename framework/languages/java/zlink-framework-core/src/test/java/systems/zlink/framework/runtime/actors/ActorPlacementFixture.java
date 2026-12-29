@@ -20,8 +20,13 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerSource;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCreationOperationIdentity;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
@@ -36,7 +41,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -53,6 +62,25 @@ record ActorPlacementFixture(
             AtomicInteger sideEffects,
             Supplier<List<MeshPeerEntry>> peers,
             ZLinkServiceOperationRegistry operations) {
+        return create(pages, lease, sideEffects, peers, operations, null);
+    }
+
+    static ActorPlacementFixture create(
+            Function<
+                            ZLinkPageRequest,
+                            CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>>
+                    pages,
+            Lease lease,
+            AtomicInteger sideEffects,
+            Supplier<List<MeshPeerEntry>> peers,
+            ZLinkServiceOperationRegistry operations,
+            BiFunction<
+                            RoutingId,
+                            Consumer<byte[]>,
+                            CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse>>
+                    submit) {
+        var terminals =
+                new ConcurrentHashMap<ZLinkCreationOperationIdentity, ZLinkCreationTerminalFound>();
         var local = RoutingId.from("local-node");
         var node =
                 (ZLinkInternalMeshNode)
@@ -63,6 +91,24 @@ record ActorPlacementFixture(
                                         switch (method.getName()) {
                                             case "status" -> status(local, MeshNodeState.READY, 1);
                                             case "peers" -> peers.get();
+                                            case "requestAcceptedActorCreate" -> {
+                                                var intent =
+                                                        (ZLinkInternalMeshNode.ActorCreateIntent)
+                                                                arguments[1];
+                                                var identity =
+                                                        new ZLinkCreationOperationIdentity(
+                                                                local,
+                                                                1,
+                                                                intent.operationHigh(),
+                                                                intent.operationLow());
+                                                yield submit.apply(
+                                                        (RoutingId) arguments[0],
+                                                        envelope ->
+                                                                terminals.put(
+                                                                        identity,
+                                                                        new ZLinkCreationTerminalFound(
+                                                                                envelope)));
+                                            }
                                             default -> {
                                                 sideEffects.incrementAndGet();
                                                 throw new AssertionError(
@@ -75,6 +121,25 @@ record ActorPlacementFixture(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) -> {
+                                    if (method.getName().equals("reserve") && submit != null) {
+                                        var request = (ZLinkObjectReservationRequest) arguments[0];
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkObjectReserved(
+                                                        new ZLinkObjectReservation(
+                                                                request.authorityKey(),
+                                                                "v",
+                                                                1,
+                                                                1,
+                                                                "r",
+                                                                request.targetDescriptor(),
+                                                                request
+                                                                        .targetDescriptorLifecycleGeneration(),
+                                                                request.targetOwner())));
+                                    }
+                                    if (method.getName().equals("readCreationTerminal")
+                                            && terminals.containsKey(arguments[0]))
+                                        return CompletableFuture.completedFuture(
+                                                terminals.get(arguments[0]));
                                     if (method.getName().equals("readCreationTerminal"))
                                         return CompletableFuture.completedFuture(
                                                 new systems.zlink.framework.runtime.internal

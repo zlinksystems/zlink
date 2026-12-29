@@ -664,39 +664,53 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
     };
     auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
       binding_deadline - std::chrono::steady_clock::now ());
-    if (remaining <= std::chrono::milliseconds::zero ()) {
-        recorded = result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
-                                            "Actor session binding deadline elapsed");
-    } else {
-        const auto accepted_binding =
-          co_await detail::request_submission (_mesh_node->bind_application_actor_session (
-            actor, session_rid, binding.binding_generation, *actor_route, remaining));
-        binding.binding_generation = accepted_binding.binding_generation;
-        binding.actor.authority_owner_generation = accepted_binding.authority_owner_generation;
+    auto &sessions = _mesh_node->native_node ().sessions ();
+    const auto reserved_actor_key = binding.actor.key;
+    const auto reserved_generation = binding_generation;
+    const auto reserved =
+      sessions.begin_bind (transport_connection, reserved_actor_key,
+                           binding.actor.object_generation, reserved_generation);
+    if (reserved != runtime::stateful::stateful_error_t::none)
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "Framework could not reserve STREAM actor binding");
+    try {
+        if (remaining <= std::chrono::milliseconds::zero ()) {
+            recorded = result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
+                                                "Actor session binding deadline elapsed");
+        } else {
+            const auto accepted_binding =
+              co_await detail::request_submission (_mesh_node->bind_application_actor_session (
+                actor, session_rid, binding.binding_generation, *actor_route, remaining));
+            binding.binding_generation = accepted_binding.binding_generation;
+            binding.actor.authority_owner_generation = accepted_binding.authority_owner_generation;
+        }
+        if (recorded) {
+            std::tie (error, binding) = sessions.bind_remote (
+              transport_connection, binding.actor, binding.target_node_generation,
+              binding.owner_lease_generation,
+              [&] (const runtime::stateful::stream_binding_t &committed) {
+                  binding = committed;
+                  recorded = publish_session_route ();
+                  return recorded ? runtime::stateful::stateful_error_t::none
+                                  : runtime::stateful::stateful_error_t::conflict;
+              },
+              binding.binding_generation);
+            if (error != runtime::stateful::stateful_error_t::none)
+                recorded =
+                  result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                           "Framework rejected STREAM actor binding publication");
+        }
+        if (recorded) {
+            co_return;
+        }
+        throw recorded.error () ? *recorded.error ()
+                                : framework_exception_t (framework_error_kind_t::internal_failure,
+                                                         "Framework STREAM actor binding failed");
     }
-    if (recorded) {
-        std::tie (error, binding) = _mesh_node->native_node ().sessions ().bind_remote (
-          transport_connection, binding.actor, binding.target_node_generation,
-          binding.owner_lease_generation,
-          [&] (const runtime::stateful::stream_binding_t &committed) {
-              binding = committed;
-              recorded = publish_session_route ();
-              return recorded ? runtime::stateful::stateful_error_t::none
-                              : runtime::stateful::stateful_error_t::conflict;
-          },
-          binding.binding_generation);
-        if (error != runtime::stateful::stateful_error_t::none)
-            recorded =
-              result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                       "Framework rejected STREAM actor binding publication");
+    catch (...) {
+        sessions.cancel_bind (transport_connection, reserved_actor_key, reserved_generation);
+        throw;
     }
-    if (recorded) {
-        co_return;
-    }
-
-    throw recorded.error () ? *recorded.error ()
-                            : framework_exception_t (framework_error_kind_t::internal_failure,
-                                                     "Framework STREAM actor binding failed");
 }
 
 /* Coroutine: parameters are taken by value because the detached async
