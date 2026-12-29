@@ -318,7 +318,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             try
             {
-                await _actors
+                var result = await _actors
                     .JoinActorEntrySpotAsync(
                         spotNodeRid,
                         actor,
@@ -327,6 +327,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                         committed
                     )
                     .ConfigureAwait(false);
+                if (result is ZLinkActorJoinResult.Rejected)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "The Entry Spot did not accept the Actor.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
                 committed.TrySetResult();
             }
             catch (Exception failure)
