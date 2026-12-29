@@ -24,6 +24,22 @@ async function waitUntil(predicate, timeoutMs = 5_000, describeFailure) {
   throw new Error(`Timed out waiting for condition.${detail}`);
 }
 
+function observeDealer(onCreate) {
+  const {
+    ZLinkNodeBackendAdapterFactory
+  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const adapter = factory.createChannelAdapter();
+  const createDealer = adapter.createDealerSocket.bind(adapter);
+  adapter.createDealerSocket = (context) => {
+    const dealer = createDealer(context);
+    onCreate(dealer.nativeInstance);
+    return dealer;
+  };
+  factory.createChannelAdapter = () => adapter;
+  return factory;
+}
+
 test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and sends 0x02 business records', async () => {
   const ctx = zlink.createContext();
   const r1 = zlink.createRouterSocket(ctx);
@@ -38,32 +54,7 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
   const ep2 = r2.options.lastEndpoint;
 
   let dealerCreations = 0;
-  const {
-    ZLinkNodeBackendAdapterFactory
-  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
-  const realFactory = new ZLinkNodeBackendAdapterFactory();
-  const countingFactory = {
-    createTopicMessage: () => realFactory.createTopicMessage(),
-    createMeshAdapter: () => realFactory.createMeshAdapter(),
-    createStreamAdapter: () => realFactory.createStreamAdapter(),
-    createMonitoringAdapter: () => realFactory.createMonitoringAdapter(),
-    createChannelAdapter() {
-      const inner = realFactory.createChannelAdapter();
-      return {
-        ...inner,
-        createContext: () => inner.createContext(),
-        createTopicMessage: () => inner.createTopicMessage(),
-        createRouterSocket: (c) => inner.createRouterSocket(c),
-        createPublisherSocket: (c) => inner.createPublisherSocket(c),
-        createSubscriberSocket: (c) => inner.createSubscriberSocket(c),
-        createReadablePoller: (s) => inner.createReadablePoller(s),
-        createDealerSocket(c) {
-          dealerCreations += 1;
-          return inner.createDealerSocket(c);
-        }
-      };
-    }
-  };
+  const countingFactory = observeDealer(() => { dealerCreations += 1; });
 
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -781,6 +772,53 @@ test('In-flight server disconnect finishes that request with Unavailable (not No
   }
 });
 
+test('PAUSED server is bypassed while both servers are ready', async (t) => {
+  const ctx = zlink.createContext();
+  const routerA = zlink.createRouterSocket(ctx);
+  t.after(() => {
+    routerA.close();
+    ctx.close();
+  });
+  routerA.setRoutingId(zlink.RoutingId.from('paused-A'));
+  routerA.bind('tcp://127.0.0.1:0');
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        client: { manualConnections: [routerA.options.lastEndpoint] },
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'healthy-B' },
+        requestHandlers: [{ packetName: 'Ping', handler: { handle: ({ n }) => ({ from: 'B', n }) } }]
+      }
+    }
+  });
+  let monitor;
+  const backendAdapterFactory = observeDealer((dealer) => {
+    // Read the DEALER's existing monitor without consuming its events.
+    const open = dealer.monitorOpen.bind(dealer);
+    dealer.monitorOpen = (...args) => {
+      monitor = open(...args);
+      return monitor;
+    };
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, { backendAdapterFactory });
+  await host.start();
+  t.after(() => host.stop());
+  const client = new framework.DefaultZLinkRouteClient(
+    registration, host.routeTransport, undefined, host.channelTransport
+  );
+  class Ping {
+    constructor(n) { this.n = n; }
+  }
+
+  await waitUntil(() => host.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+  routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
+  await waitUntil(() => monitor.status().flowPausedConnections === 1n);
+  for (let n = 1; n <= 10; n++) {
+    const reply = await client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+    assert.deepEqual(reply, { from: 'B', n });
+  }
+  assert.equal(host.clientServerRuntime.snapshot('orders').readyTargetCount, 2);
+});
+
 test('Blocked server is bypassed to healthy server and unsolicited server push logs protocol error without disconnecting', async () => {
   const ctx = zlink.createContext();
   const routerA = zlink.createRouterSocket(ctx);
@@ -789,6 +827,9 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   routerB.options.linger = 0;
   routerA.setRoutingId(zlink.RoutingId.from('srv-block-A'));
   routerB.setRoutingId(zlink.RoutingId.from('srv-block-B'));
+  routerA.options.recvHwm = 1n;
+  routerA.options.peerWeight = 100;
+  routerB.options.peerWeight = 0;
   routerA.bind('tcp://127.0.0.1:0');
   routerB.bind('tcp://127.0.0.1:0');
   const epA = routerA.options.lastEndpoint;
@@ -802,7 +843,11 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       }
     }
   });
-  const cliHost = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  let dealer;
+  const cliHost = new framework.ZLinkFrameworkRuntimeHost(
+    { registration },
+    { backendAdapterFactory: observeDealer(socket => { dealer = socket; }) }
+  );
   await cliHost.start();
   cliHost.errorSink.onRuntimeTaskException(({ error }) => {
     runtimeErrors.push(error);
@@ -821,34 +866,59 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   }
 
   try {
-    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+    const readyWithB = (weight) => {
+      const status = cliHost.clientServerRuntime.snapshot('orders');
+      return status.readyTargetCount === 2 &&
+        status.targets.some(t => t.nodeRid === 'srv-block-A' && t.weight === 100) &&
+        status.targets.some(t => t.nodeRid === 'srv-block-B' && t.weight === weight);
+    };
+    await waitUntil(() => readyWithB(0));
 
-    // Pause Server A receive flow -> Core bypasses A and routes to healthy Server B.
-    routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Only the unread A can accept sends. Ignore transient stalls as TCP drains.
+    const probe = Buffer.alloc(64 * 1024);
+    const deadline = Date.now() + 5_000;
+    let pending;
+    while (true) {
+      assert.ok(Date.now() < deadline, 'A never backpressured the DEALER');
+      const { result, admitted } = dealer.send().message(probe).submit();
+      if (result === zlink.SubmitResult.Ok) {
+        await admitted;
+        continue;
+      }
+      assert.equal(result, zlink.SubmitResult.Backpressured);
+      const stalled = await Promise.race([
+        admitted.then(() => false),
+        new Promise(resolve => setTimeout(() => resolve(true), 100))
+      ]);
+      if (stalled) {
+        pending = admitted;
+        break;
+      }
+    }
 
     const received = new zlink.Received();
-    let clientRidFromB;
     try {
-      const reqPromise = client.requestToChannel('orders', new Ping(1)).timeout(3_000).submit();
-      reqPromise.catch(() => undefined);
-      const deadline = Date.now() + 2_000;
-      while (Date.now() < deadline) {
-        if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
-          clientRidFromB = received.routingId;
-          const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
-          const replyParts = encodeChannelReplyParts(
-            env.header,
-            { from: 'B', n: 1 },
-            undefined,
-            'record'
-          );
-          routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5));
+      routerB.options.peerWeight = 100;
+      await waitUntil(() => readyWithB(100));
+      // The binding retries the pending probe when B gains weight. Drain it before requests.
+      await Promise.all([
+        pending,
+        waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000)
+      ]);
+      const clientRidFromB = received.routingId;
+
+      async function requestViaB(n) {
+        const request = client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+        request.catch(() => undefined);
+        await waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000);
+        const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
+        const replyParts = encodeChannelReplyParts(env.header, { from: 'B', n }, undefined, 'record');
+        routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
+        assert.deepEqual(await request, { from: 'B', n });
       }
-      assert.deepEqual(await reqPromise, { from: 'B', n: 1 });
+
+      for (let n = 1; n <= 10; n++) await requestViaB(n);
+      assert.ok(readyWithB(100));
 
       // Push an unsolicited DATA frame from Server B to Client DEALER -> Client reports ProtocolError and stays connected.
       assert.ok(clientRidFromB !== undefined);
@@ -864,24 +934,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       );
 
       // Follow-up request on the SAME connection succeeds (connection was NOT closed).
-      const req2 = client.requestToChannel('orders', new Ping(2)).timeout(3_000).submit();
-      req2.catch(() => undefined);
-      const deadline2 = Date.now() + 2_000;
-      while (Date.now() < deadline2) {
-        if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
-          const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
-          const replyParts = encodeChannelReplyParts(
-            env.header,
-            { from: 'B', n: 2 },
-            undefined,
-            'record'
-          );
-          routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      assert.deepEqual(await req2, { from: 'B', n: 2 });
+      await requestViaB(11);
     } finally {
       received.close();
     }
