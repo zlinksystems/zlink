@@ -203,7 +203,7 @@ Application이 새 호출을 시작할 수는 있으며, 그때 중복 실행 �
 수가 많아도 유지보수 작업이 application dispatch를 독점하지 않는다.
 
 후보는 Instance Spot으로 한정한다. Actor membership이 없고, relocation이나 Message
-Follow에 참여하지 않으며, application 작업이 대기 중이지 않은 activation만 후보가
+Follow에 참여하지 않으며, application 작업이 대기 중이지 않고 실행 중인 worker 작업이 없는 activation만 후보가
 된다. 마지막 application 작업이 끝난 시각부터 timeout이 지나야 후보로 인정한다.
 
 정리 transaction을 시작하면 catalog는 같은 Spot ID에 대한 다른 close 요청과 합친다.

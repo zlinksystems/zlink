@@ -218,6 +218,25 @@ the deadline of the relocation operation, so the callback is called even when
 the relocation is committed after that deadline. When the host is `Draining`
 and the stop deadline is earlier, the stop deadline is used.
 
+<a id="closing-waits-for-workers"></a>
+**`OnClosingAsync` is called only after all of the Spot's worker jobs have
+finished.** This holds for every termination reason. A worker job can keep
+running after its caller has already returned because of a timeout or
+cancellation. Calling the callback before then would let it clean up resources
+that the job is still using. The jobs to wait for are the CPU and I/O worker
+jobs started from the context of the Spot or of an Actor that belongs to it. The
+job itself must finish; whether the caller received a result doesn't matter.
+
+- The framework sets no upper bound on this wait, and it doesn't request
+  cancellation of the jobs because of it. A Spot with a job that never finishes
+  doesn't close. The wait doesn't delay the closing of other Spots.
+- Time spent in this wait doesn't shorten the deadline passed to the callback.
+  The deadline is set when the callback is called.
+- When host `Shutdown` starts during the wait, the deadline and the cancellation
+  request follow
+  [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#shutdown-after-deadline).
+- Worker jobs started by the callback aren't part of this wait.
+
 If a User Spot still has Actor membership and explicit close ends `false`,
 `OnClosingAsync` isn't called. A move of only a standalone Actor to a
 different Entry Spot also doesn't close the Entry Spot instance, so the Entry
@@ -517,8 +536,8 @@ Cleanup only starts when both of the following conditions are met
 
 | Condition | Content |
 |---|---|
-| Idle time | `InstanceSpotIdleTimeout` has passed since the last application work finished. The default is `0`, meaning no cleanup. |
-| No in-progress work | The application queue and timer queue are empty, and there's no operation waiting for completion or relocation participation. |
+| Idle time | `InstanceSpotIdleTimeout` has passed since the last application work, including worker jobs, finished. The default is `0`, meaning no cleanup. |
+| No in-progress work | The application queue and timer queue are empty, and there's no running worker job, operation waiting for completion, or relocation participation. |
 
 Cleanup calls `OnClosingAsync` with `IdleEvicted`, then evicts the local
 instance and removes the owner record from the Location Store. Since
@@ -658,6 +677,12 @@ application observes).
   stop deadline hasn't passed, the deadline it receives is later than the time of
   the call and cancellation hasn't been requested yet. The result of `Relocate`
   stays the same even when this callback fails.
+- When a Spot is closed while a worker job is still running after its handler
+  returned on a timeout, `OnClosingAsync` isn't called until the job finishes,
+  and is then called once. This applies to `ExplicitClose`, `HostShutdown`, and
+  `RelocationOut`, and to both CPU and I/O workers. Other Spots close meanwhile.
+- Cleanup doesn't start for an Instance Spot with a running worker job, even when
+  its idle time has passed the limit.
 
 The verification requirements for the Entry Spot ID format, replacement
 lifecycle, and active conflict are owned by
@@ -666,4 +691,3 @@ lifecycle, and active conflict are owned by
 ---
 
 [Spot And Actor topic index](README.en.md) · [Spec table of contents](../README.en.md) · [Next: 02. Spot Messaging](02-spot-messaging.en.md)
-</content>
