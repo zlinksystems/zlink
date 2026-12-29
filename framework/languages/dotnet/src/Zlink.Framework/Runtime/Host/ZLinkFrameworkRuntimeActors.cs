@@ -302,12 +302,40 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     // Called only by an already-accepted LeaveActor holding its admission lease.
-    internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotFromLeaveAsync(
+    internal ValueTask JoinActorEntrySpotFromLeaveAsync(
         RoutingId spotNodeRid,
         IZLinkActor actor,
-        ZLinkMessage request,
-        CancellationToken cancellationToken = default
-    ) => _actors.JoinActorEntrySpotAsync(spotNodeRid, actor, request, cancellationToken);
+        CancellationToken cancellationToken
+    )
+    {
+        var committed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        _ = RunAsync();
+        return new ValueTask(committed.Task.WaitAsync(cancellationToken));
+
+        async Task RunAsync()
+        {
+            try
+            {
+                await _actors
+                    .JoinActorEntrySpotAsync(
+                        spotNodeRid,
+                        actor,
+                        ZLinkMessage.Empty,
+                        ShutdownToken,
+                        committed
+                    )
+                    .ConfigureAwait(false);
+                committed.TrySetResult();
+            }
+            catch (Exception failure)
+            {
+                if (!committed.TrySetException(failure))
+                    ErrorSink.ReportUnhandledCallbackException(failure);
+            }
+        }
+    }
 
     internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
         RoutingId spotNodeRid,

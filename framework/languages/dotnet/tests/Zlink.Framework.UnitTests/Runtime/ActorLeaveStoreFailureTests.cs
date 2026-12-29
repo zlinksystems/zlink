@@ -13,6 +13,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Streams;
 using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests.ActorLeaveStoreFailure;
@@ -26,6 +27,162 @@ public sealed class ActorLeaveStoreFailureTests
     private const string InRoom = "member=1 context=room handledBy=room store=User:room";
     private const string InEntry = "member=0 context=entry handledBy=entry store=Entry";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Membership_wait_cancellation(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        using var cancellation = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.HoldNextWrite(async () =>
+        {
+            started.SetResult();
+            await release.Task;
+        });
+        try
+        {
+            var leaving = scene
+                .Probe.Room!.Context.LeaveActorAsync(scene.Probe.Actor!, cancellation.Token)
+                .AsTask();
+            await started.Task.WaitAsync(Limit);
+            Assert.False(leaving.IsCompleted);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leaving.WaitAsync(Limit));
+            Assert.NotNull(scene.Probe.Actor!.Context.SpotId);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await scene.Probe.EntryStarted.Task.WaitAsync(Limit);
+        await scene.AssertLeftOnceAsync();
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Lifecycle_member_selection(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        var original = scene.Probe.Actor!;
+        scene.Probe.LeavingMember = original;
+        scene.Probe.JoinCompletions.Clear();
+        await scene.JoinOtherAsync();
+        await scene.Probe.JoinCompleted.Task.WaitAsync(Limit);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+            Assert.Single(scene.Probe.JoinCompletions)
+        );
+        Assert.Null(original.Context.SpotId);
+        Assert.NotNull(scene.Probe.Actor!.Context.SpotId);
+        await scene.Probe.RoomLeft.Task.WaitAsync(Limit);
+        Assert.Equal(["entry-joined", "room-left"], scene.Probe.Moves);
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Source_membership_and_closing(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        var room = scene.Probe.Room!;
+        await scene.CreateOtherRoomAsync();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(scene.LeaveFromOutsideAsync);
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, error.Kind);
+        Assert.Equal(InRoom, await scene.ObserveAsync());
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Probe.EntryRelease = release.Task;
+        try
+        {
+            await room.Context.LeaveActorAsync(scene.Probe.Actor!).AsTask().WaitAsync(Limit);
+            var closing = scene.CloseRoomAsync();
+            await scene.Probe.EntryStarted.Task.WaitAsync(Limit);
+            release.SetResult();
+            Assert.True(await closing.WaitAsync(Limit));
+            Assert.Equal(["entry-joined", "room-left", "closing"], scene.Probe.Moves);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Session_membership_result(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        await using var dispatch = ZLinkBoundSessionDispatchScope.Enter(
+            scene.Probe.Actor!.Context.ActorId
+        );
+        await scene.LeaveFromOutsideAsync();
+        Assert.Null(scene.Probe.Actor.Context.SpotId);
+        await scene.AssertLeftOnceAsync();
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Lifecycle_membership_completion(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        await scene.LeaveFromOutsideAsync();
+        await scene.AssertLeftOnceAsync();
+        scene.Probe.JoinCompletions.Clear();
+        scene.Probe.Moves.Clear();
+        scene.Probe.RoomLeft = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Probe.LeaveWhenJoined = true;
+        await scene.SubmitJoinAsync(Limit);
+        await scene.Probe.JoinCompleted.Task.WaitAsync(Limit);
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+            Assert.Single(scene.Probe.JoinCompletions)
+        );
+        await scene.AssertLeftOnceAsync();
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Entry_membership_callbacks(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        await scene.Probe.EntryLeft.Task.WaitAsync(Limit);
+        scene.Probe.EntryLeft = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Probe.EntryEvents.Clear();
+        await scene.LeaveFromOutsideAsync();
+        await scene.JoinRoomAsync();
+        await scene.Probe.EntryLeft.Task.WaitAsync(Limit);
+        Assert.Equal(["joined", "left"], scene.Probe.EntryEvents);
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task Leave_completion_follows_membership_section_4_1(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        await using var scene = await Scene.StartAsync(mode);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Probe.EntryRelease = release.Task;
+        try
+        {
+            var leaving = scene.LeaveInHandlerAsync();
+            await scene.Probe.EntryStarted.Task.WaitAsync(Limit);
+            await scene.Probe.LeaveReturned.Task.WaitAsync(Limit);
+            Assert.False(release.Task.IsCompleted);
+            release.SetResult();
+            Assert.Equal("ok", await leaving);
+            await scene.AssertLeftOnceAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
 
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
@@ -131,11 +288,13 @@ public sealed class ActorLeaveStoreFailureTests
             var app = builder.Build();
             await app.StartAsync();
             var scene = new Scene(app, store, probe);
-            await app
-                .Services.GetRequiredService<IZLinkSpotManager>()
-                .GetOrCreate(scene._room, "room")
-                .InMesh("leave")
-                .Async();
+            scene._roomRef = (
+                await app
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(scene._room, "room")
+                    .InMesh("leave")
+                    .Async()
+            ).Spot;
             await app
                 .Services.GetRequiredService<IZLinkActorManager>()
                 .GetOrCreate(scene._actor, "actor")
@@ -143,6 +302,39 @@ public sealed class ActorLeaveStoreFailureTests
                 .Async();
             await scene.JoinRoomAsync();
             return scene;
+        }
+
+        private SpotRef _roomRef;
+
+        public Task<bool> CloseRoomAsync() =>
+            app.Services.GetRequiredService<IZLinkSpotManager>().CloseAsync(_roomRef).AsTask();
+
+        public async Task JoinOtherAsync()
+        {
+            var id = _actor + "-other";
+            await app
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate(id, "actor")
+                .InMesh("leave")
+                .Async();
+            var reply = await app
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(id, new LJoin(_room, Limit))
+                .Async<LReply>();
+            Assert.Equal("ok", reply.Text);
+        }
+
+        public async Task CreateOtherRoomAsync() =>
+            await app
+                .Services.GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate(_room + "-other", "room")
+                .InMesh("leave")
+                .Async();
+
+        public void HoldNextWrite(Func<Task> hold)
+        {
+            store.Hold = hold;
+            FailNextActorWrite(false);
         }
 
         public void FailNextActorWrite(bool applied, bool untilCanceled = false) =>
@@ -159,18 +351,19 @@ public sealed class ActorLeaveStoreFailureTests
         public Task LeaveFromOutsideAsync() =>
             Probe.Room!.Context.LeaveActorAsync(Probe.Actor!).AsTask().WaitAsync(Limit);
 
+        public async Task SubmitJoinAsync(TimeSpan timeout) =>
+            Assert.Equal("ok", await RequestAsync(new LJoin(_room, timeout)));
+
         public async Task JoinRoomAsync(TimeSpan? timeout = null)
         {
-            Assert.Equal("ok", await RequestAsync(new LJoin(_room, timeout ?? Limit)));
+            await SubmitJoinAsync(timeout ?? Limit);
             Assert.Equal(InRoom, await ObserveAsync());
         }
 
         public async Task AssertLeftOnceAsync()
         {
             Assert.Equal(InEntry, await ObserveAsync());
-            using var limit = new CancellationTokenSource(Limit);
-            while (!Probe.Moves.Contains("room-left"))
-                await Task.Delay(5, limit.Token);
+            await Probe.RoomLeft.Task.WaitAsync(Limit);
             Assert.Equal(["entry-joined", "room-left"], Probe.Moves);
         }
 
@@ -232,6 +425,7 @@ public sealed class ActorLeaveStoreFailureTests
         private int _armed;
         private int _failures;
 
+        public Func<Task>? Hold { get; set; }
         public int Failures => Volatile.Read(ref _failures);
 
         /// <summary>Fails the next write of a record, after applying it or without.</summary>
@@ -261,6 +455,11 @@ public sealed class ActorLeaveStoreFailureTests
                 && Interlocked.Exchange(ref _armed, 0) != 0;
             if (!fails)
                 return await inner.WriteAsync(request, cancellationToken);
+            if (Hold is { } hold)
+            {
+                await hold();
+                return await inner.WriteAsync(request, cancellationToken);
+            }
             Interlocked.Increment(ref _failures);
             if (_applied)
                 await inner.WriteAsync(request, cancellationToken);
@@ -286,6 +485,20 @@ public sealed record LReply(string Text);
 
 public sealed class LeaveProbe
 {
+    public LActor? LeavingMember { get; set; }
+    public TaskCompletionSource RoomLeft { get; set; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool LeaveWhenJoined { get; set; }
+    public ConcurrentQueue<string> EntryEvents { get; } = new();
+    public TaskCompletionSource EntryLeft { get; set; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource JoinCompleted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource EntryStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource LeaveReturned { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task EntryRelease { get; set; } = Task.CompletedTask;
     public LActor? Actor { get; set; }
     public LRoom? Room { get; set; }
 
@@ -302,6 +515,8 @@ public sealed class LActor(IZLinkActorContext context, LeaveProbe probe) : IZLin
     public ValueTask OnJoinCompletedAsync(ZLinkActorJoinCompletion completion, CancellationToken ct)
     {
         probe.JoinCompletions.Enqueue(completion);
+        if (probe.LeaveWhenJoined || probe.LeavingMember != null)
+            probe.JoinCompleted.TrySetResult();
         return ValueTask.CompletedTask;
     }
 }
@@ -334,14 +549,20 @@ public sealed class LEntry(IZLinkEntrySpotContext context, LeaveProbe probe)
     public ValueTask OnJoinedActorAsync(LActor actor, CancellationToken ct)
     {
         probe.Moves.Enqueue("entry-joined");
-        return ValueTask.CompletedTask;
+        probe.EntryEvents.Enqueue("joined");
+        probe.EntryStarted.TrySetResult();
+        return new ValueTask(probe.EntryRelease);
     }
 
     public ValueTask OnDisconnectActorAsync(LActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
 
-    public ValueTask OnLeaveActorAsync(LActor actor, CancellationToken ct) =>
-        ValueTask.CompletedTask;
+    public ValueTask OnLeaveActorAsync(LActor actor, CancellationToken ct)
+    {
+        probe.EntryEvents.Enqueue("left");
+        probe.EntryLeft.TrySetResult();
+        return ValueTask.CompletedTask;
+    }
 }
 
 public sealed class LJoinHandler : IZLinkEntrySpotActorRequestHandler<LEntry, LActor, LJoin, LReply>
@@ -397,14 +618,23 @@ public sealed class LRoom : IZLinkSpot<LActor>
     ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
     public ValueTask OnJoinedActorAsync(LActor actor, CancellationToken ct) =>
-        ValueTask.CompletedTask;
+        _probe.LeavingMember is { } member ? Context.LeaveActorAsync(member, ct)
+        : _probe.LeaveWhenJoined ? Context.LeaveActorAsync(actor, ct)
+        : ValueTask.CompletedTask;
 
     public ValueTask OnDisconnectActorAsync(LActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
 
+    public ValueTask OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct)
+    {
+        _probe.Moves.Enqueue("closing");
+        return ValueTask.CompletedTask;
+    }
+
     public ValueTask OnLeaveActorAsync(LActor actor, CancellationToken ct)
     {
         _probe.Moves.Enqueue("room-left");
+        _probe.RoomLeft.TrySetResult();
         return ValueTask.CompletedTask;
     }
 }
@@ -420,7 +650,8 @@ public sealed class LRoomWhereHandler : IZLinkSpotActorRequestHandler<LRoom, LAc
     ) => ValueTask.FromResult(new LReply("room"));
 }
 
-public sealed class LLeaveHandler : IZLinkSpotActorRequestHandler<LRoom, LActor, LLeave, LReply>
+public sealed class LLeaveHandler(LeaveProbe probe)
+    : IZLinkSpotActorRequestHandler<LRoom, LActor, LLeave, LReply>
 {
     public async ValueTask<LReply> HandleAsync(
         LRoom spot,
@@ -433,6 +664,7 @@ public sealed class LLeaveHandler : IZLinkSpotActorRequestHandler<LRoom, LActor,
         try
         {
             await spot.Context.LeaveActorAsync(actor, ct);
+            probe.LeaveReturned.TrySetResult();
             return new LReply("ok");
         }
         catch (ZLinkFrameworkException error)
