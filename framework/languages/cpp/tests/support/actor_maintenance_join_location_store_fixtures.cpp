@@ -8,8 +8,16 @@ namespace zlink::framework::test::actor_maintenance_join
 {
 fw::task_t<fw::store_read_result_t> observed_location_store_t::read (fw::store_key_t key)
 {
+    std::function<fw::task_t<void> ()> before_read;
+    {
+        std::lock_guard lock (_mutex);
+        if (key.value == _before_read_key)
+            before_read = std::exchange (_before_read, {});
+    }
+    if (before_read)
+        co_await before_read ();
     count_accepted_read (key);
-    auto result = co_await _inner.read (key);
+    auto result = co_await _inner->read (key);
     std::function<fw::task_t<void> ()> after_read;
     {
         std::lock_guard lock (_mutex);
@@ -33,7 +41,7 @@ observed_location_store_t::scan (fw::store_scan_request_t request)
     }
     if (before_scan)
         co_await before_scan ();
-    co_return co_await _inner.scan (std::move (request));
+    co_return co_await _inner->scan (std::move (request));
 }
 
 fw::task_t<fw::store_write_result_t>
@@ -58,7 +66,7 @@ observed_location_store_t::write (fw::store_write_request_t request)
     }
     if (before_write)
         co_await before_write ();
-    auto result = co_await _inner.write (std::move (request));
+    auto result = co_await _inner->write (std::move (request));
     if (intercepted) {
         std::lock_guard lock (_mutex);
         _intercepted_write_conflicted = std::holds_alternative<fw::store_write_conflict_t> (result);
@@ -87,6 +95,14 @@ void observed_location_store_t::after_next_read (std::string key,
     std::lock_guard lock (_mutex);
     _held_read_key = std::move (key);
     _after_read = std::move (action);
+}
+
+void observed_location_store_t::before_read (std::string key,
+                                             std::function<fw::task_t<void> ()> action)
+{
+    std::lock_guard lock (_mutex);
+    _before_read_key = std::move (key);
+    _before_read = std::move (action);
 }
 
 void observed_location_store_t::observe (std::function<fw::task_t<void> ()> after_write)

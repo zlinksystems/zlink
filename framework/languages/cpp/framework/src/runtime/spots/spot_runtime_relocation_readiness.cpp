@@ -773,11 +773,11 @@ task_t<bool> spot_node_runtime_t::relocation_ready_async () const
     return state->lane.run_task ([state] {
         for (const auto &[_, context] : state->spot_contexts_by_id) {
             const auto state = context._state;
-            if (!state)
+            if (!state || state->closed)
                 continue;
             // The first message of an Instance Spot exists only in this node's memory. Its
             // preparation holds the queue until that handler ends, so the Spot moves after it.
-            if (state->is_instance_spot () && !state->closed && state->close_reservation == 0
+            if (state->is_instance_spot () && state->close_reservation == 0
                 && state->spot_serial_executor
                 && state->spot_serial_executor->preparation_operation ())
                 return false;
@@ -807,7 +807,8 @@ spot_node_runtime_t::relocation_units_t spot_node_runtime_t::collect_relocation_
                                 state->object_generation,
                                 !state->is_instance_spot ()
                                   && state->execution_mode == user_spot_execution_mode_t::per_actor,
-                                {}});
+                                {},
+                                state});
     }
     for (const auto &actor : inventory) {
         auto ref = ::zlink::framework::detail::actor_ref_access_t::make (
@@ -820,11 +821,49 @@ spot_node_runtime_t::relocation_units_t spot_node_runtime_t::collect_relocation_
               return !unit.per_actor_shell;
           });
         if (spot != units.spots.end ())
-            spot->actors.push_back (std::move (ref));
+            spot->actors.push_back ({std::move (ref), actor.owner.authority_owner_generation});
         else
-            units.standalone_actors.push_back (std::move (ref));
+            units.standalone_actors.push_back (
+              {std::move (ref), actor.owner.authority_owner_generation});
     }
     return units;
+}
+
+task_t<bool>
+spot_node_runtime_t::closed_before_relocation (const spot_relocation_unit_t &unit,
+                                               std::chrono::steady_clock::time_point deadline) const
+{
+    const auto [evicted, decision] =
+      co_await _state->lane.run_task ([activation = unit.activation] {
+          return std::pair{activation->closed == spot_close_reason_t::idle_evicted,
+                           activation->closing_decision};
+      });
+    if (evicted || !decision)
+        co_return evicted;
+    const auto accepted = co_await runtime::observe_until (decision->task (), deadline);
+    co_return accepted.value ();
+}
+
+task_t<bool>
+spot_node_runtime_t::closed_before_relocation (const actor_ref_t &actor,
+                                               std::chrono::steady_clock::time_point deadline) const
+{
+    const auto [ended, destroy] = co_await _state->lane.run_task (
+      [state = _state, key = actor_key (actor), generation = actor.object_generation ()] {
+          const auto cleanup = state->actor_cleanups.find (key);
+          const bool destroyed = cleanup != state->actor_cleanups.end ()
+                                 && cleanup->second.generation == generation
+                                 && cleanup->second.destroyed;
+          return std::pair{destroyed, state->close_actor_authority
+                                        ? state->actor_destroy (key, generation)
+                                        : nullptr};
+      });
+    if (ended || !destroy)
+        co_return ended;
+    const auto accepted = co_await runtime::observe_until (destroy->accepted.task (), deadline);
+    if (!accepted && !destroy->accepted.task ().await_ready ())
+        accepted.value ();
+    co_return accepted &&accepted.value ();
 }
 
 task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_relocation_units () const
