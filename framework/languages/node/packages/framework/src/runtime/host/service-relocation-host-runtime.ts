@@ -226,7 +226,10 @@ import {
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
 import { hasReachedAuthorityRelocationPhase } from '../locations/authority-relocation-record';
-import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
+import {
+  isIndeterminateLocationStoreFailure,
+  throwIfOperationExpired
+} from '../locations/location-store-failure';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from '../locations/domain-store-contract';
 import type {
   ZLinkAggregateFence,
@@ -1518,8 +1521,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (!this.targetReadyResponses.delete(operationKey)) return;
     const stage = this.targetStages.get(operationKey);
     if (stage === undefined) return;
-    this.targetStages.delete(operationKey);
-    void this.abortTargetStage(stage).catch((error) => {
+    const discard = this.discardTargetStage(operationKey, stage);
+    this.trackTargetFinalize(stage, discard);
+    void discard.catch((error) => {
       this.diagnostic('error', '[zlink.runtime.relocation.ready_expired_abort_failed]', {
         detail: { operationKey },
         error
@@ -4409,6 +4413,88 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     return cleared;
   }
 
+  private async awaitTargetCleanup(
+    stagingId: string,
+    stage: LocalStage,
+    deadlineUnixMs: bigint,
+    signal: AbortSignal
+  ): Promise<void> {
+    throwIfOperationExpired(signal, deadlineUnixMs);
+    const remaining = Number(deadlineUnixMs - BigInt(Date.now()));
+    const timeout = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DeadlineExceeded,
+      'Relocation source operation deadline exceeded waiting for target cleanup.'
+    );
+
+    const deadline = new AbortController();
+    const timer = scheduleDeadline(() => deadline.abort(timeout), remaining);
+    const waiting = combineAbortSignals([signal, deadline.signal]);
+    try {
+      await raceAbort(this.settlePreviousTarget(stagingId, stage, waiting.signal), waiting.signal);
+      throwIfOperationExpired(signal, deadlineUnixMs);
+    } finally {
+      timer.cancel();
+      waiting.dispose();
+    }
+  }
+
+  private async settlePreviousTarget(
+    stagingId: string,
+    stage: LocalStage,
+    signal: AbortSignal
+  ): Promise<void> {
+    while (stage.terminal === undefined) {
+      signal.throwIfAborted();
+      if (this.targetStages.get(stagingId) !== stage) return;
+      if (this.targetStageSealed(stage)) {
+        this.trackTargetFinalize(stage, this.discardTargetStage(stagingId, stage));
+        break;
+      }
+      // The representative row fences the whole inventory. Preserve can already
+      // have been followed by another capture under the same source tenure.
+      const { prepared } = stage.offer.reservation;
+      const primary = stage.staging.primaryAuthorityKey;
+      const expected =
+        'actor' in prepared
+          ? prepared.actor.expected
+          : prepared.plan.participants.find(({ key }) => key.value === primary.value)!.expected;
+      const current = await this.requireLocationStore()
+        .readAuthority(primary, signal)
+        .catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+          return undefined;
+        });
+      signal.throwIfAborted();
+      if (stage.finalize !== undefined) break;
+      if (
+        current?.kind === 'snapshot' &&
+        ((isSourceOwner(current, expected) && !isExactSourceAuthority(current, expected)) ||
+          (current.relocation?.relocationId === stage.staging.envelope.aggregateId &&
+            hasReachedAuthorityRelocationPhase(current.relocation, 'committed')))
+      ) {
+        // Settlement belongs to the old attempt even if the new Prepare expires.
+        void this.beginTargetFinalize(
+          stage.offer.reservation.plan.targetDescriptor.meshName,
+          stagingId,
+          stage
+        ).catch((error) =>
+          this.diagnostic('error', '[zlink.runtime.relocation.location_update_failed]', { error })
+        );
+        break;
+      }
+      await waitForRelocationRetry(RELOCATION_AUTHORITY_RETRY_DELAY_MS, signal);
+    }
+    await stage.terminal;
+    if (this.targetStages.get(stagingId) === stage) {
+      const error = new Error('Previous relocation target cleanup left staging in place.');
+      this.diagnostic('error', '[zlink.runtime.relocation.target_cleanup_failed]', {
+        detail: { stagingId },
+        error
+      });
+      throw error;
+    }
+  }
+
   /** Restores the hidden object and its saved-work prefix before Ready. */
   async handlePrepareControl(
     meshName: string,
@@ -4534,12 +4620,26 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           'Actor Join recovery has no admission claimed by this Restore attempt.'
         );
       }
-      const inventory = await this.resolveTargetParticipantInventory(
-        meshName,
-        request,
-        envelope,
-        signal
-      );
+      let inventory: Awaited<
+        ReturnType<ZLinkHostServiceRelocationRuntime['resolveTargetParticipantInventory']>
+      >;
+      // Re-read the sealed inventory after each terminal. Publication can change the
+      // source, and different members of an aggregate can overlap different attempts.
+      for (;;) {
+        inventory = await this.resolveTargetParticipantInventory(
+          meshName,
+          request,
+          envelope,
+          signal
+        );
+        const previous = [...this.targetStages].find(
+          ([id, stage]) =>
+            id !== stagingId &&
+            inventory.envelope.participants.some(({ key }) => stage.staging.hidden.has(key))
+        );
+        if (previous === undefined) break;
+        await this.awaitTargetCleanup(previous[0], previous[1], request.deadlineUnixMs, signal);
+      }
       const inventoryEnvelope = attachCanonicalBoundSessions(inventory.envelope, request, meshName);
       validatePrepareEnvelope(request, inventoryEnvelope);
       releaseActivation =
@@ -5004,13 +5104,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       );
     } catch (error) {
       this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
-      this.targetStages.delete(stagingId);
       this.targetAssemblies.delete(stagingId);
       if (!authorityCommitted) {
         // abortTargetStage may already have assigned failed before throwing.
-        if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stage);
+        try {
+          if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stage);
+        } finally {
+          this.targetStages.delete(stagingId);
+        }
         throw error;
       }
+      this.targetStages.delete(stagingId);
       stage.phase = 'failed';
       for (const hidden of stage.staging.hidden.values()) hidden.cancelIngress?.(error);
       if (authority !== undefined) {
