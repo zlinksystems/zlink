@@ -355,6 +355,12 @@ void reliable_send (std::string_view scheme,
         auto held = session.held_packet.get_future ();
         auto other = session.other_packet.get_future ();
         std::atomic_bool elapsed{false};
+        const bool progress = contract == "admission-progress";
+        const auto base = std::chrono::steady_clock::now ();
+        std::atomic_int tick{0};
+        auto guard = base;
+        std::promise<void> second_ready;
+        bool second = true;
         bool checking = false;
         int monitor_turns = 0;
         bool exceeded = false;
@@ -365,6 +371,10 @@ void reliable_send (std::string_view scheme,
         (void) access::observe_shutdown (
           host, {.defer_connection_ready =
                    [&] (const auto &event) {
+                       if (!first && progress && std::exchange (second, false)) {
+                           second_ready.set_value ();
+                           return true;
+                       }
                        if (!std::exchange (first, false))
                            return false;
                        if (contract == "admission-order")
@@ -378,11 +388,25 @@ void reliable_send (std::string_view scheme,
                    },
                  .admission_now =
                    [&] {
+                       if (progress)
+                           return base + std::chrono::milliseconds (tick.load ());
                        checking = elapsed.load ();
-                       return std::chrono::steady_clock::now () + (checking ? 10s : 0s)
+                       return std::chrono::steady_clock::now () + (checking ? 12s : 0s)
                               + monitor_turns * 5s;
                    },
                  .admission_monitor = [&] () -> std::optional<zlink::monitor_event_t> {
+                     if (progress && tick >= 5000 && tick <= 10001) {
+                         if (monitor_turns++ == 0)
+                             guard = std::chrono::steady_clock::now () + 5s;
+                         if (std::chrono::steady_clock::now () >= guard) {
+                             exceeded = true;
+                             return std::nullopt;
+                         }
+                         zlink::monitor_event_t unrelated{};
+                         unrelated.event = zlink::monitor_event::disconnected;
+                         unrelated.routing_id = zlink::routing_id_t::from ("other");
+                         return unrelated;
+                     }
                      if (checking && contract == "admission-expiry") {
                          if (monitor_turns == 0) {
                              ++monitor_turns;
@@ -443,6 +467,43 @@ void reliable_send (std::string_view scheme,
         const auto [error, pong] = control_contract::read_server_frame (blocked);
         require (!error && pong == control_contract::frame ("$zlink.heartbeat.pong"),
                  "control fence");
+        if (progress) {
+            const auto fence = [&] (tcp::socket &socket) {
+                boost::asio::write (socket, boost::asio::buffer (ping));
+                const auto result = control_contract::read_server_frame (socket);
+                require (!result.first && result.second == pong, "admission progress fence");
+            };
+            tcp::socket next (io);
+            next.connect (address);
+            require (second_ready.get_future ().wait_for (2s) == std::future_status::ready,
+                     "second admission");
+            tick = 1;
+            send (next, "First");
+            fence (next);
+            tcp::socket live (io);
+            live.connect (address);
+            fence (live);
+            tick = 5000;
+            fence (live);
+            tick = 5001;
+            send (live, "Other");
+            fence (live);
+            const bool dispatched = other.wait_for (2s) == std::future_status::ready;
+            tick = 10000;
+            fence (live);
+            const auto remaining = jobs->snapshot ().queued_application_jobs;
+            tick = 10001;
+            fence (live);
+            const auto final_count = jobs->snapshot ().queued_application_jobs;
+            tick = 10002;
+            host.stop ();
+            std::cout << "monitor turns " << monitor_turns << " queued " << remaining << " then "
+                      << final_count << "\n";
+            require (dispatched && monitor_turns > 0 && !exceeded && remaining == 1
+                       && final_count == 0,
+                     "admission progress");
+            return;
+        }
         const auto before = creations.load ();
         const auto waiting = jobs->snapshot ().queued_application_jobs;
         if (contract == "admission-stop" || contract == "admission-retirement"
@@ -910,7 +971,8 @@ int main (int argc, char **argv)
             if (std::string_view (argv[1]) == "delayed-ready")
                 for (const auto scenario :
                      {"admission-order", "admission-retirement", "admission-expiry",
-                      "admission-stop", "admission-failure", "admission-ended"})
+                      "admission-stop", "admission-failure", "admission-ended",
+                      "admission-progress"})
                     reliable_send ("tcp", "", "", false, scenario);
             return 0;
         }

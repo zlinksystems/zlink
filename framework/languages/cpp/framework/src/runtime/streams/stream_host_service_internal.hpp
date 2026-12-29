@@ -311,6 +311,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
         zlink::routing_id_t rid;
         session_liveness_t::clock_t::time_point due;
         std::vector<pending_packet_t> packets;
+        bool confirming = false;
     };
 
     using waiting_t = std::list<pending_connection_t>;
@@ -404,13 +405,11 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     session_liveness_t::clock_t::time_point admission_now () const;
     void expire_pending_connections (session_liveness_t::clock_t::time_point cut);
-    void
-    drain_core_monitor_events (std::optional<session_liveness_t::clock_t::time_point> cut = {});
+    void drain_core_monitor_events ();
 
     void handle_core_monitor_event (const zlink::monitor_event_t &monitor_event);
 
     std::vector<pending_packet_t> take_pending_locked (core_admission_t &admission);
-    void settle_pending_connections ();
     std::shared_ptr<core_session_t>
     create_core_session (const zlink::routing_id_t &rid,
                          const zlink::monitor_event_t *ready = nullptr,
@@ -539,6 +538,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::map<std::string, core_admission_t> _core_sessions;
     // One reader and one node timeout keep arrival order equal to deadline order.
     waiting_t _core_waiting;
+    waiting_t _core_confirming;
+    bool _monitor_more = false;
     struct creation_failure_t
     {
         zlink::routing_id_t rid;

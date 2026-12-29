@@ -467,10 +467,14 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 _core_expiry.begin_turn ();
                 const auto started = clock::now ();
                 auto timeout = _core_expiry.poll_timeout (pollin_armed, started);
-                if (!_core_waiting.empty () && timeout.count () < 0) {
+                if (_monitor_more)
+                    timeout = std::chrono::milliseconds::zero ();
+                else if (!_core_waiting.empty ()) {
                     const auto due = _core_waiting.front ().due;
-                    timeout = std::chrono::ceil<std::chrono::milliseconds> (std::max (due, started)
-                                                                            - started);
+                    const auto delay = std::chrono::ceil<std::chrono::milliseconds> (
+                      std::max (due, started) - started);
+                    if (timeout.count () < 0 || delay < timeout)
+                        timeout = delay;
                 }
                 const bool probe = timeout == std::chrono::milliseconds::zero ();
                 auto cut = probe ? started : clock::time_point::min ();
@@ -562,8 +566,10 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 _core_expiry.finish_turn (cut, settle);
                 _core_expiry.advance (clock::now (), settle);
                 drain_pending_core_work ();
-                if (!_core_waiting.empty ())
-                    settle_pending_connections ();
+                if (_monitor_more
+                    || (!_core_waiting.empty ()
+                        && (draining () || _core_waiting.front ().due <= admission_now ())))
+                    drain_core_monitor_events ();
             }
         }
         catch (...) {
@@ -630,7 +636,7 @@ stream_host_service_t::listener_t::take_pending_locked (core_admission_t &admiss
         return {};
     auto waiting = *admission.waiting;
     auto packets = std::move (waiting->packets);
-    _core_waiting.erase (waiting);
+    (waiting->confirming ? _core_confirming : _core_waiting).erase (waiting);
     admission.waiting.reset ();
     return packets;
 }
@@ -644,24 +650,12 @@ std::chrono::steady_clock::time_point stream_host_service_t::listener_t::admissi
     return session_liveness_t::clock_t::now ();
 }
 
-void stream_host_service_t::listener_t::settle_pending_connections ()
-{
-    // Unlike session heartbeat, admission time runs even with no reader supply.
-    const auto cut = admission_now ();
-    if (draining ())
-        expire_pending_connections (cut);
-    else if (_core_waiting.front ().due <= cut)
-        drain_core_monitor_events (cut);
-}
-
 void stream_host_service_t::listener_t::expire_pending_connections (
   session_liveness_t::clock_t::time_point cut)
 {
-    while (!_core_waiting.empty ()) {
+    while (!_core_confirming.empty () && (draining () || _core_confirming.front ().due <= cut)) {
         const bool sealed = draining ();
-        if (!sealed && _core_waiting.front ().due > cut)
-            break;
-        const auto rid = _core_waiting.front ().rid;
+        const auto rid = _core_confirming.front ().rid;
         if (!sealed && _monitoring)
             detail::monitoring_runtime_t (_monitoring)
               .publish_socket ({_stream.name, detail::socket_event_kind_t::handshake_failed});
@@ -669,17 +663,37 @@ void stream_host_service_t::listener_t::expire_pending_connections (
     }
 }
 
-void stream_host_service_t::listener_t::drain_core_monitor_events (
-  std::optional<session_liveness_t::clock_t::time_point> cut)
+void stream_host_service_t::listener_t::drain_core_monitor_events ()
 {
-    for (;;) {
+    _monitor_more = false;
+    for (std::size_t count = 0; count < dispatch_limits::receive_batch_messages; ++count) {
+        // Each connection starts its second interval when this reader observes it due.
+        // Splicing preserves the admission iterator across monitor turns.
+        if (!_core_waiting.empty () || !_core_confirming.empty ()) {
+            const auto now = admission_now ();
+            while (!_core_waiting.empty () && (draining () || _core_waiting.front ().due <= now)) {
+                auto &entry = _core_waiting.front ();
+                entry.confirming = true;
+                entry.due = session_liveness_t::due_at (now, _stream.liveness.heartbeat_timeout);
+                _core_confirming.splice (_core_confirming.end (), _core_waiting,
+                                         _core_waiting.begin ());
+            }
+            expire_pending_connections (now);
+        }
         auto monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (!monitor_event && _shutdown_test_hooks.admission_monitor)
             monitor_event = _shutdown_test_hooks.admission_monitor ();
 #endif
-        if (!monitor_event || _stop->load (std::memory_order_acquire))
-            break;
+        if (_stop->load (std::memory_order_acquire))
+            return;
+        if (!monitor_event) {
+            if (!_core_confirming.empty ())
+                expire_pending_connections (session_liveness_t::clock_t::time_point::max ());
+            if (!_core_creation_failures.empty ())
+                finish_creation_failures ();
+            return;
+        }
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (stream_host_connection_ready (*monitor_event)
             && _shutdown_test_hooks.defer_connection_ready
@@ -687,28 +701,8 @@ void stream_host_service_t::listener_t::drain_core_monitor_events (
             continue;
 #endif
         handle_core_monitor_event (*monitor_event);
-        // A normal monitor turn can cross the first deadline without an empty read.
-        // Each decision covers only the peers already due when that decision began.
-        if (_core_waiting.empty ()) {
-            cut.reset ();
-            continue;
-        }
-        const auto now = admission_now ();
-        if (!cut || _core_waiting.front ().due > *cut) {
-            if (_core_waiting.front ().due > now)
-                continue;
-            cut = now;
-        }
-        if (draining ()
-            || now >= session_liveness_t::due_at (*cut, _stream.liveness.heartbeat_timeout)) {
-            expire_pending_connections (*cut);
-            cut.reset ();
-        }
     }
-    if (cut)
-        expire_pending_connections (*cut);
-    if (!_core_creation_failures.empty ())
-        finish_creation_failures ();
+    _monitor_more = true;
 }
 
 void stream_host_service_t::listener_t::handle_core_monitor_event (
@@ -1322,8 +1316,13 @@ bool stream_host_service_t::listener_t::process_core_packet (
         if (admission.rejection_retirement || draining ())
             return false;
         if (!admission.waiting) {
+            auto first_read = received_at;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (_shutdown_test_hooks.admission_now)
+                first_read = admission_now ();
+#endif
             const auto due =
-              session_liveness_t::due_at (received_at, _stream.liveness.heartbeat_timeout);
+              session_liveness_t::due_at (first_read, _stream.liveness.heartbeat_timeout);
             admission.waiting = _core_waiting.insert (_core_waiting.end (), {rid, due, {}});
         }
         (*admission.waiting)
@@ -1415,6 +1414,7 @@ void stream_host_service_t::listener_t::close_core_sessions (
         ++_core_sessions_revision;
     }
     _core_waiting.clear ();
+    _core_confirming.clear ();
     _core_sessions_changed.notify_all ();
     for (auto &retiring : sessions) {
         begin_core_session_close (std::move (retiring.retirement_id), std::move (retiring.session),
