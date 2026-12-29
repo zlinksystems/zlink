@@ -2974,12 +2974,21 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             await WaitUntilAsync(
                 transport,
-                () => transport.SnapshotConnections().Any(row => row.DescriptorRevision == 0),
+                () =>
+                    transport
+                        .SnapshotConnections()
+                        .Any(row =>
+                            row.Endpoint == automaticDescriptor.Endpoint
+                            && row.DescriptorRevision == 0
+                        ),
                 TimeSpan.FromSeconds(5)
             );
 
             transport.RemoveManual(manualDescriptor.Endpoint);
-            Assert.Contains(transport.SnapshotConnections(), row => row.DescriptorRevision == 0);
+            Assert.Contains(
+                transport.SnapshotConnections(),
+                row => row.Endpoint == automaticDescriptor.Endpoint && row.DescriptorRevision == 0
+            );
             probe.Release.TrySetResult();
             Assert.Equal(
                 "manual-remove-drain",
