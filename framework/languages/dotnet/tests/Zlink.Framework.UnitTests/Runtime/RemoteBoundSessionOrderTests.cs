@@ -121,6 +121,70 @@ public sealed class RemoteBoundSessionOrderTests
     }
 
     [Fact]
+    public async Task Non_ok_core_completion_keeps_local_reply_reservation_until_delivery_finishes()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "local-reply-non-ok");
+        node.SetRoutingId(RoutingId.From("local-reply-non-ok"));
+        node.SetBind($"inproc://local-reply-non-ok-{Guid.NewGuid():N}");
+        node.Start();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var delivered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseDelivery = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCount = 0;
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = 91, Low = 92 },
+            BoundSessionTail = new() { SourceBindingGeneration = 15, SourceSessionSequence = 11 },
+        };
+        _ = node.RegisterBoundRequest(
+            request,
+            (_, _) =>
+            {
+                delivered.TrySetResult();
+                return new ValueTask(releaseDelivery.Task);
+            },
+            lifetime.Token,
+            reserveReply: static () => Task.CompletedTask,
+            releaseReplyReservation: () =>
+            {
+                Interlocked.Increment(ref releaseCount);
+                released.TrySetResult();
+            }
+        );
+
+        try
+        {
+            var result = await node.SubmitBoundReplyAsync(
+                node.RoutingId,
+                node.Status().LifecycleGeneration,
+                "actor",
+                new(request.Operation.High, request.Operation.Low),
+                request.BoundSessionTail,
+                () => [5, 6],
+                static _ => SubmitResult.NotConnected,
+                lifetime.Token
+            );
+
+            Assert.Equal(SubmitResult.NotConnected, result);
+            await delivered.Task.WaitAsync(lifetime.Token);
+            Assert.Equal(0, Volatile.Read(ref releaseCount));
+            releaseDelivery.TrySetResult();
+            await released.Task.WaitAsync(lifetime.Token);
+            Assert.Equal(1, Volatile.Read(ref releaseCount));
+        }
+        finally
+        {
+            releaseDelivery.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Bound_reply_to_local_owner_with_ended_request_releases_its_slot_once()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -919,6 +983,108 @@ public sealed class RemoteBoundSessionOrderTests
         Assert.Equal(new byte[] { 9 }, frames[^1]);
         Assert.Equal(acknowledged ? 2 : 1, frames.Count);
         Assert.Equal(acknowledged ? 0 : 1, failures.Count);
+    }
+
+    [Fact]
+    public async Task Failed_relay_reservation_does_not_enter_target_or_consume_caller_payload()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var session = new ZLinkManagedMeshNode(context, "relay-reservation-failure");
+        await using var owner = new ZLinkManagedMeshNode(context, "relay-reservation-failure");
+        session.SetRoutingId(RoutingId.From("relay-reservation-session"));
+        owner.SetRoutingId(RoutingId.From("relay-reservation-owner"));
+        var suffix = Guid.NewGuid().ToString("N");
+        var sessionAddress = $"inproc://relay-reservation-session-{suffix}";
+        var ownerAddress = $"inproc://relay-reservation-owner-{suffix}";
+        session.SetBind(sessionAddress);
+        owner.SetBind(ownerAddress);
+        session.ConnectPeer(ownerAddress, owner.RoutingId);
+        owner.ConnectPeer(sessionAddress, session.RoutingId);
+
+        var operation = session.AllocateOperationId();
+        var source = new ZLinkServiceWireCodec.RequestSourceFence(
+            "session-owner",
+            1,
+            session.RoutingId,
+            session.Status().LifecycleGeneration
+        );
+        session.SetLocalRequestSourceFence(source);
+        var request = new Pb.ActorRequest
+        {
+            Operation = new() { High = operation.High, Low = operation.Low },
+            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+        };
+        var reservationEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var relayCount = 0;
+        session.RegisterBoundRequest(
+            request,
+            static (_, _) => ValueTask.CompletedTask,
+            CancellationToken.None,
+            reserveReply: () =>
+            {
+                reservationEntered.TrySetResult();
+                return Task.FromException(new ObjectDisposedException("reply reservation"));
+            },
+            releaseReplyReservation: static () => { }
+        );
+        session.SetRelocationReplyRelayTarget(
+            new ZLinkRelocationReplyTarget(
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref relayCount);
+                    return new ZLinkRelocationReplyCompletion(
+                        ZLinkRelocationReplyCompletionState.TerminalReceived,
+                        source,
+                        null
+                    );
+                }
+            )
+        );
+        session.Start();
+        owner.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        while (session.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var relay = new ZLinkServiceWireCodec.ReplyRelayRecord(
+            operation,
+            operation.Low,
+            new(4, 7),
+            owner.Status().LifecycleGeneration,
+            new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+                "owner",
+                2,
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                "store"
+            ),
+            1,
+            1,
+            (uint)RequestResult.Ok,
+            default
+        );
+        using var payload = Message.From("reply payload");
+        var send = owner
+            .RelayRelocationReplyAsync(
+                session.RoutingId,
+                relay,
+                source,
+                [payload],
+                TimeSpan.FromSeconds(5),
+                token
+            )
+            .AsTask();
+
+        await reservationEntered.Task.WaitAsync(token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(token));
+        Assert.Equal(0, Volatile.Read(ref relayCount));
+        Assert.False(MessageTestAssertions.IsDisposed(payload));
     }
 
     [Theory]
