@@ -239,7 +239,9 @@ export interface ZLinkBackendMeshNode {
       readonly endpoint: string;
     }[]
   ): void;
-  onPeerDisconnected?(handler: (endpoint: string) => void): void;
+  onPeerDisconnected?(
+    handler: (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+  ): void;
   forgetPeer?(nodeRoutingId: string, lifecycleGeneration: bigint): void;
   expectPeer?(peer: {
     readonly nodeRoutingId: string;

@@ -302,6 +302,32 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   lease = { kind: 'missing', storeNow: new Date(2_000) };
   await sources.observeLiveDescriptors('mesh', rows);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
+  assert.equal(
+    sources.isTargetCandidateEligible('mesh', 'peer', 1n, true),
+    false,
+    'confirmed lease loss remains ineligible during the recovery defer window'
+  );
+  for (const invalidLease of [
+    liveLease('owner', 2n),
+    {
+      kind: 'found',
+      token: { ownerId: 'owner', leaseGeneration: 1n },
+      leaseExpiresAt: new Date(1_000),
+      storeNow: new Date(2_000)
+    }
+  ]) {
+    const invalidSources = new ZLinkRequestSourceResolver({
+      listMeshNodes: async () => [locationDescriptor()],
+      readOwnerLease: async () => invalidLease
+    });
+    await invalidSources.observeLiveDescriptors('mesh', [locationDescriptor()]);
+    assert.equal(
+      invalidSources.isTargetCandidateEligible('mesh', 'peer', 1n, true),
+      false,
+      'a mismatched or expired lease remains ineligible during recovery deferral'
+    );
+    invalidSources.dispose();
+  }
 
   rows = [];
   let descriptorNotifications = 0;
@@ -311,6 +337,11 @@ test('Location owner observations exclude confirmed loss and preserve unverified
   });
   await sources.observeLiveDescriptors('mesh', rows);
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), false);
+  assert.equal(
+    sources.isTargetCandidateEligible('mesh', 'peer', 1n, true),
+    true,
+    'a descriptor omitted from a recovery scan may be deferred'
+  );
   assert.ok(descriptorNotifications > 0);
   sources.forgetTargetCandidate('mesh', 'peer', 1n, 'tcp://peer:9000');
   assert.equal(sources.isTargetCandidateEligible('mesh', 'peer', 1n), true);

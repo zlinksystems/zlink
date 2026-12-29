@@ -352,13 +352,21 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           errorSink: this.options.errorSink
         });
-        node.setTargetCandidateEligibility?.(
-          (nodeRoutingId, nodeGeneration) =>
-            location.requestSources.isTargetCandidateEligible(
-              capability.local.meshName,
-              nodeRoutingId,
-              nodeGeneration
-            ) || reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
+        node.setTargetCandidateEligibility?.((nodeRoutingId, nodeGeneration) =>
+          location.requestSources.isTargetCandidateEligible(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            reconciler.shouldDeferMissingTarget(nodeRoutingId, nodeGeneration)
+          )
+        );
+        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) =>
+          location.requestSources.forgetTargetCandidate(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            endpoint
+          )
         );
         this.unsubscribeTargetCandidateChanges.push(
           location.requestSources.onPlacementChanged(capability.local.meshName, () =>

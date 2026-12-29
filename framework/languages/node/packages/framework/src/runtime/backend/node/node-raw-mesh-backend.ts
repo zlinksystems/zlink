@@ -258,7 +258,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private defaultRequestTimeoutMs?: number;
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
-  private readonly peerDisconnectedHandlers = new Set<(endpoint: string) => void>();
+  private readonly peerDisconnectedHandlers = new Set<
+    (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+  >();
   constructor(
     private readonly meshName: string,
     routingId: string | undefined,
@@ -363,7 +365,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.protocolError = handler;
   }
 
-  onPeerDisconnected(handler: (endpoint: string) => void): void {
+  onPeerDisconnected(
+    handler: (nodeRoutingId: string, endpoint: string, lifecycleGeneration: bigint) => void
+  ): void {
     this.peerDisconnectedHandlers.add(handler);
   }
 
@@ -520,8 +524,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           }
         }
       },
-      onPeerDisconnected: (_nodeRoutingId, endpoint) => {
-        for (const handler of this.peerDisconnectedHandlers) handler(endpoint);
+      onPeerDisconnected: (nodeRoutingId, endpoint, lifecycleGeneration) => {
+        for (const handler of this.peerDisconnectedHandlers) {
+          handler(nodeRoutingId, endpoint, lifecycleGeneration);
+        }
       }
     });
     if (this.storeContacts !== undefined) {

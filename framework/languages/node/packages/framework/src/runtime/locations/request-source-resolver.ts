@@ -183,7 +183,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
   isTargetCandidateEligible(
     meshName: string,
     nodeRoutingId: string,
-    nodeGeneration: bigint
+    nodeGeneration: bigint,
+    deferMissingDescriptor = false
   ): boolean {
     const observation = this.state.meshes.get(meshName);
     if (observation === undefined) return true;
@@ -198,7 +199,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       if (entry === undefined) continue;
       if (entry.appliedDescriptorSeq < observation.read) {
         entry.retainInvalidCandidate = true;
-        return false;
+        return deferMissingDescriptor;
       }
       if (this.usableVerified(entry) !== undefined) return true;
       // New peers and Store failures remain candidates until an exact read confirms
