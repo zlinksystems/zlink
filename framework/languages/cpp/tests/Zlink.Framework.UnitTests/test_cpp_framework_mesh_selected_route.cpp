@@ -370,6 +370,57 @@ TEST (CppFrameworkMeshSelectedRoute, ReplacedIntentFailsWaitingRequestBeforeHeal
     target.close ();
 }
 
+TEST (CppFrameworkMeshSelectedRoute, RequestResultsFollowRouteObservation)
+{
+    mesh::raw_mesh_node_owner_t source (options ("results-source", 101));
+    mesh::raw_mesh_node_owner_t target (options ("results-target", 201));
+    source.start ();
+    target.start ();
+    const auto descriptor = target.topology ().local_descriptor ();
+    const auto &rid = descriptor.node_routing_id;
+    ASSERT_TRUE (source.connect_peer (target.endpoint (), descriptor));
+    ASSERT_TRUE (pump_until ({&source, &target}, [&] { return source.peer_route (rid).second; }));
+    source.disconnect_peer_intent (target.endpoint ());
+    // Poll without taking the snapshot. The first request still sees the last observation.
+    const auto deadline = std::chrono::steady_clock::now () + 3s;
+    for (;;) {
+        auto ready = source.wait_for_activity (100ms);
+        ASSERT_TRUE (ready);
+        if (static_cast<short> (*ready) & static_cast<short> (zlink::poll_event_flag_t::pollroute))
+            break;
+        ASSERT_LT (std::chrono::steady_clock::now (), deadline);
+    }
+    ASSERT_TRUE (source.peer_route (rid).second);
+    using terminal_t = zlink::framework::runtime::foundation::operation_terminal_t;
+    auto request = [&] (auto timeout, auto completion) {
+        return source.request_to_node (
+          rid, protocol::application_payload_t{"admission.probe", "application/json", {123, 125}},
+          timeout, [completion] (auto result, auto) {
+              completion->complete (zlink::framework::result_t<terminal_t>::success (result));
+          });
+    };
+    using result_source_t = zlink::framework::task_completion_source_t<terminal_t>;
+    auto first = std::make_shared<result_source_t> ();
+    auto rejected = first->task ();
+    auto submitted = request (3s, first);
+    ASSERT_TRUE (pump_until ({&source}, [&] { return rejected.await_ready (); }));
+    EXPECT_EQ (terminal_t::transport_failed, rejected.result ().value ());
+    ASSERT_TRUE (submitted.await_ready ());
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::unavailable,
+               submitted.result ().error_kind ());
+    ASSERT_TRUE (pump_until ({&source}, [&] { return !source.peer_route (rid).first; }));
+    auto second = std::make_shared<result_source_t> ();
+    auto expired = second->task ();
+    auto waiting = request (250ms, second);
+    EXPECT_FALSE (waiting.await_ready ());
+    ASSERT_TRUE (pump_until ({&source}, [&] { return expired.await_ready (); }));
+    EXPECT_EQ (terminal_t::timed_out, expired.result ().value ());
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded,
+               waiting.result ().error_kind ());
+    source.close ();
+    target.close ();
+}
+
 TEST (CppFrameworkMeshSelectedRoute, AdmissionDeadlineExpiresWithoutBindingSubmission)
 {
     mesh::raw_mesh_node_owner_t source (options ("deadline-source", 101));
