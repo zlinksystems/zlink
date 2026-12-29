@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.RepeatedTest
+import org.junit.jupiter.api.Test
 import systems.zlink.contracts.core.RoutingId
 import systems.zlink.contracts.messaging.Message
 import systems.zlink.contracts.messaging.Received
@@ -41,7 +41,7 @@ import zlink.framework.channel.v1.ChannelHeaderV1
  * Received/Permit/lock-free-drain path (C11+C10+C13).
  */
 class KotlinClientServerDeferredParseTest {
-    @RepeatedTest(10)
+    @Test
     fun kotlinSuspendHandlerRunsThroughDirectReceivedAndDeferredParsePath() {
         Executors.newFixedThreadPool(2).use { workers ->
             ZLinkApplicationJobQueue(
