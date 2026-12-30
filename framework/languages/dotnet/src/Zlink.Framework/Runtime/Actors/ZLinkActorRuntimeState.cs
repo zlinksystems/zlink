@@ -398,7 +398,8 @@ internal sealed class ZLinkActorRuntimeState(
     /// was retired must not invoke unstarted Join completion callbacks.
     /// </summary>
     internal bool CanDeliverJoinCompletion(IZLinkActor actor) =>
-        ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost && ReferenceEquals(Actor, actor);
+        ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost
+        && ReferenceEquals(Actor, actor);
 
     // The Spots whose Actor lane holds the work of the running application turn and lifecycle
     // turn. A Leave can commit while that work waits, so Activation may already name another

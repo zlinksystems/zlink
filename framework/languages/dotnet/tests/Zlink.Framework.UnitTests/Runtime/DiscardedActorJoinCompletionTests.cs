@@ -10,7 +10,7 @@ using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
-using Zlink.Framework.Provider.Abstractions;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -282,7 +282,8 @@ public sealed class DiscardedActorJoinCompletionTests
             _locations = app.Services.GetRequiredService<ZLinkLocationRuntime>();
             _flowListener = flowListener;
             Probe = app.Services.GetRequiredService<DiscardedJoinProbe>();
-            app.Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            app
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
                 .ErrorSink.UnhandledCallbackException += error =>
                 Probe.UnhandledCallbackExceptions.Enqueue(error);
         }
@@ -591,10 +592,7 @@ public sealed class DiscardedActorJoinCompletionTests
             string actorId,
             ZLinkMessage request,
             CancellationToken ct
-        ) =>
-            probe.OnActorJoin is { } hook
-                ? await hook(ct)
-                : ZLinkSpotActorJoinResult.Accept();
+        ) => probe.OnActorJoin is { } hook ? await hook(ct) : ZLinkSpotActorJoinResult.Accept();
 
         public ValueTask OnJoinedActorAsync(DiscardedJoinActor actor, CancellationToken ct) =>
             ValueTask.CompletedTask;

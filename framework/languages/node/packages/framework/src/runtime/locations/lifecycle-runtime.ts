@@ -106,9 +106,7 @@ export interface IZLinkLocationLifecycleRuntime {
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;
   discardSteadyExecution?(owner: object): boolean;
-  executionDecision?(
-    owner: object | undefined
-  ): import('../admission').ZLinkExecutionDecision;
+  executionDecision?(owner: object | undefined): import('../admission').ZLinkExecutionDecision;
   onOwnerLeaseEnded?(listener: () => void): () => void;
   readonly ownerId: string;
   readonly currentOwnerToken?: ZLinkLocationOwnerToken;

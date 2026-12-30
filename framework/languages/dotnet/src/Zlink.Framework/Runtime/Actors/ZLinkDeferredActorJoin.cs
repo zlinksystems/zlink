@@ -334,7 +334,9 @@ internal sealed class ZLinkDeferredActorJoin(
                         // Only a confirmed Preserve allows the source to deliver a failure.
                         if (
                             exception.Reason
-                            == Locations.ZLinkAuthorityStopFailureReason.SourcePreservedCleanupFailed
+                            == Locations
+                                .ZLinkAuthorityStopFailureReason
+                                .SourcePreservedCleanupFailed
                         )
                             completion = new ZLinkActorJoinCompletion.Failed(
                                 _operationId,

@@ -264,15 +264,16 @@ for (const status of ['accepted', 'failed']) {
       actorManager: () => h.actors
     });
     const operationId = { high: 1n, low: status === 'accepted' ? 2n : 3n };
+    const accepted = transfer.prepareDeferredJoinAccepted(
+      'actor-1',
+      operationId,
+      h.actorRef,
+      Buffer.alloc(0)
+    );
     const completion =
       status === 'accepted'
-        ? transfer.prepareDeferredJoinAccepted('actor-1', operationId, h.actorRef, Buffer.alloc(0))
-        : transfer.prepareDeferredJoinFailed(
-            'actor-1',
-            operationId,
-            h.actorRef,
-            ZLinkFrameworkErrorKind.InternalFailure
-          );
+        ? accepted
+        : { ...accepted, status: 'failed', kind: ZLinkFrameworkErrorKind.InternalFailure };
 
     const mailboxEntered = deferred();
     const releaseMailbox = deferred();
@@ -301,15 +302,16 @@ for (const status of ['accepted', 'failed']) {
       actorManager: () => h.actors
     });
     const operationId = { high: 1n, low: status === 'accepted' ? 4n : 5n };
+    const accepted = transfer.prepareDeferredJoinAccepted(
+      'actor-1',
+      operationId,
+      h.actorRef,
+      Buffer.alloc(0)
+    );
     const completion =
       status === 'accepted'
-        ? transfer.prepareDeferredJoinAccepted('actor-1', operationId, h.actorRef, Buffer.alloc(0))
-        : transfer.prepareDeferredJoinFailed(
-            'actor-1',
-            operationId,
-            h.actorRef,
-            ZLinkFrameworkErrorKind.InternalFailure
-          );
+        ? accepted
+        : { ...accepted, status: 'failed', kind: ZLinkFrameworkErrorKind.InternalFailure };
 
     await transfer.deliverDeferredJoinCompletion(
       completion,
