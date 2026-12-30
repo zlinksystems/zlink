@@ -1208,7 +1208,9 @@ public sealed class SingleDealerClientTests
     {
         // Spec 01-submit-and-completion §11: a blocked user continuation attached to one
         // ClientServer reply must not block another reply on the same channel.
+        var replies = new HoldGate();
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(replies);
         serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
             options
@@ -1216,7 +1218,7 @@ public sealed class SingleDealerClientTests
                 .Server()
                 .Listen(0)
                 .SetBindHost("127.0.0.1")
-                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>()
+                .AddRequestHandler<HeldEchoHandler, EchoReq, EchoRep>()
         );
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -1273,8 +1275,11 @@ public sealed class SingleDealerClientTests
             var req2Task = Task.Run(async () =>
             {
                 if (replyBeforeRegistration)
+                {
+                    replies.Release();
                     await second.ConfigureAwait(false);
-                await second.ContinueWith(
+                }
+                var registered = second.ContinueWith(
                     t =>
                     {
                         Assert.Equal("srv:second-sync", t.Result.Value);
@@ -1285,6 +1290,8 @@ public sealed class SingleDealerClientTests
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default
                 );
+                replies.Release();
+                await registered;
             });
 
             try
@@ -1305,6 +1312,7 @@ public sealed class SingleDealerClientTests
             }
             finally
             {
+                replies.Release();
                 cont1Release.Set();
                 cont2Release.Set();
                 await Task.WhenAll(req1Task, req2Task).WaitAsync(TimeSpan.FromSeconds(5));
