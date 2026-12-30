@@ -1379,7 +1379,35 @@ generation의 `Ready` owner이면 기존 queue를 사용한다. Record가 없을
 
 **최초 message는 저장하지 않는다.** Target은 factory와 초기화가 끝나면 그 message를 아직 열지 않은 queue의 선두에
 둔 채 `Ready`를 기록한다. 그동안 도착한 message를 최초 message 뒤에 도착한 순서로 넣은 다음 queue를 연다. 최초 message의 호출이 취소나 deadline으로 먼저 끝나도 다른 message를 `Ready` 전에 실행하지 않는다.
-Source는 최초 message를 다시 보내지 않는다.
+Source는 최초 message를 다시 보내지 않는다. 아래 표에서 target이 시작하지 않았다고 답한 request만 예외다.
+
+<a id="instance-first-request-refusal"></a>
+**Target이 최초 request를 시작하지 못했으면 그 까닭을 답하고, source는 시작하지 않은 것이 확실할 때만 다시 보낸다.**
+Target은 그 request를 queue와 activation에서 빼서 나중에도 실행되지 않게 한 뒤에 아래 첫 두 행으로 답한다. Queue를 열기 전에
+activation이 끝나면 합류한 request에도 각각 같은 답을 보낸다. Queue를 연 뒤에는 request마다 자기 결과로 답한다. `Ready` 전에 닫힌
+queue에 넣어 둔 request는 아직 수락한 것이 아니다.
+
+| Target이 확인한 것 | 답 | Source가 하는 일 |
+|---|---|---|
+| 이 node에는 만들 수 없다. 수용 공간이 없거나, `Serving`이 아니거나, 이 node가 그 type을 등록하지 않았거나, 실행 세대가 다르거나, 무효인 owner의 해제가 commit되지 않았다. | `Unavailable`, `routeNotConnected` | 그 host 실행 세대를 제외하고 authority를 다시 읽는다. `Missing`이나 owner lease가 무효인 `Ready`이면 남은 후보에 보내고, 그 밖의 상태이면 [Spot 주소 메시징 §9](../03-spot-actor/06-spot-address-messaging.ko.md#9-실패와-관측)를 따른다. |
+| 같은 type의 Instance Spot authority record가 있는데 자기 예약이 아니다. 또는 예약한 뒤 그 예약을 이어 갈 수 없게 됐고 handler를 시작하지 않았다. | `Unavailable`, `spotMoving` | 후보를 제외하지 않고 같은 §9의 절차로 authority를 다시 읽는다. |
+| Factory, 초기화 또는 handler가 실패했다. | 그 실패의 `ErrorKind`와 메시지를 담은 channel envelope의 오류 reply | 끝낸다. |
+
+- 두 행에 모두 들면 첫 행으로 답한다. 해제되지 않은 무효 owner의 record가 그렇다.
+- `routeNotConnected`는 authority를 읽어 이 activation의 예약이 없을 때만 쓴다. 결과를 모르는 `Reserve`가 남아 있으면 그
+  `reservationId`를 아래의 늦은 예약 정리에 넣은 뒤 답한다. 그 예약이 나중에 반영돼도 이 activation을 이어 가지 않는다.
+- 한 번 제외한 host 실행 세대는 그 호출이 끝날 때까지 다시 고르지 않는다. 남은 후보가 없으면 마지막에 받은 `Unavailable`로
+  끝낸다.
+- 다시 읽은 authority의 `StoreVersion`과 고른 target이 거절될 때와 같으면 바로 보내지 않는다. Authority가 바뀌었다는 알림이나
+  다음 위치 갱신을 기다린 뒤 다시 읽는다.
+- 다시 보낼 때 operation ID, payload, 원래 deadline과 reply correlation을 그대로 쓴다. Deadline이 지나면 기존 timeout 결과로
+  끝낸다.
+- 요청이 연결에 제출되지 않은 것이 확실하면 첫 행처럼 다른 후보를 고른다. 제출됐는지 알 수 없거나, 답을 받지 못했거나, 호출이
+  취소됐으면 다시 보내지 않는다. Handler가 이미 시작됐을 수 있기 때문이다.
+- One-way send는 다시 보내지 않는다. 제출이 끝난 send의 결과는 바꾸지 않고 실패를 기존 diagnostics에 기록한다.
+- **Application이 돌려준 실패는 다시 보낼 근거가 아니다.** Source는 자신이 보낸 request에 대한 command 20의 거절에 앞의 두 행의
+  failure code가 있을 때만 다시 보낸다. 셋째 행의 답은 `ErrorKind`가 `Unavailable`이어도 이 거절이 아니다. 이미 `Ready`인 Spot의
+  handler가 실패한 답도 같다.
 
 **같은 operation이 activation 중에 다시 도착하면 한 번만 실행한다.** Target은 queue를 열거나 activation이 실패로 끝날
 때까지 받은 operation의 source node RID·실행 세대와 operation ID를 memory에 둔다. 그동안 도착한 message는 합류하거나
@@ -1396,7 +1424,7 @@ message는 이미 있는 Spot에 온 message로 다룬다.
 - 다른 예약이나 다른 owner의 record이면 아래의 `Reserve` 패배 결과를 따른다.
 - 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다.
 
-**Deadline 뒤에 반영된 예약은 그 예약을 제출한 target이 지운다.** 이미 제출한 쓰기는 deadline 뒤에도 반영될 수 있으므로
+**Deadline이 지났거나 위 표로 답한 뒤에 반영된 예약은 그 예약을 제출한 target이 지운다.** 이미 제출한 쓰기는 그 뒤에도 반영될 수 있으므로
 `Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를
 갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지운 것을 확인했거나,
 제출한 쓰기가 모두 반영되지 않은 것으로 확정됐으면 그만둔다. 그 예약의 owner lease나 target lifecycle이 먼저 끝나면
@@ -1413,8 +1441,8 @@ object를 연 예약은 대상이 아니다.
 끝났을 수 있다. 결과를 받지 못한 request는 기존 완료 계약으로 끝난다.
 
 Owner lease가 무효인 steady `Ready` authority는 먼저 [§6.1](#61-read와-cas)의 해제를 요청하고, 해제가 commit되면
-`Missing`에서 `Reserve`한다. 이미 `Ready`인 authority가 유효한 다른 owner를 가리키거나 `Creating`이거나
-해제되지 않았으면, 수신 target은
+`Missing`에서 `Reserve`한다. 해제되지 않았으면 위 표의 첫 행으로 답한다. 이미 `Ready`인 authority가 유효한 다른 owner를
+가리키거나 `Creating`이면, 수신 target은
 [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)의
 `Reserve` 패배 결과를 따른다. 이전 generation의 process 내부 instance에서는 message를 실행하지 않는다. User
 Spot이거나 type이 다르면 `TypeMismatch`다. 위치 확인과 message 전달 사이에 별도의 owner
@@ -2365,6 +2393,15 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   generation을 더해 확인하고, command 20 결과는 한 번만 반환된다.
 - `Creating` record와 공간 확보·사용·반환은 각각 하나의 Store 요청으로 처리되며, 같은 공간
   정보를 Framework 내부 bytes에 중복 저장하지 않는다.
+- 수용 공간이 찼거나 수락을 닫은 host가 Instance Spot의 최초 request를 받으면, 다른 후보가 그 request를 한 번 실행하고
+  호출은 성공한다. 받을 후보가 하나도 없으면 `Unavailable`로 끝난다. 거절한 target의 `Reserve`가 늦게 반영돼도 그 target에서는
+  실행되지 않고 예약이 지워진다.
+- Target이 같은 authority를 두고 계속 `spotMoving`으로 답하면 source는 쉬지 않고 다시 보내지 않으며, deadline에 기존 timeout
+  결과로 끝난다.
+- Instance Spot의 최초 request, activation에 합류한 request와 이미 `Ready`인 Spot의 request에서 factory, 초기화나 handler가
+  Framework exception을 던지면 호출은 그 종류와 메시지로 끝난다. 종류가 `Unavailable`이거나 원인이 `spotMoving`이어도 어느
+  host에서도 그 request를 다시 실행하지 않는다.
+- 최초 request의 답을 받기 전에 연결이 끊기면 다시 보내지 않고 기존 완료 계약으로 끝낸다.
 - Instance Spot 최초 생성에서 source는 owner를 미리 만들지 않고, 하나의 target만 factory를
   실행한다. 최초 message는 저장소에 쓰이지 않고 새 Spot에서 가장 먼저 실행된다(§7.1).
 - 최초 request가 취소되거나 deadline이 지난 뒤에 도착한 message도 `Ready` 전에는 실행되지 않는다(§7.1).
