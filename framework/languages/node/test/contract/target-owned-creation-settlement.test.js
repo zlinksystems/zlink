@@ -3395,3 +3395,64 @@ test('user spot target creation cancelled in the same turn materialize resolves 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(events, ['publication.abort', 'local.discard', 'store.abort']);
 });
+
+test('user spot target creation cancelled and materialize rejects still aborts store and calls discard once', async () => {
+  const { repo: store, owner } = await createRepoFixture();
+  const events = [];
+  let resolveDiscardSeen;
+  const discardSeen = new Promise((resolve) => {
+    resolveDiscardSeen = resolve;
+  });
+  const origAbort = store.abort.bind(store);
+  store.abort = async (req) => {
+    events.push('store.abort');
+    return origAbort(req);
+  };
+  const coord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async () => undefined,
+    remoteCreate: async () => {
+      throw new Error('unused');
+    },
+    targetHost: () =>
+      makeTargetHost(
+        { value: owner },
+        { value: ZLinkFrameworkRuntimeState.Serving },
+        { value: TARGET_GEN }
+      )
+  });
+
+  let rejectMaterialize;
+  let markMaterializeStarted;
+  const materializeStarted = new Promise((resolve) => {
+    markMaterializeStarted = resolve;
+  });
+  const controller = new AbortController();
+  const record = makeSpotRecord('spot-cancel-reject', 'Room', makeOp(85n, 1n));
+  const pending = coord.handleRemoteCreate(
+    record,
+    Buffer.from('req'),
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectMaterialize = reject;
+        markMaterializeStarted();
+      }),
+    async () => {
+      events.push('local.discard');
+      resolveDiscardSeen();
+    },
+    controller.signal
+  );
+
+  await materializeStarted;
+  controller.abort(new Error('spot cancelled before reject'));
+  await assert.rejects(pending, /spot cancelled before reject/);
+  assert.deepEqual(events, ['store.abort']);
+
+  rejectMaterialize(new Error('callback aborted'));
+  await discardSeen;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['store.abort', 'local.discard']);
+});

@@ -730,13 +730,21 @@ export class ZLinkUserSpotCreationCoordinator {
         creating,
         signal ?? new AbortController().signal
       );
-      const observed = materializing.then(async (materialized) => {
-        local = materialized;
-        if (signal?.aborted === true) {
-          await cleanupOnce(materialized);
+      const observed = materializing.then(
+        async (materialized) => {
+          local = materialized;
+          if (signal?.aborted === true) {
+            await cleanupOnce(materialized);
+          }
+          return materialized;
+        },
+        async (err: unknown) => {
+          if (signal?.aborted === true) {
+            await cleanupOnce();
+          }
+          throw err;
         }
-        return materialized;
-      });
+      );
       // Prevent unhandled rejection if materialize rejects after caller cancellation.
       observed.catch(() => undefined);
       local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
