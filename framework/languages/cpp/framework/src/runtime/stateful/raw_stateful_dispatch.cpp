@@ -738,16 +738,26 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
       && application.source_session_routing_id.has_value () && hop > 0 && turn.accepted_owner
       && turn.accepted_owner->local_bound_session_origin.has_value ();
     const foundation::call_id_t local_bs_op{application.operation.high, application.operation.low};
+    std::shared_ptr<foundation::operation_registry_t> local_bs_operations;
+    if (register_local_bound_session_hop) {
+        const auto &origin = *turn.accepted_owner->local_bound_session_origin;
+        local_bs_operations =
+          origin.operation_registry ? origin.operation_registry : _transport->operation_registry ();
+    }
     auto complete = foundation::completion_sink_t::with_reply (
       [this, owner, sequence, operation = application.operation,
-       reply_route = application.reply_route_id, register_local_bound_session_hop,
-       local_bs_op] (foundation::operation_terminal_t terminal,
-                     foundation::completion_payload_t completion_payload) {
+       reply_route = application.reply_route_id, register_local_bound_session_hop, local_bs_op,
+       local_bs_operations] (foundation::operation_terminal_t terminal,
+                             foundation::completion_payload_t completion_payload) {
           const auto *failed = completion_payload.reply_status ();
           // A hop with no observed terminal retains the original delivery for
           // authority settlement. An explicit application failure is a reply.
-          if (terminal != foundation::operation_terminal_t::completed && !failed)
+          if (terminal != foundation::operation_terminal_t::completed && !failed) {
+              if (register_local_bound_session_hop
+                  && (!local_bs_operations || !local_bs_operations->contains (local_bs_op)))
+                  _transport->erase_local_bound_session_request (local_bs_op);
               return;
+          }
           const bool bound_session_replied = terminal == foundation::operation_terminal_t::completed
                                              && failed && failed->bound_session_replied;
           std::optional<protocol::application_payload_t> reply;
@@ -805,10 +815,8 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
             } local_bs_guard;
             if (register_local_bound_session_hop) {
                 const auto &origin = *turn.accepted_owner->local_bound_session_origin;
-                auto operations = origin.operation_registry ? origin.operation_registry
-                                                            : _transport->operation_registry ();
                 _transport->register_local_bound_session_request (
-                  std::move (operations), local_bs_op, owner.key, owner.object_generation,
+                  local_bs_operations, local_bs_op, owner.key, owner.object_generation,
                   session->binding_generation, session->session_sequence, origin.reply_submission);
                 local_bs_guard.transport = _transport;
                 local_bs_guard.op = local_bs_op;
