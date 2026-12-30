@@ -135,14 +135,16 @@ mesh_node_host_service_t::mesh_node_host_service_t (
   serializer_registry_t &serializers,
   dispatch_options_t dispatch_options,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
-  std::shared_ptr<application_job_queue_t> application_jobs) :
+  std::shared_ptr<application_job_queue_t> application_jobs,
+  std::shared_ptr<detail::app_state_access_t> status_access) :
     mesh_node_host_service_t (std::move (failures),
                               std::move (registrations),
                               serializers,
                               empty_handler_filters (),
                               std::move (dispatch_options),
                               std::move (listener_statuses),
-                              std::move (application_jobs))
+                              std::move (application_jobs),
+                              std::move (status_access))
 {
 }
 
@@ -153,7 +155,8 @@ mesh_node_host_service_t::mesh_node_host_service_t (
   handler_registry_t &filters,
   dispatch_options_t dispatch_options,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
-  std::shared_ptr<application_job_queue_t> application_jobs) :
+  std::shared_ptr<application_job_queue_t> application_jobs,
+  std::shared_ptr<detail::app_state_access_t> status_access) :
     hosted_service_lifecycle_t (std::move (failures)),
     _registrations (std::move (registrations)),
     _serializers (&serializers),
@@ -173,7 +176,8 @@ mesh_node_host_service_t::mesh_node_host_service_t (
         : std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{
             application_job_queue_profile_t::balanced, std::nullopt, 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _listener_statuses (std::move (listener_statuses))
+    _listener_statuses (std::move (listener_statuses)),
+    _status_access (std::move (status_access))
 {
     _nodes.reserve (_registrations.size ());
     for (const auto &registration : _registrations) {

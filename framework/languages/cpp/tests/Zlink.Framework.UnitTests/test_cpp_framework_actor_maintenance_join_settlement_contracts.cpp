@@ -13,7 +13,9 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
@@ -40,6 +42,24 @@ namespace zlink::framework::test::actor_maintenance_join
 namespace
 {
 using namespace std::chrono_literals;
+
+TEST (ActorMaintenanceJoinSettlementContracts, HostCreationAdmissionMapsRelocationAndDrainStates)
+{
+    using fw::runtime::mesh_node_host_service_detail::creation_admission_failure;
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::relocating),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::relocated),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::error),
+               fw::framework_error_kind_t::unavailable);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::stopped),
+               fw::framework_error_kind_t::unavailable);
+    fw::detail::app_state_access_t access;
+    EXPECT_EQ (access.runtime_state (), fw::framework_runtime_state_t::stopped);
+    EXPECT_EQ (creation_admission_failure (fw::framework_runtime_state_t::draining),
+               fw::framework_error_kind_t::shutting_down);
+    EXPECT_FALSE (creation_admission_failure (fw::framework_runtime_state_t::serving));
+}
 
 fw::store_key_t contract_actor_store_key ()
 {
@@ -1231,6 +1251,34 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     const auto status = source_services.get_required<fw::framework_runtime_t> ().status ();
     ASSERT_EQ (status.state, fw::framework_runtime_state_t::relocating);
 
+    auto &actor_creations = source_services.get_required<fw::actor_manager_t> ();
+    const auto actor_create =
+      actor_creations.create (fw::actor_id_t ("relocating-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (actor_create);
+    EXPECT_EQ (actor_create.error_kind (), fw::framework_error_kind_t::unavailable);
+    const auto actor_get_or_create =
+      actor_creations.get_or_create (fw::actor_id_t ("relocating-get-or-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (actor_get_or_create);
+    EXPECT_EQ (actor_get_or_create.error_kind (), fw::framework_error_kind_t::unavailable);
+    auto &spot_creations = source_services.get_required<fw::spot_manager_t> ();
+    const auto spot_create =
+      spot_creations.create (room_type).timeout (wait_budget).async ().result ();
+    ASSERT_FALSE (spot_create);
+    EXPECT_EQ (spot_create.error_kind (), fw::framework_error_kind_t::unavailable);
+    const auto spot_get_or_create =
+      spot_creations.get_or_create (fw::spot_id_t ("relocating-user-spot"), room_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (spot_get_or_create);
+    EXPECT_EQ (spot_get_or_create.error_kind (), fw::framework_error_kind_t::unavailable);
+
     const auto &registrations =
       fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ());
     ASSERT_FALSE (registrations.empty ());
@@ -1245,14 +1293,14 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     ASSERT_FALSE (local_spot_create);
     EXPECT_EQ (local_spot_create.error_kind (), fw::framework_error_kind_t::unavailable);
 
-    // Cluster-wide Spot placement must never select the Relocating source node.
+    // The host rejects user Spot creation while Relocating before reading Store state.
     auto placed_spot = source_services.get_required<fw::spot_manager_t> ()
                          .get_or_create (fw::spot_id_t ("relocating-placed-spot"), room_type)
                          .timeout (wait_budget)
                          .async ()
                          .result ();
-    ASSERT_TRUE (placed_spot) << (placed_spot.error () ? placed_spot.error ()->what () : "");
-    EXPECT_NE (placed_spot.value ().spot.node_rid ().value (), first_rid);
+    ASSERT_FALSE (placed_spot);
+    EXPECT_EQ (placed_spot.error_kind (), fw::framework_error_kind_t::unavailable);
     auto &gateway = source_services.get_required<fw::detail::actor_gateway_runtime_t> ();
     auto actor_ctx = gateway.actor_context (actor_ref);
     auto entry_join = source_spots
@@ -1322,6 +1370,34 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (relocated.value ().reason);
     EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+    EXPECT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::relocated);
+    const auto relocated_actor_create =
+      actor_creations.create (fw::actor_id_t ("relocated-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (relocated_actor_create);
+    EXPECT_EQ (relocated_actor_create.error_kind (), fw::framework_error_kind_t::unavailable);
+    const auto relocated_actor_get_or_create =
+      actor_creations.get_or_create (fw::actor_id_t ("relocated-get-or-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (relocated_actor_get_or_create);
+    EXPECT_EQ (relocated_actor_get_or_create.error_kind (),
+               fw::framework_error_kind_t::unavailable);
+    const auto relocated_spot_create =
+      spot_creations.create (room_type).timeout (wait_budget).async ().result ();
+    ASSERT_FALSE (relocated_spot_create);
+    EXPECT_EQ (relocated_spot_create.error_kind (), fw::framework_error_kind_t::unavailable);
+    const auto relocated_spot_get_or_create =
+      spot_creations.get_or_create (fw::spot_id_t ("relocated-user-spot"), room_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (relocated_spot_get_or_create);
+    EXPECT_EQ (relocated_spot_get_or_create.error_kind (), fw::framework_error_kind_t::unavailable);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts,
@@ -1401,7 +1477,39 @@ TEST (ActorMaintenanceJoinSettlementContracts,
     fw::detail::spot_node_runtime_t source_spots (registrations.front ()->spot_state);
     auto &gateway = source_services.get_required<fw::detail::actor_gateway_runtime_t> ();
     auto actor_ctx = gateway.actor_context (actor_ref);
-    auto stopped = source.app.shutdown (5s).result ();
+    auto shutdown_task = source.app.shutdown (5s);
+    ASSERT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::draining);
+    auto &draining_actors = source_services.get_required<fw::actor_manager_t> ();
+    const auto draining_actor_create =
+      draining_actors.create (fw::actor_id_t ("draining-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (draining_actor_create);
+    EXPECT_EQ (draining_actor_create.error_kind (), fw::framework_error_kind_t::shutting_down);
+    const auto draining_actor_get_or_create =
+      draining_actors.get_or_create (fw::actor_id_t ("draining-get-or-create"), actor_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (draining_actor_get_or_create);
+    EXPECT_EQ (draining_actor_get_or_create.error_kind (),
+               fw::framework_error_kind_t::shutting_down);
+    auto &draining_spots = source_services.get_required<fw::spot_manager_t> ();
+    const auto draining_spot_create =
+      draining_spots.create (room_type).timeout (wait_budget).async ().result ();
+    ASSERT_FALSE (draining_spot_create);
+    EXPECT_EQ (draining_spot_create.error_kind (), fw::framework_error_kind_t::shutting_down);
+    const auto draining_spot_get_or_create =
+      draining_spots.get_or_create (fw::spot_id_t ("draining-user-spot"), room_type)
+        .timeout (wait_budget)
+        .async ()
+        .result ();
+    ASSERT_FALSE (draining_spot_get_or_create);
+    EXPECT_EQ (draining_spot_get_or_create.error_kind (),
+               fw::framework_error_kind_t::shutting_down);
+    auto stopped = shutdown_task.result ();
     ASSERT_TRUE (stopped);
 
     auto remote_join =
