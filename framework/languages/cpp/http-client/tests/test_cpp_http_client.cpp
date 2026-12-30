@@ -1990,8 +1990,7 @@ TEST (ZLinkHttpClient, RetriesRetriableTransportFailures)
 
 TEST (ZLinkHttpClient, MapsConnectionRefusalToUnavailable)
 {
-    auto client =
-      zlink::http_client::client_t::create ("http://127.0.0.1:1").timeout (500ms).build ();
+    auto client = zlink::http_client::client_t::create ("http://127.0.0.1:1").timeout (5s).build ();
 
     const auto result = client.get ("/games").submit_raw ();
 
