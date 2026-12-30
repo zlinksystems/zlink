@@ -20,7 +20,7 @@ const {
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const {
   ServiceRelocationObjectCaptureOwner
-} = require('../../packages/framework/dist/runtime/host/service-relocation-object-capture');
+} = require('../../packages/framework/dist/runtime/foundation/service-relocation-object-owner');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-keys');
