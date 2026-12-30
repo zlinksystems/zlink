@@ -53,6 +53,8 @@ for (const remote of [false, true])
           finishDisconnect = resolve;
         });
         let disconnectCount = 0;
+        let pauseOwner;
+        let releaseOwner;
         class Player {
           constructor(context) {
             this.context = context;
@@ -92,12 +94,14 @@ for (const remote of [false, true])
         }
         class DropEntry {
           async handle(_spot, actor) {
+            pauseOwner?.();
             await actor.context.boundSession.disconnect();
             return { closed: true };
           }
         }
         class DropRoom {
           async handle(_spot, actor) {
+            pauseOwner?.();
             await actor.context.boundSession.disconnect();
             return { closed: true };
           }
@@ -187,6 +191,32 @@ for (const remote of [false, true])
           (error) => error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
         );
         const sessionOwner = remote ? await start(true) : owner;
+        if (remote && join) {
+          const runtime = owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).locationOwner.runtime;
+          const waiting = new Set();
+          let resume;
+          const admitted = new Promise((resolve) => { resume = resolve; });
+          pauseOwner = () => {
+            const ingress = t.mock.getter(runtime, 'ownerAdmissionOpen', () => false);
+            const gate = t.mock.method(runtime, 'executionDecision', (object, wake) => {
+              if (wake) {
+                waiting.add(wake);
+                resume();
+              }
+              return 'paused';
+            });
+            releaseOwner = async () => {
+              try {
+                await admitted;
+                assert.equal(disconnectCount, 0);
+              } finally {
+                ingress.mock.restore();
+                gate.mock.restore();
+                for (const wake of waiting) wake();
+              }
+            };
+          };
+        }
         if (remote) {
           const deadline = Date.now() + 5000;
           while (
@@ -227,6 +257,7 @@ for (const remote of [false, true])
           { closed: true }
         );
         await physical;
+        await releaseOwner?.();
         await notified;
         assert.equal(disconnectCount, 1);
       }

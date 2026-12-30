@@ -10,6 +10,7 @@ import { awaitWithAbort, isAbortError } from '../abort';
 import { decodeChannelHeader, decodeChannelHeaderRecord } from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
 import { decodeStreamHeader } from '../streams/protocol';
+import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from '../actors/actor-packet-relay-wire';
 import { createInboundFlow } from '../diagnostics/flow-context';
 import {
   dispatchErrorDetails,
@@ -5016,6 +5017,16 @@ export class ServiceStatefulRuntime {
     stateful: ServiceStatefulMailboxData,
     onAccepted?: (applicationJob: ApplicationJobRecordLease) => void
   ): RawServicePumpResult {
+    // Location runtime §5. Only new object work needs authority to enter the mailbox.
+    if (
+      stateful.receiveKind !== ReceiveKind.InstanceSpotActivation &&
+      stateful.spotTargetAdmission === undefined &&
+      (stateful.messageFollowOrigin?.hopCount ?? 0) === 0 &&
+      this.objectIngressOpen?.() === false &&
+      !this.isSessionDisconnect(stateful.receiveKind, payloadFrame)
+    ) {
+      return this.rejectObjectIngress(ingress, stateful.reply, stateful.targetActor?.actorId);
+    }
     return this.enqueueFrame('application', ingress, owner, payloadFrame, stateful, onAccepted);
   }
 
@@ -5026,6 +5037,53 @@ export class ServiceStatefulRuntime {
     stateful: ServiceStatefulMailboxData
   ): RawServicePumpResult {
     return this.enqueueFrame('infrastructure', ingress, owner, payloadFrame, stateful);
+  }
+
+  private isSessionDisconnect(kind: number, payload: Buffer): boolean {
+    if (kind !== ReceiveKind.ActorSend && kind !== ReceiveKind.ActorRequest) return false;
+    const header = decodeMultipartParts(payload, (part) => part)[0];
+    return (
+      header !== undefined &&
+      decodeStreamHeader(header, false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
+    );
+  }
+
+  private rejectObjectIngress(
+    ingress: RawServiceIngressRecord,
+    reply?: ServiceStatefulMailboxData['reply'],
+    actorId?: string,
+    publish?: ServiceSpotPublishWire
+  ): RawServicePumpResult {
+    const error = createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+      'Framework admission is closed.'
+    );
+    if (this.dispatchErrors?.captureEnabled() === true) {
+      this.dispatchErrors.report({
+        surface: ZLinkDispatchErrorSurface.Node,
+        messageKind:
+          publish !== undefined
+            ? ZLinkDispatchMessageKind.Publish
+            : reply === undefined
+              ? ZLinkDispatchMessageKind.Send
+              : ZLinkDispatchMessageKind.Request,
+        reason: ZLinkDispatchErrorReason.HandlerException,
+        action:
+          reply === undefined ? ZLinkDispatchErrorAction.Drop : ZLinkDispatchErrorAction.ReplyError,
+        meshName: this.dispatchErrorMeshName,
+        sourceRid: ingress.sourceRoutingId,
+        actorId,
+        topic: publish?.topic,
+        channelName: publish?.channelName,
+        error
+      });
+    }
+    if (reply === undefined) return 'dropped';
+    const result = failure(error);
+    writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+      reply(result.terminalResult, result.failureCode)
+    );
+    return 'infrastructure';
   }
 
   private enqueueFrame(
@@ -5053,32 +5111,29 @@ export class ServiceStatefulRuntime {
       stateful.receiveKind === ReceiveKind.SpotRequest
         ? readSpotRequestDeadlineMonotonicMs(payloadDescriptor, payloadFrame)
         : undefined;
-    const closed = domain === 'application' && this.objectIngressOpen?.() === false;
-    const accepted =
-      !closed &&
-      this.raw.mailbox.tryEnqueue({
-        owner,
-        domain,
-        parts: [ingress.parts[0]!, payloadFrame],
-        sourceRoutingId: stateful.activationRecord?.sourceNodeRid ?? ingress.sourceRoutingId,
-        ingress,
-        get requestSource() {
-          return ingress.requestSource;
-        },
-        sourceRoute: ingress.sourceRoute,
-        ...(ingress.reply === undefined ? {} : { reply: ingress.reply }),
-        ...(ingress.requestSequence === undefined
-          ? {}
-          : { requestSequence: ingress.requestSequence }),
-        ...(stateful.correlation === undefined ? {} : { correlation: stateful.correlation }),
-        stateful: {
-          ...stateful,
-          payloadDescriptor,
-          ...(sourceReadDeadlineMs === undefined ? {} : { sourceReadDeadlineMs })
-        },
-        sourcePreparationOwner: needsSourcePreparation ? this : undefined,
-        applicationJob
-      });
+    const accepted = this.raw.mailbox.tryEnqueue({
+      owner,
+      domain,
+      parts: [ingress.parts[0]!, payloadFrame],
+      sourceRoutingId: stateful.activationRecord?.sourceNodeRid ?? ingress.sourceRoutingId,
+      ingress,
+      get requestSource() {
+        return ingress.requestSource;
+      },
+      sourceRoute: ingress.sourceRoute,
+      ...(ingress.reply === undefined ? {} : { reply: ingress.reply }),
+      ...(ingress.requestSequence === undefined
+        ? {}
+        : { requestSequence: ingress.requestSequence }),
+      ...(stateful.correlation === undefined ? {} : { correlation: stateful.correlation }),
+      stateful: {
+        ...stateful,
+        payloadDescriptor,
+        ...(sourceReadDeadlineMs === undefined ? {} : { sourceReadDeadlineMs })
+      },
+      sourcePreparationOwner: needsSourcePreparation ? this : undefined,
+      applicationJob
+    });
     if (accepted) {
       onAccepted?.(applicationJob);
       if (stateful.spotTargetAdmission === undefined) ingress.onAdmitted?.();
@@ -5087,9 +5142,7 @@ export class ServiceStatefulRuntime {
     if (stateful.reply !== undefined) {
       const result = failure(
         createInternalFrameworkException(
-          closed
-            ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
-            : ZLinkFrameworkInternalErrorKind.SpotMoving,
+          ZLinkFrameworkInternalErrorKind.SpotMoving,
           `Mailbox owner '${owner}' no longer accepts work on this runtime.`
         )
       );
@@ -5132,6 +5185,10 @@ export class ServiceStatefulRuntime {
       )
       .map(([spotId]) => spotId)
       .sort();
+    if (targets.length > 0 && this.objectIngressOpen?.() === false) {
+      this.rejectObjectIngress(ingress, undefined, undefined, wire);
+      return;
+    }
     for (const spotId of targets) {
       const spot = this.registry.spot(spotId);
       if (spot === undefined) continue;
@@ -5150,10 +5207,6 @@ export class ServiceStatefulRuntime {
     applicationJob: NonNullable<ServiceMailboxRecord['applicationJob']>
   ): boolean {
     const { spotId } = spot.ref;
-    if (this.objectIngressOpen?.() === false) {
-      applicationJob.close();
-      return false;
-    }
     let publishTurn: AcceptedSpotPublish | undefined;
     if (spot.kind === 'user') {
       const bytes = partsByteLength(ingress.parts);
@@ -6560,6 +6613,12 @@ export class ServiceStatefulRuntime {
       target: wire.target,
       sender: ingress
     });
+    if (
+      admission === undefined &&
+      wire.messageFollowHopCount === 0 &&
+      this.objectIngressOpen?.() === false
+    )
+      return this.rejectObjectIngress(ingress, reply);
     let resolveConfirmation!: (accepted: boolean) => void;
     const confirmation =
       admission?.kind === 'spot'
@@ -6585,7 +6644,8 @@ export class ServiceStatefulRuntime {
       this.validateDirectSpotFence(target);
     }
     let applicationJob: ApplicationJobRecordLease | undefined;
-    const queued = this.enqueueApplicationFrame(
+    const queued = this.enqueueFrame(
+      'application',
       ingress,
       `spot:${target.spot.spotId}`,
       payloadFrame,
@@ -6841,7 +6901,9 @@ export class ServiceStatefulRuntime {
       );
     }
     this.validateDirectSpotFence(wire.target);
-    return this.enqueueApplicationFrame(
+    // Restoring a retained record transfers its existing admission.
+    return this.enqueueFrame(
+      'application',
       ingress,
       `spot:${wire.target.spot.spotId}`,
       ingress.parts[1]!,

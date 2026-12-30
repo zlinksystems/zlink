@@ -645,6 +645,7 @@ function holdObjectTurn(t, move, afterAdmission = false) {
   const host = move.source.host;
   const runtime = host.locationOwner.runtime;
   const dispatch = host.dispatchMeshRecord.bind(host);
+  const open = t.mock.getter(runtime, 'ownerAdmissionOpen', () => !paused);
   const decision = runtime.executionDecision.bind(runtime);
   const wakes = new Set();
   const objects = new Set();
@@ -679,6 +680,7 @@ function holdObjectTurn(t, move, afterAdmission = false) {
     held: held.promise,
     release(result) {
       paused = false;
+      open.mock.restore();
       if (result)
         runtime.executionDecision.mock.mockImplementation((owner, wake) =>
           objects.has(owner) ? result : decision(owner, wake)
@@ -761,6 +763,11 @@ test('SpotWide new work follows Location runtime §5', { timeout: 30_000 }, asyn
   const runtime = move.source.host.locationOwner.runtime;
   const gate = t.mock.getter(runtime, 'ownerAdmissionOpen', () => false);
   try {
+    const atSource = move.source.log.length;
+    await move.send('new');
+    const received = await move.received(move.source, move.caller, atSource);
+    assert.equal(received.result, 'dropped');
+    assert.ok((await move.drops()).some((event) => event.includes('handler_exception/drop')));
     await assert.rejects(move.request('new'), (error) => {
       return error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown;
     });
@@ -1078,6 +1085,24 @@ for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideM
     { timeout: 60_000 },
     async (t) => {
       const move = await startMove(t, name, { deadlineMs: 4_000 });
+      const stateful = move.source.node.stateful;
+      const restore = stateful.abortSpotMessageFollowIngress.bind(stateful);
+      let restored = false;
+      if (name === 'SpotWide') {
+        t.mock.method(stateful, 'abortSpotMessageFollowIngress', (seal) => {
+          const admission = t.mock.getter(
+            move.source.host.locationOwner.runtime,
+            'ownerAdmissionOpen',
+            () => false
+          );
+          try {
+            restored = restore(seal);
+            return restored;
+          } finally {
+            admission.mock.restore();
+          }
+        });
+      }
       const previous = await move.authority();
       const moved = move.relocate();
       await move.committing;
@@ -1107,6 +1132,7 @@ for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideM
       );
       t.diagnostic(`relocation=${result.outcome}/${result.reason}`);
       await describe(t, name, move);
+      if (name === 'SpotWide') assert.equal(restored, true);
       assert.deepEqual(move.steps, ['source:held']);
       // An answer would be the result of a request that the source still has.
       assert.equal(answered, undefined);
