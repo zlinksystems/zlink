@@ -1742,76 +1742,178 @@ TEST (BoundSessionReplyOrderTest, DoubleRelocatedActorBoundSessionRepliedDoesNot
 TEST (BoundSessionReplyOrderTest, SameProcessActorRelocatedHopReceivesBoundSessionReply56)
 {
     namespace proto = zlink::framework::runtime::protocol;
-    namespace foundation = zlink::framework::runtime::foundation;
-    wire_pair_fixture_t wire;
-    ASSERT_NO_FATAL_FAILURE (wire.start ());
+    namespace host = zlink::framework::runtime::host;
+    namespace mesh = zlink::framework::runtime::mesh;
+    namespace stateful = zlink::framework::runtime::stateful;
 
-    const proto::wire_operation_id_t op{101, 2002};
-    const foundation::call_id_t call_id{op.high, op.low};
+    auto make_host = [&] (const std::string &id, std::uint64_t gen) {
+        mesh::raw_mesh_node_options_t mesh_options;
+        mesh_options.descriptor.mesh_name = "same-proc-hop-mesh";
+        mesh_options.descriptor.node_routing_id = zlink::routing_id_t::from (id).to_bytes ();
+        mesh_options.descriptor.lifecycle_generation = gen;
+        mesh_options.descriptor.descriptor_revision = 1;
+        mesh_options.descriptor.advertised_endpoint = "tcp://127.0.0.1:0";
+        mesh_options.descriptor.state = mesh::service_node_state_t::preparing;
+        mesh_options.runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ();
+        host::host_options_t options{std::move (mesh_options)};
+        return std::make_shared<host::public_host_runtime_t> (std::move (options));
+    };
 
-    std::atomic_int local_completions{0};
-    std::string local_body;
-    auto local_registered = wire.session_node->operation_registry ()->register_operation (
-      call_id, foundation::operation_registry_t::clock_t::now () + 5s,
-      foundation::completion_sink_t::with_reply (
-        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
-            if (terminal == foundation::operation_terminal_t::completed) {
-                if (const auto *app = payload.application (); app && app->service_frame ())
-                    local_body = app->service_frame ()->to_string ();
-            }
-            local_completions.fetch_add (1, std::memory_order_release);
-        }),
-      {}, {}, {}, {}, nullptr, true);
-    ASSERT_TRUE (local_registered);
+    auto source = make_host ("same-proc-src", 101);
+    auto target = make_host ("same-proc-dst", 202);
 
-    // Same-process Session registers its local bound-session request before relocation/hop.
-    wire.session_node->register_local_bound_session_request (
-      wire.session_node->operation_registry (), call_id, "wire-actor", 7, 55, 12, nullptr);
+    constexpr std::uint64_t source_lease = 3;
+    constexpr std::uint64_t target_lease = 5;
+    constexpr std::uint64_t target_authority_generation = 2;
+    const proto::request_source_fence_t source_fence{
+      "hop-src-lease", source_lease, zlink::routing_id_t::from ("same-proc-src").to_bytes (), 101};
+    source->configure_stateful_dispatch (
+      [source_fence, source_lease] (const stateful::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<stateful::accepted_record_authority_t>> {
+          co_return stateful::accepted_record_authority_t{source_fence, source_lease, nullptr};
+      });
 
-    // Forward the request over a hop (hop=1 -> forwarded=true) to the relocated Actor node.
-    std::atomic_bool hop_replied_tail{false};
-    const proto::actor_message_header_t::bound_session_source_t bs_src{
-      zlink::routing_id_t::from ("client-a").to_bytes (), 55, 12};
-    ASSERT_TRUE (
-      wire.session_node
-        ->request_to_actor (wire.actor_bytes, std::nullopt, wire.target_fence,
-                            wire_pair_fixture_t::make_req_payload ("hop-req"), 5s,
-                            foundation::completion_sink_t::with_reply (
-                              [&] (foundation::operation_terminal_t terminal,
-                                   foundation::completion_payload_t payload) {
-                                  const auto *status = payload.reply_status ();
-                                  if (terminal == foundation::operation_terminal_t::completed
-                                      && status && status->bound_session_replied)
-                                      hop_replied_tail.store (true, std::memory_order_release);
-                              }),
-                            op, bs_src, std::nullopt, /*message_follow_hop_count=*/1)
-        .result ()
-        .value ());
+    source->objects ().replace_placement_candidates ({{.mesh_name = "same-proc-hop-mesh",
+                                                       .node_id = "same-proc-src",
+                                                       .stable_types = {"actor"},
+                                                       .weight = 100,
+                                                       .active_capacity = 100,
+                                                       .active_count = 0,
+                                                       .pending_capacity = 100,
+                                                       .pending_count = 0}});
+    source->start ();
+    target->start ();
+    const auto native_actor = source->create_actor ("actor", "hop-actor");
+    const auto local_actor_ref = native_actor.ref ();
+    const auto found_actor = source->objects ()
+                               .find_async (stateful::object_kind_t::actor, "hop-actor")
+                               .result ()
+                               .value ();
+    ASSERT_TRUE (found_actor.has_value ());
+    const auto actor = *found_actor;
+    const auto src_desc = source->transport ().topology ().local_descriptor ();
+    const auto dst_desc = target->transport ().topology ().local_descriptor ();
+    ASSERT_TRUE (source->transport ().connect_peer (target->transport ().endpoint (), dst_desc));
 
-    std::optional<rt::mesh::service_mailbox_record_t> received_hop;
-    ASSERT_TRUE (wire.pump_both (5s, [&] {
-        if (!received_hop)
-            received_hop = wire.claim_actor_request ();
-        return received_hop.has_value ();
+    const auto pump = [&] {
+        (void) source->transport ().observe_routes ();
+        (void) source->transport ().pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        (void) source->dispatch_ready ([] (auto &&...) {}).result ().value ();
+        (void) target->transport ().observe_routes ();
+        (void) target->transport ().pump_one (std::chrono::steady_clock::now ()).result ().value ();
+    };
+    const auto wait_until = [&] (const auto &predicate) {
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (std::chrono::steady_clock::now () < deadline) {
+            if (predicate ())
+                return true;
+            pump ();
+            std::this_thread::yield ();
+        }
+        return predicate ();
+    };
+    const auto peer_ready = [] (auto &node, const auto &peer) {
+        const auto admitted = node.topology ().peer (peer.node_routing_id);
+        return admitted && admitted->ready;
+    };
+    ASSERT_TRUE (wait_until ([&] {
+        return peer_ready (source->transport (), dst_desc)
+               && peer_ready (target->transport (), src_desc);
     }));
 
-    // Target sends 56 directly to Session host and 20(bound_session_replied) to hop sender.
-    ASSERT_EQ (wire.actor_node
-                 ->send_bound_session_reply_result (
-                   wire.session_bytes,
-                   proto::bound_session_reply_t{op, 55, 12, proto::pb::REQUEST_TERMINAL_RESULT_OK,
-                                                proto::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-                   wire_pair_fixture_t::make_rep_payload ("hop-reply-56"))
+    // Seal the same-process Actor for relocation, enqueue a local bound-session ActorRequest while
+    // sealed, then finalize cutover so product code forwards it via forward_accepted (hop=1) and
+    // registers _bound_session_requests automatically.
+    const auto sealed =
+      source->objects ().try_seal_relocation_aggregate ({actor}).result ().value ();
+    ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
+    ASSERT_EQ (
+      source->objects ().begin_relocation_boundary (sealed.seal.token, {}, source_fence).first,
+      stateful::stateful_error_t::none);
+
+    std::vector<zlink::message_t> parts;
+    parts.push_back (zlink::message_t::from (std::string ("hop-req")));
+    host::pending_operation_t operation;
+    std::atomic_int local_completions{0};
+    std::atomic_bool local_succeeded{false};
+    std::string local_reply_body;
+    operation.receiver = [&] (const fw::result_t<host::operation_completion_t> &res) {
+        if (res) {
+            local_succeeded.store (true, std::memory_order_release);
+            if (!res.value ().parts.empty ())
+                local_reply_body = res.value ().parts.front ().to_string ();
+        }
+        local_completions.fetch_add (1, std::memory_order_release);
+    };
+    const proto::actor_message_header_t::bound_session_source_t bs_src{
+      zlink::routing_id_t::from ("client-a").to_bytes (), 55, 12};
+    ASSERT_EQ (source
+                 ->request_to_actor (local_actor_ref, parts, operation, 5s, {},
+                                     actor.authority_owner_generation, source_lease, bs_src)
                  .result ()
                  .value (),
                zlink::submit_result_t::ok);
-    ASSERT_TRUE (wire.actor_node->reply_bound_session_replied (*received_hop));
 
-    ASSERT_TRUE (wire.pump_both (5s, [&] {
-        return local_completions.load (std::memory_order_acquire) == 1
-               && hop_replied_tail.load (std::memory_order_acquire);
+    ASSERT_EQ (source->objects ()
+                 .finalize_relocation_cutover (sealed.seal.token,
+                                               [&] (const auto &ref, const auto &turn) {
+                                                   source->forward_relocation_application (
+                                                     ref, turn, dst_desc.node_routing_id,
+                                                     dst_desc.lifecycle_generation, target_lease,
+                                                     5s, target_authority_generation);
+                                               })
+                 .result ()
+                 .value (),
+               stateful::stateful_error_t::none);
+
+    // Target receives the forwarded hop (hop=1) over the mesh transport.
+    std::optional<mesh::service_mailbox_record_t> received_hop;
+    const auto target_actor_owner =
+      mesh::service_mailbox_t::application_owner (rt::host::owner_kind_t::actor, actor.key);
+    ASSERT_TRUE (wait_until ([&] {
+        if (received_hop)
+            return true;
+        auto claim = target->transport ().mailbox ().try_claim_owner (
+          mesh::service_mailbox_domain_t::application, target_actor_owner, 1, 1024 * 1024);
+        if (!claim || claim->records.empty ())
+            return false;
+        received_hop = target->transport ().mailbox ().take ({claim, 0});
+        (void) target->transport ().mailbox ().release (*claim);
+        return true;
     }));
-    EXPECT_EQ (local_body, "hop-reply-56");
+    const auto route = received_hop->application_route;
+    ASSERT_NE (route, nullptr);
+    const auto *hop_req = std::get_if<proto::actor_message_header_t> (&route->route);
+    ASSERT_NE (hop_req, nullptr);
+    EXPECT_EQ (hop_req->message_follow_hop_count, 1u);
+    ASSERT_TRUE (hop_req->bound_session_source.has_value ());
+    EXPECT_EQ (hop_req->bound_session_source->binding_generation, 55u);
+    EXPECT_EQ (hop_req->bound_session_source->session_sequence, 12u);
+
+    // Target sends BoundSessionReply(56) directly to Session host (source) and 20(replied) to hop.
+    ASSERT_EQ (target->transport ()
+                 .send_bound_session_reply_result (
+                   src_desc.node_routing_id,
+                   proto::bound_session_reply_t{hop_req->operation, 55, 12,
+                                                proto::pb::REQUEST_TERMINAL_RESULT_OK,
+                                                proto::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                   proto::application_payload_t::from_parts (
+                     {zlink::message_t::from (std::string ("hop-reply-56"))}))
+                 .result ()
+                 .value (),
+               zlink::submit_result_t::ok);
+    ASSERT_TRUE (target->transport ().reply_bound_session_replied (*received_hop));
+
+    ASSERT_TRUE (wait_until ([&] {
+        return local_completions.load (std::memory_order_acquire) == 1
+               && source->objects ().pending (actor, stateful::turn_domain_t::application) == 0u;
+    }));
+    EXPECT_TRUE (local_succeeded.load (std::memory_order_acquire));
+    EXPECT_EQ (local_completions.load (std::memory_order_acquire), 1);
+    EXPECT_EQ (local_reply_body, "hop-reply-56");
+
+    source->close ();
+    target->close ();
 }
 
 TEST (BoundSessionReplyOrderTest, OutboundOrderTicketReleaseDrainsLongChainIteratively)

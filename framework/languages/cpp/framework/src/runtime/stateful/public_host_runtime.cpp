@@ -2582,6 +2582,14 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
     std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal;
     stateful::raw_stateful_dispatch_t::relocated_failure_t failure_terminal;
     if (application->record.reply_token.local_reply) {
+        if (application->record.source_session_rid
+            && application->record.source_binding_generation != 0
+            && application->record.source_session_sequence != 0) {
+            accepted_record->local_bound_session_origin.emplace (
+              runtime::serial_application_record_t::local_bound_session_origin_t{
+                application->record.reply_token.stream_reply_submission,
+                application->record.reply_token.local_operation_registry});
+        }
         // The original application keeps its local reply route until the terminal.
         failure_terminal = [weak = weak_from_this (),
                             source = dispatch.record.source_node_rid.to_bytes (),

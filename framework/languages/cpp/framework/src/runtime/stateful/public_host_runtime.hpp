@@ -1180,8 +1180,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::chrono::steady_clock::time_point deadline,
       spot_request_completion_t completion = {},
       std::function<task_t<void> ()> incomplete = {},
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
-      std::function<void ()> on_settle = {});
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
     bool enqueue_completion (const pending_operation_t &operation,
                              receive_record_t record,
                              std::vector<zlink::message_t> parts);

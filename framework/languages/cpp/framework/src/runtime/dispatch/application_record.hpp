@@ -37,6 +37,11 @@ namespace zlink::framework::detail
 class stream_reply_submission_t;
 }
 
+namespace zlink::framework::runtime::foundation
+{
+class operation_registry_t;
+}
+
 namespace zlink::framework::runtime::mesh
 {
 struct service_mailbox_record_t;
@@ -168,6 +173,7 @@ struct reply_token_t
     std::weak_ptr<public_host_runtime_t> host;
     std::shared_ptr<mesh::service_mailbox_record_t> request;
     std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission;
+    std::shared_ptr<foundation::operation_registry_t> local_operation_registry;
     std::function<bool (const std::vector<zlink::message_t> &)> local_reply;
     std::function<bool (const result_t<actor_join_operation_result_t> &,
                         const std::vector<zlink::message_t> &)>
