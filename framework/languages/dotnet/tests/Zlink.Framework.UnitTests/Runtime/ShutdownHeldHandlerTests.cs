@@ -202,11 +202,12 @@ public sealed class ShutdownHeldHandlerTests
                     // A pending Actor request can still enter the handler and own the late
                     // reply. Retry only a failed submission while discovery catches up.
                     await Task.WhenAny(probe.Entered.Task, call).WaitAsync(Limit);
+                    if (probe.Entered.Task.IsCompleted)
+                        break;
                     if (call.IsCompletedSuccessfully)
                         await probe.Entered.Task.WaitAsync(Limit);
                 }
-                else
-                    await Task.WhenAny(probe.Entered.Task, Task.Delay(1000));
+                await Task.WhenAny(probe.Entered.Task, Task.Delay(1000));
             }
 
             probe.UseClientAsync = () => SendAsync(server.Services);
