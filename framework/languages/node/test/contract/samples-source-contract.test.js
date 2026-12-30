@@ -2161,7 +2161,8 @@ test('node shared sample runner isolates Redis and application ports without Doc
   assert.match(runner, /function removeRedisAttempt\(containerId, name\)/);
   assert.match(runner, /'inspect', '--type', 'container', '-f', '\{\{\.Id\}\}', name/);
   assert.match(runner, /\^\[0-9a-f\]\{12,64\}\$/);
-  assert.match(runner, /timeout: executable === 'docker' \? dockerCommandTimeoutMs : undefined/);
+  assert.match(runner, /timeout: setup \? containerSetupSeconds \* 1000 : executable === 'docker' \? dockerCommandTimeoutMs : undefined/);
+  assert.match(runner, /setup && result.error\?\.code === 'ETIMEDOUT'/);
   assert.match(runner, /stdio: 'ignore', timeout: dockerCommandTimeoutMs/);
   assert.match(runner, /removeRedisAttempt\(redisContainer, ''\)/);
   assert.match(runner, /reserveBrowserSafePort/);

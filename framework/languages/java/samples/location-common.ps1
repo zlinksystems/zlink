@@ -126,7 +126,7 @@ function Start-ZlinkSampleLocation {
                         "address already in use|port is already allocated|failed to bind host port") {
                         continue
                     }
-                    throw "Failed to create the Location server container: $name`n$failure"
+                    throw "Failed to create the Location server container: $name (exit=$($created.ExitCode))`n$failure"
                 }
 
                 # Replaces the default configuration of the image, which its health check reads too.
@@ -141,7 +141,7 @@ function Start-ZlinkSampleLocation {
                         "address already in use|port is already allocated|failed to bind host port") {
                         continue
                     }
-                    throw "Failed to start the Location server container: $name`n$failure"
+                    throw "Failed to start the Location server container: $name (exit=$($started.ExitCode))`n$failure"
                 }
 
                 Wait-ZlinkSampleLocationReady -ContainerId $containerId

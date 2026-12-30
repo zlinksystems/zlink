@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.20)
 project(zlink_framework_cpp VERSION 0.36.0 LANGUAGES C CXX)
 add_compile_definitions($<$<CONFIG:Debug>:ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD>)
 set(ZLINK_FRAMEWORK_CPP_DIR "${CMAKE_CURRENT_LIST_DIR}")
+# CTest also covers provisioning. Keep the application budgets intact.
+set(_container_limit_file "${CMAKE_CURRENT_LIST_DIR}/../../../scripts/container-setup-seconds")
+set(_container_setup_budget 0)
+if(EXISTS "${_container_limit_file}")
+  file(STRINGS "${_container_limit_file}" _container_seconds LIMIT_COUNT 1)
+  math(EXPR _container_setup_budget "2 * ${_container_seconds}") # create and start
+endif()
 # Reject an installable instrumented build before the defaults fetch any dependency.
 option(ZLINK_FRAMEWORK_CPP_TEST_PROBES "Enable creation probes for C++ framework tests (not installable)" OFF)
 option(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK "Install C++ framework and HTTP client package artifacts" ON)
@@ -5728,6 +5735,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES)
   unset(CMAKE_FOLDER)
 
   function(add_zlink_framework_sample_runner sample_name labels timeout_seconds)
+    math(EXPR timeout_seconds "${timeout_seconds} + ${_container_setup_budget}")
     if(WIN32)
       set(sample_runner_command
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File

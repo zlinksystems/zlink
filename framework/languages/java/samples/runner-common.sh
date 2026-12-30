@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
-# docker create/start/rm of a sample Redis container waits at most this many seconds.
+# Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+readonly ZLINK_CONTAINER_SETUP_SECONDS=60
+# Keep cleanup and readiness independent of provisioning.
 readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 
 # The samples run what Gradle built, so they must run it on the JDK Gradle
@@ -636,7 +637,7 @@ zlink_redis_remove_attempt() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}}"
-  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
+  local docker_timeout_seconds="${ZLINK_CONTAINER_SETUP_SECONDS}"
   local run_id="${ZLINK_REDIS_RUN_ID:-$$}"
   zlink_sample_require_port_pool || return 1
 
@@ -665,7 +666,13 @@ zlink_redis_start_scoped() {
     # Not awk: mawk (Ubuntu/Debian's default /usr/bin/awk) has no {n,m}
     # interval expressions, so `/^[0-9a-f]{12,64}$/` silently never matches
     # there and this scrape always comes back empty. grep -E works on both.
-    container_id="$(printf '%s\n' "${create_output}" | grep -Ex '[0-9a-f]{12,64}' | head -n 1)"
+    container_id="$(printf '%s\n' "${create_output}" | grep -Ex '[0-9a-f]{12,64}' | head -n 1 || true)"
+    if [[ "$create_status" == 124 || "$create_status" == 137 ]]; then
+      printf 'Container create did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$create_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$create_status"
+    fi
     if [[ "${create_status}" != "0" || -z "${container_id}" ]]; then
       zlink_redis_remove_attempt "${container_id}" "${name}"
       if grep -Eqi 'address already in use|port is already allocated|failed to bind host port' \
@@ -681,6 +688,12 @@ zlink_redis_start_scoped() {
     start_output="$(timeout -k 2s "${docker_timeout_seconds}s" docker start "${container_id}" 2>&1)"
     start_status="$?"
     set -e
+    if [[ "$start_status" == 124 || "$start_status" == 137 ]]; then
+      printf 'Container start did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$start_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$start_status"
+    fi
     running="$(timeout -k 2s 5s docker inspect -f '{{.State.Running}}' "${container_id}" 2>/dev/null || true)"
     published_port="$(timeout -k 2s 5s docker inspect \
       -f '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' \
@@ -736,9 +749,7 @@ zlink_redis_start_scoped_assign() {
   shift 2
 
   local container_id host_port
-  if ! container_id="$(zlink_redis_start_scoped "$@")"; then
-    return 1
-  fi
+  container_id="$(zlink_redis_start_scoped "$@")" || return $?
   if ! host_port="$(zlink_redis_host_port "${container_id}")"; then
     zlink_redis_remove_by_id "${container_id}" || true
     return 1
