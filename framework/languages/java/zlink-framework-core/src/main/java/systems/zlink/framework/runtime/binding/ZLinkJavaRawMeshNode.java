@@ -414,6 +414,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.PeerAuthorityResolver peerAuthorityResolver;
     private volatile ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence;
     private volatile Consumer<RoutingId> peerReconcileRequester = peer -> {};
+    private volatile Set<RoutingId> liveDiscoveryPeers;
     private volatile ZLinkInternalMeshNode.CanonicalRelocationControlHandler
             canonicalRelocationControlHandler;
     private volatile ZLinkInternalMeshNode.ActorLeftHandler actorLeftHandler;
@@ -2282,6 +2283,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void updateLiveDiscoveryPeers(Set<RoutingId> liveNodeRids) {
+        Set<RoutingId> next = Set.copyOf(liveNodeRids);
+        Set<RoutingId> previous = this.liveDiscoveryPeers;
+        if (Objects.equals(previous, next)) return;
+        this.liveDiscoveryPeers = next;
+        signalStateChanged();
+    }
+
+    @Override
     public RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
         // No lane: the observation root is a volatile immutable value, and the intent,
@@ -2290,6 +2300,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         // transport lane and caller threads. No single lane owns them, so this reads them the same
         // way peers() does.
         var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+        Set<RoutingId> livePeers = this.liveDiscoveryPeers;
         visitPeers(
                 peerObservation,
                 (rid,
@@ -2299,6 +2310,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         ignoredIntent,
                         ignoredAutomatic,
                         ignoredHostState) -> {
+                    // Spec 01-runtime-monitoring §5·§11: an unadmitted peer whose live descriptor
+                    // has expired leaves the monitoring list immediately, independent of §10
+                    // connect-intent grace.
+                    if (descriptor == null && livePeers != null && !livePeers.contains(rid)) {
+                        return;
+                    }
                     // Spec 01-runtime-monitoring §5: a peer that lost its connection is not
                     // connected, whichever side connects it.
                     boolean lost =

@@ -64,7 +64,7 @@ int bound_session_route_preserves_private_fences ()
     });
     gateway.record_bound_session_route (actor,
                                         zlink::routing_id_t::from (std::string ("session-node")),
-                                        std::nullopt, 11, 13, 17, 19, 23, 29);
+                                        {}, std::nullopt, 11, 13, 17, 19, 23, 29);
 
     const auto route = gateway.bound_session_route_async (actor).result ().value ();
     if (!route || route->object_generation != 7 || route->node_generation != 11
@@ -103,7 +103,7 @@ int bound_session_route_suspends_until_owner_lane_runs ()
                                    [] (std::string, stream_codec_t, const zlink::message_t &) {
                                        return task_t<void> (result_t<void>::success ());
                                    });
-        gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-node"),
+        gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-node"), {},
                                             std::nullopt, 11, 13, 17, 19, 23, 29);
     }
 
@@ -225,7 +225,7 @@ int bound_session_ref_normalization_preserves_type_and_rejects_conflicts ()
         return 3;
 
     const auto route_recorded = gateway.record_bound_session_route (
-      public_ref, zlink::routing_id_t::from (std::string ("session-node")));
+      public_ref, zlink::routing_id_t::from (std::string ("session-node")), {});
     if (!route_recorded) {
         return 4;
     }
@@ -248,7 +248,7 @@ int bound_session_ref_normalization_preserves_type_and_rejects_conflicts ()
         return 7;
     }
     const auto stale_route = gateway.record_bound_session_route (
-      stale, zlink::routing_id_t::from (std::string ("other-session")));
+      stale, zlink::routing_id_t::from (std::string ("other-session")), {});
     if (stale_route || stale_route.error_kind () != framework_error_kind_t::invalid_operation) {
         return 8;
     }
@@ -474,7 +474,7 @@ int authority_only_route_update_keeps_physical_session_current ()
     const actor_bound_session_route_t local_initial{
       session_owner, session_rid, 59, 61, 67, 71, 73, 53, 79};
     const auto local_installed = local_gateway.record_bound_session_route (
-      test_actor_ref ("actor-source", "game.actor", "actor-local-stream", 59), session_owner,
+      test_actor_ref ("actor-source", "game.actor", "actor-local-stream", 59), session_owner, {},
       session_rid, 61, 67, 71, 73, 53, 79);
     if (!local_installed)
         return 5;

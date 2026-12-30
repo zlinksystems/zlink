@@ -50,6 +50,9 @@ interface ZLinkAutoConnectExecutor {
         return CompletableFuture.completedFuture(null);
     }
 
+    default void updateLiveDiscoveryPeers(
+            java.util.Set<systems.zlink.contracts.core.RoutingId> liveNodeRids) {}
+
     ZLinkAutoConnectExecutor NONE =
             new ZLinkAutoConnectExecutor() {
                 @Override

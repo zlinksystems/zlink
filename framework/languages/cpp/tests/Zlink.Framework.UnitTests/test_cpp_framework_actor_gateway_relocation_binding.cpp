@@ -65,8 +65,8 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     // The target can retain a lower cache generation when it did not own an
     // intervening relocation. Post-CAS prewarm must advance that cache to the
     // Store-confirmed route rather than require it to equal the previous fence.
-    if (!gateway.record_bound_session_route (source, session_owner, session_rid, 11, 15, 19, 23, 0,
-                                             1)) {
+    if (!gateway.record_bound_session_route (source, session_owner, {}, session_rid, 11, 15, 19, 23,
+                                             0, 1)) {
         return 1;
     }
     const auto staged_source_sink =
@@ -83,7 +83,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
       .binding_generation = 23,
       .route = {protocol::session_relocation_route_action_t::commit, 17, 29,
                 zlink::routing_id_t::from (std::string ("target-node")).to_bytes (), 31, 0, 37}};
-    if (!gateway.prepare_session_relocation_target_route (route, 37)) {
+    if (!gateway.prepare_session_relocation_target_route (route, 37, {}, {})) {
         return 2;
     }
     const auto prewarmed_route_matches = state->sync ([&] {
@@ -110,7 +110,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     sent_node->clear ();
 
     if (!gateway.admit_session_relay (target, &session_owner, session_rid, 23, 25)
-        || !gateway.prepare_session_relocation_target_route (route, 37)) {
+        || !gateway.prepare_session_relocation_target_route (route, 37, {}, {})) {
         return 5;
     }
     const auto prewarmed_sequence_is_admitted = state->sync ([&] {
@@ -136,7 +136,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     auto stale = route;
     stale.route.previous_authority_owner_generation = 16;
     stale.route.target_authority_owner_generation = 30;
-    if (gateway.prepare_session_relocation_target_route (stale, 41))
+    if (gateway.prepare_session_relocation_target_route (stale, 41, {}, {}))
         return 8;
 
     auto replacement = *gateway.bound_session_route_async (target).result ().value ();
@@ -159,7 +159,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
           const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           co_return result_t<void>::success ();
       });
-    if (!fresh_gateway.prepare_session_relocation_target_route (route, 37))
+    if (!fresh_gateway.prepare_session_relocation_target_route (route, 37, {}, {}))
         return 11;
     const auto fresh_route_is_prewarmed = fresh_state->sync ([&] {
         const auto found = fresh_state->actors_by_id.find ("relocation-prewarm");
@@ -191,8 +191,8 @@ int stale_binding_registration_and_relocation_prepare_preserve_current_tenure ()
     const auto actor = test_actor_ref ("source-node", "player", "stale-binding", 7);
     const auto session_owner = zlink::routing_id_t::from (std::string ("session-owner"));
     const auto session_rid = zlink::routing_id_t::from (std::string ("session-rid"));
-    if (!gateway.record_bound_session_route (actor, session_owner, session_rid, 11, 17, 19, 24, 0,
-                                             1, false, "session-owner-id", 13))
+    if (!gateway.record_bound_session_route (actor, session_owner, {}, session_rid, 11, 17, 19, 24,
+                                             0, 1, false, "session-owner-id", 13))
         return 1;
 
     auto stale = *gateway.bound_session_route_async (actor).result ().value ();
@@ -211,7 +211,7 @@ int stale_binding_registration_and_relocation_prepare_preserve_current_tenure ()
       .binding_generation = 23,
       .route = {protocol::session_relocation_route_action_t::commit, 17, 29,
                 zlink::routing_id_t::from (std::string ("target-node")).to_bytes (), 31, 0, 37}};
-    const bool prepared = gateway.prepare_session_relocation_target_route (route, 37);
+    const bool prepared = gateway.prepare_session_relocation_target_route (route, 37, {}, {});
     const bool unchanged = state->sync ([&] {
         const auto &record = state->actors_by_id.at ("stale-binding");
         const auto &current = *record.bound_session_route;
@@ -255,15 +255,15 @@ int relocation_prepare_preserves_runtime_failure ()
                     : field == 1 ? malformed.session_routing_id
                                  : malformed.route.target_node_routing_id;
         rid.assign (protocol::service_wire::BOUNDS.ridBytes + 1, 1);
-        if (gateway.prepare_session_relocation_target_route (malformed, 31))
+        if (gateway.prepare_session_relocation_target_route (malformed, 31, {}, {}))
             return 1;
         rid.clear ();
-        if (gateway.prepare_session_relocation_target_route (malformed, 31))
+        if (gateway.prepare_session_relocation_target_route (malformed, 31, {}, {}))
             return 2;
     }
     state->lane.close ();
     try {
-        (void) gateway.prepare_session_relocation_target_route (route, 31);
+        (void) gateway.prepare_session_relocation_target_route (route, 31, {}, {});
     }
     catch (const std::runtime_error &error) {
         return std::string_view (error.what ()) == "state lane is closed" ? 0 : 3;

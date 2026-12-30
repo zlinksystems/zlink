@@ -563,9 +563,11 @@ export class ZLinkSpotNodeRuntimeManager {
           await node.connectPeer({ endpoint });
         }
         for (const peer of spotNode.router?.manualPeerConnections ?? []) {
+          const expectedRid = toBackendRoutingId(peer.peerRid);
+          node.markManualPeerRoutingId?.(String(expectedRid));
           await node.connectPeer({
             endpoint: peer.endpoint,
-            expectedRid: toBackendRoutingId(peer.peerRid)
+            expectedRid
           });
         }
         pump = new ZLinkMeshDispatchPump(node, {

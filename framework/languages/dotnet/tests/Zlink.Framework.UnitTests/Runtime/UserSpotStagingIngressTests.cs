@@ -3111,7 +3111,7 @@ public sealed class UserSpotStagingIngressTests
             AttachHandlerB();
 
         decisionA.TrySetResult(DeliveryDecision.Accepted);
-        await WaitUntilAsync(() => Volatile.Read(ref disposedA) > 0);
+        await WaitUntilAsync(() => Volatile.Read(ref disposedA) > 0 && !repliesA.IsEmpty);
         Assert.Equal(
             (RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.RouteNotConnected),
             Assert.Single(repliesA)

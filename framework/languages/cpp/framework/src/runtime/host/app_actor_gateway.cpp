@@ -119,6 +119,10 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
 {
     using namespace zlink::framework;
     try {
+        if (!owner) {
+            co_return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                               "Actor bound Session route MeshNode is unavailable");
+        }
         const auto route = co_await actor_gateway_runtime.bound_session_route_async (actor);
         if (!route || !route->session_rid || route->binding_generation == 0
             || !route->is_same_session_binding (expected_route)) {
@@ -155,19 +159,20 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
 
 } // namespace
 
-static void wire_bound_session_sender (
-  actor_gateway_runtime_t gateway,
-  std::function<std::shared_ptr<runtime::host::public_host_runtime_t> ()> native_owner)
+static void wire_bound_session_sender (actor_gateway_runtime_t gateway)
 {
-    gateway.on_bound_session_send (
-      [native_owner = std::move (native_owner), weak_gateway = gateway.weak_state ()] (
-        const actor_ref_t &actor, const actor_bound_session_route_t &expected_route,
-        const stream_header_t &header, const zlink::message_t &payload,
-        std::optional<std::uint8_t> channel) {
-          return send_bound_session_from_app_task (
-            native_owner (), actor_gateway_runtime_t (lock_runtime_owner (weak_gateway)), actor,
-            expected_route, header, payload.copy (), channel);
-      });
+    gateway.on_bound_session_send ([weak_gateway = gateway.weak_state ()] (
+                                     const actor_ref_t &actor,
+                                     const actor_bound_session_route_t &expected_route,
+                                     const stream_header_t &header, const zlink::message_t &payload,
+                                     std::optional<std::uint8_t> channel) {
+        std::shared_ptr<runtime::host::public_host_runtime_t> owner;
+        if (const auto route_mesh = expected_route.mesh_node.lock ())
+            owner = route_mesh->native_node ().shared_from_this ();
+        return send_bound_session_from_app_task (
+          std::move (owner), actor_gateway_runtime_t (lock_runtime_owner (weak_gateway)), actor,
+          expected_route, header, payload.copy (), channel);
+    });
 }
 
 task_t<void>
@@ -189,10 +194,10 @@ void configure_app_actor_gateway (
   actor_gateway_runtime_t &actor_gateway_runtime,
   runtime::mesh_node_host_service_t *mesh_node_service,
   const std::shared_ptr<mesh_node_runtime_t> &application_mesh,
+  const std::vector<std::shared_ptr<mesh_node_runtime_t>> &mesh_nodes,
+  const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
   std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes,
-  const std::chrono::seconds request_timeout,
-  const std::vector<std::shared_ptr<mesh_node_builder_state_t>>::iterator
-    &application_mesh_registration)
+  const std::chrono::seconds request_timeout)
 {
     actor_gateway_runtime.on_join_entry_spot (
       [weak_application_mesh = std::weak_ptr (application_mesh),
@@ -260,41 +265,36 @@ void configure_app_actor_gateway (
         return result_t<void>::success ();
     });
     actor_gateway_runtime.on_bound_session_close (
-      [weak_application_mesh = std::weak_ptr (application_mesh)] (
-        actor_ref_t actor, detail::actor_bound_session_route_t route,
-        detail::actor_gateway_state_t::bound_session_close_submit_t submit) -> task_t<void> {
-          const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
+      [] (actor_ref_t actor, detail::actor_bound_session_route_t route,
+          detail::actor_gateway_state_t::bound_session_close_submit_t submit) -> task_t<void> {
+          const auto close_mesh = route.mesh_node.lock ();
+          if (!close_mesh)
+              throw framework_exception_t (framework_error_kind_t::unavailable,
+                                           "Bound Session route MeshNode is unavailable");
           // Session-Actor binding §4: command 54 carries the stored identity unchanged.
           if (route.session_owner_id.empty () || route.session_owner_lease_generation == 0)
               throw framework_exception_t (framework_error_kind_t::unavailable,
                                            "Bound Session route has no Session owner identity");
-          co_return co_await application_mesh->native_node ()
-            .transport ()
-            .request_bound_session_close (
-              runtime::protocol::bound_session_close_t{
-                0,
-                std::string (actor.actor_id ().value ()),
-                actor.object_generation (),
-                {route.node_rid.to_bytes (), route.node_generation, route.session_owner_id,
-                 route.session_owner_lease_generation, route.session_rid->to_bytes (),
-                 route.binding_generation}},
-              application_mesh->default_request_timeout (),
-              [application_mesh, submit = std::move (submit)] (
-                std::function<task_t<bool> ()> work,
-                std::function<void (result_t<void>)> complete) mutable {
-                  return submit (
-                    [application_mesh, work = std::move (work)] () mutable -> task_t<bool> {
-                        co_return co_await work ();
-                    },
-                    std::move (complete));
-              });
+          co_return co_await close_mesh->native_node ().transport ().request_bound_session_close (
+            runtime::protocol::bound_session_close_t{
+              0,
+              std::string (actor.actor_id ().value ()),
+              actor.object_generation (),
+              {route.node_rid.to_bytes (), route.node_generation, route.session_owner_id,
+               route.session_owner_lease_generation, route.session_rid->to_bytes (),
+               route.binding_generation}},
+            close_mesh->default_request_timeout (),
+            [close_mesh,
+             submit = std::move (submit)] (std::function<task_t<bool> ()> work,
+                                           std::function<void (result_t<void>)> complete) mutable {
+                return submit (
+                  [close_mesh, work = std::move (work)] () mutable -> task_t<bool> {
+                      co_return co_await work ();
+                  },
+                  std::move (complete));
+            });
       });
-    const auto native_owner = [weak_application_mesh = std::weak_ptr (application_mesh)] {
-        return detail::lock_runtime_owner (weak_application_mesh)
-          ->native_node ()
-          .shared_from_this ();
-    };
-    wire_bound_session_sender (actor_gateway_runtime, native_owner);
+    wire_bound_session_sender (actor_gateway_runtime);
     auto deliver_relay =
       [weak_application_mesh = std::weak_ptr (application_mesh)] (
         actor_ref_t actor, detail::stream_header_t header, zlink::message_t payload,
@@ -303,7 +303,13 @@ void configure_app_actor_gateway (
         std::chrono::milliseconds request_timeout,
         std::shared_ptr<runtime::host::public_host_runtime_t> session_owner_runtime) mutable
       -> request_task_t<std::optional<zlink::message_t>> {
-        const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
+        const auto relay_mesh = bound_session_source
+                                  ? bound_session_source->mesh_node
+                                  : detail::lock_runtime_owner (weak_application_mesh);
+        if (!relay_mesh) {
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Bound Session relay MeshNode is unavailable");
+        }
         auto ingress = std::make_shared<detail::session_ingress_completion_t> ();
         auto routed_actor = actor;
         runtime::protocol::actor_route_fence_t stale_route;
@@ -334,10 +340,9 @@ void configure_app_actor_gateway (
                 && request_timeout <= std::chrono::milliseconds::zero ())
                 throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                              "bound Session request original deadline elapsed");
-            relayed =
-              co_await detail::request_submission (application_mesh->relay_application_actor (
-                routed_actor, header, payload, request_timeout, true,
-                std::move (bound_session_source), std::move (stale_route)));
+            relayed = co_await detail::request_submission (relay_mesh->relay_application_actor (
+              routed_actor, header, payload, request_timeout, true,
+              std::move (bound_session_source), std::move (stale_route)));
         }
         catch (...) {
             relay_failure = std::current_exception ();
@@ -375,7 +380,12 @@ void configure_app_actor_gateway (
              std::optional<detail::bound_session_relay_source_t> source,
              std::chrono::milliseconds timeout)
         {
-            const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
+            const auto relay_mesh =
+              source ? source->mesh_node : detail::lock_runtime_owner (weak_application_mesh);
+            if (!relay_mesh) {
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Bound Session relay MeshNode is unavailable");
+            }
             using reply_t = std::optional<zlink::message_t>;
             const auto budget =
               timeout.count () > 0
@@ -387,7 +397,7 @@ void configure_app_actor_gateway (
                   deliver_relay (actor, header, std::move (payload), source, {}, budget, {}));
             std::shared_ptr<task_completion_source_t<reply_t>> completion;
             std::optional<runtime::foundation::call_id_t> operation;
-            auto session_owner_runtime = application_mesh->native_node ().shared_from_this ();
+            auto session_owner_runtime = relay_mesh->native_node ().shared_from_this ();
             auto &native = *session_owner_runtime;
             const bool request = header.kind () == detail::stream_message_kind_t::request;
             std::optional<runtime::mesh::raw_mesh_node_owner_t::local_operation_reservation_t>
@@ -439,8 +449,8 @@ void configure_app_actor_gateway (
                           return event;
                       });
                 };
-                return [application_mesh, session_owner_runtime, deliver_relay, actor, header,
-                        payload, source, deadline, budget, request, operation, completion, drop,
+                return [relay_mesh, session_owner_runtime, deliver_relay, actor, header, payload,
+                        source, deadline, budget, request, operation, completion, drop,
                         dispatch_options] (
                          std::optional<runtime::stateful::stream_dispatch_t> dispatch,
                          message_flow_reason_t reason,
@@ -605,91 +615,108 @@ void configure_app_actor_gateway (
                                              resolved.value ()->lease_generation};
         }
     };
-    application_mesh->configure_bound_session_operations (runtime::host::bound_session_operations_t{
-      [tracker = session_owner_tracker, weak_mesh = std::weak_ptr (application_mesh),
-       mesh_name = application_mesh->mesh_name ()] (
-        const zlink::routing_id_t &node_rid,
-        std::uint64_t node_generation) -> task_t<std::optional<location_owner_token_t>> {
-          // Session-Actor binding §4: self uses the held local owner lease without querying the
-          // Store; remote peers reuse the remembered verified descriptor via peer_owner_tracker_t.
-          return resolve_session_owner_t::run (tracker, weak_mesh, mesh_name, node_rid,
-                                               node_generation);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), native_owner,
-       spot_state = (*application_mesh_registration)->spot_state, delays = &_state->delays,
-       callback_timeout = options.session_replacement_callback_timeout ()] (
-        const runtime::protocol::bound_session_bind_t &bind,
-        const zlink::routing_id_t &session_owner, std::uint64_t session_owner_generation,
-        const location_owner_token_t &session_owner_token,
-        std::function<bool (std::uint32_t, std::uint32_t,
-                            std::optional<runtime::protocol::stream_bind_reply_tail_t>)>
-          submit_terminal_reply) mutable {
-          const auto actor = detail::actor_ref_access_t::make (
-            node_rid_t::from_string (
-              zlink::routing_id_t::from (bind.actor.target_node_routing_id).to_string ()),
-            {}, bind.actor.actor_id, bind.actor.object_generation);
-          return detail::apply_bound_session_bind_async (
-            weak_actor_gateway_runtime, native_owner, spot_state, actor, bind, session_owner,
-            session_owner_generation, session_owner_token, std::move (submit_terminal_reply),
-            *delays, callback_timeout);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-        const runtime::protocol::bound_session_send_t &send,
-        const runtime::stateful::stream_binding_t &binding,
-        std::pair<stream_header_t, zlink::message_t> frame,
-        runtime::stateful::stream_push_diagnostics_t *push_diagnostics) {
-          auto actor_gateway = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          return submit_bound_session_frame (actor_gateway, send, binding, std::move (frame),
-                                             push_diagnostics);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-        const runtime::protocol::bound_session_replaced_t &replacement) mutable {
-          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          (void) actor_gateway_runtime.dispatch_bound_session_replaced (replacement);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-        const runtime::protocol::session_relocation_route_t &route,
-        const runtime::stateful::stream_binding_t &previous,
-        const runtime::stateful::stream_binding_t &target) mutable {
-          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          return actor_gateway_runtime.commit_session_relocation_route (route, previous, target);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-        const runtime::protocol::session_relocation_route_t &route,
-        std::uint64_t target_owner_lease_generation) mutable {
-          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          return actor_gateway_runtime.prepare_session_relocation_target_route (
-            route, target_owner_lease_generation);
-      },
-      [weak = actor_gateway_runtime.weak_state ()] (
-        const std::string &actor_id, std::uint64_t generation, const std::string &session,
-        std::uint64_t binding_generation, std::function<void ()> on_admission) {
-          return detail::actor_gateway_runtime_t (detail::lock_runtime_owner (weak))
-            .reserve_relocation_reply (actor_id, generation,
-                                       zlink::routing_id_t::from (std::vector<std::uint8_t> (
-                                         session.begin (), session.end ())),
-                                       binding_generation, std::move (on_admission));
-      }});
-    application_mesh->configure_late_session_route_update (
-      [dispatch = options.dispatch_options ()] (
-        const runtime::protocol::session_relocation_route_t &route) mutable {
-          const framework_exception_t warning (framework_error_kind_t::invalid_operation,
-                                               "late_session_route_update");
-          detail::dispatch_error_reporter_t (dispatch).report_lazy ([&] {
-              return message_dispatch_error_event_t{
-                .surface = dispatch_error_surface_t::stream_session,
-                .message_kind = dispatch_message_kind_t::actor_send,
-                .reason = dispatch_error_reason_t::invalid_frame,
-                .action = dispatch_error_action_t::drop,
-                .packet_name = "sessionRelocationRoute",
-                .actor_id = route.actor.actor_id,
-                .exception = std::make_exception_ptr (warning)};
+    for (const auto &mesh : mesh_nodes) {
+        if (!mesh)
+            continue;
+        const auto reg_it = std::find_if (
+          mesh_node_registrations.begin (), mesh_node_registrations.end (),
+          [&] (const auto &reg) { return reg && reg->mesh_name == mesh->mesh_name (); });
+        if (reg_it == mesh_node_registrations.end ())
+            continue;
+        const auto spot_state = (*reg_it)->spot_state;
+        const auto mesh_native_owner = [weak_mesh = std::weak_ptr (mesh)] {
+            return detail::lock_runtime_owner (weak_mesh)->native_node ().shared_from_this ();
+        };
+        const auto mesh_name = mesh->mesh_name ();
+        mesh->configure_bound_session_operations (runtime::host::bound_session_operations_t{
+          [tracker = session_owner_tracker, weak_mesh = std::weak_ptr (mesh), mesh_name] (
+            const zlink::routing_id_t &node_rid,
+            std::uint64_t node_generation) -> task_t<std::optional<location_owner_token_t>> {
+              // Session-Actor binding §4: self uses the held local owner lease without querying the
+              // Store; remote peers reuse the remembered verified descriptor via
+              // peer_owner_tracker_t.
+              return resolve_session_owner_t::run (tracker, weak_mesh, mesh_name, node_rid,
+                                                   node_generation);
+          },
+          [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_native_owner,
+           spot_state, delays = &_state->delays,
+           callback_timeout = options.session_replacement_callback_timeout (), mesh_name,
+           weak_mesh = std::weak_ptr (mesh)] (
+            const runtime::protocol::bound_session_bind_t &bind,
+            const zlink::routing_id_t &session_owner, std::uint64_t session_owner_generation,
+            const location_owner_token_t &session_owner_token,
+            std::function<bool (std::uint32_t, std::uint32_t,
+                                std::optional<runtime::protocol::stream_bind_reply_tail_t>)>
+              submit_terminal_reply) mutable {
+              const auto actor = detail::actor_ref_access_t::make (
+                node_rid_t::from_string (
+                  zlink::routing_id_t::from (bind.actor.target_node_routing_id).to_string ()),
+                {}, bind.actor.actor_id, bind.actor.object_generation, mesh_name);
+              return detail::apply_bound_session_bind_async (
+                weak_actor_gateway_runtime, mesh_native_owner, spot_state, actor, bind,
+                session_owner, session_owner_generation, session_owner_token,
+                std::move (submit_terminal_reply), *delays, callback_timeout, mesh_name, weak_mesh);
+          },
+          [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
+            const runtime::protocol::bound_session_send_t &send,
+            const runtime::stateful::stream_binding_t &binding,
+            std::pair<stream_header_t, zlink::message_t> frame,
+            runtime::stateful::stream_push_diagnostics_t *push_diagnostics) {
+              auto actor_gateway = detail::actor_gateway_runtime_t (
+                detail::lock_runtime_owner (weak_actor_gateway_runtime));
+              return submit_bound_session_frame (actor_gateway, send, binding, std::move (frame),
+                                                 push_diagnostics);
+          },
+          [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
+           mesh_name] (const runtime::protocol::bound_session_replaced_t &replacement) mutable {
+              auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
+                detail::lock_runtime_owner (weak_actor_gateway_runtime));
+              (void) actor_gateway_runtime.dispatch_bound_session_replaced (replacement, mesh_name);
+          },
+          [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
+            const runtime::protocol::session_relocation_route_t &route,
+            const runtime::stateful::stream_binding_t &previous,
+            const runtime::stateful::stream_binding_t &target) mutable {
+              auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
+                detail::lock_runtime_owner (weak_actor_gateway_runtime));
+              return actor_gateway_runtime.commit_session_relocation_route (route, previous,
+                                                                            target);
+          },
+          [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_name,
+           weak_mesh =
+             std::weak_ptr (mesh)] (const runtime::protocol::session_relocation_route_t &route,
+                                    std::uint64_t target_owner_lease_generation) mutable {
+              auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
+                detail::lock_runtime_owner (weak_actor_gateway_runtime));
+              return actor_gateway_runtime.prepare_session_relocation_target_route (
+                route, target_owner_lease_generation, mesh_name, weak_mesh);
+          },
+          [weak = actor_gateway_runtime.weak_state ()] (
+            const std::string &actor_id, std::uint64_t generation, const std::string &session,
+            std::uint64_t binding_generation, std::function<void ()> on_admission) {
+              return detail::actor_gateway_runtime_t (detail::lock_runtime_owner (weak))
+                .reserve_relocation_reply (actor_id, generation,
+                                           zlink::routing_id_t::from (std::vector<std::uint8_t> (
+                                             session.begin (), session.end ())),
+                                           binding_generation, std::move (on_admission));
+          }});
+        mesh->configure_late_session_route_update (
+          [dispatch = options.dispatch_options ()] (
+            const runtime::protocol::session_relocation_route_t &route) mutable {
+              const framework_exception_t warning (framework_error_kind_t::invalid_operation,
+                                                   "late_session_route_update");
+              detail::dispatch_error_reporter_t (dispatch).report_lazy ([&] {
+                  return message_dispatch_error_event_t{
+                    .surface = dispatch_error_surface_t::stream_session,
+                    .message_kind = dispatch_message_kind_t::actor_send,
+                    .reason = dispatch_error_reason_t::invalid_frame,
+                    .action = dispatch_error_action_t::drop,
+                    .packet_name = "sessionRelocationRoute",
+                    .actor_id = route.actor.actor_id,
+                    .exception = std::make_exception_ptr (warning)};
+              });
           });
-      });
+    }
 }
 
 } // namespace zlink::framework::detail

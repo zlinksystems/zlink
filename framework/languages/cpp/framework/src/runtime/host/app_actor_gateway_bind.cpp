@@ -51,7 +51,9 @@ apply_bound_session_bind_async (
                       std::optional<zlink::framework::runtime::protocol::stream_bind_reply_tail_t>)>
     submit_terminal_reply,
   zlink::framework::detail::delay_owner_t &delays,
-  std::chrono::milliseconds callback_timeout)
+  std::chrono::milliseconds callback_timeout,
+  std::string mesh_name,
+  std::weak_ptr<zlink::framework::detail::mesh_node_runtime_t> mesh_node)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -87,7 +89,10 @@ apply_bound_session_bind_async (
       0,
       false,
       session_owner_token.owner_id,
-      static_cast<std::uint64_t> (session_owner_token.lease_generation)};
+      static_cast<std::uint64_t> (session_owner_token.lease_generation),
+      std::move (mesh_name),
+      std::move (mesh_node),
+      {}};
     auto sink = [native_owner = std::move (native_owner), weak_actor_gateway_runtime, actor,
                  staged_route = incoming_route] (
                   std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,

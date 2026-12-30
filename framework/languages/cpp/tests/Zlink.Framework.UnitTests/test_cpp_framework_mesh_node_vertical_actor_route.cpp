@@ -221,7 +221,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
         [] (service_provider_t &scope) -> packet_stream_session_t & {
             return scope.get_required<expired_actor_bind_session_t> ();
         }}},
-      30s, service.nodes ().front (), {}, stream_listeners);
+      30s, {service.nodes ().front ()}, {}, stream_listeners);
     assert (stream_host.start (provider).result ());
     const auto stream_endpoint =
       stream_listeners->find (zlink::framework::listener_kind_t::stream, "expired-actor-stream")

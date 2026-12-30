@@ -8,6 +8,7 @@
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
@@ -81,7 +82,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
       std::vector<stream_snapshot_t> streams,
       std::map<std::string, detail::stream_session_factory_t> session_factories,
       std::chrono::milliseconds session_replacement_callback_timeout,
-      std::shared_ptr<detail::mesh_node_runtime_t> mesh_node = nullptr,
+      std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes = {},
       std::map<std::string, std::optional<std::string>> advertise_hosts = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
       std::shared_ptr<application_job_queue_t> application_jobs = {},
@@ -176,7 +177,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     std::chrono::milliseconds _session_replacement_callback_timeout;
     std::map<std::string, std::optional<std::string>> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
-    std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> _mesh_nodes;
     // The Core context of the STREAM socket: the mesh node's when present, else this one.
     std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
@@ -242,6 +243,8 @@ struct stream_host_service_test_access_t
     static std::shared_ptr<void> retain_connection (service_provider_t &services,
                                                     stream_t stream,
                                                     host::public_host_runtime_t &node);
+    static std::optional<stateful::stream_connection_t> open_mesh_connection (
+      stream_host_service_t &service, const zlink::routing_id_t &rid, std::string_view mesh_name);
     static void create_core_sessions (stream_host_service_t &service,
                                       const std::vector<zlink::routing_id_t> &rids);
     static void deliver_core_monitor_event (stream_host_service_t &service,

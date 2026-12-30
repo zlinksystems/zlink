@@ -173,6 +173,17 @@ export class ZLinkAutoConnectReconciler {
     await this.lane.run(() => {
       this.meshMemberRidHexes = meshMemberRidHexes;
     });
+    const liveDiscoveryRids = new Set(
+      rows
+        .map((row) => row.nodeRid)
+        .filter(
+          (nodeRid): nodeRid is RoutingId =>
+            nodeRid !== undefined &&
+            (this.local.nodeRid === undefined || !routingIdsEqual(nodeRid, this.local.nodeRid))
+        )
+        .map((nodeRid) => String(nodeRid))
+    );
+    this.executor.updateLiveDiscoveryPeers?.(liveDiscoveryRids);
     const previous = ZLinkAutoConnectPlanner.computeCandidates(this.local, this.lastPeers);
     if (this.deferMissingTargets) {
       const candidates = ZLinkAutoConnectPlanner.computeCandidates(this.local, rows);

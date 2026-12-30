@@ -276,7 +276,7 @@ int core_disconnect_reason_contract (metric_test::provider_t &metrics)
         [] (service_provider_t &scope) -> packet_stream_session_t & {
             return scope.get_required<disconnect_reason_session_t> ();
         }}},
-      std::chrono::milliseconds{30'000}, mesh, {}, listeners);
+      std::chrono::milliseconds{30'000}, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;
@@ -429,7 +429,7 @@ int expired_core_disconnect_not_found_does_not_report_or_stop_next_session ()
         [] (service_provider_t &scope) -> packet_stream_session_t & {
             return scope.get_required<shutdown_failure_session_t> ();
         }}},
-      std::chrono::milliseconds{30'000}, mesh, {}, listeners);
+      std::chrono::milliseconds{30'000}, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;
@@ -565,7 +565,7 @@ int core_connected_rejection_cleanup (metric_test::provider_t &metrics,
         [] (service_provider_t &scope) -> packet_stream_session_t & {
             return scope.get_required<shutdown_failure_session_t> ();
         }}},
-      std::chrono::milliseconds{30'000}, mesh, {}, listeners);
+      std::chrono::milliseconds{30'000}, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;
