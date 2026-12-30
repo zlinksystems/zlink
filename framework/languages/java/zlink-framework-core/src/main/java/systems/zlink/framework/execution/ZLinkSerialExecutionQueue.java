@@ -179,6 +179,10 @@ public final class ZLinkSerialExecutionQueue {
                         queue.ensureSpotCloseCallAllowed();
                     }
 
+                    public boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue) {
+                        return queue.isLifecycleCurrent();
+                    }
+
                     public void executionPolicy(
                             ZLinkSerialExecutionQueue queue,
                             ZLinkSpotCloseCallAccess.ExecutionPolicy policy) {
@@ -1515,7 +1519,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     /** Returns whether this queue currently owns the calling thread's lifecycle serial turn. */
-    public boolean isLifecycleCurrent() {
+    boolean isLifecycleCurrent() {
         SerialTurn turn = currentTurn();
         return isCurrent() && turn != null && isLifecycleTurn(turn.entry());
     }

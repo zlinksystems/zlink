@@ -692,7 +692,9 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     @Override
     public CompletionStage<Void> leaveActor(ZLinkActor actor) {
         rejectAfterRelocationReady("leaveActor");
-        boolean joining = actor == joiningActor && serials.spotQueue.isLifecycleCurrent();
+        boolean joining =
+                actor == joiningActor
+                        && ZLinkSpotCloseCallAccess.isLifecycleCurrent(serials.spotQueue);
         java.util.UUID capturedRelocationId = joining ? joiningRelocationId : null;
         return host.leaveActor(
                 actor,
