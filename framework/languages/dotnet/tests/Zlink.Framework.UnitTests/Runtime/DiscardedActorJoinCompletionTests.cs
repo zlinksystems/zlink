@@ -45,7 +45,12 @@ public sealed class DiscardedActorJoinCompletionTests
         JoinOutcome outcome
     )
     {
-        await using var host = await DiscardedJoinHost.StartAsync();
+        // Keep the target Spot on a separate host for Rejected/Failed/Canceled so losing the
+        // Actor host's owner lease does not cancel the target Spot's OnActorJoinAsync turn before
+        // it produces its distinct outcome.
+        await using var host = await DiscardedJoinHost.StartAsync(
+            remoteSpot: outcome != JoinOutcome.Accepted
+        );
         await host.CreateSpotAsync();
 
         var joinReady = new TaskCompletionSource(
@@ -94,19 +99,15 @@ public sealed class DiscardedActorJoinCompletionTests
             // Lose the owner lease while the Join is paused; discard fences the Actor immediately
             // while invalidation waits for the deferred Join barrier turn to end.
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
-            Assert.False(host.HasLocalActor);
+            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, host.ActorExecutionStatus);
 
             releaseJoin.TrySetResult(outcome);
             await host.DrainDiscardedLocalExecutionsAsync();
+            Assert.False(host.HasLocalActor);
 
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Empty(host.Probe.Completions);
-            if (outcome == JoinOutcome.Failed)
-                Assert.IsType<InvalidOperationException>(
-                    Assert.Single(host.Probe.UnhandledCallbackExceptions)
-                );
-            else
-                Assert.Empty(host.Probe.UnhandledCallbackExceptions);
+            Assert.Empty(host.Probe.UnhandledCallbackExceptions);
             Assert.Empty(host.Probe.JoinErrorFlowEvents);
         }
         finally
@@ -147,10 +148,11 @@ public sealed class DiscardedActorJoinCompletionTests
             // fails with OwnershipLost before OnJoinedActorAsync can start, and the deferred Join
             // omits OnJoinCompletedAsync and releases its barrier.
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
-            Assert.False(host.HasLocalActor);
+            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, host.ActorExecutionStatus);
 
             releaseCommit.TrySetResult();
             await host.DrainDiscardedLocalExecutionsAsync();
+            Assert.False(host.HasLocalActor);
 
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Empty(host.Probe.Completions);
@@ -243,23 +245,22 @@ public sealed class DiscardedActorJoinCompletionTests
         await using var host = await DiscardedJoinHost.StartAsync();
         await host.CreateSpotAsync();
 
-        var joinEntered = new TaskCompletionSource(
+        var joinReady = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var releaseJoin = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        host.Probe.OnActorJoin = async ct =>
+        host.Probe.OnJoinedActor = async () =>
         {
-            joinEntered.TrySetResult();
+            joinReady.TrySetResult();
             await releaseJoin.Task.WaitAsync(Wait);
-            return ZLinkSpotActorJoinResult.Accept();
         };
 
         try
         {
             await host.DeferJoinAsync();
-            await joinEntered.Task.WaitAsync(Wait);
+            await joinReady.Task.WaitAsync(Wait);
 
             var stoppingStarted = host.WhenStoppingRequested();
             var stopTask = host.StopHostAsync();
@@ -281,23 +282,22 @@ public sealed class DiscardedActorJoinCompletionTests
         await using var host = await DiscardedJoinHost.StartAsync();
         await host.CreateSpotAsync();
 
-        var joinEntered = new TaskCompletionSource(
+        var joinReady = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var releaseJoin = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        host.Probe.OnActorJoin = async ct =>
+        host.Probe.OnJoinedActor = async () =>
         {
-            joinEntered.TrySetResult();
+            joinReady.TrySetResult();
             await releaseJoin.Task.WaitAsync(Wait);
-            return ZLinkSpotActorJoinResult.Accept();
         };
 
         try
         {
             await host.DeferJoinAsync();
-            await joinEntered.Task.WaitAsync(Wait);
+            await joinReady.Task.WaitAsync(Wait);
 
             var destroyTask = host.DestroyActorAsync();
             releaseJoin.TrySetResult();
@@ -317,6 +317,7 @@ public sealed class DiscardedActorJoinCompletionTests
         private const string ActorId = "actor-1";
         private const string SpotId = "room-1";
         private readonly IHost _app;
+        private readonly IHost? _spotApp;
         private readonly ControllableTimeProvider _time;
         private readonly ZLinkLocationOptions _options;
         private readonly ZLinkLocationRuntime _locations;
@@ -326,6 +327,7 @@ public sealed class DiscardedActorJoinCompletionTests
 
         private DiscardedJoinHost(
             IHost app,
+            IHost? spotApp,
             ControllableTimeProvider time,
             ZLinkLocationOptions options,
             JoinCommitGateStore store,
@@ -333,6 +335,7 @@ public sealed class DiscardedActorJoinCompletionTests
         )
         {
             _app = app;
+            _spotApp = spotApp;
             _time = time;
             _options = options;
             Store = store;
@@ -353,11 +356,20 @@ public sealed class DiscardedActorJoinCompletionTests
             _app.Services.GetRequiredService<ZLinkFrameworkRuntime>()
                 .TryGetActorState(ActorId, out var state) && state.Actor is not null;
 
-        internal static async Task<DiscardedJoinHost> StartAsync()
+        internal ZLinkObjectExecutionStatus? ActorExecutionStatus =>
+            _app
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .TryGetActorState(ActorId, out var state)
+                ? state.ExecutionStatus
+                : null;
+
+        internal static async Task<DiscardedJoinHost> StartAsync(bool remoteSpot = false)
         {
-            var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+            var initialUtc = DateTimeOffset.UtcNow - TimeSpan.FromHours(1);
+            var time = new ControllableTimeProvider(initialUtc);
+            var spotTime = remoteSpot ? new ControllableTimeProvider(initialUtc) : time;
             var store = new JoinCommitGateStore(
-                new ZLinkInMemoryProviderLocationStore(time),
+                new ZLinkInMemoryProviderLocationStore(spotTime),
                 $"authority\0actor\0{ActorId}"
             );
             var probe = new DiscardedJoinProbe();
@@ -382,6 +394,41 @@ public sealed class DiscardedActorJoinCompletionTests
             };
             ActivitySource.AddActivityListener(listener);
 
+            IHost? spotApp = null;
+            if (remoteSpot)
+            {
+                var spotBuilder = Host.CreateApplicationBuilder();
+                spotBuilder.Services.AddSingleton(probe);
+                spotBuilder.Services.AddZLinkFramework(o =>
+                {
+                    o.DisableImplicitHandlerAutoRegistration();
+                    o.AddLocationStore(store);
+                    o.UseTestTimeProvider(spotTime);
+                    o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+                    var spotOptions = o.ConfigureLocations();
+                    spotOptions.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+                    spotOptions.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
+                    var objects = o.AddRouteMesh(Mesh)
+                        .Listen("tcp://127.0.0.1:0")
+                        .Objects()
+                        .Server();
+                    objects.AddEntrySpot<DiscardedJoinEntrySpot>();
+                    objects.AddActorFactory<DiscardedJoinActor, DiscardedJoinActorFactory>(
+                        "actor",
+                        factory => factory.DisableRelocation()
+                    );
+                    objects.AddSpotFactory<DiscardedJoinSpot>(
+                        "room",
+                        factory =>
+                            factory
+                                .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
+                                .DisableRelocation()
+                    );
+                });
+                spotApp = spotBuilder.Build();
+                await spotApp.StartAsync();
+            }
+
             ZLinkLocationOptions options = null!;
             var builder = Host.CreateApplicationBuilder();
             builder.Services.AddSingleton(probe);
@@ -400,17 +447,18 @@ public sealed class DiscardedActorJoinCompletionTests
                     "actor",
                     factory => factory.DisableRelocation()
                 );
-                objects.AddSpotFactory<DiscardedJoinSpot>(
-                    "room",
-                    factory =>
-                        factory
-                            .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
-                            .DisableRelocation()
-                );
+                if (!remoteSpot)
+                    objects.AddSpotFactory<DiscardedJoinSpot>(
+                        "room",
+                        factory =>
+                            factory
+                                .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
+                                .DisableRelocation()
+                    );
             });
             var app = builder.Build();
             await app.StartAsync();
-            var host = new DiscardedJoinHost(app, time, options, store, listener);
+            var host = new DiscardedJoinHost(app, spotApp, time, options, store, listener);
             var created = Assert.IsType<ZLinkActorCreateResult.Created>(
                 await app
                     .Services.GetRequiredService<IZLinkActorManager>()
@@ -424,7 +472,8 @@ public sealed class DiscardedActorJoinCompletionTests
 
         internal async Task CreateSpotAsync()
         {
-            var created = await _app
+            var targetApp = _spotApp ?? _app;
+            var created = await targetApp
                 .Services.GetRequiredService<IZLinkSpotManager>()
                 .GetOrCreate(SpotId, "room")
                 .InMesh(Mesh)
@@ -517,6 +566,12 @@ public sealed class DiscardedActorJoinCompletionTests
                 await _app.StopAsync(deadline.Token);
             }
             _app.Dispose();
+            if (_spotApp is not null)
+            {
+                using var spotDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await _spotApp.StopAsync(spotDeadline.Token);
+                _spotApp.Dispose();
+            }
         }
     }
 
