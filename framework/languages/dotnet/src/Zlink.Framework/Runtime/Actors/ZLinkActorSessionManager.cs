@@ -92,43 +92,33 @@ internal sealed partial class ZLinkActorSessionManager(
             if (bound)
                 runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
             _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
+            if (instance is not null)
+                runtime.ForgetDiscardedActorMembership(
+                    instance,
+                    parent,
+                    nativeActor?.NodeRid ?? default
+                );
+            if (nativeActor is { } native && getActorSpotNode() is { } node)
+            {
+                try
+                {
+                    await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (ZLinkFrameworkException error)
+                    when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
+                            error,
+                            outboundStop
+                        )
+                    ) { }
+            }
         }
         finally
         {
             await runtime.MarkLocalDetachedAsync(state).ConfigureAwait(false);
         }
         await state
-            .InvalidateRuntimeGenerationAfterDispatchesAsync(
-                expectedActivation: null,
-                cleanup: async () =>
-                {
-                    if (instance is not null)
-                        runtime.ForgetDiscardedActorMembership(
-                            instance,
-                            parent,
-                            nativeActor?.NodeRid ?? default
-                        );
-                    if (nativeActor is { } native && getActorSpotNode() is { } node)
-                    {
-                        try
-                        {
-                            await DestroyNativeActorAttemptAsync(
-                                    node,
-                                    native,
-                                    CancellationToken.None
-                                )
-                                .ConfigureAwait(false);
-                        }
-                        catch (ZLinkFrameworkException error)
-                            when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
-                                    error,
-                                    outboundStop
-                                )
-                            ) { }
-                    }
-                    _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
-                }
-            )
+            .InvalidateRuntimeGenerationAfterDispatchesAsync(expectedActivation: null)
             .ConfigureAwait(false);
     }
 

@@ -412,12 +412,35 @@ internal sealed partial class ZLinkLocationRuntime
         return unfinishedKeys;
     }
 
+    private sealed class LocalDetachGroup(ZLinkLocationRuntime owner)
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _slots = [];
+
+        internal TaskCompletionSource Add()
+        {
+            var slot = owner.CreateLocalDetachSlot();
+            lock (_gate)
+                _slots.Add(slot);
+            return slot;
+        }
+
+        internal void CompleteAll()
+        {
+            TaskCompletionSource[] slots;
+            lock (_gate)
+                slots = _slots.ToArray();
+            owner.CompleteLocalDetaches(slots);
+        }
+    }
+
     private sealed record DiscardedExecution(
         ZLinkAuthorityKey? Key,
         object? Parent,
         Task<ZLinkAuthoritySnapshot?> Snapshot,
         Task LocalCompletion,
-        TaskCompletionSource LocalDetached
+        TaskCompletionSource LocalDetached,
+        LocalDetachGroup DetachGroup
     );
 
     internal async ValueTask DiscardExecutionsAndWaitAsync(IReadOnlySet<object> executions)
@@ -457,7 +480,9 @@ internal sealed partial class ZLinkLocationRuntime
         var snapshots = await _lane
             .RunAsync(() =>
             {
-                var completion = _discardedExecutions[parent].LocalCompletion;
+                var parentEntry = _discardedExecutions[parent];
+                var completion = parentEntry.LocalCompletion;
+                var detachGroup = parentEntry.DetachGroup;
                 var captured = members
                     .Where(item => !_discardedExecutions.ContainsKey(item))
                     .Select(CaptureDiscardedExecutionOnLane)
@@ -470,7 +495,8 @@ internal sealed partial class ZLinkLocationRuntime
                             item.Parent,
                             item.Snapshot,
                             completion,
-                            CreateLocalDetachSlot()
+                            detachGroup.Add(),
+                            detachGroup
                         )
                     );
                 ExecutionsDiscarded?.Invoke(members);
@@ -508,9 +534,10 @@ internal sealed partial class ZLinkLocationRuntime
         // Publish the terminal fence immediately; local resources remain until the captured
         // authority and the existing disposal continuation have both completed.
         ExecutionsDiscarded?.Invoke(discarded);
+        var detachGroup = new LocalDetachGroup(this);
         var localDetaches = new TaskCompletionSource[snapshots.Length];
         for (var i = 0; i < snapshots.Length; i++)
-            localDetaches[i] = CreateLocalDetachSlot();
+            localDetaches[i] = detachGroup.Add();
         var localCompletion = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             Task.Run(DiscardLocalAsync)
         );
@@ -535,7 +562,8 @@ internal sealed partial class ZLinkLocationRuntime
                     item.Parent,
                     item.Snapshot,
                     localCompletion,
-                    localDetaches[i]
+                    localDetaches[i],
+                    detachGroup
                 )
             );
         }
@@ -550,6 +578,7 @@ internal sealed partial class ZLinkLocationRuntime
                 _discardedExecutions[execution] = discardedExecution with
                 {
                     LocalCompletion = localCompletion,
+                    DetachGroup = detachGroup,
                 };
 
         async Task DiscardLocalAsync()
@@ -562,7 +591,7 @@ internal sealed partial class ZLinkLocationRuntime
             }
             finally
             {
-                CompleteLocalDetaches(localDetaches);
+                detachGroup.CompleteAll();
             }
         }
     }

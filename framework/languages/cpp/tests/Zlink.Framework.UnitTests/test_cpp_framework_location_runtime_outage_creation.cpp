@@ -1558,6 +1558,12 @@ TEST_F (LocalPlacementOwner, ActorRecreationWaitsWhilePreparedDiscardIsHeld)
     const auto before_instances = gate->instances.load ();
     auto recreated = std::async (
       std::launch::async, [this] { return create (caller (), object_t::actor, creation_timeout); });
+    // Confirm the recreation has started, reserved the Store record, and reached the target host's
+    // discard wait before asserting it remains blocked while prepared cleanup is held.
+    const auto reserve_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (!read (key) && std::chrono::steady_clock::now () < reserve_deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (read (key));
     EXPECT_EQ (std::future_status::timeout, recreated.wait_for (std::chrono::milliseconds (100)));
 
     release->complete (fw::result_t<void>::success ());

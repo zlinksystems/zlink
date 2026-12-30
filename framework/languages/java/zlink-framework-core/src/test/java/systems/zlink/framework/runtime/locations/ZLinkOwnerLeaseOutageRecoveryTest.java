@@ -886,6 +886,74 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /**
+     * Location runtime §5.1: local registration detaches on discard without waiting for a blocked
+     * app handler callback, so recreating the same ID succeeds while the old callback still runs.
+     */
+    @Test
+    void sameIdActorRecreatesWhileDiscardedHandlerStillBlocks() throws Exception {
+        String id = RetainedHost.LOBBY_ACTOR;
+        var storeTime = new MutableClock();
+        storeTime.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+            f.create(id);
+            var old = f.authorityOf(id);
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+            RetainedHost.awaitCondition(
+                    "no lease was taken after the lost one",
+                    () ->
+                            f.locations.isOwnerAdmissionOpen()
+                                    && !f.locations.currentOwnerToken().equals(ended));
+            RetainedHost.awaitCondition(
+                    "local discard did not detach while app handler was blocked",
+                    () -> f.locations.localGenerationCount() == 0);
+            assertFalse(withCleanup.isDone());
+
+            assertTrue(
+                    get(
+                            f.provider.cleanupDiscarded(
+                                    RetainedHost.key(id),
+                                    old,
+                                    f.locations.currentOwnerToken(),
+                                    () -> false)));
+            var target = f.node();
+            var status = target.status();
+            var payload =
+                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            "zlink.actor-create",
+                            "application/json",
+                            "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var intent =
+                    new ZLinkInternalMeshNode.ActorCreateIntent(
+                            id,
+                            "player",
+                            status.routingId(),
+                            status.lifecycleGeneration(),
+                            payload,
+                            1L,
+                            2L,
+                            System.currentTimeMillis() + 5_000L);
+            var created =
+                    get(
+                            target.requestActorCreate(
+                                    status.routingId(), intent, RetainedHost.DEADLINE, null));
+            assertTrue(created.terminalEnvelope().length > 0);
+            assertTrue(f.authorityOf(id).objectGeneration() > old.objectGeneration());
+            assertEquals(1, get(f.start(id, CompletableFuture.completedFuture(null))).handled());
+            assertFalse(withCleanup.isDone());
+
+            handling.release().complete(null);
+            get(running.handle((reply, failure) -> null));
+            assertTrue(get(withCleanup), f.locations::lastError);
+            assertEquals(2, get(f.start(id, CompletableFuture.completedFuture(null))).handled());
+        }
+    }
+
+    /**
      * §3.5 step 3: while a handler of an isolated object runs, each renewal writes the lease and
      * leaves the acknowledgment of that ID to a renewal after the handler has ended.
      */
