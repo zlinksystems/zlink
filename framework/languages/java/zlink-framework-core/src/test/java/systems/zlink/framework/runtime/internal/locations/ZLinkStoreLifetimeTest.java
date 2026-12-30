@@ -39,6 +39,7 @@ class ZLinkStoreLifetimeTest {
                                         })));
         assertTrue(store.close().toCompletableFuture().isDone());
     }
+
     @Test
     void hostRelocationSection14Renewal() {
         var held = new CompletableFuture<Object>();
