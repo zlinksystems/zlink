@@ -113,12 +113,31 @@ void verify_location_polling_interval ()
                                                           {}, nullptr, interval);
     for (auto *monitor : {&runtime, &standalone}) {
         monitoring_store.lists = 0;
+        monitoring_store.listing_fails = false;
+        monitoring_store.set_remote (std::nullopt);
+        fw::mesh_node_descriptor_t remote;
+        remote.rid = zlink::routing_id_t::from ("observed-peer");
+        remote.mesh_name = "vertical-mesh";
+        remote.state = fw::framework_runtime_state_t::serving;
+        remote.object_role = fw::object_role_t::server;
         auto now = std::chrono::steady_clock::time_point{};
         const auto refresh = [&] {
-            if (monitor == &runtime && now.time_since_epoch () % interval == 0ms)
-                reader.poll_mesh_sources ("vertical-mesh").result ().value ();
+            if (now.time_since_epoch () == 100ms)
+                monitoring_store.set_remote (remote);
+            if (now.time_since_epoch () == 2 * interval) {
+                monitoring_store.set_remote (std::nullopt);
+                monitoring_store.listing_fails = true;
+            }
+            if (monitor == &runtime && now.time_since_epoch () % interval == 0ms) {
+                auto scan = reader.poll_mesh_sources ("vertical-mesh");
+                assert (static_cast<bool> (scan.result ()) != monitoring_store.listing_fails);
+            }
             access::poll_descriptors (*monitor, "vertical-mesh", now);
             assert (monitoring_store.lists == 1 + now.time_since_epoch () / interval);
+            auto status = monitor->snapshot ("vertical-mesh");
+            const auto visible = std::ranges::any_of (
+              status->peers, [&] (const auto &peer) { return peer.node_rid == remote.rid; });
+            assert (visible == (now.time_since_epoch () >= interval));
         };
         refresh ();
         access::pump_management ([&] { return now; }, refresh,
