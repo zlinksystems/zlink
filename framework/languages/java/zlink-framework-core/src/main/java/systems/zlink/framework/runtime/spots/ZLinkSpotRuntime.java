@@ -7837,7 +7837,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean pendingHeader,
             CompletableFuture<Void> requestAdmission) {
         ZLinkBackendActorReceived headerCopy =
-                pendingHeader ? headerPart : copyActorReceived(headerPart);
+                pendingHeader ? headerPart : headerPart.copyForActorDispatch();
         Message payloadCopy =
                 bodyPart == null ? Message.from(new byte[0]) : Message.from(bodyPart.message());
         Runnable release =

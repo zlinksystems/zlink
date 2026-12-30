@@ -39,7 +39,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     private volatile WireRecord acceptedJournalRecord;
     private final String contentType;
     private final Runnable terminalRelease;
-    private final RelocationRedirect relocationRedirect;
+    private RelocationRedirect relocationRedirect;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public ZLinkBackendActorReceived(
@@ -329,6 +329,16 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                 () -> {},
                 relocationRedirect,
                 receivedAt);
+    }
+
+    /**
+     * The Actor queue owns the sole redirect attempt once it receives this copy. A refusal
+     * propagates to the Spot as the same stale terminal and must not trigger another attempt.
+     */
+    public ZLinkBackendActorReceived copyForActorDispatch() {
+        var dispatched = copy();
+        relocationRedirect = null;
+        return dispatched;
     }
 
     /** Post-cut re-route hook installed by the mesh ingress, or {@code null}. */
