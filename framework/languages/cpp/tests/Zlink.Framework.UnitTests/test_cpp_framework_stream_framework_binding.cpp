@@ -410,7 +410,7 @@ int binding_submission_order ()
     auto manager = gateway.manager ();
     detail::session_actor_manager_access_t::attach (manager, stream);
     auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                   "PlayerActor", "binding-order-actor", 1);
+                                                   "PlayerActor", "binding-order-actor", 1, {});
     bool registrar_sent = false;
     gateway.on_bound_session ([&] (const actor_ref_t &ref) {
         auto sent = gateway.actor_context (ref)
@@ -541,7 +541,7 @@ int reply_submission_after_unbound (bool retire)
     auto manager = gateway.manager ();
     session_actor_manager_access_t::attach (manager, stream);
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                 "PlayerActor", "reply-unbound-actor", 1);
+                                                 "PlayerActor", "reply-unbound-actor", 1, {});
     if (!manager.bind (actor).async ().result ())
         return 1;
     class deferred_reply_session_t final : public packet_stream_session_t

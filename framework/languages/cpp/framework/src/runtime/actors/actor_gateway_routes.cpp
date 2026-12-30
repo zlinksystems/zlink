@@ -1150,7 +1150,9 @@ bool actor_gateway_runtime_t::commit_session_relocation_route (
         found->second.ref = actor_ref_access_t::make (
           node_rid_t::from_string (target.actor.node_id),
           std::string (actor_ref_access_t::actor_type (found->second.ref)), actor_id,
-          route.actor.object_generation);
+          route.actor.object_generation,
+          !target.actor.mesh_name.empty () ? target.actor.mesh_name
+                                           : std::string (found->second.ref.mesh_name ()));
         gateway_route.authority_owner_generation = target.actor.authority_owner_generation;
         gateway_route.owner_lease_generation = target.owner_lease_generation;
         return true;
@@ -1210,7 +1212,7 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
           found != _state->actors_by_id.end ()
             ? std::string (actor_ref_access_t::actor_type (found->second.ref))
             : std::string{},
-          route.actor.actor_id, route.actor.object_generation);
+          route.actor.actor_id, route.actor.object_generation, mesh_name);
         return static_cast<bool> (record_bound_session_route_on_lane (
           _state, target_actor,
           actor_bound_session_route_t{session_owner,

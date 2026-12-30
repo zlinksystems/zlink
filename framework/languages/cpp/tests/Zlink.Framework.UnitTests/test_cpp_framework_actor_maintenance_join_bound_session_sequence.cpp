@@ -320,7 +320,7 @@ struct cleanup_push_host_t
     host_t owner;
     std::optional<fw::service_provider_t> services;
     const fw::actor_ref_t actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1, {});
 };
 } // namespace
 

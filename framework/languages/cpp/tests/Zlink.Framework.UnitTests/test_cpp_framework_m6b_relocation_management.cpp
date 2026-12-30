@@ -52,7 +52,7 @@ void verify_actor_commit_is_replayable_until_deadline ()
     coordinator.set_activity_handler ([&] { ++activity; });
     assert (!coordinator.next_activity ());
     const auto source = detail::actor_ref_access_t::make (node_rid_t::from_string ("node-a"),
-                                                          "player", "actor-commit-replay", 7);
+                                                          "player", "actor-commit-replay", 7, {});
     detail::pending_actor_admission_t admission{.actor_key = "player:actor-commit-replay",
                                                 .source_actor = source,
                                                 .source_spot_id = "spot-a",

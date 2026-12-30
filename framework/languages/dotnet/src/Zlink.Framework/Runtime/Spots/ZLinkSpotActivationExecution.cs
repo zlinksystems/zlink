@@ -2398,7 +2398,7 @@ internal abstract partial class ZLinkSpotActivation
         );
 
     internal ulong SourceNodeLifecycleGeneration =>
-        _runtime.GetSpotNodeRuntime(NodeRid).Node.MeshStatus().LifecycleGeneration;
+        _runtime.GetSpotNodeRuntime(MeshName, NodeRid).Node.MeshStatus().LifecycleGeneration;
 
     internal ZLinkLocationOwnerToken SourceOwnerToken =>
         _runtime.LocationLifecycle?.OwnerToken

@@ -15,7 +15,7 @@ zlink::framework::actor_ref_t test_actor_ref (std::string node,
 {
     return zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string (std::move (node)), std::move (actor_type),
-      std::move (actor_id), generation);
+      std::move (actor_id), generation, {});
 }
 
 std::shared_ptr<zlink::framework::runtime::serial_application_record_t> accepted_actor_fifo_record (

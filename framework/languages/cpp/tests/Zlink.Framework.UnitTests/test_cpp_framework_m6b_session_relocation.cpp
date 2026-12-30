@@ -91,7 +91,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
     auto state = std::make_shared<actor_gateway_state_t> ();
     actor_gateway_runtime_t gateway (state);
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
-                                                  "game.actor", "relocating-actor", 7);
+                                                  "game.actor", "relocating-actor", 7, {});
     const auto session_owner = zlink::routing_id_t::from (std::string ("session-owner"));
     const auto session = zlink::routing_id_t::from (std::string ("session-rid"));
     assert (gateway.bind_session_sink (source,
@@ -130,7 +130,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
     route.coordinator.owner_id = "transport-coordinator";
     route.route.previous_authority_owner_generation = 10;
     const auto target_ref = actor_ref_access_t::make (node_rid_t::from_string ("target-node"),
-                                                      "game.actor", "relocating-actor", 7);
+                                                      "game.actor", "relocating-actor", 7, {});
     assert (gateway.update_actor_ref (target_ref));
     {
         const auto ref_is_source = state->sync ([&] {
@@ -177,7 +177,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
     return_route.route.target_node_generation = 4;
     assert (gateway.commit_session_relocation_route (return_route, target, returned));
     const auto returned_ref = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
-                                                        "game.actor", "relocating-actor", 7);
+                                                        "game.actor", "relocating-actor", 7, {});
     const auto returned_route = gateway.bound_session_route_async (returned_ref).result ().value ();
     assert (returned_route && returned_route->node_rid == session_owner
             && returned_route->session_rid == std::make_optional (session)

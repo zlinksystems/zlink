@@ -217,7 +217,9 @@ export class ZLinkActorRuntimeState {
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ) => ZLinkRemoteBoundSessionTarget | null | undefined,
-    private readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined
+    private readonly sessionBindingNode?: (
+      meshName: string | undefined
+    ) => ZLinkBackendMeshNode | undefined
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);

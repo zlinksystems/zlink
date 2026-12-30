@@ -116,7 +116,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
 
         var actorType = actorState.ActorType;
-        var sourceNode = runtime.GetSpotNodeRuntime(actorRef.NodeRid);
+        var sourceNode = runtime.GetSpotNodeRuntime(actor.Context.MeshName, actorRef.NodeRid);
         if (!sourceNode.Registration.ActorRelocations.TryGetValue(actorType, out var relocation))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Rejected,
@@ -857,7 +857,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                 actor,
                 sourceUserSpot,
                 sourceUserSpot is null
-                    ? runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+                    ? runtime
+                        .GetSpotNodeRuntime(actor.Context.MeshName, actorRef.NodeRid)
+                        .EntrySpotActivation
                     : null,
                 deadline.Monotonic
             );
