@@ -161,10 +161,24 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await Task.Delay(TimeSpan.FromSeconds(60));
                 Assert.False(reads.Result.Task.IsCompleted);
                 reservation.Dispose();
-                var start = clock.Elapsed;
                 await using var proxy = new EtcdProxy(endpoint, port: address.Port, clock: clock);
                 var available = proxy.Available;
-                await Success(proxy, reads, start, 2);
+                try
+                {
+                    await Success(proxy, reads, available, 2);
+                }
+                catch
+                {
+                    var acceptedAt = proxy.Accepted.Task;
+                    output.WriteLine(
+                        attempts.Diagnostics(
+                            attempts.Snapshot(out _),
+                            available,
+                            acceptedAt.IsCompletedSuccessfully ? await acceptedAt : null
+                        )
+                    );
+                    throw;
+                }
                 var accepted = await proxy.Accepted.Task;
                 await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), available, accepted);
                 attempts.AssertSchedule(minimumFailures: 1, available, accepted);

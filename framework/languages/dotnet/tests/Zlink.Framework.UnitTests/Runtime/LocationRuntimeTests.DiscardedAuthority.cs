@@ -686,8 +686,17 @@ public sealed partial class LocationRuntimeTests
         await first.Runtime.DiscardLocationExecutionAsync(actor);
         Assert.True(spot.IsDisposed);
         Assert.True(actor.ContextInvalidated);
-        flaky.Fail = false;
-        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        if (outage)
+        {
+            renewal.Arm();
+            flaky.Fail = false;
+            OwnerLeaseRenewalProbe.MakeHeartbeatDue(time, new ZLinkLocationOptions());
+            await renewal.RenewedAsync();
+        }
+        else
+        {
+            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        }
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(actorKey));
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(spotKey));
         var capacity = Assert

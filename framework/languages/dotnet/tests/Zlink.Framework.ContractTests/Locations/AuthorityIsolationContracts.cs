@@ -79,8 +79,9 @@ public sealed class AuthorityIsolationContracts
             ownerLeaseReleaseWait: TimeSpan.FromMilliseconds(600)
         );
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
-        var owner = runtime.OwnerToken;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
+        await AwaitCleanupAsync();
         var key = ZLinkAuthorityKeyCodec.EncodeActor("lost");
         var raw = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
         var marker = new ZLinkStoreKey("authority-isolation\0actor\0lost");
@@ -103,7 +104,11 @@ public sealed class AuthorityIsolationContracts
             broken.PutVersions[raw].Value,
             record.RootElement.GetProperty("brokenRawVersion").GetString()
         );
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        // Exercise the lease boundary without a wall-clock delay.
+        time?.Advance(options.OwnerLeaseTtl);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
+        var owner = runtime.OwnerToken;
+        await AwaitCleanupAsync();
         var ack = new ZLinkStoreKey(
             $"authority-isolation-ack\0actor\0lost\0{generation}\0{owner.OwnerId}\0{owner.LeaseGeneration}"
         );
@@ -113,7 +118,6 @@ public sealed class AuthorityIsolationContracts
             confirmation.RootElement.GetProperty("brokenRawVersion").GetString()
         );
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         while (await store.ReadAsync(marker, deadline.Token) is ZLinkStoreReadResult.Found)
         {
             if (time is null)
@@ -121,12 +125,19 @@ public sealed class AuthorityIsolationContracts
             else
                 time.Advance(options.OwnerLeaseRenewInterval);
             Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
+            await AwaitCleanupAsync();
         }
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(ack));
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(
             await repository.ReadTypedAuthorityAsync(key)
         );
+
+        async Task AwaitCleanupAsync()
+        {
+            if (repository.IsolationCleanupTask is { } cleanup)
+                await cleanup.WaitAsync(deadline.Token);
+        }
 
         async Task<ZLinkStoreValue> ReadAsync(ZLinkStoreKey storeKey) =>
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(storeKey)).Value;

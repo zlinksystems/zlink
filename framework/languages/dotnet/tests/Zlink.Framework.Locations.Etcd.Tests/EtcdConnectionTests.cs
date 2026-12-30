@@ -537,7 +537,7 @@ public sealed class EtcdConnectionTests
             }
         }
 
-        private string Diagnostics(Attempt[] snapshot, TimeSpan? available, TimeSpan? accepted)
+        internal string Diagnostics(Attempt[] snapshot, TimeSpan? available, TimeSpan? accepted)
         {
             string[] unmatched;
             lock (attempts)
