@@ -2174,7 +2174,7 @@ export class DefaultZLinkSpotManager {
             await this.ensureInstanceApplicationActivation(meshName, spotId);
             // Keep this check and entry to the serial executor in the same synchronous turn.
             const mailbox = record.statefulMailboxRecord;
-            if (mailbox?.sourcePreparationOwner?.followSelectedSpot(mailbox)) return;
+            if (mailbox?.sourcePreparationOwner?.followSelectedSpot(mailbox) === true) return;
           }
           if (record.kind === ReceiveKind.SpotSend) {
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
