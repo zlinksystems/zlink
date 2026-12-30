@@ -397,11 +397,6 @@ public final class ZLinkStreamBindingIndex {
             return admissionClosed;
         }
 
-        /**
-         * §8.1: stops admitting new binds, pushes, and replies for this Session on seal timeout
-         * while retaining its entries in {@code byActor} so another Session replaces them normally
-         * and physical close completes cleanup.
-         */
         public CompletionStage<Boolean> isSupersededByAnotherSession(
                 String actorId, long bindingGeneration) {
             return lane.runNowOrQueue(
@@ -413,6 +408,11 @@ public final class ZLinkStreamBindingIndex {
                     });
         }
 
+        /**
+         * §8.1: stops admitting new binds, pushes, and replies for this Session on seal timeout
+         * while retaining its entries in {@code byActor} so another Session replaces them normally
+         * and physical close completes cleanup.
+         */
         public CompletionStage<Void> closeAdmission() {
             admissionClosed = true;
             return update(

@@ -10,7 +10,6 @@ const nest = require('../../packages/nestjs/dist');
 
 const SHUTDOWN_DEADLINE_MS = 5_000;
 const SHORT_SHUTDOWN_DEADLINE_MS = 700;
-const SHORT_SHUTDOWN_HOLD_MS = 150;
 const SHORT_SHUTDOWN_MIN_REMAINING_MS = 200;
 const SHORT_SHUTDOWN_LINGER_TOLERANCE_MS = 100;
 const FAST_SHUTDOWN_BOUND_MS = 3_500;
@@ -241,7 +240,14 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
 
   async function startTwoHosts(
     t,
-    { holdDisconnect = false, events, onRelayDispatch, secondMesh = false }
+    {
+      holdDisconnect = false,
+      events,
+      onRelayDispatch,
+      secondMesh = false,
+      onSessionStoreWrite,
+      onSessionSpotClosing
+    }
   ) {
     const mesh = `session-disconnect-${randomUUID()}`;
     const locations = new ZLinkInMemoryProviderLocationStore();
@@ -425,9 +431,51 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     }
     Injectable()(SessionFactory);
 
-    const builder = nest.zlinkFramework().addLocationStore(locations);
+    const sessionStore =
+      onSessionStoreWrite === undefined
+        ? locations
+        : {
+            read: (key, cancellation) => locations.read(key, cancellation),
+            write: (request, cancellation) => {
+              onSessionStoreWrite(request);
+              return locations.write(request, cancellation);
+            },
+            scan: (request, cancellation) => locations.scan(request, cancellation)
+          };
+    const builder = nest.zlinkFramework().addLocationStore(sessionStore);
     builder.configureLocations().pollingIntervalMs(20);
-    if (secondMesh) {
+    const extraProviders = [];
+    let sessionSpotMesh;
+    if (onSessionSpotClosing !== undefined) {
+      sessionSpotMesh = `session-spot-a-${randomUUID()}`;
+      const sessionSpotMeshB = `session-spot-b-${randomUUID()}`;
+      class SessionSpotA {
+        onCreate() {}
+        async onClosing() {
+          await onSessionSpotClosing();
+        }
+      }
+      class SessionSpotB {
+        onCreate() {}
+      }
+      Injectable()(SessionSpotA);
+      Injectable()(SessionSpotB);
+      extraProviders.push(SessionSpotA, SessionSpotB);
+      builder
+        .addRouteMesh(sessionSpotMesh)
+        .listen('tcp://127.0.0.1:0')
+        .routingId('session-spot-a-node')
+        .objects()
+        .server()
+        .addSpotFactory('session-room-a', SessionSpotA, (factory) => factory.disableRelocation());
+      builder
+        .addRouteMesh(sessionSpotMeshB)
+        .listen('tcp://127.0.0.1:0')
+        .routingId('session-spot-b-node')
+        .objects()
+        .server()
+        .addSpotFactory('session-room-b', SessionSpotB, (factory) => factory.disableRelocation());
+    } else if (secondMesh) {
       builder
         .addRouteMesh('other')
         .listen('tcp://127.0.0.1:0')
@@ -446,7 +494,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     class SessionApp {}
     Module({
       imports: [nest.ZLinkModule.forRoot(builder.build())],
-      providers: [SessionFactory]
+      providers: [SessionFactory, ...extraProviders]
     })(SessionApp);
 
     sessionApp = await NestFactory.createApplicationContext(SessionApp, {
@@ -458,6 +506,14 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       () => sessionApp.get(nest.ZLINK_FRAMEWORK_RUNTIME).status.isReady,
       'session host not ready'
     );
+    if (sessionSpotMesh !== undefined) {
+      const createdSpot = await sessionApp
+        .get(nest.ZLINK_SPOT_MANAGER)
+        .getOrCreate('session-room-a-1', 'session-room-a')
+        .inMesh(sessionSpotMesh)
+        .submit();
+      assert.ok(createdSpot);
+    }
     await until(() => {
       if (unexpectedChildExitError !== undefined) throw unexpectedChildExitError;
       if (actorChild.connected) {
@@ -522,6 +578,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     return {
       sessionHost,
       client,
+      locations,
       findRemoteActor,
       releaseRemoteDisconnect,
       flushRemoteActor,
@@ -715,9 +772,28 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       const eventsShort = [];
       const shortRelayEntered = deferred();
       const shortRelayRelease = deferred();
+      const shortShutdownStarted = deferred();
+      let shortShutdownRequested = false;
       let heldShortRelay = false;
       const shortHost = await startTwoHosts(t, {
         events: eventsShort,
+        onSessionStoreWrite(request) {
+          if (!shortShutdownRequested) return;
+          const hasDrainingPublish = request.mutations?.some((mutation) => {
+            if (mutation.kind !== 'put') return false;
+            const raw = mutation.bytes;
+            const text =
+              raw !== undefined && (Buffer.isBuffer(raw) || ArrayBuffer.isView(raw))
+                ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')
+                : '';
+            return (
+              text.includes('"draining":true') || text.toLowerCase().includes('"state":"draining"')
+            );
+          });
+          if (hasDrainingPublish) {
+            shortShutdownStarted.resolve();
+          }
+        },
         async onRelayDispatch(dispatch, payload) {
           if (!heldShortRelay) {
             heldShortRelay = true;
@@ -727,17 +803,20 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
           await dispatch.actor.relay(payload);
         }
       });
+      t.after(() => shortRelayRelease.resolve());
       await shortHost.client.actor(ACTOR_ID).send({ seq: 0 }).packetName('Relay').submit();
       await shortRelayEntered.promise;
 
       const shortStartedAt = performance.now();
+      shortShutdownRequested = true;
       const shortShutdown = shortHost.sessionHost.shutdown({
         deadlineMs: SHORT_SHUTDOWN_DEADLINE_MS
       });
-      await wait(SHORT_SHUTDOWN_HOLD_MS);
+      await shortShutdownStarted.promise;
       shortRelayRelease.resolve();
       const shortResult = await shortShutdown;
       const shortEndedAt = performance.now();
+      const shortElapsedMs = Math.round(shortEndedAt - shortStartedAt);
       assert.ok(
         closeObservations.length > 0,
         'expected router socket close observation for short deadline'
@@ -755,7 +834,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         );
         assert.ok(
           obs.linger > 0 && obs.linger < SHORT_SHUTDOWN_DEADLINE_MS,
-          `expected router linger strictly below initial deadline ${SHORT_SHUTDOWN_DEADLINE_MS}ms after ${SHORT_SHUTDOWN_HOLD_MS}ms hold, got ${obs.linger}ms`
+          `expected router linger strictly below initial deadline ${SHORT_SHUTDOWN_DEADLINE_MS}ms, got ${obs.linger}ms`
         );
         assert.ok(
           Math.abs(obs.linger - expectedRemaining) <= SHORT_SHUTDOWN_LINGER_TOLERANCE_MS,
@@ -768,21 +847,227 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         assert.equal(shortResult.reason, ZLinkFrameworkTerminationReason.DeadlineExceeded);
         assert.ok(
           shortEndedAt >= shortDeadlineAt - 20,
-          `expected DeadlineExceeded only after deadline elapsed during post-close linger wait`
+          `expected DeadlineExceeded only after deadline elapsed during post-close linger wait (elapsed=${shortElapsedMs}ms)`
         );
+        shortHost.assertChildAlive();
       } else {
         assert.deepEqual(shortResult, {
           outcome: ZLinkFrameworkTerminationOutcome.Stopped,
           reason: ZLinkFrameworkTerminationReason.None
         });
+        await until(
+          () => eventsShort.includes('disconnect:done'),
+          () =>
+            `remote actor did not receive disconnect under short deadline (result=${JSON.stringify(shortResult)}, elapsedMs=${shortElapsedMs}, observations=${JSON.stringify(closeObservations)}, events=${JSON.stringify(eventsShort)})`
+        );
+        await shortHost.flushRemoteActor(98);
+        shortHost.assertChildAlive();
+        assert.equal(eventsShort.filter((entry) => entry === 'disconnect').length, 1);
       }
-      await until(
-        () => eventsShort.includes('disconnect:done'),
-        'remote actor did not receive disconnect under short deadline'
+    }
+  );
+
+  test(
+    'unscoped STREAM session drain keeps host owner lease until accepted relay completes',
+    { timeout: 30_000 },
+    async (t) => {
+      const events = [];
+      const relayEntered = deferred();
+      const relayRelease = deferred();
+      const ownerDeleteObserved = deferred();
+      let heldFirst = false;
+      let relayReleased = false;
+      let ownerDeletedBeforeRelayRelease = false;
+
+      const { sessionHost, client, locations, flushRemoteActor, assertChildAlive } =
+        await startTwoHosts(t, {
+          events,
+          secondMesh: true,
+          onSessionStoreWrite(request) {
+            const hasOwnerDelete = request.mutations?.some((mutation) => {
+              const keyText =
+                typeof mutation.key === 'string' ? mutation.key : (mutation.key?.value ?? '');
+              return mutation.kind === 'delete' && keyText.includes('owner');
+            });
+            if (hasOwnerDelete) {
+              if (!relayReleased) ownerDeletedBeforeRelayRelease = true;
+              ownerDeleteObserved.resolve();
+            }
+          },
+          async onRelayDispatch(dispatch, payload) {
+            if (!heldFirst) {
+              heldFirst = true;
+              relayEntered.resolve();
+              await relayRelease.promise;
+            }
+            await dispatch.actor.relay(payload);
+          }
+        });
+      t.after(() => relayRelease.resolve());
+
+      const scanOwners = async () => {
+        const result = await locations.scan({ prefix: '', limit: 100 });
+        return (result.value?.items ?? []).filter((entry) => {
+          const keyText = typeof entry.key === 'string' ? entry.key : (entry.key?.value ?? '');
+          return keyText.includes('owner');
+        }).length;
+      };
+      const initialOwnerCount = await scanOwners();
+      assert.ok(initialOwnerCount >= 2, `expected at least 2 owner leases, got ${initialOwnerCount}`);
+
+      await client.actor(ACTOR_ID).send({ seq: 1 }).packetName('Relay').submit();
+      await relayEntered.promise;
+
+      const shutdownPromise = sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
+      await Promise.race([ownerDeleteObserved.promise, wait(150)]);
+      assert.equal(
+        ownerDeletedBeforeRelayRelease,
+        false,
+        'owner lease must remain active while an accepted unscoped STREAM relay is in flight'
       );
-      await shortHost.flushRemoteActor(98);
-      shortHost.assertChildAlive();
-      assert.equal(eventsShort.filter((entry) => entry === 'disconnect').length, 1);
+      assert.equal(
+        await scanOwners(),
+        initialOwnerCount,
+        'owner lease must stay in Location Store until unscoped STREAM drain completes'
+      );
+
+      relayReleased = true;
+      relayRelease.resolve();
+      assert.deepEqual(await shutdownPromise, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      await until(
+        () => events.includes('relay:1') && events.includes('disconnect:done'),
+        () => `expected relay:1 and disconnect:done, got ${JSON.stringify(events)}`
+      );
+      await flushRemoteActor(95);
+      assertChildAlive();
+      assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
+    }
+  );
+
+  test(
+    'unscoped STREAM session drain completes accepted relay and submits disconnect before Spot onClosing',
+    { timeout: 30_000 },
+    async (t) => {
+      const events = [];
+      const relayEntered = deferred();
+      const relayRelease = deferred();
+      const spotClosingEntered = deferred();
+      let heldFirst = false;
+
+      const createRouterSocket = binding.createRouterSocket;
+      t.mock.method(binding, 'createRouterSocket', function (...args) {
+        const socket = createRouterSocket.apply(this, args);
+        const origRequest = socket.request;
+        t.mock.method(socket, 'request', function (...reqArgs) {
+          const op = origRequest.apply(this, reqArgs);
+          let isDisconnectRequest = false;
+          const wrapOp = (target) => {
+            if (target === null || target === undefined || typeof target !== 'object') {
+              return target;
+            }
+            if (typeof target.message === 'function') {
+              const origMessage = target.message.bind(target);
+              target.message = (part) => {
+                const bytes =
+                  typeof part === 'string'
+                    ? Buffer.from(part)
+                    : Buffer.isBuffer(part) || ArrayBuffer.isView(part)
+                      ? Buffer.from(part.buffer, part.byteOffset, part.byteLength)
+                      : typeof part?.data === 'function'
+                        ? Buffer.from(part.data())
+                        : undefined;
+                if (
+                  bytes !== undefined &&
+                  bytes.includes('zlink.framework.actor.session_disconnected')
+                ) {
+                  isDisconnectRequest = true;
+                }
+                return wrapOp(origMessage(part));
+              };
+            }
+            if (typeof target.timeout === 'function') {
+              const origTimeout = target.timeout.bind(target);
+              target.timeout = (...timeoutArgs) => wrapOp(origTimeout(...timeoutArgs));
+            }
+            if (typeof target.submit === 'function') {
+              const origSubmit = target.submit.bind(target);
+              target.submit = (...submitArgs) => {
+                const submission = origSubmit(...submitArgs);
+                if (isDisconnectRequest) {
+                  events.push('disconnect:submitted');
+                }
+                return submission;
+              };
+            }
+            return target;
+          };
+          return wrapOp(op);
+        });
+        return socket;
+      });
+
+      const { sessionHost, client, flushRemoteActor, assertChildAlive } = await startTwoHosts(t, {
+        events,
+        onSessionSpotClosing() {
+          events.push('spot:onClosing');
+          spotClosingEntered.resolve();
+        },
+        async onRelayDispatch(dispatch, payload) {
+          if (!heldFirst) {
+            heldFirst = true;
+            relayEntered.resolve();
+            await relayRelease.promise;
+          }
+          await dispatch.actor.relay(payload);
+          events.push('relay:completed');
+        }
+      });
+      t.after(() => relayRelease.resolve());
+
+      await client.actor(ACTOR_ID).send({ seq: 1 }).packetName('Relay').submit();
+      await relayEntered.promise;
+
+      const shutdownPromise = sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
+      await Promise.race([spotClosingEntered.promise, wait(150)]);
+      assert.equal(
+        events.includes('spot:onClosing'),
+        false,
+        `Spot onClosing must wait for accepted unscoped STREAM drain, got ${JSON.stringify(events)}`
+      );
+
+      relayRelease.resolve();
+      assert.deepEqual(await shutdownPromise, {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      await until(
+        () =>
+          events.includes('relay:1') &&
+          events.includes('disconnect:done') &&
+          events.includes('spot:onClosing'),
+        () => `expected relay:1, disconnect:done, spot:onClosing, got ${JSON.stringify(events)}`
+      );
+      const relayCompletedIndex = events.indexOf('relay:completed');
+      const disconnectSubmittedIndex = events.indexOf('disconnect:submitted');
+      const closingIndex = events.indexOf('spot:onClosing');
+      assert.ok(
+        relayCompletedIndex >= 0 &&
+          disconnectSubmittedIndex > relayCompletedIndex &&
+          disconnectSubmittedIndex < closingIndex,
+        `expected relay:completed -> disconnect:submitted -> spot:onClosing, got ${JSON.stringify(events)}`
+      );
+      const relayIndex = events.indexOf('relay:1');
+      const disconnectIndex = events.indexOf('disconnect');
+      assert.ok(
+        relayIndex >= 0 && relayIndex < disconnectIndex,
+        `expected relay:1 before disconnect, got ${JSON.stringify(events)}`
+      );
+      await flushRemoteActor(96);
+      assertChildAlive();
+      assert.equal(events.filter((entry) => entry === 'disconnect').length, 1);
     }
   );
 }
