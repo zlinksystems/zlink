@@ -345,8 +345,21 @@ void verify_committed_gate (bool per_actor)
     ASSERT_EQ (sealed.error, stateful::stateful_error_t::none);
     ASSERT_EQ (host->objects ().begin_relocation_boundary (sealed.seal.token).first,
                stateful::stateful_error_t::none);
+    // A local turn can be posted between the cut and the commit. It must
+    // receive its terminal even though the source can no longer start it.
+    std::atomic_int retired = 0;
+    serial_work_options_t work;
+    work.completion = [&] (result_t<void> outcome) {
+        EXPECT_FALSE (outcome);
+        EXPECT_EQ (outcome.error_kind (), framework_error_kind_t::not_found);
+        ++retired;
+    };
+    ASSERT_TRUE (gate->try_post ("pending-before-commit", [] { ADD_FAILURE (); }, work));
+    if (!per_actor)
+        ASSERT_TRUE (actor->try_post ("member-before-commit", [] { ADD_FAILURE (); }, work));
     ASSERT_EQ (host->objects ().finalize_relocation_cutover (sealed.seal.token).result ().value (),
                stateful::stateful_error_t::none);
+    ASSERT_EQ (retired.load (), per_actor ? 1 : 2);
     std::atomic_int executed = 0;
     EXPECT_FALSE (gate->try_post ("ordinary-after-commit", [&] { ++executed; }));
     // Only the SpotWide member belongs to the committed unit.
