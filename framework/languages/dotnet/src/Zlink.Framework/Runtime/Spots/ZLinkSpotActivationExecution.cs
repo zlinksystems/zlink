@@ -146,6 +146,9 @@ internal abstract partial class ZLinkSpotActivation
             throw failure;
     }
 
+    internal void MarkNativeSpotReleased() =>
+        Interlocked.Or(ref _releasedLocalResources, 1 << (int)LocalResourceKind.NativeSpot);
+
     private async Task<AggregateException?> ReleaseLocalResourcesSerializedAsync(int targetMask)
     {
         var release = await _lane
@@ -215,7 +218,7 @@ internal abstract partial class ZLinkSpotActivation
             try
             {
                 await release().ConfigureAwait(false);
-                Volatile.Write(ref _releasedLocalResources, _releasedLocalResources | released);
+                Interlocked.Or(ref _releasedLocalResources, released);
             }
             catch (Exception exception)
             {

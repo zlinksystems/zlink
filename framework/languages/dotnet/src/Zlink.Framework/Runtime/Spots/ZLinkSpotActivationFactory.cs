@@ -19,7 +19,8 @@ internal sealed class ZLinkSpotActivationFactory(
         string spotId,
         ZLinkMessage request,
         CancellationToken cancellationToken,
-        bool durableCreation = false
+        bool durableCreation = false,
+        Func<bool>? claimNativeSpotDispose = null
     ) =>
         await CreateUserSpotAsync(
                 spotType,
@@ -28,7 +29,8 @@ internal sealed class ZLinkSpotActivationFactory(
                 request,
                 invokeCreate: true,
                 cancellationToken,
-                durableCreation: durableCreation
+                durableCreation: durableCreation,
+                claimNativeSpotDispose: claimNativeSpotDispose
             )
             .ConfigureAwait(false);
 
@@ -37,7 +39,8 @@ internal sealed class ZLinkSpotActivationFactory(
         IZLinkBackendSpot nativeSpot,
         string spotId,
         CancellationToken cancellationToken,
-        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null
+        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
+        Func<bool>? claimNativeSpotDispose = null
     )
     {
         var creationTerm = runtime.CurrentLocationExecutionTerm;
@@ -50,7 +53,8 @@ internal sealed class ZLinkSpotActivationFactory(
                     ZLinkMessage.Empty,
                     invokeCreate: false,
                     cancellationToken,
-                    logicalTimers
+                    logicalTimers,
+                    claimNativeSpotDispose: claimNativeSpotDispose
                 )
                 .ConfigureAwait(false)
         ).Activation;
@@ -66,7 +70,8 @@ internal sealed class ZLinkSpotActivationFactory(
         bool invokeCreate,
         CancellationToken cancellationToken,
         IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
-        bool durableCreation = false
+        bool durableCreation = false,
+        Func<bool>? claimNativeSpotDispose = null
     )
     {
         AsyncServiceScope spotScope = default;
@@ -154,10 +159,17 @@ internal sealed class ZLinkSpotActivationFactory(
             {
                 if (scopeCreated)
                     await failures.CaptureAsync(spotScope.DisposeAsync).ConfigureAwait(false);
-                await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                if (claimNativeSpotDispose?.Invoke() ?? true)
+                    await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
             }
             else
             {
+                if (claimNativeSpotDispose is not null)
+                {
+                    activation.MarkNativeSpotReleased();
+                    if (claimNativeSpotDispose())
+                        await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                }
                 await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
             }
 
@@ -175,7 +187,8 @@ internal sealed class ZLinkSpotActivationFactory(
         CancellationToken cancellationToken,
         bool restoreLogicalTimers = false,
         IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
-        bool relocationTarget = false
+        bool relocationTarget = false,
+        Func<bool>? claimNativeSpotDispose = null
     )
     {
         AsyncServiceScope spotScope = default;
@@ -244,10 +257,17 @@ internal sealed class ZLinkSpotActivationFactory(
             {
                 if (scopeCreated)
                     await failures.CaptureAsync(spotScope.DisposeAsync).ConfigureAwait(false);
-                await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                if (claimNativeSpotDispose?.Invoke() ?? true)
+                    await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
             }
             else
             {
+                if (claimNativeSpotDispose is not null)
+                {
+                    activation.MarkNativeSpotReleased();
+                    if (claimNativeSpotDispose())
+                        await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                }
                 await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
             }
 

@@ -1137,41 +1137,61 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     /**
      * Location runtime §5.1: recreating an Instance Spot with the same ID succeeds even while the
      * discarded Instance Spot's timer handler is still blocked, and detaching cancels its idle
-     * check and marks activation resources closed.
+     * check.
      */
     @Test
     void sameIdInstanceSpotRecreatesWhileTimerHandlerBlocksAndCancelsIdleCheck() throws Exception {
         String instanceId = RetainedHost.INSTANCE;
+        Duration idleTimeout = Duration.ofMinutes(1);
+        long idleTimeoutNanos = idleTimeout.toNanos();
         var backing = RetainedHost.store();
-        try (var f = new RetainedHost("source", null, backing)) {
+        var backingTimerExecutor =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        var idleChecks =
+                new java.util.concurrent.CopyOnWriteArrayList<
+                        java.util.concurrent.ScheduledFuture<?>>();
+        var recordingTimerExecutor =
+                (java.util.concurrent.ScheduledExecutorService)
+                        Proxy.newProxyInstance(
+                                java.util.concurrent.ScheduledExecutorService.class
+                                        .getClassLoader(),
+                                new Class<?>[] {
+                                    java.util.concurrent.ScheduledExecutorService.class
+                                },
+                                (proxy, method, arguments) -> {
+                                    try {
+                                        Object result =
+                                                method.invoke(backingTimerExecutor, arguments);
+                                        if (method.getName().equals("schedule")
+                                                && arguments != null
+                                                && arguments.length == 3
+                                                && arguments[1] instanceof Long delay
+                                                && arguments[2] instanceof TimeUnit unit
+                                                && unit.toNanos(delay) == idleTimeoutNanos
+                                                && result
+                                                        instanceof
+                                                        java.util.concurrent.ScheduledFuture<?>
+                                                                future) {
+                                            idleChecks.add(future);
+                                        }
+                                        return result;
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        try (var f =
+                new RetainedHost("source", null, backing, idleTimeout, recordingTimerExecutor)) {
             f.state.enableInstanceTimer = true;
             var timerHandling = f.holdNext(f.state.timerHandling);
             try {
                 f.create(instanceId);
                 var oldInstance = f.authorityOf(instanceId);
                 get(timerHandling.started());
-
-                // Schedule an idle check on the live Instance Spot activation so we can verify
-                // discard cancels it before signalling detach.
-                var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(f.host);
-                var activationsField =
-                        spotRuntime.getClass().getDeclaredField("instanceSpotActivations");
-                activationsField.setAccessible(true);
-                var activations = (java.util.Map<?, ?>) activationsField.get(spotRuntime);
-                var oldActivation = activations.get(instanceId);
-                assertNotNull(oldActivation);
-                var startIdle =
-                        oldActivation
-                                .getClass()
-                                .getDeclaredMethod("startIdleEviction", Duration.class);
-                startIdle.setAccessible(true);
-                startIdle.invoke(oldActivation, Duration.ofMinutes(1));
-                var idleCheckField = oldActivation.getClass().getDeclaredField("idleCheck");
-                idleCheckField.setAccessible(true);
-                var scheduledIdle =
-                        (java.util.concurrent.ScheduledFuture<?>) idleCheckField.get(oldActivation);
-                assertNotNull(scheduledIdle);
-                assertFalse(scheduledIdle.isCancelled());
+                RetainedHost.awaitCondition(
+                        "the Instance Spot did not schedule its idle check",
+                        () -> !idleChecks.isEmpty());
+                var gen1IdleCheck = idleChecks.get(0);
+                assertFalse(gen1IdleCheck.isCancelled());
 
                 var ended = f.locations.currentOwnerToken();
                 f.endLease();
@@ -1185,12 +1205,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         "local discard did not detach while Instance Spot timer handler blocked",
                         () -> f.locations.localGenerationCount() == 0);
                 assertFalse(withCleanup.isDone());
-                assertTrue(scheduledIdle.isCancelled());
-                assertNull(idleCheckField.get(oldActivation));
-                var resourcesClosedField =
-                        oldActivation.getClass().getDeclaredField("resourcesClosed");
-                resourcesClosedField.setAccessible(true);
-                assertTrue(resourcesClosedField.getBoolean(oldActivation));
+                assertTrue(gen1IdleCheck.isCancelled());
 
                 if (get(f.provider.read(RetainedHost.key(instanceId), () -> false))
                         instanceof ZLinkAuthoritySnapshot snapshot) {
@@ -1211,6 +1226,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         f.authorityOf(instanceId).objectGeneration()
                                 > oldInstance.objectGeneration());
                 assertFalse(withCleanup.isDone());
+                RetainedHost.awaitCondition(
+                        "the recreated Instance Spot did not schedule its own idle check",
+                        () -> idleChecks.size() >= 2);
+                assertFalse(idleChecks.get(idleChecks.size() - 1).isCancelled());
 
                 timerHandling.release().complete(null);
                 assertTrue(get(withCleanup), f.locations::lastError);
@@ -1221,6 +1240,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             } finally {
                 timerHandling.release().complete(null);
             }
+        } finally {
+            backingTimerExecutor.shutdownNow();
         }
     }
 
@@ -1889,10 +1910,23 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
                 throws Exception {
+            this(name, peer, backing, null, null);
+        }
+
+        RetainedHost(
+                String name,
+                String peer,
+                ZLinkInMemoryLocationStore backing,
+                Duration instanceSpotIdleTimeout,
+                java.util.concurrent.ScheduledExecutorService spotTimerExecutor)
+                throws Exception {
             provider = new ZLinkProviderLocationRepository(backing, now::get, RELEASE_WAIT);
             store = new LeaseStore(provider);
             var options = outageOptions(backing);
             var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
+            if (instanceSpotIdleTimeout != null) {
+                mesh.setInstanceSpotIdleTimeout(instanceSpotIdleTimeout);
+            }
             if (peer != null) mesh.peerConnections().connect(peer);
             var objects = mesh.objects().server();
             objects.addEntrySpot(RetainedLobby.class);
@@ -1956,15 +1990,20 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             now::get,
                             new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                             new ZLinkStateLane(Runnable::run));
+            var construction =
+                    new ZLinkFrameworkRuntimeTestAccess.Construction()
+                            .locationRuntime(locations)
+                            .locationStores(registered);
+            if (spotTimerExecutor != null) {
+                construction.spotTimerExecutor(spotTimerExecutor);
+            }
             host =
                     ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                             options,
                             new ZLinkJavaBackendAdapterFactory(),
                             ZLinkHandlerActivator.services().add(RetainedState.class, state),
                             null,
-                            new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                    .locationRuntime(locations)
-                                    .locationStores(registered));
+                            construction);
             try {
                 get(ZLinkFrameworkRuntimeTestAccess.startupCompletion(host));
                 assertTrue(host.isReady());

@@ -19,6 +19,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("active-without-local-spot")]
     [InlineData("deadline-after-prepare")]
     [InlineData("late-accept")]
+    [InlineData("late-accept-after-discard")]
     [InlineData("cancel")]
     [InlineData("before-callback")]
     [InlineData("pre-cancel")]
@@ -51,12 +52,17 @@ public sealed partial class EntrySpotActorDispatchTests
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 if (exit == "deadline-after-prepare")
                     await released.Task;
-                if (exit == "late-accept")
+                if (exit is "late-accept" or "late-accept-after-discard")
                 {
                     await released.Task;
                     acceptedLate.SetResult();
                 }
-                return exit is "accept-replay" or "late-accept" or "deadline-after-prepare"
+                return
+                    exit
+                        is "accept-replay"
+                            or "late-accept"
+                            or "late-accept-after-discard"
+                            or "deadline-after-prepare"
                     ? ZLinkSpotCreateResponse.Accept()
                     : ZLinkSpotCreateResponse.Reject("denied");
             },
@@ -156,7 +162,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         DateTimeOffset
                             .UtcNow.AddSeconds(
                                 exit == "deadline-after-prepare" ? 2
-                                : exit == "late-accept" ? 0.3
+                                : exit is "late-accept" or "late-accept-after-discard" ? 0.3
                                 : 5
                             )
                             .ToUnixTimeMilliseconds()
@@ -285,6 +291,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.Equal(0, admission.Active);
                     break;
                 case "late-accept":
+                case "late-accept-after-discard":
                     await AssertDeadlineAbortsBeforeLateAcceptAsync(
                         () => target.CreateAsync(operation, cancellation.Token).AsTask(),
                         cancellation,
@@ -293,7 +300,14 @@ public sealed partial class EntrySpotActorDispatchTests
                         released,
                         acceptedLate.Task,
                         store,
-                        key
+                        key,
+                        beforeRelease: exit == "late-accept-after-discard"
+                            ? async ct =>
+                            {
+                                while (Assert.Single(node.CreatedSpots).DisposeCount < 1)
+                                    await Task.Delay(10, ct);
+                            }
+                            : null
                     );
                     Assert.Null(
                         await runtime.GetSpotNodeRuntime("entry").Catalog.GetAsync(spotId, default)
@@ -302,6 +316,14 @@ public sealed partial class EntrySpotActorDispatchTests
                     {
                         while (Assert.Single(node.CreatedSpots).DisposeCount < 1)
                             await Task.Delay(10, waitDispose.Token);
+                        if (exit == "late-accept-after-discard")
+                        {
+                            var lateAdmission = runtime
+                                .GetMeshNodeRuntime("entry")
+                                .ActivationAdmission;
+                            while (lateAdmission.Active > 0)
+                                await Task.Delay(10, waitDispose.Token);
+                        }
                     }
                     Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
@@ -456,6 +478,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("cancel")]
     [InlineData("fence")]
     [InlineData("late-accept")]
+    [InlineData("late-accept-after-discard")]
     [InlineData("entry-unaccepted")]
     [InlineData("callback-exception")]
     [InlineData("unencodable-accept")]
@@ -687,7 +710,8 @@ public sealed partial class EntrySpotActorDispatchTests
         TaskCompletionSource release,
         Task acceptedLate,
         IZLinkLocationRepository store,
-        ZLinkAuthorityKey key
+        ZLinkAuthorityKey key,
+        Func<CancellationToken, Task>? beforeRelease = null
     )
     {
         var deadline = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)deadlineUnixMs));
@@ -712,6 +736,8 @@ public sealed partial class EntrySpotActorDispatchTests
             )
                 await Task.Delay(10, testTimeout.Token);
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+            if (beforeRelease is not null)
+                await beforeRelease(testTimeout.Token);
         }
         finally
         {

@@ -1220,7 +1220,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                         requestedSpotId,
                         request,
                         cancellationToken,
-                        durableCreation: true
+                        durableCreation: true,
+                        claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
                     )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
@@ -1234,7 +1235,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                         nativeSpot,
                         requestedSpotId,
                         cancellationToken,
-                        logicalTimers
+                        logicalTimers,
+                        claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
                     )
                     .ConfigureAwait(false);
                 response = null;
@@ -1343,7 +1345,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                     cancellationToken,
                     restoreLogicalTimers,
                     logicalTimers,
-                    relocationTarget
+                    relocationTarget,
+                    claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
                 )
                 .ConfigureAwait(false);
             await preparation
@@ -1401,6 +1404,9 @@ internal sealed class ZLinkSpotNodeCatalog(
             _leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
             _cancelRegistration = cancellationToken.Register(DetachPending);
         }
+
+        public bool TryClaimNativeSpotDispose() =>
+            Interlocked.Exchange(ref _createdNativeSpot, null) is not null;
 
         public async ValueTask AttachNativeSpotAsync(
             IZLinkBackendSpot nativeSpot,
@@ -1481,7 +1487,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ConfigureAwait(false);
             if (_activation is not null)
             {
-                Interlocked.Exchange(ref _createdNativeSpot, null);
+                if (!TryClaimNativeSpotDispose())
+                    _activation.MarkNativeSpotReleased();
                 await _activation.DisposeAsync().ConfigureAwait(false);
             }
             else
