@@ -2594,8 +2594,9 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         var initial = await status.ListMeshNodeDescriptorsAsync(RuntimeFixture.MeshName);
         Assert.Empty(initial.Items);
         Assert.Equal(0, store.Reads);
+        var forwarded = new ForwardingDescriptorQuery(status);
         await using var monitoring = fixture.CreateMonitoring(
-            status,
+            forwarded,
             new ZLinkLocationStoreHealth()
         );
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -2603,6 +2604,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             .ObserveAsync(RuntimeFixture.MeshName, timeout.Token)
             .GetAsyncEnumerator(timeout.Token);
         Assert.True(await observer.MoveNextAsync());
+        await forwarded.FirstRead.Task.WaitAsync(timeout.Token);
         Assert.Empty(observer.Current.Status.Peers);
         clock.Advance(TimeSpan.FromMilliseconds(100));
         await resolvers.ListLiveMeshNodesAsync(RuntimeFixture.MeshName);
@@ -2625,6 +2627,33 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         var standalone = await status.ListMeshNodeDescriptorsAsync("standalone");
         Assert.Equal(new[] { peer, local }, standalone.Items);
         Assert.Equal(4, store.Reads);
+    }
+
+    private sealed class ForwardingDescriptorQuery(IZLinkLocationDescriptorQuery inner)
+        : IZLinkLocationDescriptorQuery
+    {
+        internal TaskCompletionSource FirstRead { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<Task?> ObservationChangedAsync(
+            string meshName,
+            CancellationToken cancellationToken
+        ) => inner.ObservationChangedAsync(meshName, cancellationToken);
+
+        public async ValueTask<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > ListMeshNodeDescriptorsAsync(
+            string meshName,
+            ZLinkPageRequest page = default,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner
+                .ListMeshNodeDescriptorsAsync(meshName, page, cancellationToken)
+                .ConfigureAwait(false);
+            FirstRead.TrySetResult();
+            return result;
+        }
     }
 
     private sealed class MonitoringStore(ZLinkMeshNodeDescriptor[] rows)

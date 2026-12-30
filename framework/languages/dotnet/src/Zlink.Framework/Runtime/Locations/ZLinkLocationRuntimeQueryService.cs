@@ -91,7 +91,7 @@ internal sealed class ZLinkLocationRuntimeQueryService
         ZLinkStoreLocationResolvers resolvers
     ) : IZLinkLocationDescriptorQuery
     {
-        internal ValueTask<Task?> ObservationChangedAsync(
+        public ValueTask<Task?> ObservationChangedAsync(
             string meshName,
             CancellationToken cancellationToken
         ) =>

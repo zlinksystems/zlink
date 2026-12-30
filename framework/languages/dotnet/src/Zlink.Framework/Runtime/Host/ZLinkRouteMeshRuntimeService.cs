@@ -656,13 +656,12 @@ internal sealed class ZLinkRouteMeshRuntimeService
                         if (_owner._locationQuery is not null && descriptorDue is null)
                         {
                             var registration = _owner._runtime.Registration;
-                            if (
-                                _owner._locationQuery
-                                is ZLinkLocationRuntimeQueryService.MeshStatusQuery status
-                            )
-                                descriptorDue = await status
-                                    .ObservationChangedAsync(_meshName.Value, cancellationToken)
-                                    .ConfigureAwait(false);
+                            descriptorDue = await _owner
+                                ._locationQuery.ObservationChangedAsync(
+                                    _meshName.Value,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
                             descriptorDue ??= Task.Delay(
                                 registration.Locations.Options.PollingInterval,
                                 registration.TimeProvider,
