@@ -4141,7 +4141,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         ENVIRONMENT ZLINK_TEST_CHECK_CORE_CONTEXTS=1
         LABELS "framework-regression;spot"
         TIER unit
-        TIMEOUT 30
+        # A measured Valgrind run reached 29.7s, leaving no margin at 30s.
+        TIMEOUT 60
         PROPERTIES
           RESOURCE_LOCK zlink_cpp_heavy_runtime)
     endif()
