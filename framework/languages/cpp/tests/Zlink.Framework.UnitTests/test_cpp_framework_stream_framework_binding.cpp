@@ -21,6 +21,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include <boost/beast/websocket.hpp>
+#include <cstdio>
 #include "../support/loopback_tcp_endpoint.hpp"
 
 
@@ -378,21 +379,49 @@ int transport_bound_close (bool tls, bool remote)
         return 345;
     // Physical close removes the canonical binding even while the Session's
     // disconnected callback remains pending.
-    const auto cleanup_deadline = std::chrono::steady_clock::now () + 2s;
+    const auto cleanup_started = std::chrono::steady_clock::now ();
+    const auto cleanup_deadline = cleanup_started + 2s;
     while (sessions.is_current (binding) && std::chrono::steady_clock::now () < cleanup_deadline)
         std::this_thread::yield ();
     if (sessions.is_current (binding))
         return 348;
-    // The native socket must already be closed when the close task completes.
+    // Stream Session §4.1 leaves physical cleanup to Core. The peer observes
+    // the FIN or reset asynchronously, within the same cleanup budget.
     auto &socket = tls ? tls_client.next_layer () : ws_client.next_layer ();
-    socket.non_blocking (true);
-    std::array<char, 1> bytes{};
+    std::array<char, 256> bytes{};
     boost::system::error_code terminal;
-    do {
+    socket.non_blocking (true);
+    while (std::chrono::steady_clock::now () < cleanup_deadline) {
         socket.read_some (boost::asio::buffer (bytes), terminal);
-    } while (!terminal);
-    if (terminal != boost::asio::error::eof && terminal != boost::asio::error::connection_reset)
+        if (!terminal)
+            continue;
+        if (terminal != boost::asio::error::would_block
+            && terminal != boost::asio::error::try_again)
+            break;
+        io.restart ();
+        socket.async_wait (boost::asio::ip::tcp::socket::wait_read,
+                           [&terminal] (boost::system::error_code error) { terminal = error; });
+        io.run_until (cleanup_deadline);
+        if (!io.stopped ()) {
+            boost::system::error_code ignored;
+            socket.cancel (ignored);
+            io.run ();
+            terminal = boost::asio::error::timed_out;
+        }
+        if (terminal)
+            break;
+    }
+    if (!terminal)
+        terminal = boost::asio::error::timed_out;
+    if (terminal != boost::asio::error::eof && terminal != boost::asio::error::connection_reset) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - cleanup_started);
+        std::fprintf (
+          stderr, "transport_bound_close tls=%d remote=%d elapsed_ms=%lld socket=%s:%d (%s)\n",
+          int (tls), int (remote), static_cast<long long> (elapsed.count ()),
+          terminal.category ().name (), terminal.value (), terminal.message ().c_str ());
         return 346;
+    }
     return 0;
 }
 #endif
