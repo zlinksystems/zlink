@@ -406,6 +406,9 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       async prepareMaintenanceSession() {
         return {
           handoffBacklog: [],
+          takeRelocationRelay: () => {
+            throw new Error('Relocation aborted.');
+          },
           rollback: async () => {
             sourceAborted += 1;
           },
@@ -450,26 +453,21 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   t.after(() => runtime.dispose());
   runtime.waitForRelocationBudgetHeadroom = async () => {};
   runtime.sendRelocationStateChunks = async () => {};
-  const cutoverEntered = deferred();
-  const releaseCutover = deferred();
-  runtime.sendControl = async (_mesh, _targetRid, request) => {
-    if (request.kind === 'prepare') {
-      return {
-        kind: 'ready',
-        relocation: request.relocation,
-        targetAttemptGeneration: request.targetAttemptGeneration,
-        coordinator: request.coordinator,
-        target: request.target,
-        object: request.object,
-        senderRole: 'target'
-      };
-    }
-    cutoverEntered.resolve();
-    await releaseCutover.promise;
-    throw new Error('Relocation aborted.');
-  };
+  const recoveryEntered = deferred();
+  const releaseRecovery = deferred();
+  runtime.sendControl = async (_mesh, _targetRid, request) => ({
+    kind: 'ready',
+    relocation: request.relocation,
+    targetAttemptGeneration: request.targetAttemptGeneration,
+    coordinator: request.coordinator,
+    target: request.target,
+    object: request.object,
+    senderRole: 'target'
+  });
   runtime.settleSourceAuthority = async () => 'source';
   runtime.releaseSourceAuthority = async (_envelope, _primary, onRelease) => {
+    recoveryEntered.resolve();
+    await releaseRecovery.promise;
     await onRelease();
     return true;
   };
@@ -493,11 +491,11 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       claimReleased += 1;
     }
   });
-  await cutoverEntered.promise;
+  await recoveryEntered.promise;
   if (discardBeforeRecovery) {
     await h.loseLeaseAndReclaim();
   }
-  releaseCutover.resolve();
+  releaseRecovery.resolve();
   await assert.rejects(moved.sourceCleanup(), /Relocation aborted\./);
 
   return { h, diagnostics, claimReleased, sourceAborted };
