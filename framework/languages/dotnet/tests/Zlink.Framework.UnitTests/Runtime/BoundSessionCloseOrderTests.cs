@@ -556,21 +556,12 @@ public sealed class BoundSessionCloseOrderTests
             // One handler runs and every other packet that the session relayed waits for it.
             // A relay never waits for a permit (spec 04 §3), so a packet the session has
             // already admitted could still be dispatched during the assertions below.
-            await UntilAsync(() =>
-            {
-                var now = jobs.GetStatus();
-                return now.CapacityWaiters == 1
-                    && probe.Started == 1
-                    && now.QueuedApplicationJobs >= limit
-                    && now.QueuedApplicationJobs == (ulong)(probe.Dispatched - probe.Started);
-            });
-            var stopped = jobs.GetStatus();
+            var stopped = await WaitForBlockedStreamAsync();
             Assert.InRange(stopped.QueuedApplicationJobs, (ulong)limit, (ulong)limit + 1);
             var dispatched = probe.Dispatched;
             // A call on this host is not a job of the STREAM.
             await actors.RequestToActor(idle, new DWhere()).Async<DLocation>();
-            var afterIdle = jobs.GetStatus();
-            Assert.Equal(1UL, afterIdle.CapacityWaiters);
+            var afterIdle = await WaitForBlockedStreamAsync();
             Assert.InRange(probe.Dispatched, dispatched, limit + 2);
             Assert.InRange(afterIdle.QueuedApplicationJobs, (ulong)limit, (ulong)limit + 1);
 
@@ -579,6 +570,21 @@ public sealed class BoundSessionCloseOrderTests
             Assert.Equal(Enumerable.Range(0, packets), probe.Finished);
             await UntilAsync(() => jobs.GetStatus().PermitsInUse == 0);
             Assert.Equal(0UL, jobs.JobMemoryBytes);
+
+            async Task<ZLinkApplicationJobQueueStatus> WaitForBlockedStreamAsync()
+            {
+                ZLinkApplicationJobQueueStatus snapshot = default;
+                await UntilAsync(() =>
+                {
+                    snapshot = jobs.GetStatus();
+                    return snapshot.CapacityWaiters == 1
+                        && probe.Started == 1
+                        && snapshot.QueuedApplicationJobs >= limit
+                        && snapshot.QueuedApplicationJobs
+                            == (ulong)(probe.Dispatched - probe.Started);
+                });
+                return snapshot;
+            }
 
             async Task UntilAsync(Func<bool> condition)
             {

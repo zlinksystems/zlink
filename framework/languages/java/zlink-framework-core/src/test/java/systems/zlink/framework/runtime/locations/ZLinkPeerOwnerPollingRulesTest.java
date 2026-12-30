@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
@@ -493,6 +495,62 @@ final class ZLinkPeerOwnerPollingRulesTest {
         assertTrue(replacedOnce.get());
     }
 
+    enum LeaseAnswer {
+        MISSING,
+        EXPIRED,
+        FAILED,
+        CANCELLED
+    }
+
+    @ParameterizedTest
+    @EnumSource(LeaseAnswer.class)
+    void aPeerWithoutVerifiedAuthorityIsCheckedAgainOnTheNextRequest(LeaseAnswer answer)
+            throws Exception {
+        var peer = RoutingId.from("session-owner");
+        var store =
+                new ControlledStore(
+                        List.of(descriptor(peer, 1, "gateway", 1)),
+                        "gateway",
+                        1,
+                        T0,
+                        T0.plusSeconds(30));
+        var resolver = new Fixture(store, new AtomicReference<>(T0)).peerResolver;
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        store.leaseGate =
+                owner -> {
+                    entered.complete(null);
+                    return release;
+                };
+        resolver.prefetch(MESH, peer, 1);
+        entered.get(5, TimeUnit.SECONDS);
+        var pending = resolver.resolve(MESH, peer, 1).toCompletableFuture();
+        assertFalse(pending.isDone());
+        assertEquals(1, store.leaseReads.get());
+        switch (answer) {
+            case MISSING -> store.tokens.clear();
+            case EXPIRED -> store.expiresAt.set(T0);
+            case FAILED -> release.completeExceptionally(new StoreOutage());
+            case CANCELLED -> release.cancel(false);
+        }
+        if (answer == LeaseAnswer.MISSING || answer == LeaseAnswer.EXPIRED) {
+            release.complete(null);
+            assertEquals(Optional.empty(), pending.get(5, TimeUnit.SECONDS));
+        } else {
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> pending.get(5, TimeUnit.SECONDS));
+        }
+
+        store.tokens.put("gateway", new ZLinkLocationOwnerToken("gateway", 1));
+        store.expiresAt.set(T0.plusSeconds(30));
+        store.leaseGate = owner -> CompletableFuture.completedFuture(null);
+        assertEquals(
+                Optional.of(new PeerAuthorityFence(peer, 1, "gateway", 1)),
+                resolver.resolve(MESH, peer, 1).toCompletableFuture().get(5, TimeUnit.SECONDS));
+        assertEquals(2, store.leaseReads.get());
+    }
+
     @Test
     void storeReplacementCompletesWaiterOffCallerThreadEvenWithoutOldStoreReply() throws Exception {
         RoutingId peer = RoutingId.from("peer-unanswered-old");
@@ -517,8 +575,8 @@ final class ZLinkPeerOwnerPollingRulesTest {
         Thread callerThread = Thread.currentThread();
         fixture.peerResolver.storeReplaced();
 
-        assertEquals(Optional.empty(), waiter.get(5, TimeUnit.SECONDS));
         assertNotSame(callerThread, continuationThread.get(5, TimeUnit.SECONDS));
+        assertEquals(Optional.empty(), waiter.get(5, TimeUnit.SECONDS));
     }
 
     @Test
