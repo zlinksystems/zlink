@@ -3529,31 +3529,41 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        var rollbacks = Task.WhenAll(terminals.OfType<Task>());
         try
         {
-            await rollbacks.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await DrainAsync().ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // A failed rollback cannot reacquire its slot after MarkClosing. The drain
-            // owns that slot once all leases have returned. Keep the original failure.
-            foreach (var (key, slot) in attempts)
-                if (
-                    slot.Abort is { Terminal.IsFaulted: true } failed
-                    && slot.TryRemoveAbort(failed)
-                )
-                    TryRemoveClosedTargetAttempt(key, slot);
+            // A terminal can already be faulted while WhenAll still has a queued
+            // continuation. Preserve that rollback failure across either deadline wait.
+            foreach (var terminal in terminals)
+                if (terminal is { IsFaulted: true })
+                    await terminal.ConfigureAwait(false);
+            throw;
+        }
 
+        async Task DrainAsync()
+        {
             try
             {
-                await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
+                await Task.WhenAll(terminals.OfType<Task>())
                     .WaitAsync(cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (rollbacks.IsFaulted)
+            finally
             {
-                // The discard deadline must not replace the rollback failure in diagnostics.
+                // Once leases have returned, the drain owns any failed abort left in a slot.
+                foreach (var (key, slot) in attempts)
+                    if (
+                        slot.Abort is { Terminal.IsFaulted: true } failed
+                        && slot.TryRemoveAbort(failed)
+                    )
+                        TryRemoveClosedTargetAttempt(key, slot);
+
+                await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
     }
