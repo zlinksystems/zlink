@@ -948,18 +948,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     WireRecord encodeLocalSpotAccepted(
-            String sourceSpotId,
-            String targetSpotId,
-            long targetSpotGeneration,
-            MetadataFrame metadata,
-            List<Message> parts,
-            Long replyRouteId) {
-        var message =
-                localSpotMessage(sourceSpotId, targetSpotId, targetSpotGeneration, replyRouteId);
-        return message == null ? null : encodeLocalSpotAccepted(message, metadata, parts);
-    }
-
-    WireRecord encodeLocalSpotAccepted(
             ZLinkServiceM6BWireCodec.SpotMessage message,
             MetadataFrame metadata,
             List<Message> parts) {

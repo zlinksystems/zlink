@@ -858,7 +858,10 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                                                     ZLinkActorSerialExecutor
                                                                             ::close);
                                                             spotQueue.close();
-                                                            infrastructureQueue.close();
+                                                            ZLinkSpotCloseCallAccess
+                                                                    .closeInfrastructure(
+                                                                            infrastructureQueue,
+                                                                            spotQueue);
                                                         };
                                             });
                             CompletionStage<Void> laneClosed = stateLane.closeAsync();

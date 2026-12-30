@@ -4942,14 +4942,13 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
+        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         ZLinkJavaRawSpot target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
         if (target == null) {
-            return forwardOrResolveLocalSpotSend(
-                    source, targetSpotId, targetGeneration, metadata, parts);
+            return forwardOrResolveLocalSpotSend(header, targetSpotId, metadata, parts);
         }
         WireRecord acceptedRecord =
-                owner.encodeLocalSpotAccepted(
-                        source.spotId(), targetSpotId, targetGeneration, metadata, parts, null);
+                header == null ? null : owner.encodeLocalSpotAccepted(header, metadata, parts);
         var localReceived =
                 new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
@@ -4968,21 +4967,18 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         failure ->
                                 ZLinkRelocatedOwnerFailure.matches(failure)
                                         ? forwardOrResolveLocalSpotSend(
-                                                source,
+                                                header,
                                                 targetSpotId,
-                                                targetGeneration,
                                                 metadata,
                                                 localReceived.parts())
                                         : CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<Void> forwardOrResolveLocalSpotSend(
-            ZLinkJavaRawSpot source,
+            ZLinkServiceM6BWireCodec.SpotMessage header,
             String targetSpotId,
-            long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
-        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         CompletableFuture<Void> completion = new CompletableFuture<>();
         if (tryForwardSpot(
                 header,
