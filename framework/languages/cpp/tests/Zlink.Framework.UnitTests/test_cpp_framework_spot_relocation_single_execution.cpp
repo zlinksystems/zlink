@@ -224,6 +224,7 @@ struct scenario_t
     executions_t executions;
     std::atomic_int accepted_joins{0};
     std::atomic_bool source_closed_after_commit{false};
+    std::atomic_int source_leaves{0};
     std::optional<fw::test::relocated_spot_initialization_t> initialization;
     signal_t ready_entered, ready_release;
     signal_t capturing, capture_release;
@@ -347,7 +348,12 @@ class room_t final : public fw::spot_t<member_t>
         co_return fw::spot_actor_join_result_t::accept ();
     }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
-    fw::task_t<void> on_leave_actor (member_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (member_t &) override
+    {
+        if (node == node_t::source)
+            ++scenario.source_leaves;
+        co_return;
+    }
 
     scenario_t &scenario;
     const node_t node;
@@ -609,7 +615,14 @@ TEST (UserSpotRouting, ResolvedSendAndRequestFollowTheSameOwner)
     EXPECT_EQ (missing.error_kind (), fw::framework_error_kind_t::not_found);
 }
 
-void verify_prepared_source_admission (bool requested)
+enum class admission_time_t
+{
+    captured_by_cut,
+    before_commit,
+    after_commit
+};
+
+void verify_prepared_source_admission (bool requested, admission_time_t timing)
 {
     scenario_t scenario;
     two_hosts_t hosts (scenario, coordination_t::framework_managed);
@@ -636,38 +649,70 @@ void verify_prepared_source_admission (bool requested)
                    == static_cast<std::size_t> (item);
         }));
     }
+    std::optional<fw::request_task_t<asked_t>> reply;
+    const auto prepare_third = [&] {
+        // Hold the actual source object selected before queue admission.
+        fw::runtime::host::public_host_runtime_test_access_t::hold_spot_admission (
+          *runtime->native_node (), prepared, release);
+        if (requested)
+            reply.emplace (hosts.route->request_to_spot (room_id, asked_t{3})
+                             .timeout (relocation_budget)
+                             .async<asked_t> ());
+        else
+            ASSERT_TRUE (hosts.send (3));
+        ASSERT_TRUE (observe ([&] { return prepared->task ().await_ready (); }));
+    };
+    if (timing == admission_time_t::captured_by_cut)
+        ASSERT_NO_FATAL_FAILURE (prepare_third ());
     auto moving = hosts.relocate ();
     ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
     hosts.start_items (true);
-    // Hold the actual source object selected during capture, before queue admission.
-    fw::runtime::host::public_host_runtime_test_access_t::hold_spot_admission (
-      *runtime->native_node (), prepared, release);
-    std::optional<fw::request_task_t<asked_t>> reply;
-    if (requested)
-        reply.emplace (hosts.route->request_to_spot (room_id, asked_t{3})
-                         .timeout (relocation_budget)
-                         .async<asked_t> ());
-    else
-        ASSERT_TRUE (hosts.send (3));
-    ASSERT_TRUE (observe ([&] { return prepared->task ().await_ready (); }));
+    if (timing != admission_time_t::captured_by_cut)
+        ASSERT_NO_FATAL_FAILURE (prepare_third ());
     scenario_t::raise (scenario.capture_release);
     ASSERT_TRUE (
       observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }));
-    // Let the source settle its seal, keeping the original Spot alive until delivery.
-    ASSERT_TRUE (
-      fw::runtime::stateful::stateful_object_runtime_test_access_t::hold_after_source_commit (
-        runtime->native_node ()->objects (), committed, cleanup));
-    scenario_t::raise (scenario.locations->release);
-    ASSERT_TRUE (observe ([&] { return committed->task ().await_ready (); }));
-    ASSERT_TRUE (hosts.source_knows_commit ());
-    ASSERT_TRUE (scenario.committed ());
+    ASSERT_FALSE (scenario.committed ());
     ASSERT_EQ (scenario.executions.total (3), 0);
-    scenario_t::raise (*release);
+    if (timing != admission_time_t::after_commit) {
+        // A successful send alone says nothing about the target's temporary queue.
+        namespace sf = fw::runtime::stateful;
+        const auto target =
+          fw::detail::spot_node_runtime_t::from (hosts.target.app.advanced ().zlink (), mesh_name);
+        ASSERT_TRUE (target);
+        auto &objects = target->native_node ()->objects ();
+        const auto room =
+          objects.find (sf::object_kind_t::user_spot, room_id, sf::object_state_t::recovering);
+        ASSERT_TRUE (room);
+        // A pre-cut mailbox original has already been saved. A post-cut
+        // original must still be relayed before the Store may commit.
+        EXPECT_EQ (objects.pending (*room, sf::turn_domain_t::application),
+                   timing == admission_time_t::captured_by_cut ? 3u : 2u);
+        scenario_t::raise (*release);
+        ASSERT_TRUE (
+          observe ([&] { return objects.pending (*room, sf::turn_domain_t::application) == 3; }));
+        ASSERT_FALSE (scenario.committed ());
+        EXPECT_EQ (scenario.executions.total (3), 0);
+        scenario_t::raise (scenario.locations->release);
+    } else {
+        // Let the source settle its seal, keeping the original Spot alive until delivery.
+        ASSERT_TRUE (
+          fw::runtime::stateful::stateful_object_runtime_test_access_t::hold_after_source_commit (
+            runtime->native_node ()->objects (), committed, cleanup));
+        scenario_t::raise (scenario.locations->release);
+        ASSERT_TRUE (observe ([&] { return committed->task ().await_ready (); }));
+        ASSERT_TRUE (hosts.source_knows_commit ());
+        ASSERT_TRUE (scenario.committed ());
+        ASSERT_EQ (scenario.executions.total (3), 0);
+        scenario_t::raise (*release);
+    }
     ASSERT_TRUE (observe ([&] { return scenario.executions.total (3) != 0; }));
     scenario_t::raise (*cleanup);
     const auto moved = moving.result ();
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    // Host relocation §10.5 moves the Spot without changing membership.
+    EXPECT_EQ (scenario.source_leaves.load (), 0);
     EXPECT_TRUE (scenario.source_closed_after_commit.load ());
     EXPECT_EQ (scenario.executions.on_target (3), 1) << scenario.executions.describe ();
     EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{1, 2, 3}));
@@ -686,14 +731,34 @@ void verify_prepared_source_admission (bool requested)
     }
 }
 
+TEST (UserSpotRouting, PreparedSourceAdmissionKeepsCapturedSend)
+{
+    verify_prepared_source_admission (false, admission_time_t::captured_by_cut);
+}
+
+TEST (UserSpotRouting, PreparedSourceAdmissionKeepsCapturedRequest)
+{
+    verify_prepared_source_admission (true, admission_time_t::captured_by_cut);
+}
+
+TEST (UserSpotRouting, PreparedSourceAdmissionRelaysBeforeCommit)
+{
+    verify_prepared_source_admission (false, admission_time_t::before_commit);
+}
+
+TEST (UserSpotRouting, PreparedSourceAdmissionReturnsTheRelayedReply)
+{
+    verify_prepared_source_admission (true, admission_time_t::before_commit);
+}
+
 TEST (UserSpotRouting, PreparedSourceAdmissionFollowsAfterCommit)
 {
-    verify_prepared_source_admission (false);
+    verify_prepared_source_admission (false, admission_time_t::after_commit);
 }
 
 TEST (UserSpotRouting, PreparedSourceAdmissionReturnsTheTargetReply)
 {
-    verify_prepared_source_admission (true);
+    verify_prepared_source_admission (true, admission_time_t::after_commit);
 }
 
 TEST (UserSpotRouting, AcceptedSendFollowsTheCommittedOwner)

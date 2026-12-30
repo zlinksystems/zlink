@@ -1934,12 +1934,59 @@ serial_execution_queue_t::hold_relocation_restore ()
     });
 }
 
+bool serial_execution_queue_t::can_detach_unstarted (const work_item_t &item) const noexcept
+{
+    // A continuation belongs to its running turn. Actor tickets are settled
+    // by the Actor mailbox that owns the actual work.
+    return !item.turn->accepted_continuation ()
+           && !(_lane_policy.owns_spot_gate () && item.actor_mailbox);
+}
+
+std::optional<serial_execution_queue_t::work_item_t>
+serial_execution_queue_t::take_relocated_application ()
+{
+    std::unique_lock producer (_mutex, std::defer_lock);
+    if (!owns_shared_gate ())
+        producer.lock ();
+    auto &fifo = _application.queue;
+    const auto next = std::find_if (fifo.begin (), fifo.end (), [this] (const auto &item) {
+        return can_detach_unstarted (item);
+    });
+    if (next != fifo.end ()) {
+        std::optional<work_item_t> taken;
+        mutate_fifo_locked (
+          _application,
+          [&] {
+              taken.emplace (std::move (*next));
+              fifo.erase (next);
+          },
+          &*next);
+        retire_work_locked (_application, 1, taken->byte_cost);
+        return taken;
+    }
+    if (!owns_shared_gate ())
+        return std::nullopt;
+    // A producer may have passed admission without the gate importing its
+    // publication. Take only the item, as at the cut, without growing a FIFO.
+    producer.lock ();
+    for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
+         node = node->next.load (std::memory_order_acquire)) {
+        if (!node->item || node->item->lane != serial_work_lane_t::application
+            || !can_detach_unstarted (*node->item))
+            continue;
+        retire_work_locked (_application, 1, node->item->byte_cost);
+        return std::exchange (node->item, std::nullopt);
+    }
+    return std::nullopt;
+}
+
 task_t<bool> serial_execution_queue_t::commit_relocation_source (
   std::shared_ptr<stateful::relocation_seal_binding_t> binding)
 {
     return control_async<bool> ([this, binding = std::move (binding)] {
         std::vector<std::shared_ptr<serial_execution_queue_t>> members;
-        std::vector<work_item_t> retired;
+        const auto refused = result_t<void>::failure (framework_error_kind_t::not_found,
+                                                      "object no longer owns execution");
         {
             std::lock_guard producer (_mutex);
             if (_relocation_seal != binding)
@@ -1950,47 +1997,25 @@ task_t<bool> serial_execution_queue_t::commit_relocation_source (
                     if (auto member = child.lock ())
                         members.push_back (std::move (member));
             }
-            // Retain the native seal for Message Follow. Stop local producers
-            // before settling turns that arrived between the cut and commit.
+            // Keep the native seal for Message Follow. Only local turns can
+            // remain here: ingress after the cut retains its mailbox original.
             _relocated.store (true, std::memory_order_release);
-            if (!owns_shared_gate ()) {
-                retired.reserve (_application.queue.size ());
-                detach_unstarted_locked (_application, retired);
-            }
         }
-        if (owns_shared_gate ()) {
-            import_publications ();
-            for (const auto &member : members) {
-                // A member producer may already have passed admission.
-                publication_node_t *cut;
-                {
-                    std::lock_guard producer (member->_mutex);
-                    cut = member->_publication_tail;
+        const auto retire = [&refused] (serial_execution_queue_t &queue) {
+            while (auto item = queue.take_relocated_application ()) {
+                if (!item->completion)
+                    continue;
+                try {
+                    item->completion (refused);
                 }
-                member->import_publications_until (cut);
+                catch (...) {
+                    queue.report_deferred_error (item->name, std::current_exception ());
+                }
             }
-            // No vector growth may interrupt a move out of any of these FIFOs.
-            auto count = _application.queue.size ();
-            for (const auto &member : members)
-                count += member->_application.queue.size ();
-            retired.reserve (count);
-            detach_unstarted_locked (_application, retired);
-            for (const auto &member : members)
-                member->detach_unstarted_locked (member->_application, retired);
-        }
-        // Only local work remains here. The producer cut took the saved
-        // records and the ingress hold owns subsequent messages.
-        for (auto &item : retired) {
-            if (!item.completion)
-                continue;
-            try {
-                item.completion (result_t<void>::failure (framework_error_kind_t::not_found,
-                                                          "object no longer owns execution"));
-            }
-            catch (...) {
-                report_deferred_error (item.name, std::current_exception ());
-            }
-        }
+        };
+        retire (*this);
+        for (const auto &member : members)
+            retire (*member);
         return true;
     });
 }
@@ -2777,31 +2802,6 @@ task_t<void> serial_execution_queue_t::cancel_pending_async (execution_status_t 
     return control_async<void> ([this] { cancel_pending_owned (); });
 }
 
-void serial_execution_queue_t::detach_unstarted_locked (lane_state_t &lane,
-                                                        std::vector<work_item_t> &cancelled_items)
-{
-    std::size_t queued_bytes = 0;
-    std::size_t removed = 0;
-    mutate_fifo_locked (lane, [&] {
-        const auto end =
-          std::remove_if (lane.queue.begin (), lane.queue.end (),
-                          [this, &cancelled_items, &queued_bytes, &removed] (work_item_t &item) {
-                              // Actor claims still drain through this gate.
-                              // Their closed-Spot rejection or lifecycle
-                              // terminal is decided by the Actor mailbox.
-                              if (item.turn->accepted_continuation ()
-                                  || (_lane_policy.owns_spot_gate () && item.actor_mailbox))
-                                  return false;
-                              queued_bytes += item.byte_cost;
-                              ++removed;
-                              cancelled_items.push_back (std::move (item));
-                              return true;
-                          });
-        lane.queue.erase (end, lane.queue.end ());
-    });
-    retire_work_locked (lane, removed, queued_bytes);
-}
-
 void serial_execution_queue_t::cancel_pending_owned () noexcept
 {
     if (owns_shared_gate ())
@@ -2814,8 +2814,26 @@ void serial_execution_queue_t::cancel_pending_owned () noexcept
             lock.lock ();
         close_locked ();
         cancelled_items.reserve (_application.queue.size () + _lifecycle.queue.size ());
-        detach_unstarted_locked (_application, cancelled_items);
-        detach_unstarted_locked (_lifecycle, cancelled_items);
+        const auto clear_queued = [this, &cancelled_items] (lane_state_t &lane) {
+            std::size_t queued_bytes = 0;
+            std::size_t removed = 0;
+            mutate_fifo_locked (lane, [&] {
+                const auto end = std::remove_if (
+                  lane.queue.begin (), lane.queue.end (),
+                  [this, &cancelled_items, &queued_bytes, &removed] (work_item_t &item) {
+                      if (!can_detach_unstarted (item))
+                          return false;
+                      queued_bytes += item.byte_cost;
+                      ++removed;
+                      cancelled_items.push_back (std::move (item));
+                      return true;
+                  });
+                lane.queue.erase (end, lane.queue.end ());
+            });
+            retire_work_locked (lane, removed, queued_bytes);
+        };
+        clear_queued (_application);
+        clear_queued (_lifecycle);
         for (auto &entry : _handler_turns) {
             if (entry.cancel && !entry.cancel_requested) {
                 entry.cancel_requested = true;

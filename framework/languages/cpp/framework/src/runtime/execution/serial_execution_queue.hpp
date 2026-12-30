@@ -431,7 +431,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     std::shared_ptr<const void> first_pending_message_or_close_owned ();
     std::vector<std::shared_ptr<const void>> pending_messages_owned () const;
     void cancel_waits_owned () noexcept;
-    void detach_unstarted_locked (lane_state_t &lane, std::vector<work_item_t> &detached);
+    bool can_detach_unstarted (const work_item_t &item) const noexcept;
+    std::optional<work_item_t> take_relocated_application ();
     void cancel_pending_owned () noexcept;
     void hold_lifecycle_owned (std::shared_ptr<serial_turn_chain_t> chain);
     void release_lifecycle_hold_owned (const serial_turn_chain_t *chain);
