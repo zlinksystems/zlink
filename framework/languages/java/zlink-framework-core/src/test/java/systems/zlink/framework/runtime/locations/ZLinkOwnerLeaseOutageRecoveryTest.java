@@ -1247,26 +1247,55 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     /**
      * A Join already in flight on a User Spot's lane that commits after the initial member discard
-     * pass must still be discarded by the post-drain discardLocalMembers pass.
+     * pass must still be discarded by the post-drain discardLocalMembers pass, regardless of
+     * whether {@code onJoinCompleted} or the second discard pass runs first.
      */
-    @Test
-    void lateCommittingJoinOnDiscardedUserSpotIsDiscarded() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lateCommittingJoinOnDiscardedUserSpotIsDiscarded(boolean discardBeforeCallback)
+            throws Exception {
         String roomId = RetainedHost.ROOM;
         String actorId = RetainedHost.LOBBY_ACTOR;
+        var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             f.create(roomId);
             f.create(actorId);
-            var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+            String holderId = "player-holder";
+            var holdingCallback = new HeldAnswer();
+            if (!discardBeforeCallback) {
+                f.create(holderId);
+                f.move(holderId, roomId);
+            } else {
+                var baseResolver =
+                        new systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver(
+                                new ZLinkStoreLocationResolvers.AddressResolvers(
+                                        java.util.List.of(OUTAGE_MESH),
+                                        ZLinkFrameworkRuntimeTestAccess.storeLocationResolvers(
+                                                f.host)),
+                                f.provider);
+                ZLinkFrameworkRuntimeTestAccess.actors(f.host)
+                        .setRemoteAddressResolver(
+                                new HoldingJoinTerminalResolver(
+                                        baseResolver, roomId, holdingCallback));
+            }
             f.state.joins.put(actorId, joined);
             var committing = new HeldAnswer();
+            var holderCommitting = new HeldAnswer();
             var actorKey = RetainedHost.key(actorId);
+            var holderKey = RetainedHost.key(holderId);
             f.calls =
                     (host, method, arguments, call) -> {
-                        if (method.equals("compareExchange")
-                                && arguments.length > 0
-                                && actorKey.equals(arguments[0])) {
-                            committing.started().complete(null);
-                            return committing.release().thenCompose(ignored -> call.get());
+                        if (method.equals("compareExchange") && arguments.length > 0) {
+                            if (actorKey.equals(arguments[0])) {
+                                committing.started().complete(null);
+                                return committing.release().thenCompose(ignored -> call.get());
+                            }
+                            if (!discardBeforeCallback && holderKey.equals(arguments[0])) {
+                                holderCommitting.started().complete(null);
+                                return holderCommitting
+                                        .release()
+                                        .thenCompose(ignored -> call.get());
+                            }
                         }
                         return call.get();
                     };
@@ -1276,8 +1305,21 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             .timeout(RetainedHost.WAIT)
                             .submit(String.class)
                             .toCompletableFuture();
+            CompletableFuture<String> holderMoving = null;
             try {
                 get(committing.started());
+                if (!discardBeforeCallback) {
+                    // Hold an existing member's move to Entry so the Spot's first
+                    // discardLocalMembers pass waits on moveCompletion() while the Spot lane stays
+                    // free for the committing Join and onJoinCompleted to finish first.
+                    holderMoving =
+                            f.host.actorClient()
+                                    .requestToActor(holderId, new RetainedMove(RetainedHost.ENTRY))
+                                    .timeout(RetainedHost.WAIT)
+                                    .submit(String.class)
+                                    .toCompletableFuture();
+                    get(holderCommitting.started());
+                }
                 // Discard ONLY the User Spot (lease stays valid), so the member Actor is discarded
                 // solely by the Spot's second discardLocalMembers pass after awaitAllLanes.
                 var discarded =
@@ -1290,15 +1332,99 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertFalse(discarded.isDone());
 
                 committing.release().complete(null);
-                get(discarded);
+                if (!discardBeforeCallback) {
+                    assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, get(joined));
+                    assertFalse(discarded.isDone());
+                    assertTrue(f.isLocal(actorId));
+                    holderCommitting.release().complete(null);
+                    get(discarded);
+                    get(holderMoving.handle((value, failure) -> null));
+                } else {
+                    get(holdingCallback.started());
+                    get(discarded);
+                    assertFalse(f.isLocal(actorId));
+                    assertFalse(joined.isDone());
+                    holdingCallback.release().complete(null);
+                    assertFalse(joined.isDone());
+                }
                 get(moving.handle((value, failure) -> null));
-                get(joined);
                 RetainedHost.awaitCondition(
                         "the late-committing member Actor was left alive on the discarded Spot",
                         () -> !f.isLocal(actorId));
             } finally {
+                holdingCallback.release().complete(null);
+                holderCommitting.release().complete(null);
                 committing.release().complete(null);
             }
+        }
+        if (discardBeforeCallback) {
+            assertFalse(joined.isDone());
+        }
+    }
+
+    private static final class HoldingJoinTerminalResolver
+            implements systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver,
+                    systems.zlink.framework.spots.SpotHandleResolver {
+        private final systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver delegate;
+        private final String targetSpotId;
+        private final HeldAnswer hold;
+
+        HoldingJoinTerminalResolver(
+                systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver delegate,
+                String targetSpotId,
+                HeldAnswer hold) {
+            this.delegate = delegate;
+            this.targetSpotId = targetSpotId;
+            this.hold = hold;
+        }
+
+        @Override
+        public CompletionStage<
+                        java.util.Optional<
+                                systems.zlink.framework.runtime.internal.spots
+                                        .SpotTransportAddress>>
+                resolve(String spotId) {
+            return delegate.resolve(spotId);
+        }
+
+        @Override
+        public CompletionStage<
+                        java.util.Optional<
+                                systems.zlink.framework.runtime.internal.spots
+                                        .SpotTransportAddress>>
+                resolve(systems.zlink.framework.spots.SpotHandle handle) {
+            return delegate.resolve(handle);
+        }
+
+        @Override
+        public CompletionStage<java.util.Optional<systems.zlink.framework.spots.SpotHandle>>
+                resolveSpotHandle(String meshName, String spotId) {
+            return delegate.resolveSpotHandle(meshName, spotId);
+        }
+
+        @Override
+        public CompletionStage<java.util.Optional<systems.zlink.framework.spots.SpotHandle>>
+                resolveSpotHandle(String spotId) {
+            return delegate.resolveSpotHandle(spotId);
+        }
+
+        @Override
+        public <T> CompletionStage<T> observeTerminal(String spotId, CompletionStage<T> stage) {
+            CompletionStage<T> observed = delegate.observeTerminal(spotId, stage);
+            if (!targetSpotId.equals(spotId)) return observed;
+            return observed.handle(
+                            (value, failure) -> {
+                                hold.started().complete(null);
+                                return hold.release()
+                                        .handle(
+                                                (ignored, unused) -> {
+                                                    if (failure != null) {
+                                                        throw new CompletionException(failure);
+                                                    }
+                                                    return value;
+                                                });
+                            })
+                    .thenCompose(java.util.function.Function.identity());
         }
     }
 
