@@ -6181,7 +6181,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target"),
                 3
             );
-            _ = await runtime.SealCanonicalSessionActorRouteAsync("entry", seal, CancellationToken.None);
+            _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                "entry",
+                seal,
+                CancellationToken.None
+            );
 
             var sendBody = Encoding.UTF8.GetBytes("outbound-retained-body-async");
             var sendFrame = StreamActorFrame(sendBody);
@@ -8178,7 +8182,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         {
             var locations = runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
             var activation = Assert.IsType<ZLinkEntrySpotActivation>(
-                runtime.GetSpotNodeRuntime("entry", RoutingId.From("entry-node")).EntrySpotActivation
+                runtime
+                    .GetSpotNodeRuntime("entry", RoutingId.From("entry-node"))
+                    .EntrySpotActivation
             );
             var period = TimeSpan.FromSeconds(1);
             var timeout = TimeSpan.FromSeconds(5);

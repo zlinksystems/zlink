@@ -119,8 +119,8 @@ void StoreOutage::discard_all (bool shared, bool rejoin)
     std::map<std::string, std::shared_ptr<serial_execution_queue_t>> gates;
     const auto add_actor = [&] (std::string id, auto context) {
         auto key = "player:" + id;
-        auto actor =
-          ::zlink::framework::detail::actor_ref_access_t::make (context->node_rid, "player", id, 1, {});
+        auto actor = ::zlink::framework::detail::actor_ref_access_t::make (context->node_rid,
+                                                                           "player", id, 1, {});
         node->actor_types_by_id[id] = "player";
         node->actor_spot_ids[key] = context->spot_id;
         node->actor_generations[key] = 1;

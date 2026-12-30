@@ -26,13 +26,19 @@ public sealed class MultiMeshNodeSelectionTests
         {
             SpotNodeName = "mesh-alpha",
             RoutingId = sharedRid,
-            Router = new ZLinkSpotRouterCapabilityRegistration { BindEndpoint = "tcp://127.0.0.1:0" },
+            Router = new ZLinkSpotRouterCapabilityRegistration
+            {
+                BindEndpoint = "tcp://127.0.0.1:0",
+            },
         };
         registration.SpotNodes["mesh-beta"] = new ZLinkSpotNodeRegistration
         {
             SpotNodeName = "mesh-beta",
             RoutingId = sharedRid,
-            Router = new ZLinkSpotRouterCapabilityRegistration { BindEndpoint = "tcp://127.0.0.1:0" },
+            Router = new ZLinkSpotRouterCapabilityRegistration
+            {
+                BindEndpoint = "tcp://127.0.0.1:0",
+            },
         };
 
         await using var services = new ServiceCollection()

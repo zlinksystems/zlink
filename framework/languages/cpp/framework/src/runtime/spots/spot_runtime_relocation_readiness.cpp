@@ -374,10 +374,10 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());
                 claim (cleanup, std::move (authority));
                 executor->queue ()->cancel_pending (status_t::ownership_lost);
-                cleanup->actors.emplace_back (::zlink::framework::detail::actor_ref_access_t::make (
-                                                spot->node_rid, type, id, generation,
-                                                spot->mesh_name),
-                                              status_t::ownership_lost);
+                cleanup->actors.emplace_back (
+                  ::zlink::framework::detail::actor_ref_access_t::make (
+                    spot->node_rid, type, id, generation, spot->mesh_name),
+                  status_t::ownership_lost);
                 cleanup->handlers.push_back (executor->queue ()->started_handlers_ended ());
             }
             return result;

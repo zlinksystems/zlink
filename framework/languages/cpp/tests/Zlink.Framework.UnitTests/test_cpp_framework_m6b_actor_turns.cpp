@@ -148,8 +148,8 @@ void verify_self_actor_request_rejected_before_submission ()
     using namespace zlink::framework;
 
     recording_actor_client_t actor_client;
-    const actor_ref_t actor =
-      detail::actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "actor-1", 1, {});
+    const actor_ref_t actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("node"),
+                                                                "player", "actor-1", 1, {});
     runtime::actor_execution_scope_t scope ("player:actor-1", "spot-1");
     actor_request_call_t async_request (actor_client, actor.actor_id (), "SelfRequest",
                                         message_t{});

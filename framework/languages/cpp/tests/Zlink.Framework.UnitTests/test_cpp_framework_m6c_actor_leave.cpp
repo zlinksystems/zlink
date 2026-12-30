@@ -107,8 +107,8 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
       };
     auto context = detail::spot_context_access_t::create (source);
 
-    const auto actor_ref =
-      ::zlink::framework::detail::actor_ref_access_t::make (node_rid, "test_actor", "actor-1", 1, {});
+    const auto actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
+      node_rid, "test_actor", "actor-1", 1, {});
     detail::actor_gateway_runtime_t gateway;
     actor.state.emplace (gateway.actor_context (actor_ref));
     const std::string key = "test_actor:actor-1";

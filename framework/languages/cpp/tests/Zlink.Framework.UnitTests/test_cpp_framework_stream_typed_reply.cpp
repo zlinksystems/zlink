@@ -243,12 +243,13 @@ int main (int, char **)
     gateway.bind_serializers (serializers);
     auto actors = gateway.manager ();
     detail::session_actor_manager_access_t::attach (actors, encoded_stream);
-    auto actor = actors
-                   .bind (detail::actor_ref_access_t::make (
-                     node_rid_t::from_string ("encoded-owner"), "encoded-actor", "encoded-id", 1, {}))
-                   .async ()
-                   .result ()
-                   .value ();
+    auto actor =
+      actors
+        .bind (detail::actor_ref_access_t::make (node_rid_t::from_string ("encoded-owner"),
+                                                 "encoded-actor", "encoded-id", 1, {}))
+        .async ()
+        .result ()
+        .value ();
     std::vector<std::string> relayed_payloads;
     gateway.on_relay (
       [&] (const actor_ref_t &, actor_context_t, const detail::stream_header_t &,

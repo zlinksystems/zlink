@@ -857,7 +857,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                 actor,
                 sourceUserSpot,
                 sourceUserSpot is null
-                    ? runtime.GetSpotNodeRuntime(actor.Context.MeshName, actorRef.NodeRid)
+                    ? runtime
+                        .GetSpotNodeRuntime(actor.Context.MeshName, actorRef.NodeRid)
                         .EntrySpotActivation
                     : null,
                 deadline.Monotonic

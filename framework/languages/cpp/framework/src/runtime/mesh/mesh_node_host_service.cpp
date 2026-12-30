@@ -197,8 +197,7 @@ mesh_node_host_service_t::mesh_node_host_service_t (
 }
 
 std::shared_ptr<detail::mesh_node_runtime_t>
-mesh_node_host_service_t::mesh_lookup_t::find_mesh_node (
-  std::string_view mesh_name) const noexcept
+mesh_node_host_service_t::mesh_lookup_t::find_mesh_node (std::string_view mesh_name) const noexcept
 {
     if (mesh_name.empty ())
         return nodes.size () == 1 ? nodes.front () : nullptr;
@@ -207,8 +206,7 @@ mesh_node_host_service_t::mesh_lookup_t::find_mesh_node (
 }
 
 std::shared_ptr<detail::spot_node_builder_state_t>
-mesh_node_host_service_t::mesh_lookup_t::find_spot_state (
-  std::string_view mesh_name) const noexcept
+mesh_node_host_service_t::mesh_lookup_t::find_spot_state (std::string_view mesh_name) const noexcept
 {
     const auto node = find_mesh_node (mesh_name);
     if (!node)

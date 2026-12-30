@@ -89,8 +89,8 @@ bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
     target->actor_admissions.emplace (std::type_index (typeid (int)), std::move (callbacks));
 
     spot_node_runtime_t owner (node);
-    const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-1", 7, {});
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
+                                                 "actor-1", 7, {});
     auto store = std::make_shared<wire_actor_join_authority_store_t> ();
     store->snapshot = authority_snapshot_t{
       .store_version = "actor-prepare-v1",
@@ -908,8 +908,8 @@ bool verify_actor_join_fail_commit_clears_target_backlog ()
 
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
-    const auto source =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-fail", 7, {});
+    const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
+                                                  "actor-fail", 7, {});
     pending_actor_admission_t admission{.actor_key = "player:actor-fail",
                                         .source_actor = source,
                                         .source_spot_id = "source-spot",

@@ -44,8 +44,8 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
 
-    auto actor =
-      std::make_unique<actor_ref_t> (actor_ref_access_t::make (node_rid, "player", actor_id, 7, {}));
+    auto actor = std::make_unique<actor_ref_t> (
+      actor_ref_access_t::make (node_rid, "player", actor_id, 7, {}));
     auto header = std::make_unique<stream_header_t> (
       stream_message_kind_t::send, stream_codec_t::json, stream_header_flags_t::none, std::nullopt,
       std::string (96, 'h'));

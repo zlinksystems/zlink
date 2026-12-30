@@ -605,8 +605,9 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {},
         return source.relay_application_actor (actor, header, payload, timeout, true,
                                                std::move (relay_source));
     });
-    const auto actor = actor_ref_access_t::make (node_rid_t::from_string (target_rid.to_string ()),
-                                                 "player", object->key, object->object_generation, {});
+    const auto actor =
+      actor_ref_access_t::make (node_rid_t::from_string (target_rid.to_string ()), "player",
+                                object->key, object->object_generation, {});
     auto manager = gateway.manager ();
     auto result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (result);

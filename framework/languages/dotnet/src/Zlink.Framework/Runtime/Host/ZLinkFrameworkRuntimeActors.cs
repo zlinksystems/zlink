@@ -1916,9 +1916,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                             ?? target.EntrySpot?.ObjectGeneration
                             ?? 0;
                         var targetNodeGeneration = GetSpotNodeRuntime(
-                                target.MeshName,
-                                target.NodeRid
-                            )
+                            target.MeshName,
+                            target.NodeRid
+                        )
                             .Node.MeshStatus()
                             .LifecycleGeneration;
                         var canonical = request.Canonical;

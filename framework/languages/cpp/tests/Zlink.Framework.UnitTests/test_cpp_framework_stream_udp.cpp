@@ -860,8 +860,8 @@ void slots_are_not_reused ()
     builder.stream ("udp").bind ("udp://127.0.0.1:44555");
     auto runtime = stream_runtime_t::from (builder);
     actor_gateway_runtime_t gateway;
-    const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "udp-slot-actor", 1, {});
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
+                                                 "udp-slot-actor", 1, {});
     auto stream = runtime.open_session ("udp");
     auto manager = gateway.manager ();
     session_actor_manager_access_t::attach (manager, stream);

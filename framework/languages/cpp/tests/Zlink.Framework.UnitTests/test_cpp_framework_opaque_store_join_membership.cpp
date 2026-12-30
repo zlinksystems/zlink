@@ -356,8 +356,9 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
                                            detail::spot_context_access_t::create (state));
         auto &context = node->spot_contexts_by_id.at (std::string (state->spot_id));
         detail::spot_node_runtime_t runtime (node);
-        const auto actor_ref = detail::actor_ref_access_t::make (
-          node_rid_t::from_string ("actor-node"), "player", "join-actor", actor.object_generation, {});
+        const auto actor_ref =
+          detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                            "join-actor", actor.object_generation, {});
         if (scenario == 5) {
             std::atomic_int factories{0}, admissions{0}, joined_callbacks{0};
             serializer_registry_t serializers;

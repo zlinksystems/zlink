@@ -215,10 +215,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     )
     {
         if (
-            runtime.GetSpotNodeRuntime(
-                reservation.Inventory.MeshName,
-                reservation.Inventory.SourceNodeRid
-            ).Node
+            runtime
+                .GetSpotNodeRuntime(
+                    reservation.Inventory.MeshName,
+                    reservation.Inventory.SourceNodeRid
+                )
+                .Node
             is IZLinkBackendCanonicalRelocation canonical
         )
         {

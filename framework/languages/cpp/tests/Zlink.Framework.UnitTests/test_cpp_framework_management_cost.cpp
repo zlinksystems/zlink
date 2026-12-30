@@ -88,7 +88,8 @@ void verify_published_deadline ()
     state->lane
       .run ([&] {
           detail::spot_node_builder_state_t::pending_handoff_request_t request{
-            .actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("n"), "a", "id", 1, {}),
+            .actor =
+              detail::actor_ref_access_t::make (node_rid_t::from_string ("n"), "a", "id", 1, {}),
             .deadline = deadline};
           state->pending_handoff_requests.emplace (
             detail::spot_node_builder_state_t::pending_handoff_request_key_t{},

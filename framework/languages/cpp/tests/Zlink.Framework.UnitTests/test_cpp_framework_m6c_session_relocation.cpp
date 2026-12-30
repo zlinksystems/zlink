@@ -1040,7 +1040,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
           "bindingAbsent must not send command 44 or recreate a Session binding");
         const auto target_actor = detail::actor_ref_access_t::make (
           framework::node_rid_t::from_string (target.status ().routing_id ().to_string ()),
-          "production.actor", std::string (actor.actor_id ().value ()), actor.object_generation (), {});
+          "production.actor", std::string (actor.actor_id ().value ()), actor.object_generation (),
+          {});
         test.require (
           !target_gateway.bound_session_route_async (target_actor).result ().value (),
           "bindingAbsent must omit the target Session route from the relocation envelope");

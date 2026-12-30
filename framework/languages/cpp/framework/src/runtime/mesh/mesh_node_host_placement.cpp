@@ -137,8 +137,7 @@ placement_candidates (live_location_reader_t &discovery,
 }
 } // namespace mesh_node_host_service_detail
 
-task_t<mesh_node_descriptor_t>
-mesh_node_host_service_t::select_actor_entry_spot (
+task_t<mesh_node_descriptor_t> mesh_node_host_service_t::select_actor_entry_spot (
   std::shared_ptr<detail::mesh_node_runtime_t> source,
   std::shared_ptr<live_location_reader_t> discovery,
   actor_ref_t actor,

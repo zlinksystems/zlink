@@ -555,8 +555,8 @@ static bool verify_actor_join_publication (route_submission_t submission)
         co_await join_completion->task ();
     };
     node->actor_factories.emplace ("player", std::move (factory));
-    const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c2", 7, {});
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
+                                                 "actor-c2", 7, {});
     const auto committed_actor = actor_ref_access_t::make (
       node_rid_t::from_string ("actor-finalize-node"), "player", "actor-c2", 7, {});
     actor_gateway_runtime_t gateway;
@@ -1042,8 +1042,8 @@ static bool verify_actor_join_publication (route_submission_t submission)
 
     // If the deadline wins while the replay owner is still queued, no Join
     // completion, location publication or completed admission may escape.
-    const auto queued_actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c3", 7, {});
+    const auto queued_actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
+                                                        "player", "actor-c3", 7, {});
     const std::string queued_transfer_id = "transfer-c3";
     const std::string queued_key = "player:actor-c3";
     set_source_authority (queued_actor, 29);
@@ -1167,8 +1167,8 @@ static bool verify_actor_join_publication (route_submission_t submission)
 
     // The Spot predecessor fences the Actor commit and its lifecycle callback.
     // A deadline while that gate is held leaves no commit or callback to run.
-    const auto lifecycle_actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c4", 7, {});
+    const auto lifecycle_actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
+                                                           "player", "actor-c4", 7, {});
     const std::string lifecycle_transfer_id = "transfer-c4";
     const std::string lifecycle_key = "player:actor-c4";
     set_source_authority (lifecycle_actor, 41);
@@ -1679,8 +1679,8 @@ static bool verify_actor_join_publication (route_submission_t submission)
                                      "deterministic lifecycle failure");
         co_return;
     };
-    const auto failed_actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c5", 7, {});
+    const auto failed_actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
+                                                        "player", "actor-c5", 7, {});
     gateway_state->sync ([&] {
         gateway_state->actors_by_id.insert_or_assign ("actor-c5",
                                                       detail::actor_record_t{.ref = failed_actor});
@@ -1899,8 +1899,8 @@ static bool verify_actor_join_publication (route_submission_t submission)
     }
     // The actual Actor FIFO owns an accepted Join's terminal. Unrelated
     // target Spot lifecycle and application work progress before it settles.
-    const auto held_actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-c7", 7, {});
+    const auto held_actor = actor_ref_access_t::make (node_rid_t::from_string ("source-node"),
+                                                      "player", "actor-c7", 7, {});
     const std::string held_transfer_id = "transfer-c7";
     set_source_authority (held_actor, 101);
     const auto lifecycle_before =

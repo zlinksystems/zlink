@@ -6,8 +6,7 @@ namespace Zlink.Framework.Runtime.Service;
 internal sealed class ZLinkSessionRelocationBarrierOwner(
     ZLinkFrameworkRuntime runtime,
     string meshName
-)
-    : ISessionRelocationBarrierTarget
+) : ISessionRelocationBarrierTarget
 {
     public ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealAsync(
         ZLinkServiceWireCodec.SessionRelocationSealRecord seal,

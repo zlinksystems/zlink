@@ -89,12 +89,12 @@ class ReceiveManagement : public testing::Test
         state = detail::mesh_node_runtime_t::registrations (app.advanced ().zlink ())
                   .front ()
                   ->spot_state;
-        state->pending_remote_source_cleanups.push_back (
-          cleanup_t{.source_actor = detail::actor_ref_access_t::make (rid, "player", "waiting", 1, {}),
-                    .transfer_id = "waiting",
-                    .target_spot_id = spot_id_t ("target"),
-                    .not_before = old_deadline,
-                    .leave_deadline = old_deadline});
+        state->pending_remote_source_cleanups.push_back (cleanup_t{
+          .source_actor = detail::actor_ref_access_t::make (rid, "player", "waiting", 1, {}),
+          .transfer_id = "waiting",
+          .target_spot_id = spot_id_t ("target"),
+          .not_before = old_deadline,
+          .leave_deadline = old_deadline});
         state->management_next_due.store (detail::spot_node_builder_state_t::management_due_now);
     }
 

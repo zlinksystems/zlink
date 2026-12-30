@@ -178,10 +178,9 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
         ready = completed->ready.has_value ();
     else if (const auto *already =
                std::get_if<object_creation_already_completed_result_t> (&result)) {
-        const auto terminal =
-          actor_result_from_terminal (already->terminal, fence.target.node_rid,
-                                      fence.target.mesh_name, stable_type,
-                                      [] (zlink::message_t) { return message_t{}; });
+        const auto terminal = actor_result_from_terminal (
+          already->terminal, fence.target.node_rid, fence.target.mesh_name, stable_type,
+          [] (zlink::message_t) { return message_t{}; });
         const auto *created = std::get_if<actor_create_created_t> (&terminal);
         ready = created && created->actor.object_generation () == fence.object_generation
                 && already->ready.has_value ();
@@ -332,8 +331,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                     co_return remote_result_t::success (
                       actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
                         node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                        completed_remote.reply.actor_id,
-                        completed_remote.reply.object_generation, target.mesh_name)});
+                        completed_remote.reply.actor_id, completed_remote.reply.object_generation,
+                        target.mesh_name)});
                 }
                 incomplete_result = result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::protocol_error,

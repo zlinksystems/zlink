@@ -36,8 +36,7 @@ internal sealed class ZLinkActorDrainCoordinator(
         )
         {
             var actorType = group.Key.ActorType;
-            var meshName =
-                group.Key.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
+            var meshName = group.Key.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
             if (meshName is null)
                 continue;
             var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
@@ -101,16 +100,19 @@ internal sealed class ZLinkActorDrainCoordinator(
 
         var states = activeStates.ToArray();
 
-        var targetsByKey = new Dictionary<(string MeshName, string ActorType), ZLinkActorDrainCandidate[]>();
+        var targetsByKey =
+            new Dictionary<(string MeshName, string ActorType), ZLinkActorDrainCandidate[]>();
         foreach (
             var key in states
                 .Where(static state => !string.IsNullOrWhiteSpace(state.ActorType))
-                .Select(state => (
-                    MeshName: state.MeshName
-                        ?? ResolveMeshName(runtime.Registration, state.ActorType!)
-                        ?? string.Empty,
-                    ActorType: state.ActorType!
-                ))
+                .Select(state =>
+                    (
+                        MeshName: state.MeshName
+                            ?? ResolveMeshName(runtime.Registration, state.ActorType!)
+                            ?? string.Empty,
+                        ActorType: state.ActorType!
+                    )
+                )
                 .Where(static key => key.MeshName.Length > 0)
                 .Distinct()
         )
@@ -240,8 +242,7 @@ internal sealed class ZLinkActorDrainCoordinator(
                     ZLinkRelocationCommitKnowledge.NotCommitted,
                     true
                 );
-            var meshName =
-                actorState.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
+            var meshName = actorState.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
             if (
                 meshName is null
                 || !targetsByKey.TryGetValue((meshName, actorType), out var targets)
@@ -463,10 +464,7 @@ internal sealed class ZLinkActorDrainCoordinator(
     )
     {
         var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
-            StringComparer.Ordinal.Equals(
-                node.SpotMeshChannelName ?? node.SpotNodeName,
-                meshName
-            )
+            StringComparer.Ordinal.Equals(node.SpotMeshChannelName ?? node.SpotNodeName, meshName)
         );
         var sourcePolicy = sourceNode.ActorRelocations[actorType];
         var requiredPolicy = sourcePolicy.PolicyKind switch
