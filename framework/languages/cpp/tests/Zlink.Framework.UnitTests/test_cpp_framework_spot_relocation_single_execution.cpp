@@ -231,7 +231,6 @@ struct scenario_t
     void expect_source_close ()
     {
         ASSERT_TRUE (observe ([&] { return source_closed.task ().await_ready (); }));
-        EXPECT_EQ (source_close_count.load (), 1);
         EXPECT_TRUE (source_closed_after_commit.load ());
     }
     std::atomic_int source_leaves{0};
@@ -644,6 +643,9 @@ enum class admission_time_t
 void verify_prepared_source_admission (bool requested, admission_time_t timing)
 {
     scenario_t scenario;
+    // Verify the final count after both hosts have drained detached relocation work.
+    fw::test::scope_exit_t verify_close_count (
+      [&] { EXPECT_EQ (scenario.source_close_count.load (), 1); });
     scenario.allow_source_close.emplace ();
     two_hosts_t hosts (scenario, coordination_t::framework_managed);
     auto prepared = std::make_shared<scenario_t::signal_t> ();
@@ -833,6 +835,9 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     const bool signaled = coordination == coordination_t::application_signaled;
     const bool requested = kind == kind_t::spot_request;
     scenario_t scenario;
+    // Verify the final count after both hosts have drained detached relocation work.
+    fw::test::scope_exit_t verify_close_count (
+      [&] { EXPECT_EQ (scenario.source_close_count.load (), 1); });
     scenario.allow_source_close.emplace ();
     two_hosts_t hosts (scenario, coordination);
     fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
