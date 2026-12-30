@@ -61,7 +61,7 @@ class SpotTimerScheduler {
         () => {
           if (this.alarm !== alarm) return;
           this.alarm = undefined;
-          const now = this.clock.now();
+          const now = Math.max(alarm.due, this.clock.now());
           const limit = this.sequence;
           try {
             while (this.heap.length > 0 && this.heap[0].due <= now && this.heap[0].sequence < limit) {
