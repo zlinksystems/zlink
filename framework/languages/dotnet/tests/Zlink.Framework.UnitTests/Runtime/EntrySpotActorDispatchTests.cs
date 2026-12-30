@@ -2572,6 +2572,362 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task Selected_actor_before_queue_claim_follows_committed_source(
+        bool request,
+        bool prefix,
+        bool detached
+    )
+    {
+        var node = new CapturingSpotNode();
+        var sourceProbe = new DispatchProbe();
+        var (runtime, target) = await CreateStartedRuntimeAsync(node, dispatchProbe: sourceProbe);
+        var actor = target with { NodeRid = RoutingId.From("source") };
+        using var sink = new ZLinkRuntimeErrorSink();
+        var disposed = false;
+        await using var serial = new ZLinkSpotSerialExecutor(
+            null!,
+            () => disposed,
+            CancellationToken.None,
+            sink
+        );
+        try
+        {
+            var sourceCalls = 0;
+            var started = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            RegisterProbeActor(runtime, actor).OnRequest = () =>
+            {
+                Interlocked.Increment(ref sourceCalls);
+                started.TrySetResult();
+            };
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var parts = SelectedActorParts(actor, request);
+            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                ZLinkApplicationJobOrigin.Remote,
+                runtime,
+                parts
+            );
+            Assert.Equal(1, frames.Count);
+            Assert.Same(state, frames[0].AcceptedState);
+            Assert.True(frames[0].RouteContext.IsDirectRoute);
+            async Task Commit()
+            {
+                if (prefix)
+                    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                state.Handoff.BeginCapture();
+                var seal = await serial.SealRelocationForRetireAsync(
+                    false,
+                    static () => 0,
+                    CancellationToken.None
+                );
+                Assert.NotNull(seal);
+                Assert.Empty(
+                    state.Handoff.CutoverCaptureToMessageFollow(
+                        0,
+                        actor,
+                        target,
+                        "entry",
+                        1,
+                        2,
+                        1,
+                        2,
+                        1,
+                        2,
+                        TimeSpan.FromSeconds(15)
+                    )
+                );
+                Assert.True((await serial.TryCommitRelocationAsync(seal)).Succeeded);
+                Assert.Equal(
+                    ZLinkActorFrameRoute.MessageFollow,
+                    state.Handoff.RouteFrame(actor, actor).Route
+                );
+            }
+
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+            var completions = 0;
+            var prefixReplies = 0;
+            void Complete() => Interlocked.Increment(ref completions);
+            if (prefix)
+            {
+                var earlier = SelectedActorParts(actor, true, 42);
+                earlier[0] = earlier[0] with
+                {
+                    DirectReply = _ =>
+                    {
+                        Interlocked.Increment(ref prefixReplies);
+                        return SubmitResult.Ok;
+                    },
+                };
+                var first = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                    ZLinkApplicationJobOrigin.Remote,
+                    runtime,
+                    earlier
+                );
+                frames = new ZLinkSpotActorFrameBatch(
+                    new CutBetweenFrames(first[0], frames[0], Commit),
+                    Complete
+                );
+            }
+            else
+            {
+                await Commit();
+                frames = frames.WithCompletion(Complete);
+            }
+            if (detached)
+            {
+                disposed = true;
+                var done = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                Assert.True(
+                    serial.TryRunActorIngress(
+                        runtime,
+                        async ct =>
+                        {
+                            await pipeline.DispatchAsync(frames, serial, ct);
+                            done.SetResult();
+                        }
+                    )
+                );
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            else
+                await pipeline.DispatchAsync(frames, serial, CancellationToken.None);
+            await node.FinalPartAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, completions);
+            Assert.Equal(prefix ? 1 : 0, sourceCalls);
+            Assert.Equal(sourceCalls, prefixReplies);
+            Assert.Empty(node.NoBindReplies);
+            Assert.Empty(sourceProbe.Events);
+            Assert.Equal(target, node.LastMessageFollowActor);
+            Assert.Equal(2, node.MessageFollowParts.Count);
+            state.Handoff.CompleteSourceMigration();
+
+            var targetNode = new CapturingSpotNode();
+            var probe = new DispatchProbe();
+            var (receiver, current) = await CreateStartedRuntimeAsync(
+                targetNode,
+                dispatchProbe: probe
+            );
+            try
+            {
+                Assert.Equal(target, current);
+                var calls = 0;
+                RegisterProbeActor(receiver, current).OnRequest = () =>
+                    Interlocked.Increment(ref calls);
+                var received = node
+                    .MessageFollowParts.Select(
+                        (part, index) =>
+                            parts[index] with
+                            {
+                                Actor = current,
+                                Message = Message.From(part.Payload),
+                                More = part.HasMore,
+                            }
+                    )
+                    .ToArray();
+                await DispatchEntryActorPartsAsync(receiver, received, CancellationToken.None);
+                Assert.Equal(request ? 1 : 0, calls);
+                Assert.Equal(request ? 0 : 1, probe.Events.Count);
+                Assert.Equal(calls, targetNode.NoBindReplies.Count);
+                if (request)
+                {
+                    var reply = Assert.Single(targetNode.NoBindReplies);
+                    Assert.Equal(
+                        "selected:actor-a",
+                        DecodeReplyFrame<ProbeReply>(Assert.Single(reply.Parts)).Payload.Value
+                    );
+                }
+            }
+            finally
+            {
+                await receiver.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class CutBetweenFrames(
+        ZLinkSpotActorFrame first,
+        ZLinkSpotActorFrame last,
+        Func<Task> commit
+    ) : IReadOnlyList<ZLinkSpotActorFrame>
+    {
+        public int Count => 2;
+        public ZLinkSpotActorFrame this[int index]
+        {
+            get
+            {
+                if (index == 0)
+                    return first;
+                commit().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                return last;
+            }
+        }
+
+        public IEnumerator<ZLinkSpotActorFrame> GetEnumerator()
+        {
+            yield return first;
+            yield return last;
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+            GetEnumerator();
+    }
+
+    private static ZLinkBackendActorPart[] SelectedActorParts(
+        ZLinkBackendActorRef actor,
+        bool request,
+        ulong id = 43
+    ) =>
+        CreateActorRequestParts(
+                actor,
+                request ? "request" : "second",
+                "selected",
+                request ? id : 0UL,
+                1,
+                kind: request ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send
+            )
+            .Select(part =>
+                part with
+                {
+                    SourceNodeGeneration = 1,
+                    RouteContext = part.RouteContext with
+                    {
+                        OperationId = new MeshOperationId(11, id),
+                        TargetNodeGeneration = 1,
+                        AuthorityOwnerGeneration = 1,
+                        OwnerLeaseGeneration = 1,
+                    },
+                }
+            )
+            .ToArray();
+
+    [Fact]
+    public async Task Selected_actor_before_queue_claim_does_not_reopen_a_stopped_runner()
+    {
+        var (runtime, _) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        using var sink = new ZLinkRuntimeErrorSink();
+        await using var serial = new ZLinkSpotSerialExecutor(
+            null!,
+            static () => true,
+            CancellationToken.None,
+            sink
+        );
+        try
+        {
+            Assert.False(
+                serial.TryRunActorIngress(runtime, _ => throw new InvalidOperationException())
+            );
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Selected_actor_before_queue_claim_does_not_replay_a_failed_reply()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        var state = runtime.GetOrCreateActorState(actor.ActorId);
+        try
+        {
+            var calls = 0;
+            RegisterProbeActor(runtime, actor).OnRequest = () => Interlocked.Increment(ref calls);
+            var failure = new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Rejected,
+                "reply refused"
+            );
+            node.BeforeNoBindReply = _ =>
+            {
+                state.Handoff.BeginCapture();
+                throw failure;
+            };
+            var actual = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                DispatchEntryActorPartsAsync(
+                        runtime,
+                        SelectedActorParts(actor, true),
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
+            Assert.Same(failure, actual);
+            Assert.Equal(1, calls);
+            Assert.Empty(state.Handoff.SnapshotFrames());
+        }
+        finally
+        {
+            state.Handoff.AbortCapture();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Selected_actor_before_queue_claim_runs_once_after_abort()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        using var sink = new ZLinkRuntimeErrorSink();
+        await using var serial = new ZLinkSpotSerialExecutor(
+            null!,
+            static () => false,
+            CancellationToken.None,
+            sink
+        );
+        try
+        {
+            var calls = 0;
+            RegisterProbeActor(runtime, actor).OnRequest = () => Interlocked.Increment(ref calls);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+                ZLinkApplicationJobOrigin.Remote,
+                runtime,
+                SelectedActorParts(actor, true)
+            );
+            state.Handoff.BeginCapture();
+            var seal = await serial.TrySealRelocationAsync();
+            Assert.NotNull(seal);
+            var pipeline = new ZLinkActorInboundPipeline(
+                runtime,
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            );
+            await pipeline.DispatchAsync(frames, serial, CancellationToken.None);
+            Assert.Single(state.Handoff.SnapshotFrames());
+            Assert.Equal(0, calls);
+            Assert.True(await serial.TryAbortRelocationAsync(seal));
+            Task? restored = null;
+            state.Handoff.AbortCapture(
+                (frame, start) =>
+                    restored = runtime.AdmitActorHandoffFrame(state, frame, start, "entry")
+            );
+            Assert.NotNull(restored);
+            await restored.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, calls);
+            Assert.Single(node.NoBindReplies);
+            Assert.Empty(node.MessageFollowParts);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task Source_commit_with_the_current_first_target_fence_follows_to_that_target()
     {

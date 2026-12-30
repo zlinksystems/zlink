@@ -382,8 +382,16 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
             .Manager.GetOrCreate(id, SpotCloseHost.SpotType)
             .InMesh(SpotCloseHost.MeshName)
             .Async();
+        Assert.Equal(first.Spot.NodeRid, second.Spot.NodeRid);
+        Assert.Equal(first.Spot.ObjectGeneration, snapshot.Generation);
         Assert.NotEqual(snapshot.Generation, second.Spot.ObjectGeneration);
         Assert.Equal(snapshot, handle.Snapshot);
+
+        var stale = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await target.Manager.CloseAsync(first.Spot)
+        );
+        Assert.Equal((int)Pb.FrameworkErrorCode.SpotGenerationStale, stale.FrameworkFailureCode);
+        Assert.Equal(0, target.State.HandlerCalls);
 
         await new ZLinkRouteSpotSendCall<SpotCloseProbeRequest>(
             caller.Runtime,

@@ -707,6 +707,7 @@ class service_mailbox_t
 
   private:
     friend class service_mailbox_settlement_t;
+    friend struct service_mailbox_test_access_t;
     friend struct service_mailbox_claim_t;
 
     enum class owner_phase_t

@@ -1814,6 +1814,93 @@ public sealed class UserSpotStagingIngressTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Selected_source_route_after_commit_runs_once_at_target(bool request)
+    {
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await StartRelocatableUserSpotHostAsync(
+            relocationStore: roots,
+            preserveState: true
+        );
+        var spotRef = (
+            await source
+                .Manager.Create(RelocatableUserSpotType)
+                .InMesh(SpotCloseHost.MeshName)
+                .Async(CancellationToken.None)
+        ).Spot;
+        var spotId = spotRef.SpotId;
+        await using var target = await StartRelocatableUserSpotHostAsync(
+            source.Store,
+            relocationStore: roots,
+            separateStore: true,
+            preserveState: true
+        );
+        await using var caller = await StartRelocatableUserSpotHostAsync(
+            source.Store,
+            relocationStore: roots,
+            clientOnly: true
+        );
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await source.WaitForPeerAsync(target, deadline.Token);
+        await caller.WaitForPeerAsync(source, deadline.Token);
+        await caller.WaitForPeerAsync(target, deadline.Token);
+
+        var sourceTracker = source.Provider.GetRequiredService<RelocatableUserSpotTracker>();
+        var targetTracker = target.Provider.GetRequiredService<RelocatableUserSpotTracker>();
+        var sourceRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var state = ((ZLinkBackendSpotNodeWrapper)sourceRuntime.Node).Pump.RegisterSpot(spotId);
+        var dispatch = state.DispatchHandler;
+        Assert.NotNull(dispatch);
+        var selected = new TaskCompletionSource<ZLinkBackendSpotDispatchInfo>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        state.DispatchHandler = info =>
+        {
+            if (
+                info.Event != ZLinkBackendSpotDispatchEvent.RouteReadable
+                || !state.Routes.TryDequeue(out var route)
+            )
+                return dispatch(info);
+            state.DispatchHandler = dispatch;
+            selected.SetResult(info with { RoutedMessages = [route] });
+            return (ValueTask.CompletedTask, null);
+        };
+
+        var client = caller.Provider.GetRequiredService<IZLinkSpotClient>();
+        var reply = request
+            ? client
+                .RequestToSpot(spotId, new RelocatableUserSpotRequest("selected"))
+                .Timeout(TimeSpan.FromSeconds(15))
+                .Async<RelocatableUserSpotMessage>(deadline.Token)
+                .AsTask()
+            : null;
+        if (!request)
+            await client.SendToSpot(spotId, new RelocatableUserSpotMessage("selected")).Async();
+        var pending = await selected.Task.WaitAsync(deadline.Token);
+        var relocation = sourceRuntime
+            .Catalog.TryRelocateForRetireAsync(
+                new ZLinkRelocationTargetSelection(
+                    ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    target.Runtime.Registration.ApplicationVersion
+                ),
+                ZLinkSpotRelocationPhase.Aggregates,
+                deadline.Token
+            )
+            .AsTask();
+
+        var result = await relocation.WaitAsync(deadline.Token);
+        Assert.True(result.Completed, result.ToString());
+        Assert.Equal(1UL, result.CommittedUnitCount);
+        await dispatch(pending).Completion;
+        if (reply is not null)
+            Assert.Equal("selected", (await reply.WaitAsync(deadline.Token)).Marker);
+        await WaitUntilAsync(() => !targetTracker.Executed.IsEmpty);
+        Assert.Equal(new[] { "selected" }, targetTracker.Executed);
+        Assert.Empty(sourceTracker.Executed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Relocated_user_spot_holds_confirmed_ingress_behind_saved_work_until_admission_opens(
         bool throwOnInitialize
     )

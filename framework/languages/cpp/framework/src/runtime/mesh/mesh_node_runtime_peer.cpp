@@ -534,14 +534,14 @@ task_t<zlink::submit_result_t>
 mesh_node_runtime_t::send_to_spot (const std::string &source_spot_id,
                                    const zlink::routing_id_t &target_node_rid,
                                    const std::string &target_spot_id,
-                                   std::uint64_t target_spot_generation,
+                                   detail::spot_route_version_t target_version,
                                    const std::vector<zlink::message_t> &parts,
                                    std::vector<std::uint8_t> metadata)
 {
     if (!_node)
         throw configuration_error ("MeshNode has not started");
     co_return co_await _node->send_to_spot_from (source_spot_id, target_node_rid, target_spot_id,
-                                                 target_spot_generation, parts,
+                                                 target_version, parts,
                                                  zlink::send_flags_t::dontwait, metadata);
 }
 
@@ -549,7 +549,7 @@ task_t<zlink::submit_result_t>
 mesh_node_runtime_t::request_to_spot (const std::string &source_spot_id,
                                       const zlink::routing_id_t &target_node_rid,
                                       const std::string &target_spot_id,
-                                      std::uint64_t target_spot_generation,
+                                      detail::spot_route_version_t target_version,
                                       const std::vector<zlink::message_t> &parts,
                                       host::pending_operation_t &operation_id,
                                       std::chrono::milliseconds timeout,
@@ -558,7 +558,7 @@ mesh_node_runtime_t::request_to_spot (const std::string &source_spot_id,
     if (!_node)
         throw configuration_error ("MeshNode has not started");
     co_return co_await _node->request_to_spot_from (source_spot_id, target_node_rid, target_spot_id,
-                                                    target_spot_generation, parts, operation_id,
+                                                    target_version, parts, operation_id,
                                                     zlink::send_flags_t::none, timeout, metadata);
 }
 

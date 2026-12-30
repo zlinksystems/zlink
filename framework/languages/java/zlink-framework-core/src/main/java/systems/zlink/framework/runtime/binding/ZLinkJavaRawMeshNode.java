@@ -968,18 +968,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     WireRecord encodeLocalSpotAccepted(
-            String sourceSpotId,
-            String targetSpotId,
-            long targetSpotGeneration,
-            MetadataFrame metadata,
-            List<Message> parts,
-            Long replyRouteId) {
-        var message =
-                localSpotMessage(sourceSpotId, targetSpotId, targetSpotGeneration, replyRouteId);
-        return message == null ? null : encodeLocalSpotAccepted(message, metadata, parts);
-    }
-
-    WireRecord encodeLocalSpotAccepted(
             ZLinkServiceM6BWireCodec.SpotMessage message,
             MetadataFrame metadata,
             List<Message> parts) {
@@ -1023,15 +1011,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             UUID operation) {
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long ownerGeneration =
-                spots.spotAuthorityOwnerGeneration(routingId, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        routingId, targetSpotId, targetSpotGeneration);
-        if (localAuthorityFence == null
-                || descriptor == null
-                || ownerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(routingId, targetSpotId, targetSpotGeneration);
+        if (localAuthorityFence == null || descriptor == null || authority == null) {
             return null;
         }
         return new ZLinkServiceM6BWireCodec.SpotMessage(
@@ -1046,8 +1027,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         targetSpotGeneration,
                         routingId,
                         descriptor.lifecycleGeneration(),
-                        ownerGeneration,
-                        ownerLeaseGeneration));
+                        authority.authorityOwnerGeneration(),
+                        authority.ownerLeaseGeneration()));
     }
 
     ZLinkServiceM6BWireCodec.ActorMessage localActorMessage(
@@ -1984,9 +1965,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 if (disconnectAdmitted(target, admittedConnectionId(target)))
                                     restartAdmission(target);
                             }
-                            return null;
+                            return lifecycleRecipients(waiting);
                         })
-                .thenCompose(ignored -> signalLifecycleEnded(waiting));
+                .thenCompose(this::signalLifecycleEnded);
     }
 
     /** A rejected peer can start again after its last admission constraint is removed. */
@@ -1997,26 +1978,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private record StateObserver(
-            RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {}
+            RoutingId target,
+            Runnable routeChanged,
+            Runnable lifecycleEnded,
+            ZLinkServiceOperationRegistry.Operation<?> request) {}
 
     @Override
     public AutoCloseable onStateChanged(Runnable listener) {
-        return observeState(null, listener, listener);
+        return observeState(null, listener, listener, null);
     }
 
     @Override
     public AutoCloseable onPeerStateChanged(
             RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {
-        return observeState(Objects.requireNonNull(target, "target"), routeChanged, lifecycleEnded);
+        return observeState(
+                Objects.requireNonNull(target, "target"), routeChanged, lifecycleEnded, null);
     }
 
     private AutoCloseable observeState(
-            RoutingId target, Runnable routeChanged, Runnable lifecycleEnded) {
+            RoutingId target,
+            Runnable routeChanged,
+            Runnable lifecycleEnded,
+            ZLinkServiceOperationRegistry.Operation<?> request) {
         var observer =
                 new StateObserver(
                         target,
                         Objects.requireNonNull(routeChanged, "routeChanged"),
-                        Objects.requireNonNull(lifecycleEnded, "lifecycleEnded"));
+                        Objects.requireNonNull(lifecycleEnded, "lifecycleEnded"),
+                        request);
         stateListeners.add(observer);
         deliverStateSignal(() -> notifyStateChanged(observer));
         return () -> stateListeners.removeIf(current -> current == observer);
@@ -2051,7 +2040,19 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     CompletionStage<Void> signalLifecycleEnded(RoutingId target) {
-        return signalLifecycleEnded(observersOf(target));
+        return signalLifecycleEnded(lifecycleRecipients(observersOf(target)));
+    }
+
+    // Decide in the turn that confirms removal, before asynchronous delivery.
+    // On local close the binding owns the terminal of each submitted request (§5).
+    private List<StateObserver> lifecycleRecipients(List<StateObserver> observers) {
+        if (observers.isEmpty() || logicalClose.get() == null) return observers;
+        return observers.stream()
+                .filter(
+                        observer ->
+                                observer.request() == null
+                                        || observer.request().wasDefinitelyNotSubmitted())
+                .toList();
     }
 
     private List<StateObserver> observersOf(RoutingId target) {
@@ -3262,15 +3263,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             MetadataFrame metadata,
             List<Message> parts) {
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long authorityOwnerGeneration =
-                spots.spotAuthorityOwnerGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        if (targetSpotGeneration <= 0
-                || authorityOwnerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(targetNodeRid, targetSpotId, targetSpotGeneration);
+        if (targetSpotGeneration <= 0 || authority == null) {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
         if (!readyTargetPeer(targetNodeRid, targetNodeGeneration)) {
@@ -3291,8 +3285,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 targetSpotGeneration,
                                 targetNodeRid,
                                 targetNodeGeneration,
-                                authorityOwnerGeneration,
-                                ownerLeaseGeneration));
+                                authority.authorityOwnerGeneration(),
+                                authority.ownerLeaseGeneration()));
         return port.sendMessages(
                 requireStarted(),
                 targetNodeRid,
@@ -3314,16 +3308,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletableFuture<Void> requestAdmission) {
         UUID operationId = operation.id();
         ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) spotNode();
-        long authorityOwnerGeneration =
-                spots.spotAuthorityOwnerGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        long ownerLeaseGeneration =
-                spots.spotAuthorityOwnerLeaseGeneration(
-                        targetNodeRid, targetSpotId, targetSpotGeneration);
-        if (targetNodeGeneration == 0
-                || targetSpotGeneration <= 0
-                || authorityOwnerGeneration <= 0
-                || ownerLeaseGeneration <= 0) {
+        var authority = spots.spotAuthority(targetNodeRid, targetSpotId, targetSpotGeneration);
+        if (targetNodeGeneration == 0 || targetSpotGeneration <= 0 || authority == null) {
             return CompletableFuture.failedFuture(
                     new ZlinkRequestException(RequestResult.NOT_CONNECTED));
         }
@@ -3341,8 +3327,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                 targetSpotGeneration,
                                 targetNodeRid,
                                 targetNodeGeneration,
-                                authorityOwnerGeneration,
-                                ownerLeaseGeneration));
+                                authority.authorityOwnerGeneration(),
+                                authority.ownerLeaseGeneration()));
         List<Message> frames =
                 ZLinkRouteMeshApplicationWire.channelMessages(
                         ZLinkRouteMeshApplicationWire.spot(header), metadata, parts);
@@ -11016,8 +11002,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             Runnable changed,
             Runnable ended) {
         caller.retractSent(port.sentRequests);
-        AutoCloseable peerObserver = onPeerStateChanged(target, changed, ended);
-        if (logicalClose.get() != null) ended.run();
+        AutoCloseable peerObserver =
+                observeState(Objects.requireNonNull(target, "target"), changed, ended, caller);
+        if (logicalClose.get() != null && caller.wasDefinitelyNotSubmitted()) ended.run();
         Runnable unregisterDrain = drainWaiters.register(changed);
         return () -> {
             unregisterDrain.run();

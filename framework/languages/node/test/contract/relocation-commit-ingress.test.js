@@ -220,9 +220,7 @@ async function startMove(
   }
 
   async function start(host) {
-    const builder = nest
-      .zlinkFramework()
-      .addLocationStore(locationStore);
+    const builder = nest.zlinkFramework().addLocationStore(locationStore);
     builder.configureDispatch().messageFlow('normal');
     builder
       .configureLocations()
@@ -1369,3 +1367,73 @@ test(
     assert.equal(received.result, 'protocolError');
   }
 );
+
+for (const name of ['SpotWide', 'PerActor', 'EntryActor', 'SpotWideMember', 'PerActorMember'])
+  for (const request of [false, true]) {
+    test(
+      `a ${request ? 'request' : 'send'} entering the selected source queue after commit runs once at the target: ${name}`,
+      { timeout: 60_000 },
+      async (t) => {
+        const move = await startMove(t, name);
+        assert.equal((await move.request('')).host, 'source');
+        const activation =
+          units[name].kind === 'actor'
+            ? undefined
+            : move.source.host.spotManager.activations.resolve(move.mesh, move.spotId);
+        const runtime = move.source.node.stateful;
+        let releases = 0;
+        let replies = 0;
+        const prepare = runtime.prepareDispatch.bind(runtime);
+        runtime.prepareDispatch = (record, signal) => {
+          runtime.prepareDispatch = prepare;
+          const close = record.applicationJob.close.bind(record.applicationJob);
+          record.applicationJob.close = () => {
+            releases++;
+            close();
+          };
+          if (request) {
+            const reply = record.ingress.reply;
+            record.ingress.reply = (...args) => {
+              replies++;
+              return reply(...args);
+            };
+          }
+          return prepare(record, signal);
+        };
+        const accept = runtime.requestSourceAcceptance.bind(runtime);
+        const selected = deferred();
+        const release = deferred();
+        runtime.requestSourceAcceptance = async (...args) => {
+          runtime.requestSourceAcceptance = accept;
+          const result = await accept(...args);
+          selected.resolve();
+          await release.promise;
+          return result;
+        };
+        const pending = request ? move.request('selected') : move.send('selected');
+        void pending.catch(() => {});
+        try {
+          await selected.promise;
+          move.relocate();
+          await move.committing;
+          move.allowCommit();
+          await move.committed;
+          move.publish();
+          move.open();
+          await move.relocated();
+          if (activation) assert.equal(activation.isRelocated, true);
+          assert.deepEqual(move.steps, []);
+          release.resolve();
+          const reply = await pending;
+          if (request) assert.equal(reply.host, 'target');
+          await until(() => move.steps.length > 0, 'the selected message did not run');
+          await move.complete();
+          assert.deepEqual(move.steps, ['target:selected']);
+          assert.equal(releases, 1);
+          assert.equal(replies, request ? 1 : 0);
+        } finally {
+          release.resolve();
+        }
+      }
+    );
+  }

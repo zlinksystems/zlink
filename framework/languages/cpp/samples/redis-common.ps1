@@ -108,6 +108,13 @@ function Invoke-ZlinkSampleDockerCommand {
         [switch]$AllowFailure
     )
 
+    # Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+    $ContainerSetupSeconds = 60
+    $setup = $Arguments[0] -in @("create", "start")
+    if ($setup -and -not $PSBoundParameters.ContainsKey("TimeoutSeconds")) {
+        $TimeoutSeconds = $ContainerSetupSeconds
+    }
+
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = "docker"
     $startInfo.UseShellExecute = $false
@@ -137,6 +144,9 @@ function Invoke-ZlinkSampleDockerCommand {
                 Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
             } else {
                 $process.Kill($true)
+            }
+            if ($setup) {
+                throw "Container $($Arguments[0]) did not finish within $TimeoutSeconds seconds (exit=124)"
             }
             throw "Docker command timed out after ${TimeoutSeconds}s: docker $($Arguments -join ' ')"
         }
@@ -206,7 +216,7 @@ function Start-ZlinkSampleRedis {
                 "address already in use|port is already allocated|failed to bind host port") {
                 continue
             }
-            throw "Failed to create the dedicated Redis container: $name`n$createFailure"
+            throw "Failed to create the dedicated Redis container: $name (exit=$($created.ExitCode))`n$createFailure"
         }
         $containerId = $created.Output.Trim()
         if ($containerId -notmatch '^[0-9a-f]{12,64}$') {
@@ -229,7 +239,7 @@ function Start-ZlinkSampleRedis {
                 "address already in use|port is already allocated|failed to bind host port") {
                 continue
             }
-            throw "Failed to start the dedicated Redis container: $name`n$startFailure"
+            throw "Failed to start the dedicated Redis container: $name (exit=$($started.ExitCode))`n$startFailure"
         }
 
         try {

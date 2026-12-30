@@ -48,6 +48,35 @@ struct public_host_runtime_test_access_t
           -> task_t<serial_execution_queue_t::ready_confirmation_t> { co_return confirm; };
     }
 
+    static void hold_spot_admission (public_host_runtime_t &host,
+                                     std::shared_ptr<task_completion_source_t<void>> prepared,
+                                     std::shared_ptr<task_completion_source_t<void>> release)
+    {
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &target = host._native_spot_target;
+            target = [prepare = target, prepared, release] (auto key, auto route) mutable
+              -> task_t<std::shared_ptr<runtime::serial_application_target_t>> {
+                auto result = co_await prepare (std::move (key), std::move (route));
+                (void) prepared->complete (result_t<void>::success ());
+                co_await release->task ();
+                co_return result;
+            };
+        });
+    }
+
+    static auto count_spot_fence_lookups (public_host_runtime_t &host)
+    {
+        auto count = std::make_shared<std::atomic_uint> (0);
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &resolver = host._spot_route_fence_resolver;
+            resolver = [resolve = resolver, count] (auto node, auto id, auto generation) {
+                ++*count;
+                return resolve (std::move (node), std::move (id), generation);
+            };
+        });
+        return count;
+    }
+
     using target_outcome_t = public_host_runtime_t::relocation_target_settlement_t;
     static target_outcome_t
     observe_target (public_host_runtime_t &host,

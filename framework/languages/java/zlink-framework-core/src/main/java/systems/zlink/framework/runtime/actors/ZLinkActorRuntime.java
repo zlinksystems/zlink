@@ -291,7 +291,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private static final java.util.logging.Logger COUNT_LOGGER =
             java.util.logging.Logger.getLogger(ZLinkActorRuntime.class.getName());
     final ZLinkActorDispatchSerials dispatches;
-    private volatile Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>>
+    volatile Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>>
             actorDispatchTargetResolver = actorRegistry::standaloneDispatchTarget;
     private volatile Function<ZLinkActor, ZLinkActorDispatchTarget> currentDispatchTarget =
             ignored -> null;
@@ -5997,7 +5997,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     final class DefaultActorContext implements ZLinkActorContext {
         private final ZLinkActorContextState state;
-        private final ZLinkActorArrivalLine arrivals = new ZLinkActorArrivalLine();
+        final ZLinkActorArrivalLine arrivals = new ZLinkActorArrivalLine();
         final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
         private final systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner
                 handlerInstances;

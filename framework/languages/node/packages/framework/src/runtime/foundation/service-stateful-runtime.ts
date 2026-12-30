@@ -7256,6 +7256,32 @@ export class ServiceStatefulRuntime {
     return state;
   }
 
+  /** A mailbox turn may outlive the source while it awaits sender authority. */
+  followSelectedSpot(record: ServiceMailboxRecord): boolean {
+    if (this.spotMessageFollow.size === 0) return false;
+    const ingress = record.ingress;
+    const message = record.stateful as ServiceStatefulMailboxData;
+    if (
+      ingress === undefined ||
+      message.targetSpot === undefined ||
+      !this.spotMessageFollow.has(spotKey(message.targetSpot))
+    )
+      return false;
+    const wire = decodeStatefulHeader(ingress.wire);
+    if (wire.kind !== 'spotSend' && wire.kind !== 'spotRequest') return false;
+    // The mailbox already took the original permit. Follow owns the stable buffers
+    // until relay or restoration and must not take that permit a second time.
+    const applicationJobOwner = this.raw.takeResidentIngress(partsByteLength(ingress.parts));
+    try {
+      return (
+        this.holdOrRelaySpotMessage({ ...ingress, applicationJobOwner }, wire, message.reply) !==
+        undefined
+      );
+    } finally {
+      applicationJobOwner.close();
+    }
+  }
+
   private holdOrRelaySpotMessage(
     ingress: RawServiceIngressRecord,
     wire: Exclude<ServiceSpotMessageFollowWire, ServiceSpotPublishWire>,

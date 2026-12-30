@@ -44,6 +44,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvi
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
@@ -8202,8 +8203,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorReceived bodyPart,
             boolean pendingHeader,
             CompletableFuture<Void> requestAdmission) {
-        ZLinkBackendActorReceived headerCopy =
-                pendingHeader ? headerPart : copyActorReceived(headerPart);
+        ZLinkBackendActorReceived headerCopy = pendingHeader ? headerPart : headerPart.copy();
         Message payloadCopy =
                 bodyPart == null ? Message.from(new byte[0]) : Message.from(bodyPart.message());
         Runnable release =
@@ -8414,7 +8414,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             CompletableFuture<Void> settled =
                     queued.exceptionallyCompose(
                                     failure -> {
-                                        if (!(unwrapCompletion(failure)
+                                        var cause = unwrapCompletion(failure);
+                                        // The Actor can leave while this arrival awaits lookup.
+                                        // Never relay an error from an admitted handler.
+                                        if (!requestAdmission.isDone()
+                                                && actorLookupLostOwner(cause)
+                                                && headerCopy.tryRedirect(payloadCopy)) {
+                                            if (registered != null) registered.discardLocal();
+                                            requestAdmission.complete(null);
+                                            release.run();
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                        if (!(cause
                                                 instanceof
                                                 ZLinkActorJoinCompletionSealedException sealed)) {
                                             return CompletableFuture.failedFuture(failure);
@@ -8464,6 +8475,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
+    }
+
+    private static boolean actorLookupLostOwner(Throwable cause) {
+        // An unmanaged Actor fails lookup before the generation check can report NOT_FOUND.
+        return cause instanceof ZLinkConfigurationException
+                || (cause instanceof ZLinkFrameworkException error
+                        && error.kind() == ZLinkFrameworkErrorKind.NOT_FOUND)
+                || ZLinkRelocatedOwnerFailure.matches(cause);
     }
 
     static void closePendingActorHeader(

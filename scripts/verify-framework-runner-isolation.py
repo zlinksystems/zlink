@@ -714,9 +714,38 @@ def verify_non_shell_sample_redis_helpers() -> None:
     )
 
 
+def container_setup_limits(sync: bool) -> None:
+    # The examples are also shipped without scripts/. Keep their embedded limits
+    # in sync with the repository runners without requiring Python at sample runtime.
+    seconds = (ROOT / "scripts/container-setup-seconds").read_text().strip()
+    if not re.fullmatch(r"[1-9][0-9]*", seconds):
+        raise ValueError("invalid container setup limit")
+    languages = ROOT / "framework/languages"
+    paths = [
+        languages / name for name in (
+            "cpp/samples/redis-common.sh", "cpp/samples/redis-common.ps1",
+            "dotnet/samples/redis-common.sh", "dotnet/samples/sample_runner.ps1",
+            "java/samples/runner-common.sh", "java/samples/redis-common.ps1",
+            "node/samples/run-sample.mjs",
+        )
+    ]
+    paths.extend(languages.glob("node/samples/*/scripts/run-sample.mjs"))
+    pattern = re.compile(rb"((?:ZLINK_CONTAINER_SETUP_SECONDS|[Cc]ontainerSetupSeconds) *= *)[0-9]+")
+    for path in paths:
+        original = path.read_bytes()
+        updated, count = pattern.subn(lambda m: m[1] + seconds.encode(), original)
+        if count != 1:
+            raise ValueError(f"{path}: expected one container setup limit")
+        if updated != original:
+            if not sync:
+                raise ValueError(f"{path}: run {Path(__file__).name} --sync-container-timeout")
+            path.write_bytes(updated)
+
+
 def main() -> int:
-    if sys.argv[1:] not in ([], ["--check"]):
-        raise ValueError("usage: verify-framework-runner-isolation.py [--check]")
+    if sys.argv[1:] not in ([], ["--check"], ["--sync-container-timeout"]):
+        raise ValueError("usage: verify-framework-runner-isolation.py [--check|--sync-container-timeout]")
+    container_setup_limits(sys.argv[1:] == ["--sync-container-timeout"])
     resolved: list[tuple[RangeSource, int, int]] = []
     language_order = ("cpp", "dotnet", "java", "kotlin", "node")
     for source in RANGES:
