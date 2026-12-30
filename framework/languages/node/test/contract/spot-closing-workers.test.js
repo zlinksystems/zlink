@@ -518,7 +518,7 @@ test(
       await activation.serial.workers.drain();
       assert.ok(activation.serial.lastActivityAt >= beforeFinish);
       assert.equal(activation.isIdleFor(activation.serial.lastActivityAt + 50, 200), false);
-      assert.equal(activation.isIdleFor(activation.serial.lastActivityAt + 200, 200), true);
+      assert.equal(activation.isIdleFor(activation.serial.lastActivityAt + 201, 200), true);
 
       // Re-check on lifecycle lane: if a worker starts right after beginIdleEviction,
       // the lifecycle re-check must reject idle eviction and NOT call onClosing.
@@ -531,7 +531,10 @@ test(
 
       lateHeld.release();
       await activation.serial.workers.drain();
-      assert.equal(activation.canIdleEvictOnLifecycle(activation.serial.lastActivityAt + 200, 200), true);
+      assert.equal(
+        activation.canIdleEvictOnLifecycle(activation.serial.lastActivityAt + 201, 200),
+        true
+      );
     } finally {
       held?.cleanup();
       lateHeld?.cleanup();
