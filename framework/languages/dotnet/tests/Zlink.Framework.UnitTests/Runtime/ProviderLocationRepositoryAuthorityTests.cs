@@ -5342,7 +5342,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-cas-stale");
-        var time = new ManualTimeProvider();
+        var heartbeat = new ControllableTimeProvider();
+        var interval = new ZLinkLocationOptions().OwnerLeaseRenewInterval;
+        var armed = heartbeat.WaitForNextTimerAsync(interval);
+        var time = new ManualTimeProvider
+        {
+            TimerFactory = (callback, state, due, period) =>
+                due == interval && period == Timeout.InfiniteTimeSpan
+                    ? heartbeat.CreateTimer(callback, state, due, period)
+                    : TimeProvider.System.CreateTimer(callback, state, due, period),
+        };
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5396,10 +5405,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Interlocked.Increment(ref failureCount);
             conflictStore.Arm();
             var firstWrite = conflictStore.WaitForNextDescriptorWriteAttemptAsync();
+            // Let the host own the first renewal. A manual renewal can otherwise
+            // race the heartbeat when startup resumes after the clock advance.
+            await armed.WaitAsync(TimeSpan.FromSeconds(5));
+            var rearmed = heartbeat.WaitForNextTimerAsync(interval);
             time.Advance(FixedRidReleaseWait);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-
+            heartbeat.Advance(interval);
             await firstWrite;
+            await rearmed.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, locationStore.DescriptorWriteCount);
             Assert.Equal(0, Volatile.Read(ref failureCount));
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
