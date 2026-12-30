@@ -47,6 +47,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
     }
 
+    internal bool IsRegistered(ITimer timer)
+    {
+        lock (_gate)
+            return timer is ControlledTimer controlled && _timers.Contains(controlled);
+    }
+
     internal int ArmedTimerCount(TimeSpan delay)
     {
         lock (_gate)
