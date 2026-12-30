@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include <functional>
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -208,10 +209,11 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
     });
 }
 
-task_t<result_t<void>>
-cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
-                               std::optional<service_provider_t> services,
-                               actor_ref_t actor)
+static task_t<result_t<void>> cleanup_actor_resources (
+  std::shared_ptr<runtime::host::mesh_node_t> native,
+  std::optional<service_provider_t> services,
+  actor_ref_t actor,
+  decltype (&runtime::host::mesh_node_t::destroy_application_actor_async) remove_native)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
@@ -221,14 +223,24 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
         }
     }
     if (native) {
-        const auto cleaned = co_await native->destroy_application_actor_async (
-          std::string (actor.actor_id ().value ()), actor.object_generation ());
+        const auto cleaned =
+          co_await std::invoke (remove_native, *native, std::string (actor.actor_id ().value ()),
+                                actor.object_generation ());
         if (cleaned != runtime::stateful::stateful_error_t::none
             && cleaned != runtime::stateful::stateful_error_t::not_found)
             co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
                                                "Local Actor native cleanup failed");
     }
     co_return result_t<void>::success ();
+}
+
+task_t<result_t<void>>
+cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
+                               std::optional<service_provider_t> services,
+                               actor_ref_t actor)
+{
+    return cleanup_actor_resources (std::move (native), std::move (services), std::move (actor),
+                                    &runtime::host::mesh_node_t::destroy_application_actor_async);
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
@@ -296,7 +308,8 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
                           state->delete_actor_authority};
     });
     const auto cleaned =
-      co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
+      co_await cleanup_actor_resources (std::move (native), std::move (services), actor,
+                                        &runtime::host::mesh_node_t::finish_closing_actor_async);
     cleaned.value ();
     co_await release_actor_location_async (state, actor);
     co_await state->lane.run_task ([state, &actor, &remove_authority] {

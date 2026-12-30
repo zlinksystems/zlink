@@ -22,9 +22,10 @@ std::string authority_key (object_kind_t kind, const std::string &key);
 class memory_authority_store_t final : public authority_relocation_port_t
 {
   public:
-    zlink::framework::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
-      const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
+    zlink::framework::task_t<zlink::framework::runtime::stateful::source_relocation_settlement_t>
+    settle_source_relocation (
+      zlink::framework::runtime::stateful::relocation_authority_fence_t fence,
+      std::vector<zlink::framework::runtime::stateful::object_ref_t> participants,
       bool preserve,
       zlink::framework::location_store_cancellation_t = {}) override;
 
