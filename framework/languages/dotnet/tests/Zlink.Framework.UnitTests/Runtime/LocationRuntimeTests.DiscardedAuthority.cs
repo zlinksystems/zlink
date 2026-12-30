@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.UnitTests.Runtime;
 
@@ -16,6 +17,54 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class LocationRuntimeTests
 {
+    [Fact]
+    public async Task GenerationShutdown_Drains_Discarded_Actor_Completion()
+    {
+        const string actorId = "discard-completion";
+        var timeout = TimeSpan.FromSeconds(10);
+        var time = new ControllableTimeProvider();
+        await using var host = await DiscardedAuthorityHost.Start(
+            new ZLinkInMemoryLocationStore(time),
+            time
+        );
+        var runtime = host.Runtime;
+        await host
+            .Provider.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, "outage-actor")
+            .InMesh("discarded-authority")
+            .Async();
+        Assert.True(runtime.TryGetActorState(actorId, out var actor));
+        var native = Assert.IsType<ZLinkBackendActorRef>(actor.NativeActorRef);
+        var node = Assert.IsType<ZLinkBackendSpotNodeWrapper>(
+            runtime.GetSpotNodeRuntime("discarded-authority").Node
+        );
+        var errors = new ConcurrentQueue<Exception>();
+        runtime.ErrorSink.UnhandledCallbackException += errors.Enqueue;
+        var destroyed = new TaskCompletionSource<MeshReceiveRecord>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        node.NativeNode.SetCompletionHandlerCore(
+            (record, parts) =>
+            {
+                if (record.OperationKind != MeshOperationKind.ActorDestroy)
+                    return node.Completions.TryComplete(record, parts);
+                Assert.Empty(parts);
+                return destroyed.TrySetResult(record);
+            }
+        );
+
+        var discard = runtime.DiscardLocationExecutionAsync(actor).AsTask();
+        var reply = await destroyed.Task.WaitAsync(timeout);
+        Assert.False(discard.IsCompleted);
+        Assert.False(node.TryGetLocalActorAuthority(native, out _, out _));
+        await runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(timeout);
+        await discard.WaitAsync(timeout);
+        Assert.False(node.Completions.TryComplete(reply, []));
+        Assert.True(actor.ContextInvalidated);
+        Assert.False(runtime.TryGetActorState(actorId, out _));
+        Assert.Empty(errors);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
