@@ -3385,11 +3385,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         var terminal =
                 requested.exceptionallyCompose(
                         failure -> {
-                            // The Session owner can finish disconnect cleanup before handling the
-                            // close. The Actor owner's binding removal confirms this destroy step.
-                            if (ZLinkRequestFailureMapping.causeCode(failure)
-                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
-                                    && node.boundSessionRoute(actorRef).isEmpty()) {
+                            // §5: destroy retires its own binding without retrying a missing
+                            // route, a different owner fence or a replaced binding. All three
+                            // return ROUTE_NOT_CONNECTED. An application close keeps that error.
+                            if (unwrap(failure) instanceof ZLinkFrameworkException error
+                                    && error.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
+                                    && ZLinkRequestFailureMapping.causeCode(error)
+                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
                                 return CompletableFuture.completedFuture(null);
                             }
                             return CompletableFuture.failedFuture(failure);
@@ -5237,11 +5239,16 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     /** Compares the notification identity in the Actor turn (Session-Actor binding §7). */
     public CompletionStage<Void> notifyDisconnected(
             ZLinkActor actor, ZLinkSessionDisconnected identity) {
+        return notifyDisconnected(actor, identity, 0);
+    }
+
+    CompletionStage<Void> notifyDisconnected(
+            ZLinkActor actor, ZLinkSessionDisconnected identity, long expectedToken) {
         var started = new AtomicBoolean();
         Supplier<CompletionStage<Void>> notification =
                 () -> {
                     started.set(true);
-                    return notifyDisconnectedOnLane(actor, identity);
+                    return notifyDisconnectedOnLane(actor, identity, expectedToken);
                 };
         return submitActorDispatch(
                         null,
@@ -5258,9 +5265,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private CompletionStage<Void> notifyDisconnectedOnLane(
-            ZLinkActor actor, ZLinkSessionDisconnected identity) {
+            ZLinkActor actor, ZLinkSessionDisconnected identity, long expectedToken) {
         DefaultActorContext context = actorRegistry.context(actor);
-        var current = context == null ? null : context.boundSessionRoute();
+        if (context == null) return CompletableFuture.completedFuture(null);
+        long token = context.state.sessionBindingToken();
+        if (expectedToken != 0 && token != expectedToken) {
+            return CompletableFuture.completedFuture(null);
+        }
+        var current = context.boundSessionRoute();
         if (current != null
                 && (!Objects.equals(current.sessionOwnerNodeRid(), identity.sessionOwnerNodeRid())
                         || current.sessionOwnerNodeGeneration()
@@ -5268,7 +5280,29 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         || current.bindingGeneration() != identity.bindingGeneration())) {
             return CompletableFuture.completedFuture(null);
         }
-        return disconnectedNotifier.apply(actor);
+        var node = context.state.bindingSpotNode();
+        var ref = context.state.actorRef();
+        return ZLinkHandlerStages.fromStageSupplier(() -> disconnectedNotifier.apply(actor))
+                .handle((ignored, failure) -> failure)
+                .thenCompose(
+                        failure ->
+                                inOwnerTurn(
+                                        () -> {
+                                            if (current != null && node != null && ref != null) {
+                                                node.retireDisconnectedSession(ref, current);
+                                            }
+                                            if (current != null || expectedToken != 0) {
+                                                clearSessionBindingOnLane(
+                                                        context,
+                                                        token,
+                                                        current == null
+                                                                ? null
+                                                                : current.sessionRid());
+                                            }
+                                            if (failure != null)
+                                                throw new CompletionException(failure);
+                                            return (Void) null;
+                                        }));
     }
 
     private void markJoinedState(

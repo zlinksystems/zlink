@@ -384,8 +384,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
       detail::stream_runtime_t::actor_binding_replaced_dispatch_t dispatch_replacement);
 
     void configure_disconnect (session_actor_manager_t &actors,
-                               runtime::stateful::stream_connection_t connection,
-                               zlink::routing_id_t session_rid);
+                               runtime::stateful::stream_connection_t connection);
 
     request_task_t<void>
     bind_actor_session (runtime::stateful::stream_connection_t transport_connection,
@@ -396,12 +395,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                         std::function<void ()> publish_client_binding);
 
     task_t<void> retire_actor_session_bindings (runtime::stateful::stream_connection_t connection,
-                                                zlink::routing_id_t session_rid,
                                                 session_actor_manager_t &actors,
                                                 detail::bound_session_stop_reason_t reason);
 
     void retire_actor_session_bindings_async (runtime::stateful::stream_connection_t connection,
-                                              zlink::routing_id_t session_rid,
                                               session_actor_manager_t &actors,
                                               detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);

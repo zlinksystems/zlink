@@ -50,6 +50,7 @@ export interface ZLinkActorManagerOptions {
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly nativeActorNode?: ZLinkBackendMeshNode;
   readonly nativeActorNodeProvider?: () => ZLinkBackendMeshNode | undefined;
+  readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined;
   readonly projectBoundSession?: (
     actor: ZLinkBackendActorRef,
     meshName: string | undefined

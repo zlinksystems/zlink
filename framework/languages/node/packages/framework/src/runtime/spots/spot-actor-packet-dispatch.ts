@@ -6,7 +6,6 @@ import {
 import type { ZLinkSpotActorHandoffRuntime } from './spot-runtime-ports';
 import { DefaultZLinkActorContext } from '../actors/actor-context';
 import { decodeSessionDisconnected } from '../actors/session-disconnected-wire';
-import { routingIdsEqual } from '../routing-id';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -284,18 +283,16 @@ export class ZLinkSpotActorPacketDispatch {
               );
             return { response: disconnectedReply };
           }
-          const current =
+          const retire =
             actor.context instanceof DefaultZLinkActorContext
-              ? actor.context.currentSessionBinding
+              ? actor.context.captureDisconnect(identity)
               : undefined;
-          if (
-            current !== undefined &&
-            (!routingIdsEqual(current.sessionNodeRid, identity.sessionOwnerNodeRid) ||
-              current.sessionOwnerNodeGeneration !== identity.sessionOwnerNodeGeneration ||
-              current.bindingGeneration !== identity.bindingGeneration)
-          )
-            return { response: disconnectedReply };
-          await this.options.onDisconnectActor(actor);
+          if (retire === false) return { response: disconnectedReply };
+          try {
+            await this.options.onDisconnectActor(actor);
+          } finally {
+            retire?.();
+          }
           this.trace(
             messageKind === ZLinkDispatchMessageKind.ActorRequest
               ? ZLinkMessageFlowOutcome.Replied
