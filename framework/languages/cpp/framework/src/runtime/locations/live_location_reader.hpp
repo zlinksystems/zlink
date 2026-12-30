@@ -367,6 +367,8 @@ class live_location_reader_t final
     struct mesh_observation_t
     {
         mesh_sources_t sources;
+        // Monitoring uses Store order, including the first descriptor for duplicate RIDs.
+        std::vector<mesh_node_descriptor_t> listed_descriptors;
         owner_lease_read_order_t::read_identity_t read_identity{};
         std::uint64_t generation = 0;
         mutable task_completion_source_t<void> changed;
@@ -462,6 +464,7 @@ class live_location_reader_t final
         for (const auto &[owner_id, lease_observation] : leases)
             tracker->on_owner_lease_read (owner_id, lease_observation.read_identity,
                                           lease_observation.result);
+        observation->listed_descriptors = std::move (polled_descriptors);
         std::sort (sources.begin (), sources.end (), [] (const auto &left, const auto &right) {
             return rid_less (left.descriptor.rid, right.descriptor.rid);
         });

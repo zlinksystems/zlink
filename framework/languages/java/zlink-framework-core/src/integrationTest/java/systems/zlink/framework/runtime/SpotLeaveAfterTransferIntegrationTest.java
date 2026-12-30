@@ -234,13 +234,13 @@ final class SpotLeaveAfterTransferIntegrationTest {
                     long reportsBefore = errors.reportedCount();
                     entryFails = true;
                     assertEquals("left", request(runtime, new Leave(List.of(ROUTED), false)));
+                    assertTrue(
+                            leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS),
+                            "a committed leave has its OnLeaveActor");
                     assertEquals(
                             reportsBefore + 1,
                             errors.reportedCount(),
                             "the failed callback is reported once");
-                    assertTrue(
-                            leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS),
-                            "a committed leave has its OnLeaveActor");
                     assertEquals(entrySpotId, request(runtime, new Probe()));
                     assertEquals(List.of(ROUTED), leaveCallbacks);
                     assertEquals(entrySpotId, committedSpotAtLeave.get(ROUTED));

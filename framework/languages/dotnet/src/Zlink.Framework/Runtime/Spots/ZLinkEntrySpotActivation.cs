@@ -392,7 +392,11 @@ internal sealed partial class ZLinkEntrySpotActivation
                         activation._runtime.Flow.CaptureEnabled,
                         ZLinkFlowOrigin.Lifecycle
                     );
-                    await activation._workers.DrainAsync().ConfigureAwait(false);
+                    await activation
+                        ._workers.DrainBeforeClosingAsync(() =>
+                            activation._runtime.TryGetShutdownClosingDeadline(out _, out _)
+                        )
+                        .ConfigureAwait(false);
                     await deadline
                         .RunAsync(
                             activation._runtime.Registration.TimeProvider,

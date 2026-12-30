@@ -523,8 +523,38 @@ async function standaloneActorFixture({
       resolved.entries,
       resolved.digest
     );
+    async function drain(deadline, verified = false, events = []) {
+      const host = new ZLinkHostServiceRelocationRuntime({
+        ...receiver.options,
+        shutdownRequested: () => AbortSignal.abort()
+      });
+      host.targetStages.set('target', {
+        lane: Promise.resolve(),
+        phase: 'ready',
+        cutoverReceived: verified,
+        offer: { reservation },
+        staging: { primaryAuthorityKey: key },
+        outcome: { settle: (value) => events.push(value) },
+        releaseActivation: () => events.push('activation'),
+        owner: { abort: async () => events.push('abort') },
+        releaseJoinAdmission: () => events.push('admission')
+      });
+      // Supply the publication decision and capture any adopted authority.
+      host.commitTargetReservation = async () => undefined;
+      let adopted;
+      const finalize = host.finalizeTargetStage.bind(host);
+      host.finalizeTargetStage = async (mesh, id, stage, signal, confirmed) => {
+        if (confirmed === undefined) return finalize(mesh, id, stage, signal);
+        adopted = confirmed;
+      };
+      await host.drainTargetAttempts(deadline);
+      return adopted;
+    }
     return {
       envelope: resolved.envelope,
+      reservation,
+      drain,
+      discard: (deadline) => drain(deadline, true),
       commit: () =>
         receiver.commitTargetReservation(
           {
@@ -584,6 +614,175 @@ async function standaloneActorFixture({
     digest: captured.relocation.sourceInventorySha256,
     expectedDigest: sourceDigest(original.storeVersion.value),
     expectedOperationId,
-    captureAccesses
+    captureAccesses,
+    captureNext: (nextId) =>
+      sender.relocateStandaloneActor(
+        meshName,
+        state,
+        target,
+        target.applicationVersion,
+        undefined,
+        undefined,
+        nextId
+      )
   };
 }
+
+test('standalone Actor target follows Location runtime §10', async () => {
+  const { repository, sender, original, captureNext, prepareAttempt, readAuthority } =
+    await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const prepared = await readAuthority();
+  const exchange = repository.compareExchangeAuthority.bind(repository);
+  const versions = [];
+  repository.compareExchangeAuthority = async (...args) => {
+    versions.push(args[1].value);
+    if (versions.length === 1) return { kind: 'conflict', current: prepared };
+    return exchange(...args);
+  };
+  await attempt.discard(AbortSignal.abort());
+  assert.deepEqual(versions, []);
+  await attempt.discard();
+  const current = await readAuthority();
+  assert.equal(current.relocation.phase, 'aborted');
+  assert.deepEqual(versions, [prepared.storeVersion.value, prepared.storeVersion.value]);
+  assert.deepEqual(current.relocation.target, prepared.relocation.target);
+  assert.equal(current.ownerId, prepared.ownerId);
+
+  const nextId = '76477152-65a1-421a-b551-c3a53cb599df';
+  assert.equal(
+    await sender.releaseSourceAuthority(attempt.envelope, original, async () => {
+      await captureNext(nextId);
+    }),
+    true
+  );
+  const later = await readAuthority();
+  assert.equal(later.relocation.relocationId, nextId);
+  assert.equal(later.relocation.phase, 'captured');
+  await attempt.discard();
+  assert.equal((await readAuthority()).storeVersion.value, later.storeVersion.value);
+});
+
+test('standalone Actor attempt follows Location runtime §10', async () => {
+  const { fixture } = require('./helpers/relocation-session-target');
+  const { repository, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const first = await prepareAttempt();
+  const f = fixture();
+  f.connect();
+  f.runtime.options.locationStore = () => repository;
+  const assembly = f.runtime.targetAssemblies.get('attempt');
+  f.runtime.reserveTargetForPrepare = async () => first.reservation;
+  await f.prepareTarget();
+  const failure = new Error('Restore failed');
+  f.runtime.reserveTargetForPrepare = async () => {
+    throw failure;
+  };
+  f.runtime.targetAssemblies.set('next', assembly);
+  await assert.rejects(
+    f.runtime.handlePrepareControl(
+      'mesh',
+      'next',
+      { ...f.prepare, targetAttemptGeneration: 2n },
+      'source'
+    ),
+    failure
+  );
+  await f.runtime.drainTargetAttempts();
+  const current = await readAuthority();
+  assert.equal(current.relocation.target.attemptGeneration, 1n);
+  assert.equal(current.relocation.phase, 'aborted');
+});
+
+test('standalone Actor target respects Location runtime §9.1', async () => {
+  const fixture = await standaloneActorFixture();
+  const first = await fixture.prepareAttempt();
+  const second = await fixture.prepareAttempt({ ...fixture.prepare, targetAttemptGeneration: 2n });
+  const latest = await fixture.readAuthority();
+  await first.discard();
+  assert.equal((await fixture.readAuthority()).storeVersion.value, latest.storeVersion.value);
+  await assertCommitted(fixture, second);
+  const committed = await fixture.readAuthority();
+  assert.equal((await second.discard())?.storeVersion.value, committed.storeVersion.value);
+  assert.equal((await fixture.readAuthority()).storeVersion.value, committed.storeVersion.value);
+});
+
+test('standalone Actor drain follows Host relocation §14', async () => {
+  const { prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  await attempt.drain();
+  assert.equal((await readAuthority()).relocation.phase, 'aborted');
+});
+
+test('standalone Actor host follows Location runtime §10', async () => {
+  const { repository, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const prepared = await readAuthority();
+  let submitted = 0;
+  let reads = 0;
+  let respond;
+  const blocked = new Promise((resolve) => {
+    respond = resolve;
+  });
+  repository.compareExchangeAuthority = async () => {
+    submitted += 1;
+    await blocked;
+    return { kind: 'conflict', current: prepared };
+  };
+  const read = repository.readAuthority.bind(repository);
+  repository.readAuthority = async (...args) => {
+    reads += 1;
+    return read(...args);
+  };
+  const deadline = new AbortController();
+  let finished = false;
+  const drained = attempt.drain(deadline.signal).then(() => {
+    finished = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submitted, 1);
+  assert.equal(finished, false);
+  deadline.abort();
+  await drained;
+  respond();
+  await new Promise((resolve) => setImmediate(resolve));
+  await attempt.drain(deadline.signal);
+  assert.equal(submitted, 1);
+  assert.equal(reads, 0);
+});
+
+test('standalone Actor publication follows Host relocation §14', { timeout: 5000 }, async () => {
+  const { repository, prepareAttempt } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const events = [];
+  let submitted = 0;
+  let respond;
+  repository.compareExchangeAuthority = () => {
+    ++submitted;
+    return new Promise((resolve) => {
+      respond = resolve;
+    });
+  };
+  const deadline = new AbortController();
+  const terminal = attempt.drain(deadline.signal, true, events);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submitted, 1);
+  assert.deepEqual(events, []);
+  deadline.abort();
+  await terminal;
+  assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
+  respond({ kind: 'conflict' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submitted, 1);
+});
+
+test('standalone Actor settlement follows Location runtime §10', async () => {
+  const { repository, prepareAttempt } = await standaloneActorFixture();
+  const attempt = await prepareAttempt();
+  const events = [];
+  const failure = new TypeError('Store failure');
+  repository.compareExchangeAuthority = async () => {
+    throw failure;
+  };
+  await assert.rejects(attempt.drain(undefined, true, events), failure);
+  assert.deepEqual(events, [false, 'activation', 'abort', 'admission']);
+});

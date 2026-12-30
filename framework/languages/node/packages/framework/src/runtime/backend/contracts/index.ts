@@ -255,6 +255,9 @@ export interface ZLinkBackendMeshNode {
     /** Location reports this lifecycle's host as relocating, relocated or draining. */
     readonly hostDraining?: boolean;
   }): void;
+  markManualPeerRoutingId?(nodeRoutingId: string): void;
+  updateLiveDiscoveryPeers?(liveNodeRids: ReadonlySet<string>): void;
+  onMonitoringStateChanged?(listener: () => void): () => void;
   /**
    * Installs the source request owner check the first accepting owner runs on Actor and Spot
    * ingress (Location runtime §9.3). Undefined from the check ends the request Unavailable.

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include <zlink/framework/contracts/channels/call.hpp>
 
@@ -29,12 +30,12 @@ runtime::offload_executor_t &blocking_call_executor ()
     if (blocking_call_executor_for_tests)
         return *blocking_call_executor_for_tests;
 #endif
-    static runtime::offload_executor_t executor (
+    static runtime::process_executor_t<runtime::offload_executor_t> executor (
       0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
       ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-call",
       ::zlink::framework::runtime::default_channel_handler_worker_count (),
       ::zlink::framework::runtime::default_application_worker_budget ());
-    return executor;
+    return executor.get ();
 }
 
 result_t<void> terminal_result (const result_t<void> &result)

@@ -183,6 +183,8 @@ public sealed class ShutdownHeldHandlerTests
                         .Timeout(Limit)
                         .Async()
                 );
+            if (work == Work.ActorRemote)
+                await WaitForPeerAsync(caller!);
             var clock = Stopwatch.StartNew();
             string? lastError = null;
             var calls = new List<Task>();
@@ -195,6 +197,16 @@ public sealed class ShutdownHeldHandlerTests
                     task => lastError = task.Exception!.InnerException!.Message,
                     TaskContinuationOptions.OnlyOnFaulted
                 );
+                if (work == Work.ActorRemote)
+                {
+                    // A pending Actor request can still enter the handler and own the late
+                    // reply. Retry only a failed submission while discovery catches up.
+                    await Task.WhenAny(probe.Entered.Task, call).WaitAsync(Limit);
+                    if (probe.Entered.Task.IsCompleted)
+                        break;
+                    if (call.IsCompletedSuccessfully)
+                        await probe.Entered.Task.WaitAsync(Limit);
+                }
                 await Task.WhenAny(probe.Entered.Task, Task.Delay(1000));
             }
 
@@ -392,20 +404,18 @@ public sealed class ShutdownHeldHandlerTests
                 .Timeout(Limit)
                 .Async<Held>()
                 .AsTask();
+    }
 
-        static async Task WaitForPeerAsync(IHost host)
+    private static async Task WaitForPeerAsync(IHost host)
+    {
+        var topology = host.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+        var clock = Stopwatch.StartNew();
+        while (
+            !topology.GetStatus(Mesh).Peers.Any(static peer => peer.State == ZLinkPeerState.Ready)
+        )
         {
-            var topology = host.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
-            var clock = Stopwatch.StartNew();
-            while (
-                !topology
-                    .GetStatus(Mesh)
-                    .Peers.Any(static peer => peer.State == ZLinkPeerState.Ready)
-            )
-            {
-                Assert.True(clock.Elapsed < Limit, "setup: the peer is not ready");
-                await Task.Delay(10);
-            }
+            Assert.True(clock.Elapsed < Limit, "setup: the peer is not ready");
+            await Task.Delay(10);
         }
     }
 

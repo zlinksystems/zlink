@@ -122,7 +122,14 @@ export class ZLinkSessionActorCoordinator {
       );
     }
 
-    const previous = await this.routes.route(actorRef.actorId);
+    if (await this.routes.isSessionClosingAfterSealTimeout(context)) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Session is closed while installing an Actor binding for '${actorRef.actorId}'.`
+      );
+    }
+
+    const previous = await this.routes.currentRoute(actorRef.actorId);
     const sameIncarnation =
       previous !== undefined &&
       previous.context === context &&

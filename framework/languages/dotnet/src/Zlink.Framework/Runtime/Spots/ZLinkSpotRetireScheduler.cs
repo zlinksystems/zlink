@@ -1056,8 +1056,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                                     reservation.TargetDescriptor.Rid,
                                                     reservation.TargetDescriptorLifecycleGeneration,
                                                     reservation.TargetOwner,
-                                                    targetAuthorityOwnerGeneration,
-                                                    deadline
+                                                    targetAuthorityOwnerGeneration
                                                 ),
                                                 CancellationToken.None
                                             )
@@ -1153,12 +1152,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                             }
                         })
                         .ConfigureAwait(false);
-                    if (!perActorShell)
-                        await failures
-                            .CaptureAsync(() =>
-                                activation.InvokeRelocationClosingAfterCommitAsync(deadline)
-                            )
-                            .ConfigureAwait(false);
                     foreach (var capture in activeActorCaptures.Values)
                         await failures
                             .CaptureAsync(() =>
@@ -1172,7 +1165,11 @@ internal sealed class ZLinkSpotRetireScheduler(
                         .CaptureAsync(async () =>
                         {
                             await ZLinkSpotNodeCatalog
-                                .ScheduleRelocatedSourceCleanupAsync(runtime, activation)
+                                .ScheduleRelocatedSourceCleanupAsync(
+                                    runtime,
+                                    activation,
+                                    invokeRelocationClosing: !perActorShell
+                                )
                                 .ConfigureAwait(false);
                             sourceCompleted = true;
                         })

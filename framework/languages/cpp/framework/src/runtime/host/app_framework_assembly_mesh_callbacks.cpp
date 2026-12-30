@@ -2,6 +2,8 @@
 
 #include "app_framework_assembly_steps.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
@@ -103,10 +105,15 @@ void app_state_t::framework_assembly_t::register_route_mesh_services (
         auto provider = _state->services.build_provider ();
         auto location_runtime = provider.get<location_runtime_query_t> ();
         auto location_store = provider.get<location_repository_t> ();
+        auto reader = provider.get<runtime::live_location_reader_t> ();
+        auto locations = provider.get<runtime::location_runtime_t> ();
         auto mesh_runtime = std::make_shared<runtime::route_mesh_runtime_service_t> (
           mesh_nodes, location_runtime ? &location_runtime->get () : nullptr,
           location_store ? &location_store->get () : nullptr, _state->monitoring,
-          [access = _state->status_access] { return access->runtime_state (); });
+          [access = _state->status_access] { return access->runtime_state (); },
+          reader && locations ? &reader->get () : nullptr,
+          locations ? locations->get ().options ().polling_interval
+                    : location_options_t{}.polling_interval);
         _state->services.add_factory<route_mesh_runtime_t> (
           [mesh_runtime] (service_provider_t &) {
               return std::static_pointer_cast<route_mesh_runtime_t> (mesh_runtime);

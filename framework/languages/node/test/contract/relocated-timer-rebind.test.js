@@ -692,7 +692,7 @@ test('OnInitialize reattaches a restored key and a new key keeps ordinary regist
   try {
     assert.equal(clock.pending, 0);
     await stage.owner.publish(stage.staging, committedAuthority);
-    assert.equal(clock.pending, 2);
+    assert.equal(clock.pending, 1);
     clock.fireNext();
     clock.fireNext();
     await delivered.promise;

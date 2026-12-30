@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -498,6 +499,19 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
         public CompletionStage<Void> forgetAdmissionExpectation(
                 ZLinkAutoConnectPlanner.Target target) {
             return node.forgetPeerAdmissionExpectation(target.nodeRid());
+        }
+
+        @Override
+        public void updateLiveDiscoveryPeers(Set<RoutingId> liveNodeRids) {
+            if (manualExpectedRids.isEmpty()) {
+                node.updateLiveDiscoveryPeers(liveNodeRids);
+                return;
+            }
+            Set<RoutingId> effective = new HashSet<>(liveNodeRids);
+            for (RoutingId manualRid : manualExpectedRids.values()) {
+                if (manualRid != null) effective.add(manualRid);
+            }
+            node.updateLiveDiscoveryPeers(effective);
         }
 
         @Override

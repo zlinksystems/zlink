@@ -9,6 +9,11 @@ export interface SpotClosingDeadline {
   readonly signal: AbortSignal;
 }
 
+export interface ExplicitCloseDeadlineSpec {
+  readonly timeoutMs: number;
+  readonly queuedWallTime: Date;
+}
+
 export async function withLocalSpotClosingDeadline<T>(
   operation: (deadline: SpotClosingDeadline) => Promise<T>,
   timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS,
@@ -29,9 +34,10 @@ export async function invokeSpotClosing(
   callback:
     ((context: ZLinkSpotClosingContext, cleanupSignal: AbortSignal) => Promise<void>) | undefined,
   reason: ZLinkSpotClosingContext['reason'],
-  { wallTime, signal }: SpotClosingDeadline
+  { wallTime, signal }: SpotClosingDeadline,
+  awaitAfterAbort = false
 ): Promise<void> {
-  if (reason === ZLinkSpotCloseReason.HostShutdown) {
+  if (reason === ZLinkSpotCloseReason.HostShutdown || awaitAfterAbort) {
     await callback?.({ reason, deadline: new Date(wallTime.getTime()) }, signal);
     return;
   }

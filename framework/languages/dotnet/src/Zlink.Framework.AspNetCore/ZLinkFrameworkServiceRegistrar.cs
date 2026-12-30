@@ -579,10 +579,13 @@ internal static class ZLinkFrameworkServiceRegistrar
             IZLinkLocationRuntimeQuery,
             ZLinkLocationRuntimeQueryService
         >();
-        services.AddSharedSingletonAlias<
-            IZLinkLocationDescriptorQuery,
-            ZLinkLocationRuntimeQueryService
-        >();
+        services.AddSingleton<IZLinkLocationDescriptorQuery>(
+            static provider => new ZLinkLocationRuntimeQueryService.MeshStatusQuery(
+                provider.GetRequiredService<ZLinkLocationRuntimeQueryService>(),
+                provider.GetRequiredService<ZLinkLocationAutoConnectHost>(),
+                provider.GetRequiredService<ZLinkStoreLocationResolvers>()
+            )
+        );
         services.AddSingleton<IZLinkLocationReadiness>(
             static provider => new ZLinkLocationReadiness(
                 provider.GetRequiredService<IZLinkLocationRuntimeQuery>()

@@ -145,6 +145,15 @@ void configure_spot_execution (
         : runtime::serial_lane_policy_t::per_actor_spot (),
       state->serial_queue, std::move (admission), std::move (new_actor_admission));
     state->worker_scheduler = std::make_shared<spot_worker_scheduler_t> (worker_executor, state);
+    state->worker_scheduler->set_on_finish (
+      [weak = std::weak_ptr<detail::spot_context_state_t> (state)] {
+          if (auto locked = weak.lock ())
+              locked->last_application_work_completed_ns.store (
+                std::chrono::duration_cast<std::chrono::nanoseconds> (
+                  std::chrono::steady_clock::now ().time_since_epoch ())
+                  .count (),
+                std::memory_order_relaxed);
+      });
 }
 
 spot_location_t make_spot_location (const detail::spot_node_builder_state_t &state,

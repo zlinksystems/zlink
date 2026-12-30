@@ -445,7 +445,8 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal static async ValueTask ScheduleRelocatedSourceCleanupAsync(
         ZLinkFrameworkRuntime runtime,
-        ZLinkSpotActivation activation
+        ZLinkSpotActivation activation,
+        bool invokeRelocationClosing = false
     )
     {
         ArgumentNullException.ThrowIfNull(runtime);
@@ -462,6 +463,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                             activation.ObjectGeneration
                         )
                     )
+                    .ConfigureAwait(false);
+            if (!waitForPerActorMembers && invokeRelocationClosing)
+                await failures
+                    .CaptureAsync(() => activation.InvokeRelocationClosingAfterCommitAsync())
                     .ConfigureAwait(false);
             await failures
                 .CaptureAsync(async () =>
@@ -829,6 +834,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     : activation.HasIdleRelocationParticipation
             )
             || activation.HasPendingApplicationWork
+            || activation.HasRunningWorkers
             || (checkQueueAndBarrier && activation._serial.PendingApplicationCount != 0)
         )
             return false;
@@ -1999,8 +2005,16 @@ internal sealed class ZLinkSpotNodeCatalog(
                 )
                 .ConfigureAwait(false);
 
-        return await CompleteExplicitCloseAsync(activation, transaction, attempt)
-            .ConfigureAwait(false);
+        var explicitClose = CompleteExplicitCloseAsync(activation, transaction, attempt).AsTask();
+        if (!cancellationToken.CanBeCanceled)
+            return await explicitClose.ConfigureAwait(false);
+        _ = explicitClose.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+        return await explicitClose.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void PublishActivationLocked(ZLinkSpotActivation activation)
@@ -2332,10 +2346,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                             wallTime,
                             frameworkRegistration.TimeProvider
                         )
-                        : ZLinkSpotClosingDeadline.After(
-                            activation.DefaultRequestTimeout,
-                            frameworkRegistration.TimeProvider
-                        ),
+                        : null,
                     reason
                 )
                 .ConfigureAwait(false);

@@ -2719,11 +2719,27 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     // The host passes the release wait in one step and keeps its own lease.
     private static readonly TimeSpan FixedRidReleaseWait = TimeSpan.FromSeconds(23);
 
+    private static readonly TimeSpan FixedRidRenewTimeout = TimeSpan.FromSeconds(1);
+
+    private static ManualTimeProvider FixedRidClaimClock()
+    {
+        // The test holds a claim across another host's startup. Only the renewal
+        // loop should use wall time while the descriptor write is held.
+        var deadlines = new ControllableTimeProvider();
+        return new ManualTimeProvider
+        {
+            TimerFactory = (callback, state, due, period) =>
+                due == FixedRidRenewTimeout && period == Timeout.InfiniteTimeSpan
+                    ? deadlines.CreateTimer(callback, state, due, period)
+                    : TimeProvider.System.CreateTimer(callback, state, due, period),
+        };
+    }
+
     private static void ConfigureFixedRidLocations(IZLinkFrameworkOptions options)
     {
         var locations = options.ConfigureLocations();
         locations.PollingInterval = TimeSpan.FromDays(1);
-        locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+        locations.OwnerLeaseRenewTimeout = FixedRidRenewTimeout;
         locations.OwnerIsolationTimeout =
             locations.OwnerLeaseTtl + FixedRidReleaseWait - locations.OwnerLeaseFencingMargin;
     }
@@ -5008,7 +5024,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race");
-        var time = new ManualTimeProvider();
+        var time = FixedRidClaimClock();
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5133,7 +5149,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race-conflict");
-        var time = new ManualTimeProvider();
+        var time = FixedRidClaimClock();
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
