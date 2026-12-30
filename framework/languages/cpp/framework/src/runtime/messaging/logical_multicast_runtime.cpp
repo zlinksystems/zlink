@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include <zlink/framework/contracts/channels/call.hpp>
 
@@ -233,8 +234,8 @@ class logical_multicast_executor_t
 
 logical_multicast_executor_t &multicast_executor ()
 {
-    static logical_multicast_executor_t value;
-    return value;
+    static runtime::process_executor_t<logical_multicast_executor_t> value;
+    return value.get ();
 }
 
 } // namespace

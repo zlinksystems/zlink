@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include <zlink/framework/contracts/handlers/handler_registry.hpp>
 
@@ -39,8 +40,8 @@ std::mutex &handler_invocation_executor_mutex ()
 
 std::shared_ptr<runtime::offload_executor_t> &handler_invocation_executor_ref ()
 {
-    static std::shared_ptr<runtime::offload_executor_t> executor;
-    return executor;
+    static runtime::process_executor_t<std::shared_ptr<runtime::offload_executor_t>> executor;
+    return executor.get ();
 }
 
 handler_dispatch_kind_t dispatch_kind_for (handler_kind_t kind)

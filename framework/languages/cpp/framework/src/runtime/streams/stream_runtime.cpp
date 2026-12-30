@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include "stream_runtime.hpp"
 #include "stream_header_codec.hpp"
@@ -282,8 +283,8 @@ std::mutex &stream_dispatch_executor_mutex ()
 
 std::shared_ptr<runtime::offload_executor_t> &stream_dispatch_executor_ref ()
 {
-    static std::shared_ptr<runtime::offload_executor_t> executor;
-    return executor;
+    static runtime::process_executor_t<std::shared_ptr<runtime::offload_executor_t>> executor;
+    return executor.get ();
 }
 
 std::size_t &stream_dispatch_executor_host_owners ()
