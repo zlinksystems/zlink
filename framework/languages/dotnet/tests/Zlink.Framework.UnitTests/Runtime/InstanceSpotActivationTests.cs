@@ -254,6 +254,41 @@ public sealed class InstanceSpotActivationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Instance_activation_observes_location_section_7_1(bool deadline)
+    {
+        await using var host = await ActivationHost.StartAsync();
+        using var caller = new CancellationTokenSource();
+        var initialization = host.HoldInitialization();
+        var replacement = host.HoldActivationReplacement();
+        var first = host.Arrive("a", timeout: Short, cancellationToken: caller.Token);
+        await initialization.Entered;
+        var joined = host.Arrive("b");
+        if (deadline)
+            host.Time.Advance(Short);
+        else
+            caller.Cancel();
+
+        await replacement.Entered;
+        Assert.False(first.IsCompleted);
+        Assert.False(joined.IsCompleted);
+        replacement.Release();
+        await AssertEndedAsync(first, deadline);
+        host.State.OnReinitialize = null;
+        var retry = host.Arrive("d");
+        Assert.False(retry.IsCompleted);
+        Assert.Single(host.State.InitializedGenerations);
+        initialization.Release();
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            joined.WaitAsync(TestTimeouts.Hang)
+        );
+        await AssertOkAsync(retry);
+        Assert.Equal(["d"], host.Handled);
+        Assert.Equal(2, host.State.InitializedGenerations.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Stopping_during_an_activation_ends_every_message(bool committing)
     {
         await using var host = await ActivationHost.StartAsync();
@@ -504,6 +539,13 @@ internal sealed class ActivationHost : IAsyncDisposable
     }
 
     internal IInstanceSpotTurn Enter() => _target.Enter(SpotId);
+
+    internal HeldStep HoldActivationReplacement()
+    {
+        var held = Hold();
+        _target.BeforeActivationReplacement = held.PassAsync;
+        return held;
+    }
 
     internal Task<InstanceSpotActivationTerminal?> Arrive(
         string marker,
