@@ -153,8 +153,7 @@ void verify_local_policy (policy_subject_t subject)
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source;
-    configure (source, evidence, first_rid, store, 1s, 0,
-               subject == policy_subject_t::member);
+    configure (source, evidence, first_rid, store, 1s, 0, subject == policy_subject_t::member);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -1136,8 +1135,7 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
       std::string (std::string_view{"authority\0spot\0", sizeof ("authority\0spot\0") - 1})
       + local_spot);
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0,
-               true);
+    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0, true);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -1147,8 +1145,7 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
                            .async ()
                            .result ();
     ASSERT_TRUE (created);
-    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0,
-               true);
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0, true);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));

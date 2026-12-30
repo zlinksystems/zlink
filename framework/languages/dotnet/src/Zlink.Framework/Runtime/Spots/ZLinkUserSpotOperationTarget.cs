@@ -135,7 +135,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
             nodeStatus.LifecycleGeneration != operation.TargetNodeGeneration
             || operation.TargetNodeRid != node.RoutingId
             || !catalog.Runtime.IsAcceptingApplicationWork
-            || (acceptedCreationTerm is null && locationLifecycle is { IsOwnerAdmissionOpen: false })
+            || (
+                acceptedCreationTerm is null && locationLifecycle is { IsOwnerAdmissionOpen: false }
+            )
             || !registration.SpotRelocations.TryGetValue(operation.StableType, out var factory)
         )
             throw RouteNotConnected(

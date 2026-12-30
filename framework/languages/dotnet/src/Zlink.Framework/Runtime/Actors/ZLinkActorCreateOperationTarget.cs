@@ -99,7 +99,9 @@ internal sealed class ZLinkActorOperationTarget(
             nodeStatus.LifecycleGeneration != operation.TargetNodeGeneration
             || operation.TargetNodeRid != node.RoutingId
             || !runtime.IsAcceptingApplicationWork
-            || (acceptedCreationTerm is null && locationLifecycle is { IsOwnerAdmissionOpen: false })
+            || (
+                acceptedCreationTerm is null && locationLifecycle is { IsOwnerAdmissionOpen: false }
+            )
             || !registration.ActorFactories.ContainsKey(operation.StableType)
             || !registration.EntryAcceptsActor(operation.StableType)
         )

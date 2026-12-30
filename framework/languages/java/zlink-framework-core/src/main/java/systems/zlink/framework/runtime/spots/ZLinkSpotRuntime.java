@@ -4119,7 +4119,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .exceptionallyCompose(
                                                                                 failure -> {
                                                                                     var discarded =
-                                                                                            discard.get();
+                                                                                            discard
+                                                                                                    .get();
                                                                                     return discarded
                                                                                                     != null
                                                                                             ? discarded

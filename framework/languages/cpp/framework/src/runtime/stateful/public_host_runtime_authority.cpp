@@ -400,10 +400,8 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::destroy_application_ac
       stateful::stateful_object_runtime_t::destroy_mode_t::immediate, owner);
 }
 
-task_t<stateful::stateful_error_t>
-public_host_runtime_t::finish_closing_actor_async (std::string actor_id,
-                                                   std::uint64_t object_generation,
-                                                   std::optional<std::uint64_t> owner)
+task_t<stateful::stateful_error_t> public_host_runtime_t::finish_closing_actor_async (
+  std::string actor_id, std::uint64_t object_generation, std::optional<std::uint64_t> owner)
 {
     return remove_application_actor_async (
       std::move (actor_id), object_generation,

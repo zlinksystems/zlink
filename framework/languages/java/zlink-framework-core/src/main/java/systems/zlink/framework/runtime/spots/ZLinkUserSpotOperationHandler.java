@@ -6,7 +6,6 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
-import java.util.function.Supplier;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -52,6 +51,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
@@ -1477,7 +1477,9 @@ final class ZLinkUserSpotOperationHandler
                                             }
                                             return lifecycle
                                                     .discardReserved(prepared)
-                                                    .handle((ignored, cleanupFailure) -> (Void) null)
+                                                    .handle(
+                                                            (ignored, cleanupFailure) ->
+                                                                    (Void) null)
                                                     .thenCompose(
                                                             ignored ->
                                                                     CompletableFuture.failedFuture(
