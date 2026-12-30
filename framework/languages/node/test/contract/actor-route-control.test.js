@@ -107,3 +107,44 @@ for (const physical of [false, true]) {
     assert.equal(await registry.route(actor.actorId), undefined);
   });
 }
+
+test('Session disconnect shares the binding lifecycle deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const registry = new ZLinkActorSessionBindingRegistry();
+  const actor = new DefaultZLinkSessionActor({}, {
+    actorId: 'player', objectGeneration: 1n, nodeRid: 'owner', meshName: 'mesh'
+  }, 'binding');
+  const announced = Promise.withResolvers();
+  const removed = Promise.withResolvers();
+  const context = {
+    boundActors: [actor],
+    stream: {},
+    bindLocal() {},
+    unbindLocal() { removed.resolve(); },
+    actorSlotControls: {
+      enqueueBound() { return announced.promise; },
+      async enqueueUnbound() { throw new Error('late slot failure'); }
+    }
+  };
+  await registry.bind(context, actor, actor.bindingToken);
+  let notifications = 0;
+  const sender = new ZLinkBoundActorRelaySender(registry, {}, {
+    actorBindTimeoutMs: 10,
+    async notifyDisconnected() { notifications++; }
+  });
+  const logical = sender.notifyDisconnected(actor).catch(() => {});
+  let completed = false;
+  const physical = sender.notifyPhysicalDisconnect(context).then(() => { completed = true; });
+  await removed.promise;
+  assert.equal(await registry.route(actor.actorId), undefined);
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.equal(completed, true);
+    assert.equal(notifications, 1);
+  } finally {
+    announced.resolve();
+    await Promise.all([logical, physical]);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+});

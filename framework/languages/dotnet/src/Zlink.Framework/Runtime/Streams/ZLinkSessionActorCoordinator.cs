@@ -386,6 +386,31 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Bound-session bind reply is missing its accepted identity."
             );
+        // A reused generation already has an owner. Only compensate this attempt's
+        // new registration if it never becomes eligible for disconnect (§7).
+        if (accepted.BindingGeneration == bindingGeneration)
+            attempt.OnUnpublished(async () =>
+            {
+                var retirement = new Pb.BoundSessionBind
+                {
+                    Correlation = sessionNode.AllocateOperationId().Low,
+                    Actor = request.Actor.Clone(),
+                    SessionRid = request.SessionRid,
+                    Binding = new()
+                    {
+                        Case2 = new() { RetiredBindingGeneration = accepted.BindingGeneration },
+                    },
+                };
+                retirement.Actor.ExpectedAuthorityOwnerGeneration =
+                    accepted.AuthorityOwnerGeneration;
+                await sender
+                    .BindBoundSessionAsync(
+                        retirement,
+                        runtime.Registration.DefaultRequestTimeout,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            });
         bindingGeneration = accepted.BindingGeneration;
         var bindingToken = ZLinkActorBoundSessionBindingToken.Canonical(
             sessionNodeRid,

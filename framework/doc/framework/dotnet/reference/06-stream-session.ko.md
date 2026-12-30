@@ -139,9 +139,13 @@ await bound.RelayAsync(ZLinkMessage.From(new RoomUpdated(state)), ct);
 **옵션.** 두 호출 모두 modifier가 없다 — payload(`RelayAsync`)와 `CancellationToken`만 받는다.
 
 **완료 결과.** `RelayAsync`는 source-local admission을 수락하면 정상 완료하는 one-way
-operation이다. `NotifyDisconnectedAsync`는 connection이 유지된 상태에서 논리적 단절을 알리는
-notification이며 callback terminal까지 기다린다. Physical disconnect는 Framework가 자동으로
-현재 binding 전체에 통지하므로 이 호출이 그 대체 경로는 아니다.
+operation이다. `NotifyDisconnectedAsync`는 연결을 유지한 채 논리적 단절을 알린다. 연결이 끊어지면 Framework가
+모든 current binding에 자동으로 통지한다. 같은 binding의 callback은 최대 한 번 실행한다.
+
+Actor owner는 callback이 끝나면 실패하거나 취소된 경우에도 같은 Actor turn에서 통지의 identity와
+일치하는 binding만 지운다. Session owner는 논리 통지의 callback이 끝나거나 기한이 지나면 해당 binding을
+지운다. 통지 뒤에 별도 정리 요청(38)을 보내지 않는다. 통지가 유실되면 Actor 쪽 기록은 다음 bind나
+Actor 폐기까지 남을 수 있다. Session owner는 옛 binding으로 온 push와 close를 적용하지 않는다.
 
 **선택 기준.** Actor 쪽 코드에서 특정 bound client에 직접 전달할 때 사용한다. Request에 대한 응답은
 Session 쪽 `Reply`가 처리한다.

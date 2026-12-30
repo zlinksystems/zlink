@@ -722,6 +722,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                             case "requestBoundActor" ->
                                     CompletableFuture.completedFuture(
                                             List.of(Message.from(new byte[0])));
+                            case "releaseDisconnectedActor" ->
+                                    CompletableFuture.completedFuture(null);
                             case "unbindActor" ->
                                     (ZLinkBackendActorUnbindOperation)
                                             timeout -> CompletableFuture.completedFuture(null);

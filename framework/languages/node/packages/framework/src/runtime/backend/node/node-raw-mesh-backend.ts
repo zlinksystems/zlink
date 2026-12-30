@@ -1534,6 +1534,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireStateful().actorSessionBinding(actor);
   }
 
+  retireActorSessionBinding(binding: ServiceSessionBinding): void {
+    this.requireStateful().retireActorSessionBinding(binding);
+  }
+
   restoreActorSessionBinding(
     actor: ZLinkBackendActorRef,
     sessionNodeRid: unknown,
@@ -2669,6 +2673,10 @@ class RawStreamSessionService implements StreamSessionService {
         activation
       )
     );
+  }
+
+  releaseSessionDelivery(binding: ServiceStreamSessionBinding): void {
+    this.stateful.releaseSessionDelivery(binding);
   }
 
   unbindActor(

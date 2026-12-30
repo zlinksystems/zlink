@@ -4,8 +4,10 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -29,6 +31,8 @@ public sealed partial class HostRelocationSealStageTests
             {
                 var first = await ChangeStateAsync(context, context.Connector, context.Source, 5);
                 Assert.Equal(new SealTimeoutState(12, "source"), first.State);
+                var originalBinding = await ReadSessionBindingAsync(context, first.Route);
+                Assert.NotNull(originalBinding);
                 var closed = ObserveDisconnected(context.Connector);
 
                 // The source seals as if it relocated the Actor, but never does.
@@ -43,6 +47,13 @@ public sealed partial class HostRelocationSealStageTests
                     );
                 Assert.True(sealedRoute.IsBound, "The Session owner did not accept the seal.");
                 await AssertSealTimeoutClosedAsync(context, closed, first);
+                await trace.WaitAsync("targetDisconnected");
+                Assert.False(
+                    FindZone(context.Source)
+                        .CaptureActorBoundSessionRouteForRetire(context.ActorId)
+                        .IsBound
+                );
+                Assert.Equal(1, trace.Events.Count(value => value == "targetDisconnected"));
 
                 await AssertReconnectKeepsActorAsync(
                     context,
@@ -50,7 +61,14 @@ public sealed partial class HostRelocationSealStageTests
                     first,
                     context.Source,
                     "source",
-                    relocation
+                    relocation,
+                    async () =>
+                    {
+                        await context
+                            .SessionServices.GetRequiredService<ZLinkFrameworkRuntime>()
+                            .NotifyActorDisconnectedAsync(originalBinding, CancellationToken.None);
+                        Assert.Equal(1, trace.Events.Count(value => value == "targetDisconnected"));
+                    }
                 );
             },
             sealTimeout: SealTimeout
@@ -76,7 +94,9 @@ public sealed partial class HostRelocationSealStageTests
                 try
                 {
                     await commitStore!.Committed.Task.WaitAsync(SealTimeoutWait);
-                    await AssertSealTimeoutClosedAsync(context, closed, first);
+                    // The transport must close while the target still holds its commit reply.
+                    // The disconnect turn can finish only after the target resumes.
+                    await closed.WaitAsync(SealTimeoutWait);
                 }
                 finally
                 {
@@ -87,6 +107,14 @@ public sealed partial class HostRelocationSealStageTests
                     (await relocation.WaitAsync(SealTimeoutWait)).Outcome
                 );
                 await context.SessionLog.WaitAsync(LateRouteUpdate(context));
+                await AssertSealTimeoutClosedAsync(context, closed, first);
+                await trace.WaitAsync("targetDisconnected");
+                Assert.Equal(1, trace.Events.Count(value => value == "targetDisconnected"));
+                Assert.False(
+                    FindZone(context.Target)
+                        .CaptureActorBoundSessionRouteForRetire(context.ActorId)
+                        .IsBound
+                );
 
                 await AssertReconnectKeepsActorAsync(
                     context,
@@ -133,6 +161,9 @@ public sealed partial class HostRelocationSealStageTests
     )
     {
         await closed.WaitAsync(SealTimeoutWait);
+        using var cleanupDeadline = new CancellationTokenSource(SealTimeoutWait);
+        while (await ReadSessionBindingAsync(context, first.Route) is not null)
+            await Task.Delay(TimeSpan.FromMilliseconds(5), cleanupDeadline.Token);
         Assert.Null(await ReadSessionBindingAsync(context, first.Route));
     }
 
@@ -142,7 +173,8 @@ public sealed partial class HostRelocationSealStageTests
         SealTimeoutBinding first,
         RelocationBehaviorHost actorHost,
         string actorNode,
-        ZLinkSessionRelocationContext relocation
+        ZLinkSessionRelocationContext relocation,
+        Func<ValueTask>? onReconnected = null
     )
     {
         await using var client = CreateBoundMemberConnector(context.SessionServices);
@@ -187,6 +219,8 @@ public sealed partial class HostRelocationSealStageTests
         await firstPush;
         Assert.Equal(2, client.ReceivedCount(nameof(BehaviorAck)));
 
+        if (onReconnected is not null)
+            await onReconnected();
         var last = await ChangeStateAsync(context, client, actorHost, 1);
         Assert.Equal(second.State with { State = second.State.State + 1 }, last.State);
     }

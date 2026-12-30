@@ -69,7 +69,7 @@ apply_bound_session_bind_async (
     }
     if (bind.binding.state == runtime::protocol::bound_session_binding_state_t::tombstone) {
         const auto retired = actor_gateway_runtime.retire_bound_session_route (
-          actor, session_owner, session_rid, bind.binding.generation);
+          actor, session_owner, session_owner_generation, session_rid, bind.binding.generation);
         co_return bind_result_t{retired ? runtime::stateful::stateful_error_t::none
                                         : runtime::stateful::stateful_error_t::conflict,
                                 std::nullopt};

@@ -1355,7 +1355,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             );
             var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray();
             var bodyBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
-                sourceNodeRid,
+                binding.SessionOwnerNodeRid,
                 binding.SessionOwnerNodeGeneration,
                 binding.BindingGeneration
             );
