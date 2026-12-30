@@ -317,6 +317,7 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
                 Assert.IsType<ZLinkAuthorityReadResult.Missing>(spotAuthority);
             trace.BeforeTargetAdmissionReply = null;
         };
+        var actorState = source.Runtime.GetOrCreateActorState(actorId);
         _ = await source
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
@@ -329,17 +330,15 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (DateTime.UtcNow < deadline)
             {
-                var state = source.Runtime.GetOrCreateActorState(actorId);
                 if (
-                    state.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
-                    && state.Actor is null
+                    actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+                    && actorState.Actor is null
                 )
                     break;
                 await Task.Delay(10);
             }
-            var finalState = source.Runtime.GetOrCreateActorState(actorId);
-            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, finalState.ExecutionStatus);
-            Assert.Null(finalState.Actor);
+            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, actorState.ExecutionStatus);
+            Assert.Null(actorState.Actor);
             Assert.Empty(trace.JoinCompletions);
             Assert.Equal(0, trace.TargetLifecycleAttemptCount);
             var retained = Assert.IsType<ZLinkAuthorityReadResult.Found>(

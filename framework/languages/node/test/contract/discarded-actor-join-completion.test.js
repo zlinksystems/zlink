@@ -416,7 +416,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       },
       async compareExchangeAuthority(_key, _expectedVersion, mutation) {
         return {
-          kind: 'applied',
+          kind: 'stored',
           storeVersion: { value: 'preserved-version' },
           snapshot: {
             ...primary,

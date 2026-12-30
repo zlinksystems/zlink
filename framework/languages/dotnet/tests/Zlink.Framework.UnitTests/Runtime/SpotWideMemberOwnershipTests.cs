@@ -237,6 +237,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .WaitForTargetCleanupAsync(terminal, static () => false, CancellationToken.None)
                     .AsTask();
                 Assert.False(join.IsCompleted);
+                var actorState = target.Runtime.GetOrCreateActorState(actorId);
                 var locations = target.Services.GetRequiredService<ZLinkLocationRuntime>();
                 var owner = locations.OwnerToken;
                 await new ZLinkProviderLocationRepository(store).ReleaseOwnerLeaseAsync(owner);
@@ -249,9 +250,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await WaitUntilAsync(() => stages.ActiveStageCount == 0, TimeSpan.FromSeconds(1));
                 await WaitUntilAsync(
                     () =>
-                        target.Runtime.GetOrCreateActorState(actorId).ExecutionStatus
-                            == ZLinkObjectExecutionStatus.OwnershipLost
-                        && target.Runtime.GetOrCreateActorState(actorId).Actor is null,
+                        actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+                        && actorState.Actor is null,
                     timeout
                 );
                 // Location runtime §5.1: the discarded Actor must not receive an unstarted
