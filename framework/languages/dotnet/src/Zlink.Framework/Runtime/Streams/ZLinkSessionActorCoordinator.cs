@@ -509,17 +509,18 @@ internal sealed class ZLinkSessionActorCoordinator(
                                         .ConfigureAwait(false);
                                 else
                                 {
-                                    (
-                                        await runtime
-                                            .GetOrCreateActorStateAsync(actorRef.ActorId)
-                                            .ConfigureAwait(false)
-                                    ).RecordBoundSessionAccepted(actorRef.BindingToken);
-                                    await DispatchLocalAsync(
+                                    var actorState = await runtime
+                                        .GetOrCreateActorStateAsync(actorRef.ActorId)
+                                        .ConfigureAwait(false);
+                                    actorState.RecordBoundSessionAccepted(actorRef.BindingToken);
+                                    await DispatchLocalOrCaptureAsync(
                                             packet,
                                             actorRef,
+                                            actorState,
                                             header,
                                             retained,
                                             replyRawAsync,
+                                            acceptedSequence,
                                             CancellationToken.None
                                         )
                                         .ConfigureAwait(false);
@@ -662,33 +663,74 @@ internal sealed class ZLinkSessionActorCoordinator(
                 }
             }
 
-            (
-                await runtime.GetOrCreateActorStateAsync(actorRef.ActorId).ConfigureAwait(false)
-            ).RecordBoundSessionAccepted(actorRef.BindingToken);
+            var actorState = await runtime
+                .GetOrCreateActorStateAsync(actorRef.ActorId)
+                .ConfigureAwait(false);
+            actorState.RecordBoundSessionAccepted(actorRef.BindingToken);
             if (header.Kind == ZlinkStreamMessageKind.Send)
             {
-                await runtime
-                    .SubmitActorByIdAsync(
-                        actorRef.ActorId,
-                        header,
-                        payload,
-                        cancellationToken,
-                        () =>
-                            runtime.CompleteAcceptedSessionActorFrame(
-                                actorRef.ActorId,
-                                actorRef.BindingToken
-                            )
+                if (
+                    actorState.Handoff.MayBlockLocalDispatch
+                    && await TryDispatchLocalViaPipelineAsync(
+                            packet,
+                            actorRef,
+                            actorState,
+                            header,
+                            payload,
+                            acceptedHighWater,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return;
+
+                try
+                {
+                    await runtime
+                        .SubmitActorByIdAsync(
+                            actorRef.ActorId,
+                            header,
+                            payload,
+                            cancellationToken,
+                            () =>
+                                runtime.CompleteAcceptedSessionActorFrame(
+                                    actorRef.ActorId,
+                                    actorRef.BindingToken
+                                )
+                        )
+                        .ConfigureAwait(false);
+                    acceptedFrame = false;
+                    return;
+                }
+                catch (ZLinkFrameworkException exception)
+                    when (exception.InnerException
+                        is ZLinkActorRuntimeState.RelocationAdmissionRefusal
                     )
-                    .ConfigureAwait(false);
-                acceptedFrame = false;
-                return;
+                {
+                    if (
+                        await TryDispatchLocalViaPipelineAsync(
+                                packet,
+                                actorRef,
+                                actorState,
+                                header,
+                                payload,
+                                acceptedHighWater,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                        return;
+                    throw;
+                }
             }
-            await DispatchLocalAsync(
+            await DispatchLocalOrCaptureAsync(
                     packet,
                     actorRef,
+                    actorState,
                     header,
                     payload,
                     replyRawAsync,
+                    acceptedHighWater,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -832,6 +874,166 @@ internal sealed class ZLinkSessionActorCoordinator(
     public ValueTask CleanupAsync(ZLinkSessionContext context, CancellationToken cancellationToken)
     {
         return _bindings.CleanupAsync(context, cancellationToken);
+    }
+
+    private async ValueTask DispatchLocalOrCaptureAsync(
+        ZLinkApplicationJobQueueInvocation.Scope? packet,
+        ZLinkSessionActor actorRef,
+        ZLinkActorRuntimeState actorState,
+        ZlinkStreamHeader header,
+        Message payload,
+        Func<ZlinkStreamHeader, ZLinkActorReply, CancellationToken, ValueTask> replyRawAsync,
+        ulong acceptedHighWater,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            actorState.Handoff.MayBlockLocalDispatch
+            && await TryDispatchLocalViaPipelineAsync(
+                    packet,
+                    actorRef,
+                    actorState,
+                    header,
+                    payload,
+                    acceptedHighWater,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+            return;
+
+        try
+        {
+            await DispatchLocalAsync(
+                    packet,
+                    actorRef,
+                    header,
+                    payload,
+                    replyRawAsync,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException exception)
+            when (exception.InnerException is ZLinkActorRuntimeState.RelocationAdmissionRefusal)
+        {
+            if (
+                !await TryDispatchLocalViaPipelineAsync(
+                        packet,
+                        actorRef,
+                        actorState,
+                        header,
+                        payload,
+                        acceptedHighWater,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
+                throw;
+        }
+    }
+
+    private async ValueTask<bool> TryDispatchLocalViaPipelineAsync(
+        ZLinkApplicationJobQueueInvocation.Scope? packet,
+        ZLinkSessionActor actorRef,
+        ZLinkActorRuntimeState actorState,
+        ZlinkStreamHeader header,
+        Message payload,
+        ulong acceptedHighWater,
+        CancellationToken cancellationToken
+    )
+    {
+        if (actorRef.Context.RoutingId is not { } sessionRid)
+            return false;
+        var route = await actorRef.GetRouteAsync().ConfigureAwait(false);
+        if (
+            !runtime.TryGetSessionActorBinding(
+                actorRef.ActorId,
+                actorRef.BindingToken,
+                out var sessionBinding
+            )
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                $"Actor '{actorRef.ActorId}' session binding changed before relay.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+        var sessionNode = runtime.GetMeshNodeRuntime(route.MeshName.Value);
+        var source = sessionNode.LocalRequestSource;
+        var target = route.Ref.ToBackend();
+        var operationId = sessionNode.Node.AllocateOperationId();
+        var requestId =
+            header.Kind == ZlinkStreamMessageKind.Request && header.RequestSeq is { } requestSeq
+                ? requestSeq.Value
+                : 0;
+        var flags = requestId != 0 ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind : 0u;
+        Func<IReadOnlyList<Message>, SubmitResult>? directReply =
+            requestId != 0
+                ? messages =>
+                {
+                    if (messages.Count == 0)
+                        return SubmitResult.Ok;
+                    if (stream is ZLinkManagedStream managedStream)
+                        return managedStream.WriteRaw(messages[0].Copy())
+                            ? SubmitResult.Ok
+                            : SubmitResult.Backpressured;
+                    var replyPayload = ZLinkMessage.From(messages[0].ToArray());
+                    return stream.Write(replyPayload)
+                        ? SubmitResult.Ok
+                        : SubmitResult.Backpressured;
+                }
+                : null;
+        var routeContext = new ZLinkBackendActorRouteContext(
+            OperationId: operationId,
+            MessageFollowHopCount: 0,
+            TargetNodeGeneration: route.TargetNodeGeneration,
+            AuthorityOwnerGeneration: route.AuthorityOwnerGeneration,
+            OwnerLeaseGeneration: route.OwnerLeaseGeneration,
+            ReplyRequestId: requestId,
+            ReplyFlags: flags,
+            ReplyCapability: null,
+            IsBoundSessionRoute: true,
+            BoundSession: null
+        );
+        var metadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
+            new(
+                target.ActorId,
+                target.Generation,
+                sessionRid,
+                actorRef.BindingToken,
+                sessionBinding.BindingGeneration,
+                acceptedHighWater
+            )
+        );
+        using var job = packet?.EnterRelay();
+        var frame = new ZLinkSpotActorFrame(
+            ZLinkApplicationJobOrigin.Local,
+            target,
+            target,
+            source.NodeRid,
+            sessionRid,
+            requestId,
+            flags,
+            routeContext,
+            header,
+            payload.Copy(),
+            source.NodeGeneration,
+            source,
+            directReply,
+            applicationMetadata: metadata
+        )
+        {
+            AcceptedState = actorState,
+        };
+        var pipeline = new ZLinkActorInboundPipeline(
+            runtime,
+            new ZLinkEntrySpotActorInboundEndpoint(runtime),
+            route.MeshName.Value
+        );
+        await pipeline
+            .DispatchAsync(new ZLinkSpotActorFrameBatch([frame]), cancellationToken)
+            .ConfigureAwait(false);
+        return true;
     }
 
     // The packet's invocation has returned its permit, and a held relay runs after it

@@ -27,8 +27,8 @@ internal sealed class ZLinkActorHandoffState(
     private ZLinkBackendActorRef? _staleSourceActor;
     private string? _handoffId;
     private ZLinkRemoteActorJoinRequest? _joinRequest;
-    private ZLinkActorSourceHandoffPhase _sourcePhase;
-    private ZLinkActorTargetHandoffPhase _targetPhase;
+    private volatile ZLinkActorSourceHandoffPhase _sourcePhase;
+    private volatile ZLinkActorTargetHandoffPhase _targetPhase;
     private TaskCompletionSource? _targetCompletion;
     private TaskCompletionSource? _targetReplayCompletion;
     private long _arrivalIndex;
@@ -404,6 +404,25 @@ internal sealed class ZLinkActorHandoffState(
     {
         get { return AwaitStateLane(_lane.RunAsync(() => _staleSourceActor is not null)); }
     }
+
+    // Lock-free hint for same-host Session dispatch: stays false in steady
+    // state (zero state-lane hop, zero allocation) and turns true whenever a
+    // source or target handoff phase may block or capture local ingress.
+    internal bool MayBlockLocalDispatch =>
+        _deferredJoinCapture
+        || _sourcePhase
+            is ZLinkActorSourceHandoffPhase.Capturing
+                or ZLinkActorSourceHandoffPhase.AbortRestoring
+                or ZLinkActorSourceHandoffPhase.MessageFollowCommitted
+        || _targetPhase
+            is ZLinkActorTargetHandoffPhase.Importing
+                or ZLinkActorTargetHandoffPhase.AuthorityCommitted
+                or ZLinkActorTargetHandoffPhase.NotifyingJoined
+                or ZLinkActorTargetHandoffPhase.Prepared
+                or ZLinkActorTargetHandoffPhase.Replaying
+                or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
+                or ZLinkActorTargetHandoffPhase.Failed
+                or ZLinkActorTargetHandoffPhase.Quarantined;
 
     public bool BlocksLocalDispatch
     {

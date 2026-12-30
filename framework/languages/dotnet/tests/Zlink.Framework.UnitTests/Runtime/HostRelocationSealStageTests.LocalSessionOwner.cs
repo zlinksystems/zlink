@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
 
@@ -341,6 +344,493 @@ public sealed partial class HostRelocationSealStageTests
         finally
         {
             releaseTargetInit.TrySetResult();
+            await ((Task)moving).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    [Fact]
+    public async Task SessionActorBinding_5_local_owner_preserves_fifo_order_across_held_and_post_open_requests()
+    {
+        var holdTargetInitialization = false;
+        var targetInitStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseTargetInit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var trace = new RelocationBehaviorTrace
+        {
+            ConfigureEntry = context =>
+                context.Handlers.AddActorPacket<SessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                ),
+            ConfigureTarget = context =>
+                context.Handlers.AddActorPacket<TargetSessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                ),
+            InitializeTarget = async (_, cancellationToken) =>
+            {
+                if (!Volatile.Read(ref holdTargetInitialization))
+                    return;
+                targetInitStarted.TrySetResult();
+                await releaseTargetInit.Task.WaitAsync(cancellationToken);
+            },
+        };
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var handler = new SealStageHandler();
+        var spotId = "zone-local-session-fifo";
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var actorId = $"local-session-owner-fifo-{Guid.NewGuid():N}";
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true
+        );
+        _ = await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(new BehaviorCreate(7))
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId))
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async<BehaviorAck>();
+        await trace.WaitAsync("publicJoinCompleted");
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true,
+            streamHandler: handler
+        );
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(
+            WaitForReadyPeersAsync(source.Services, 1, ready.Token),
+            WaitForReadyPeersAsync(target.Services, 1, ready.Token)
+        );
+        var receiveOrder = new ConcurrentQueue<ZlinkStreamMessageKind>();
+        await using var connector = CreateBoundMemberConnector(target.Services, receiveOrder);
+        await connector.Connect.Async();
+        var bindPayload = ZLinkStreamPacketPayloadCodec.Encode(
+            new SealStageBind(actorId),
+            typeof(SealStageBind),
+            target.Runtime.Registration.Codecs
+        );
+        await connector.Send(bindPayload).PacketName(nameof(SealStageBind)).Async();
+        await handler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Volatile.Write(ref holdTargetInitialization, true);
+        var moving = source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = TimeSpan.FromSeconds(15),
+                }
+            )
+            .AsTask();
+        try
+        {
+            await targetInitStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
+            Assert.True(targetState.TryGetBoundSession(out var binding));
+            Assert.True(
+                await target
+                    .Runtime.WaitForSessionActorRouteAvailableAsync(
+                        actorId,
+                        binding.BindingToken,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(5))
+            );
+
+            Task<ZlinkStreamEncodedPayload> SendMarker(string marker)
+            {
+                var payload = ZLinkStreamPacketPayloadCodec.Encode(
+                    new BoundSessionOrderedWork(marker),
+                    typeof(BoundSessionOrderedWork),
+                    target.Runtime.Registration.Codecs
+                );
+                return connector
+                    .Request(payload)
+                    .PacketName(nameof(BoundSessionOrderedWork))
+                    .Timeout(TimeSpan.FromSeconds(10))
+                    .Async()
+                    .AsTask();
+            }
+
+            var firstRequest = SendMarker("prefix");
+            var secondRequest = SendMarker("temporary");
+            var early = await Task.WhenAny(firstRequest, secondRequest, Task.Delay(200));
+            if (early == firstRequest)
+                await firstRequest;
+            if (early == secondRequest)
+                await secondRequest;
+            Assert.NotSame(firstRequest, early);
+            Assert.NotSame(secondRequest, early);
+
+            releaseTargetInit.TrySetResult();
+            var moved = await moving.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, moved.Outcome);
+
+            var thirdRequest = SendMarker("direct");
+            var replies = await Task.WhenAll(firstRequest, secondRequest, thirdRequest)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            foreach (var replyFrame in replies)
+            {
+                var reply = ZLinkFrameworkJsonPayloadCodec.Deserialize<BehaviorAck>(
+                    replyFrame.Payload.Span
+                );
+                Assert.Equal("reply", reply!.Marker);
+            }
+
+            Assert.Equal(new[] { "prefix", "temporary", "direct" }, trace.DeliveredMarkers);
+            Assert.False(targetState.Handoff.BlocksLocalDispatch);
+            Assert.False(targetState.Handoff.MayBlockLocalDispatch);
+        }
+        finally
+        {
+            releaseTargetInit.TrySetResult();
+            await ((Task)moving).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    [Fact]
+    public async Task SessionActorBinding_5_local_owner_executes_when_target_opens_between_refusal_and_capture()
+    {
+        var trace = new RelocationBehaviorTrace
+        {
+            ConfigureEntry = context =>
+                context.Handlers.AddActorPacket<SessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                ),
+            ConfigureTarget = context =>
+                context.Handlers.AddActorPacket<TargetSessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                ),
+        };
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var handler = new SealStageHandler();
+        var spotId = "zone-local-session-open-race";
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var actorId = $"local-session-owner-open-race-{Guid.NewGuid():N}";
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true
+        );
+        _ = await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(new BehaviorCreate(7))
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId))
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async<BehaviorAck>();
+        await trace.WaitAsync("publicJoinCompleted");
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true,
+            streamHandler: handler
+        );
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(
+            WaitForReadyPeersAsync(source.Services, 1, ready.Token),
+            WaitForReadyPeersAsync(target.Services, 1, ready.Token)
+        );
+        var receiveOrder = new ConcurrentQueue<ZlinkStreamMessageKind>();
+        await using var connector = CreateBoundMemberConnector(target.Services, receiveOrder);
+        await connector.Connect.Async();
+        var bindPayload = ZLinkStreamPacketPayloadCodec.Encode(
+            new SealStageBind(actorId),
+            typeof(SealStageBind),
+            target.Runtime.Registration.Codecs
+        );
+        await connector.Send(bindPayload).PacketName(nameof(SealStageBind)).Async();
+        await handler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var moved = await source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = TimeSpan.FromSeconds(15),
+                }
+            )
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, moved.Outcome);
+        Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
+        Assert.True(targetState.TryGetBoundSession(out var binding));
+        Assert.False(targetState.Handoff.BlocksLocalDispatch);
+
+        // Simulate a local bound-session frame entering the pipeline right after
+        // target admission opened between refusal and capture: it must execute
+        // immediately via directReply without leaving any frame buffered.
+        var sessionNode = target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName);
+        var actorRef = targetState.NativeActorRef!.Value;
+        var replyReceived = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var encoded = ZLinkStreamPacketPayloadCodec.Encode(
+            new BoundSessionOrderedWork("direct"),
+            typeof(BoundSessionOrderedWork),
+            target.Runtime.Registration.Codecs
+        );
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            encoded.Codec,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(901),
+            nameof(BoundSessionOrderedWork),
+            ZlinkStreamMetadata.Empty,
+            ZlinkStreamCorrelation.Next()
+        );
+        var routeContext = new ZLinkBackendActorRouteContext(
+            OperationId: sessionNode.Node.AllocateOperationId(),
+            MessageFollowHopCount: 0,
+            TargetNodeGeneration: sessionNode.LocalRequestSource.NodeGeneration,
+            AuthorityOwnerGeneration: 0,
+            OwnerLeaseGeneration: 0,
+            ReplyRequestId: 901,
+            ReplyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+            ReplyCapability: null,
+            IsBoundSessionRoute: true,
+            BoundSession: null
+        );
+        var frame = new ZLinkSpotActorFrame(
+            ZLinkApplicationJobOrigin.Local,
+            actorRef,
+            actorRef,
+            sessionNode.LocalRequestSource.NodeRid,
+            binding.SessionRid,
+            901,
+            ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+            routeContext,
+            header,
+            Message.From(encoded.Payload.ToArray()),
+            sessionNode.LocalRequestSource.NodeGeneration,
+            sessionNode.LocalRequestSource,
+            messages =>
+            {
+                replyReceived.TrySetResult(messages[0].ToArray());
+                return SubmitResult.Ok;
+            }
+        )
+        {
+            AcceptedState = targetState,
+        };
+        var pipeline = new ZLinkActorInboundPipeline(
+            target.Runtime,
+            new ZLinkEntrySpotActorInboundEndpoint(target.Runtime),
+            RelocationBehaviorHost.MeshName
+        );
+        await pipeline
+            .DispatchAsync(new ZLinkSpotActorFrameBatch([frame]), CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var rawReply = await replyReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotEmpty(rawReply);
+        var (replyKind, replyAck) = DecodeReplyFrame(rawReply);
+        Assert.Equal(ZlinkStreamMessageKind.Response, replyKind);
+        Assert.Equal("reply", replyAck!.Marker);
+        Assert.Equal(new[] { "direct" }, trace.DeliveredMarkers);
+        Assert.False(targetState.Handoff.BlocksLocalDispatch);
+        Assert.False(targetState.Handoff.MayBlockLocalDispatch);
+    }
+
+    private static (ZlinkStreamMessageKind Kind, BehaviorAck? Ack) DecodeReplyFrame(byte[] rawReply)
+    {
+        Assert.True(
+            ZLinkStreamFrameCodec.TryDecode(rawReply, out var headerBytes, out var bodyBytes)
+        );
+        var header = ZLinkStreamProtocolDefaults.DecodeHeader(headerBytes.ToArray());
+        return (header.Kind, ZLinkFrameworkJsonPayloadCodec.Deserialize<BehaviorAck>(bodyBytes));
+    }
+
+    [Fact]
+    public async Task SessionActorBinding_5_local_owner_aborted_relocation_matches_remote_failure()
+    {
+        var remoteOutcome = await RunAbortedRelocationSessionRequestAsync(sessionOnSource: false);
+        var localOutcome = await RunAbortedRelocationSessionRequestAsync(sessionOnSource: true);
+        Assert.Equal(remoteOutcome, localOutcome);
+        Assert.Equal("ok:reply", localOutcome);
+    }
+
+    private static async Task<string> RunAbortedRelocationSessionRequestAsync(bool sessionOnSource)
+    {
+        var abortTargetConfigure = false;
+        var targetConfigureStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseTargetConfigure = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var trace = new RelocationBehaviorTrace
+        {
+            ExpectedDeliveryNode = "source",
+            ConfigureEntry = context =>
+                context.Handlers.AddActorPacket<SessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                ),
+            ConfigureTarget = context =>
+            {
+                context.Handlers.AddActorPacket<TargetSessionOrderedReplyHandler, BehaviorActor>(
+                    nameof(BoundSessionOrderedWork)
+                );
+                if (!Volatile.Read(ref abortTargetConfigure))
+                    return;
+                targetConfigureStarted.TrySetResult();
+                releaseTargetConfigure.Task.GetAwaiter().GetResult();
+                throw new InvalidOperationException("simulated target configure abort");
+            },
+        };
+        trace.ReleaseJoinHandler.TrySetResult();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        var handler = new SealStageHandler();
+        var spotId = $"zone-local-session-abort-{(sessionOnSource ? "local" : "remote")}";
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var actorId = $"local-session-owner-abort-{Guid.NewGuid():N}";
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true,
+            streamHandler: sessionOnSource ? handler : null
+        );
+        _ = await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+            .InMesh(RelocationBehaviorHost.MeshName)
+            .Request(new BehaviorCreate(7))
+            .Async();
+        _ = await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId))
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async<BehaviorAck>();
+        await trace.WaitAsync("publicJoinCompleted");
+
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            registerTargetSpot: true,
+            relocateSpots: true,
+            streamHandler: sessionOnSource ? null : handler
+        );
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(
+            WaitForReadyPeersAsync(source.Services, 1, ready.Token),
+            WaitForReadyPeersAsync(target.Services, 1, ready.Token)
+        );
+        var sessionHost = sessionOnSource ? source : target;
+        var receiveOrder = new ConcurrentQueue<ZlinkStreamMessageKind>();
+        await using var connector = CreateBoundMemberConnector(sessionHost.Services, receiveOrder);
+        await connector.Connect.Async();
+        var bindPayload = ZLinkStreamPacketPayloadCodec.Encode(
+            new SealStageBind(actorId),
+            typeof(SealStageBind),
+            sessionHost.Runtime.Registration.Codecs
+        );
+        await connector.Send(bindPayload).PacketName(nameof(SealStageBind)).Async();
+        await handler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Volatile.Write(ref abortTargetConfigure, true);
+        var moving = source
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = TimeSpan.FromSeconds(15),
+                }
+            )
+            .AsTask();
+        try
+        {
+            await targetConfigureStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceState));
+            Assert.True(sourceState.Handoff.BlocksLocalDispatch);
+
+            var payload = ZLinkStreamPacketPayloadCodec.Encode(
+                new BoundSessionOrderedWork("direct"),
+                typeof(BoundSessionOrderedWork),
+                sessionHost.Runtime.Registration.Codecs
+            );
+            var request = connector
+                .Request(payload)
+                .PacketName(nameof(BoundSessionOrderedWork))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async()
+                .AsTask();
+
+            var settledEarly = await Task.WhenAny(request, Task.Delay(200));
+            if (settledEarly == request)
+                await request;
+            Assert.NotSame(request, settledEarly);
+
+            releaseTargetConfigure.TrySetResult();
+            var moved = await moving.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, moved.Outcome);
+
+            try
+            {
+                var reply = await request.WaitAsync(TimeSpan.FromSeconds(10));
+                var ack = ZLinkFrameworkJsonPayloadCodec.Deserialize<BehaviorAck>(
+                    reply.Payload.Span
+                );
+                Assert.Equal(new[] { "direct" }, trace.DeliveredMarkers);
+                return $"ok:{ack?.Marker}";
+            }
+            catch (ZlinkStreamException ex)
+            {
+                return $"stream:{ex.Error.Code}:{ex.Error.Message.Split(':')[0]}";
+            }
+        }
+        finally
+        {
+            releaseTargetConfigure.TrySetResult();
             await ((Task)moving).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
