@@ -115,13 +115,15 @@ public sealed class DiscardedActorJoinCompletionTests
             {
                 case JoinOutcome.Failed:
                     Assert.IsType<InvalidOperationException>(
-                        Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions)
+                        await host.Probe.NextRemoteSpotUnhandledExceptionAsync(Wait)
                     );
+                    Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions);
                     break;
                 case JoinOutcome.Canceled:
                     Assert.IsType<OperationCanceledException>(
-                        Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions)
+                        await host.Probe.NextRemoteSpotUnhandledExceptionAsync(Wait)
                     );
+                    Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions);
                     break;
                 default:
                     Assert.Empty(host.Probe.RemoteSpotUnhandledCallbackExceptions);
@@ -397,7 +399,7 @@ public sealed class DiscardedActorJoinCompletionTests
                 spotApp
                     .Services.GetRequiredService<ZLinkFrameworkRuntime>()
                     .ErrorSink.UnhandledCallbackException += error =>
-                    Probe.RemoteSpotUnhandledCallbackExceptions.Enqueue(error);
+                    Probe.RecordRemoteSpotUnhandledException(error);
             }
         }
 
@@ -445,6 +447,44 @@ public sealed class DiscardedActorJoinCompletionTests
             };
             ActivitySource.AddActivityListener(listener);
 
+            ZLinkLocationOptions options = null!;
+            var builder = Host.CreateApplicationBuilder();
+            builder.Services.AddSingleton(probe);
+            builder.Services.AddZLinkFramework(o =>
+            {
+                o.DisableImplicitHandlerAutoRegistration();
+                o.AddLocationStore(store);
+                o.UseTestTimeProvider(time);
+                o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+                options = o.ConfigureLocations();
+                options.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+                options.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
+                var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
+                objects.AddEntrySpot<DiscardedJoinEntrySpot>();
+                objects.AddActorFactory<DiscardedJoinActor, DiscardedJoinActorFactory>(
+                    "actor",
+                    factory => factory.RecreateOnRelocation()
+                );
+                if (!remoteSpot)
+                    objects.AddSpotFactory<DiscardedJoinSpot>(
+                        "room",
+                        factory =>
+                            factory
+                                .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
+                                .DisableRelocation()
+                    );
+            });
+            var app = builder.Build();
+            await app.StartAsync();
+            // Create the Actor before starting any remote Spot host so placement is always on app.
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await app
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .GetOrCreate(ActorId, "actor")
+                    .InMesh(Mesh)
+                    .Async()
+            );
+
             IHost? spotApp = null;
             if (remoteSpot)
             {
@@ -482,44 +522,9 @@ public sealed class DiscardedActorJoinCompletionTests
                 await spotApp.StartAsync();
             }
 
-            ZLinkLocationOptions options = null!;
-            var builder = Host.CreateApplicationBuilder();
-            builder.Services.AddSingleton(probe);
-            builder.Services.AddZLinkFramework(o =>
-            {
-                o.DisableImplicitHandlerAutoRegistration();
-                o.AddLocationStore(store);
-                o.UseTestTimeProvider(time);
-                o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-                options = o.ConfigureLocations();
-                options.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
-                options.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
-                var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
-                objects.AddEntrySpot<DiscardedJoinEntrySpot>();
-                objects.AddActorFactory<DiscardedJoinActor, DiscardedJoinActorFactory>(
-                    "actor",
-                    factory => factory.RecreateOnRelocation()
-                );
-                if (!remoteSpot)
-                    objects.AddSpotFactory<DiscardedJoinSpot>(
-                        "room",
-                        factory =>
-                            factory
-                                .ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide)
-                                .DisableRelocation()
-                    );
-            });
-            var app = builder.Build();
-            await app.StartAsync();
             var host = new DiscardedJoinHost(app, spotApp, time, options, store, listener);
-            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
-                await app
-                    .Services.GetRequiredService<IZLinkActorManager>()
-                    .GetOrCreate(ActorId, "actor")
-                    .InMesh(Mesh)
-                    .Async()
-            );
             host._actorRef = created.Actor;
+            Assert.True(host.HasLocalActor);
             return host;
         }
 
@@ -686,6 +691,7 @@ public sealed class DiscardedActorJoinCompletionTests
     public sealed class DiscardedJoinProbe
     {
         private readonly SemaphoreSlim _completed = new(0);
+        private readonly SemaphoreSlim _remoteSpotUnhandled = new(0);
         internal Func<CancellationToken, Task<ZLinkSpotActorJoinResult>>? OnActorJoin;
         internal Func<Task>? OnJoinedActor;
         internal ConcurrentQueue<ZLinkActorJoinCompletion> Completions { get; } = new();
@@ -697,6 +703,22 @@ public sealed class DiscardedActorJoinCompletionTests
         {
             Completions.Enqueue(completion);
             _completed.Release();
+        }
+
+        internal void RecordRemoteSpotUnhandledException(Exception error)
+        {
+            RemoteSpotUnhandledCallbackExceptions.Enqueue(error);
+            _remoteSpotUnhandled.Release();
+        }
+
+        internal async Task<Exception> NextRemoteSpotUnhandledExceptionAsync(TimeSpan timeout)
+        {
+            Assert.True(
+                await _remoteSpotUnhandled.WaitAsync(timeout),
+                "Expected remote Spot unhandled callback exception before timeout."
+            );
+            Assert.True(RemoteSpotUnhandledCallbackExceptions.TryPeek(out var error));
+            return error!;
         }
 
         internal async Task<ZLinkActorJoinCompletion> NextCompletionAsync(TimeSpan timeout)
