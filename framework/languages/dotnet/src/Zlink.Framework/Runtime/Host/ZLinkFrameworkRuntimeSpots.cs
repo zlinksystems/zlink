@@ -298,20 +298,16 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ZLinkSpotNodeRuntime FindMeshNodeRuntime(string? meshName)
     {
+        if (TryFindMeshNodeRuntime(meshName) is { } nodeRuntime)
+            return nodeRuntime;
+        if (!string.IsNullOrWhiteSpace(meshName))
+            throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
         var state = GetOrStartState();
-        if (string.IsNullOrWhiteSpace(meshName))
-        {
-            if (state.SpotNodes.Count == 1)
-                return state.SpotNodes.Values.First();
-            throw new ZLinkConfigurationException(
-                state.SpotNodes.Count == 0
-                    ? "No MeshNode is registered on this host."
-                    : "MeshName is required when multiple MeshNodes are registered on this host."
-            );
-        }
-        return state.SpotNodes.TryGetValue(meshName, out var nodeRuntime)
-            ? nodeRuntime
-            : throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
+        throw new ZLinkConfigurationException(
+            state.SpotNodes.Count == 0
+                ? "No MeshNode is registered on this host."
+                : "MeshName is required when multiple MeshNodes are registered on this host."
+        );
     }
 
     internal ZLinkRelocationReplyCompletion CompleteRelocationReply(

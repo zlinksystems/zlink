@@ -9,6 +9,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/app_actor_gateway_bind.hpp"
 #include "runtime/host/bound_session_send_stage_trace.hpp"
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -200,13 +201,19 @@ void configure_app_actor_gateway (
     const auto weak_mesh_lookup =
       mesh_node_service ? mesh_node_service->weak_lookup ()
                         : std::weak_ptr<const runtime::mesh_node_host_service_t::mesh_lookup_t>{};
+    const auto live_locations = [&] () -> std::shared_ptr<runtime::live_location_reader_t> {
+        if (!_state->services.contains (std::type_index (typeid (runtime::live_location_reader_t))))
+            return {};
+        auto provider = _state->services.build_provider ();
+        return detail::service_scope_access_t::get_required_shared<runtime::live_location_reader_t> (
+          provider);
+    }();
     actor_gateway_runtime.on_join_entry_spot (
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), weak_mesh_lookup,
-       mesh_node_service] (actor_ref_t actor, zlink::message_t request, std::string content_type,
-                           std::chrono::steady_clock::time_point deadline,
-                           bool completion_requested) -> task_t<detail::actor_join_reply_t> {
+       live_locations] (actor_ref_t actor, zlink::message_t request, std::string content_type,
+                        std::chrono::steady_clock::time_point deadline,
+                        bool completion_requested) -> task_t<detail::actor_join_reply_t> {
           const auto lookup = weak_mesh_lookup.lock ();
-          auto *const placement = lookup ? mesh_node_service : nullptr;
           const auto mesh = lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr;
           if (!mesh)
               throw framework_exception_t (framework_error_kind_t::not_found,
@@ -215,8 +222,9 @@ void configure_app_actor_gateway (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           if (std::chrono::steady_clock::now () >= deadline)
               co_return co_await mesh->fail_actor_join_start (actor, deadline, {});
-          const auto target =
-            co_await runtime::await_result (placement->select_actor_entry_spot (actor, deadline));
+          const auto target = co_await runtime::await_result (
+            runtime::mesh_node_host_service_t::select_actor_entry_spot (mesh, live_locations, actor,
+                                                                        deadline));
           if (!target)
               co_return co_await mesh->fail_actor_join_start (actor, deadline, target.exception ());
           const auto route =

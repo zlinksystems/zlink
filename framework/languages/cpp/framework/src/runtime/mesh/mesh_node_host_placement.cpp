@@ -138,18 +138,26 @@ placement_candidates (live_location_reader_t &discovery,
 } // namespace mesh_node_host_service_detail
 
 task_t<mesh_node_descriptor_t>
-mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
-                                                   std::chrono::steady_clock::time_point deadline)
+mesh_node_host_service_t::select_actor_entry_spot (
+  std::shared_ptr<detail::mesh_node_runtime_t> source,
+  std::shared_ptr<live_location_reader_t> discovery,
+  actor_ref_t actor,
+  std::chrono::steady_clock::time_point deadline)
 {
-    const auto source = co_await find_local_actor_node_async (actor.mesh_name (), actor.node_rid ());
-    if (!source)
+    if (!source || !discovery)
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
+    if (!actor.node_rid ().empty ()) {
+        const auto local_rid = co_await source->routing_id_async ();
+        if (!local_rid || local_rid->to_string () != actor.node_rid ().value ())
+            co_return result_t<mesh_node_descriptor_t>::failure (
+              framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
+    }
     const auto identity = co_await source->identity_async ();
     const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
-      _services->get_required<live_location_reader_t> (), identity.first,
-      placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
-      source, deadline, [] (const mesh_node_descriptor_t &) { return false; });
+      *discovery, identity.first, placement_object_kind_t::actor,
+      std::string (detail::actor_ref_access_t::actor_type (actor)), source, deadline,
+      [] (const mesh_node_descriptor_t &) { return false; });
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "No compatible Entry Spot target is available");

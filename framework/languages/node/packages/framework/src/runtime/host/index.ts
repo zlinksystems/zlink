@@ -549,7 +549,10 @@ export class ZLinkFrameworkRuntimeHost
       metrics: this.metrics,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      nativeActorMeshNameProvider: () => this.meshRouters.primaryMeshName(),
+      nativeActorMeshNameProvider: () =>
+        this.options.registration.spotNodes.size === 1
+          ? this.meshRouters.primaryMeshName()
+          : undefined,
       actorAuthorityFenceResolver: async (actorId, signal, bindTarget) => {
         const resolver = this.createActorLocationResolver();
         if (resolver === undefined) return undefined;

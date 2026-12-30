@@ -144,7 +144,8 @@ export class ZLinkActorRuntimeOptionsFactory {
         readonly projection: ZLinkRemoteBoundSessionTarget;
       }
     >();
-    const sessionBindingNode = (meshName: string) => this.options.resolveMeshNode(meshName);
+    const sessionBindingNode = (meshName: string | undefined) =>
+      this.options.resolveMeshNode(meshName);
     const projectBoundSession = (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
@@ -190,8 +191,8 @@ export class ZLinkActorRuntimeOptionsFactory {
         admission: this.options.admission,
         messageFlow: () => this.options.messageFlow?.(),
         dispatchErrors: this.options.dispatchErrors,
-        node: (meshName: string) => this.options.requireMeshNode(meshName),
-        completionTableProvider: (meshName: string) =>
+        node: (meshName: string | undefined) => this.options.requireMeshNode(meshName),
+        completionTableProvider: (meshName: string | undefined) =>
           this.options.resolveMeshCompletions(meshName),
         spotRouteResolver,
         selectEntrySpot: spotRouteResolver === undefined ? undefined : this.options.selectEntrySpot,
@@ -245,13 +246,14 @@ export class ZLinkActorRuntimeOptionsFactory {
       shutdownSignal: this.options.shutdownSignal(),
       metrics: this.options.metrics,
       admission: this.options.admission,
-      nativeActorNodeProvider: (meshName: string) => this.options.resolveMeshNode(meshName),
+      nativeActorNodeProvider: (meshName: string | undefined) =>
+        this.options.resolveMeshNode(meshName),
       sessionBindingNode,
       projectBoundSession: (actor, meshName) => {
         const projection = projectBoundSession(actor, meshName);
         return projection === unresolvedSessionRoute ? null : projection;
       },
-      nativeActorCompletionTableProvider: (meshName: string) =>
+      nativeActorCompletionTableProvider: (meshName: string | undefined) =>
         this.options.resolveMeshCompletions(meshName),
       locationLifecycle: this.options.locationLifecycle(),
       boundSessionFactory: (actorId, owner) =>
@@ -319,7 +321,7 @@ export class ZLinkActorRuntimeOptionsFactory {
           reportError: this.options.reportBoundSessionSendError,
           flowCreationEnabled: this.options.flowCreationEnabled
         }),
-      actorCreatedNodeRidProvider: (meshName: string) => {
+      actorCreatedNodeRidProvider: (meshName: string | undefined) => {
         const node = this.options.resolveMeshNode(meshName);
         return node === undefined ? undefined : String(node.status().routingId);
       },

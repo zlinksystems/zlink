@@ -67,7 +67,9 @@ export interface ZLinkLocalNativeActorJoinOptions {
   ) => Promise<void>;
   readonly reportSourceLeaveError: (error: unknown) => void;
   readonly postCommitBinder?: ZLinkPostCommitActorBinder;
-  readonly completionTableProvider: (meshName: string) => ZLinkMeshCompletionTable | undefined;
+  readonly completionTableProvider: (
+    meshName: string | undefined
+  ) => ZLinkMeshCompletionTable | undefined;
   readonly actorJoinRelocation?: ZLinkActorJoinRelocation;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
 }
@@ -607,7 +609,7 @@ export class ZLinkLocalNativeActorJoin {
     };
   }
 
-  private requireCompletions(meshName: string): ZLinkMeshCompletionTable {
+  private requireCompletions(meshName: string | undefined): ZLinkMeshCompletionTable {
     const completions = this.options.completionTableProvider(meshName);
     if (completions === undefined) {
       throw createInternalFrameworkException(

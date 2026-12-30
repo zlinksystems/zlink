@@ -973,12 +973,17 @@ export class ZLinkSpotNodeRuntimeManager {
     return this.meshCompletions.get(meshName);
   }
 
-  resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode | undefined {
+  private resolveMeshName(meshName: string | undefined): string | undefined {
     const trimmed = meshName?.trim();
     if (trimmed !== undefined && trimmed.length > 0) {
-      return this.meshNodes.get(trimmed);
+      return trimmed;
     }
-    return this.meshNodes.size === 1 ? this.meshNodes.values().next().value : undefined;
+    return this.meshNodes.size === 1 ? this.meshNodes.keys().next().value : undefined;
+  }
+
+  resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode | undefined {
+    const resolved = this.resolveMeshName(meshName);
+    return resolved === undefined ? undefined : this.meshNodes.get(resolved);
   }
 
   requireMeshNode(meshName: string | undefined): ZLinkBackendMeshNode {
@@ -995,23 +1000,13 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   resolveMeshCompletionTable(meshName: string | undefined): ZLinkMeshCompletionTable | undefined {
-    const trimmed = meshName?.trim();
-    if (trimmed !== undefined && trimmed.length > 0) {
-      return this.meshCompletions.get(trimmed);
-    }
-    if (this.meshNodes.size !== 1) return undefined;
-    const soleMeshName = this.meshNodes.keys().next().value;
-    return soleMeshName === undefined ? undefined : this.meshCompletions.get(soleMeshName);
+    const resolved = this.resolveMeshName(meshName);
+    return resolved === undefined ? undefined : this.meshCompletions.get(resolved);
   }
 
   resolveEntryActivation(meshName: string | undefined): ZLinkEntrySpotActivation | undefined {
-    const trimmed = meshName?.trim();
-    if (trimmed !== undefined && trimmed.length > 0) {
-      return this.entryActivations.get(trimmed);
-    }
-    if (this.meshNodes.size !== 1) return undefined;
-    const soleMeshName = this.meshNodes.keys().next().value;
-    return soleMeshName === undefined ? undefined : this.entryActivations.get(soleMeshName);
+    const resolved = this.resolveMeshName(meshName);
+    return resolved === undefined ? undefined : this.entryActivations.get(resolved);
   }
 
   get primaryMeshNode(): ZLinkBackendMeshNode | undefined {

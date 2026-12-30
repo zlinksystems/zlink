@@ -182,17 +182,14 @@ mesh_node_host_service_t::mesh_node_host_service_t (
     _lookup = std::make_shared<mesh_lookup_t> ();
     _nodes.reserve (_registrations.size ());
     _lookup->nodes.reserve (_registrations.size ());
-    _lookup->spot_states.reserve (_registrations.size ());
     for (const auto &registration : _registrations) {
         auto node = std::make_shared<detail::mesh_node_runtime_t> (registration);
         node->bind_serializers (serializers);
         if (registration) {
             _lookup->nodes_by_mesh.emplace (registration->mesh_name, node);
-            if (registration->spot_state) {
-                _lookup->spot_states.push_back (registration->spot_state);
+            if (registration->spot_state)
                 _lookup->spot_states_by_mesh.emplace (registration->mesh_name,
                                                       registration->spot_state);
-            }
         }
         _lookup->nodes.push_back (node);
         _nodes.push_back (std::move (node));
@@ -213,9 +210,10 @@ std::shared_ptr<detail::spot_node_builder_state_t>
 mesh_node_host_service_t::mesh_lookup_t::find_spot_state (
   std::string_view mesh_name) const noexcept
 {
-    if (mesh_name.empty ())
-        return spot_states.size () == 1 ? spot_states.front () : nullptr;
-    const auto found = spot_states_by_mesh.find (mesh_name);
+    const auto node = find_mesh_node (mesh_name);
+    if (!node)
+        return nullptr;
+    const auto found = spot_states_by_mesh.find (node->mesh_name ());
     return found != spot_states_by_mesh.end () ? found->second : nullptr;
 }
 
