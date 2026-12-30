@@ -359,6 +359,16 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     _bound_session_requests->erase (found);
                 }
             }
+            if (!pending) {
+                std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
+                const auto found = _local_hop_bound_session_requests->find (op_key);
+                if (found != _local_hop_bound_session_requests->end ()
+                    && found->second.binding_generation == wire_reply.source_binding_generation
+                    && found->second.session_sequence == wire_reply.source_session_sequence) {
+                    pending = std::move (found->second);
+                    _local_hop_bound_session_requests->erase (found);
+                }
+            }
             if (!pending)
                 return raw_mesh_pump_result_t::infrastructure;
             if (wire_reply.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
@@ -393,11 +403,20 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (control.has_reply_relay ()) {
                 const auto relay = protocol::read_reply_relay (control.reply_relay ());
                 std::optional<std::tuple<std::string, std::uint64_t, std::uint64_t>> target_binding;
+                const auto op_key = std::make_pair (relay.operation.high, relay.operation.low);
                 {
                     std::lock_guard lock (*_bound_session_requests_mutex);
-                    const auto found = _bound_session_requests->find (
-                      std::make_pair (relay.operation.high, relay.operation.low));
+                    const auto found = _bound_session_requests->find (op_key);
                     if (found != _bound_session_requests->end ()) {
+                        target_binding.emplace (found->second.actor_id,
+                                                found->second.object_generation,
+                                                found->second.binding_generation);
+                    }
+                }
+                if (!target_binding) {
+                    std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
+                    const auto found = _local_hop_bound_session_requests->find (op_key);
+                    if (found != _local_hop_bound_session_requests->end ()) {
                         target_binding.emplace (found->second.actor_id,
                                                 found->second.object_generation,
                                                 found->second.binding_generation);

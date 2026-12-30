@@ -1927,13 +1927,21 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
     if (!owner || !owner->first->request_identity (owner->second, operation))
         return false;
     std::optional<pending_bound_session_request_t> bound_session;
+    const auto op_key = std::make_pair (operation.high, operation.low);
     {
         std::lock_guard lock (*_bound_session_requests_mutex);
-        const auto found =
-          _bound_session_requests->find (std::make_pair (operation.high, operation.low));
+        const auto found = _bound_session_requests->find (op_key);
         if (found != _bound_session_requests->end ()) {
             bound_session = std::move (found->second);
             _bound_session_requests->erase (found);
+        }
+    }
+    if (!bound_session) {
+        std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
+        const auto found = _local_hop_bound_session_requests->find (op_key);
+        if (found != _local_hop_bound_session_requests->end ()) {
+            bound_session = std::move (found->second);
+            _local_hop_bound_session_requests->erase (found);
         }
     }
     if (bound_session) {
@@ -1984,15 +1992,15 @@ void raw_mesh_node_owner_t::register_local_bound_session_request (
 {
     if (!operations || binding_generation == 0 || session_sequence == 0)
         return;
-    std::lock_guard lock (*_bound_session_requests_mutex);
-    for (auto it = _bound_session_requests->begin (); it != _bound_session_requests->end ();) {
-        if (it->second.local_hop
-            && (!it->second.operations || !it->second.operations->contains (it->second.operation)))
-            it = _bound_session_requests->erase (it);
+    std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
+    for (auto it = _local_hop_bound_session_requests->begin ();
+         it != _local_hop_bound_session_requests->end ();) {
+        if (!it->second.operations || !it->second.operations->contains (it->second.operation))
+            it = _local_hop_bound_session_requests->erase (it);
         else
             ++it;
     }
-    _bound_session_requests->insert_or_assign (
+    _local_hop_bound_session_requests->insert_or_assign (
       std::make_pair (operation.high, operation.low),
       pending_bound_session_request_t{std::move (operations),
                                       operation,
@@ -2002,15 +2010,14 @@ void raw_mesh_node_owner_t::register_local_bound_session_request (
                                       binding_generation,
                                       session_sequence,
                                       {},
-                                      std::move (reply_submission),
-                                      true});
+                                      std::move (reply_submission)});
 }
 
 void raw_mesh_node_owner_t::erase_local_bound_session_request (
   foundation::call_id_t operation) noexcept
 {
-    std::lock_guard lock (*_bound_session_requests_mutex);
-    _bound_session_requests->erase (std::make_pair (operation.high, operation.low));
+    std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
+    _local_hop_bound_session_requests->erase (std::make_pair (operation.high, operation.low));
 }
 
 bool raw_mesh_node_owner_t::deliver_bound_session_reply (
