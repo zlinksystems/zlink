@@ -3302,11 +3302,7 @@ export class DefaultZLinkSpotManager {
         }
       };
       await activation.serial.executeLifecycleOperation(() =>
-        activation.serial.execute(() =>
-          typeof activation.runJoinedActor === 'function'
-            ? activation.runJoinedActor(actorId, runJoined)
-            : runJoined()
-        )
+        activation.serial.execute(() => activation.runJoinedActor(actorId, runJoined))
       );
     }
     try {

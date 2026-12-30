@@ -2559,16 +2559,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             RoutingId entryNodeRid,
             String entrySpotId,
             long entrySpotGeneration,
-            long deadlineNanos) {
-        return commitEntryLocation(
-                actor, entryNodeRid, entrySpotId, entrySpotGeneration, deadlineNanos, null);
-    }
-
-    public CompletionStage<Void> commitEntryLocation(
-            ZLinkActor actor,
-            RoutingId entryNodeRid,
-            String entrySpotId,
-            long entrySpotGeneration,
             long deadlineNanos,
             java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         DefaultActorContext context = requireContext(actor);

@@ -675,10 +675,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return handlerCatalog;
     }
 
-    CompletionStage<Void> runJoined(ZLinkActor actor, Supplier<CompletionStage<Void>> callback) {
-        return runJoined(actor, null, callback);
-    }
-
     CompletionStage<Void> runJoined(
             ZLinkActor actor,
             java.util.UUID relocationId,

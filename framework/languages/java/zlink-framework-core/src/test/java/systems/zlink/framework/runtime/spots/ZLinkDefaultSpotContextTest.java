@@ -1303,7 +1303,11 @@ final class ZLinkDefaultSpotContextTest {
         }
 
         @Override
-        CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining) {
+        CompletionStage<Void> leaveActor(
+                ZLinkActor actor,
+                String source,
+                boolean joining,
+                java.util.function.Supplier<java.util.UUID> joiningRelocationId) {
             return CompletableFuture.completedFuture(null);
         }
 

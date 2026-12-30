@@ -599,3 +599,202 @@ test(
     }
   }
 );
+
+test(
+  'detached leaveActor from remote Join OnJoinedActor is rejected when Store read resumes after callback ends',
+  { timeout: 60_000 },
+  async () => {
+    const baseStore = new framework.ZLinkInMemoryLocationStore();
+    let holdCommitRead = false;
+    let holdNormalizeWrite = false;
+    let leaveReadCount = 0;
+    const commitReadEntered = deferred();
+    const releaseCommitRead = deferred();
+    const normalizeWriteEntered = deferred();
+    const releaseNormalizeWrite = deferred();
+
+    const locations = new Proxy(baseStore, {
+      get(target, prop, receiver) {
+        if (prop === 'readAuthority') {
+          return async (key, signal) => {
+            const result = await target.readAuthority(key, signal);
+            if (holdCommitRead && String(key?.value ?? key).includes('player')) {
+              leaveReadCount += 1;
+              if (leaveReadCount === 2) {
+                holdCommitRead = false;
+                commitReadEntered.resolve();
+                await releaseCommitRead.promise;
+              }
+            }
+            return result;
+          };
+        }
+        if (prop === 'compareExchangeAuthority') {
+          return async (key, expectedVersion, mutation, signal) => {
+            if (holdNormalizeWrite && String(key?.value ?? key).includes('player')) {
+              holdNormalizeWrite = false;
+              normalizeWriteEntered.resolve();
+              await releaseNormalizeWrite.promise;
+            }
+            return await target.compareExchangeAuthority(key, expectedVersion, mutation, signal);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+
+    const events = [];
+    const apps = [];
+    const detachedLeaveResult = deferred();
+
+    class Join {
+      constructor(spotId = '') {
+        this.spotId = spotId;
+      }
+    }
+    class Probe {}
+
+    class Player {
+      constructor(context) {
+        this.context = context;
+      }
+      async onJoinCompleted(result) {
+        events.push(`completed:${result.status}`);
+      }
+    }
+    class Factory {
+      create(context) {
+        return new Player(context);
+      }
+    }
+    class Entry {
+      constructor(context) {
+        this.context = context;
+      }
+      async onJoinedActor() {
+        events.push('entry:joined');
+      }
+    }
+    class Room {
+      constructor(context) {
+        this.context = context;
+      }
+      async onJoinedActor(actor) {
+        events.push('room:joined-start');
+        holdCommitRead = true;
+        holdNormalizeWrite = true;
+        this.context
+          .leaveActor(actor)
+          .then(
+            () => detachedLeaveResult.resolve('left'),
+            () => detachedLeaveResult.resolve('failed')
+          );
+        await commitReadEntered.promise;
+        events.push('room:joined-end');
+      }
+      async onLeaveActor() {
+        events.push('room:left');
+      }
+    }
+    class JoinHandler {
+      async handle(_spot, actor, _context, message) {
+        actor.context.joinSpot(message.spotId).defer();
+      }
+    }
+    class ProbeHandler {
+      async handle(spot) {
+        return { spot: spot instanceof Room ? 'room' : 'entry' };
+      }
+    }
+    class RoomProbeHandler extends ProbeHandler {}
+    nest.zlinkEntrySpotActorSendHandler({
+      entrySpot: () => Entry,
+      actor: () => Player,
+      packetName: 'Join'
+    })(JoinHandler);
+    nest.zlinkEntrySpotActorRequestHandler({
+      entrySpot: () => Entry,
+      actor: () => Player,
+      packetName: 'Probe'
+    })(ProbeHandler);
+    nest.zlinkSpotActorRequestHandler({
+      spot: () => Room,
+      actor: () => Player,
+      packetName: 'Probe'
+    })(RoomProbeHandler);
+
+    async function start(name) {
+      const builder = nest.zlinkFramework().addLocationStore(locations);
+      builder.configureLocations().pollingIntervalMs(20);
+      const mesh = builder
+        .addRouteMesh(MESH)
+        .setRoutingIdPrefix(name)
+        .listen('tcp://127.0.0.1:0');
+      mesh
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'Player')
+        .addActorFactory('Player', Factory, (factory) => factory.recreateOnRelocation())
+        .addSpotFactory(name, Room, (factory) => {
+          factory.recreateOnRelocation();
+          factory.executionMode(framework.ZLinkUserSpotExecutionMode.SpotWide);
+        });
+      class Host {}
+      Module({
+        imports: [nest.ZLinkModule.forRoot(builder.build())],
+        providers: [JoinHandler, ProbeHandler, RoomProbeHandler]
+      })(Host);
+      const app = await NestFactory.createApplicationContext(Host, {
+        logger: false,
+        abortOnError: false
+      });
+      apps.push(app);
+      return app;
+    }
+
+    try {
+      const source = await start('source');
+      const target = await start('target');
+      for (const app of apps) {
+        assert.ok(
+          await waitFor(
+            () => app.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(MESH).readyPeerCount === 1,
+            10_000
+          ),
+          'peer ready'
+        );
+      }
+      await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
+      await target
+        .get(nest.ZLINK_SPOT_MANAGER)
+        .getOrCreate('room', 'target')
+        .inMesh(MESH)
+        .submit();
+
+      events.length = 0;
+      const client = source.get(nest.ZLINK_ACTOR_CLIENT);
+      await client.sendToActor('player', new Join('room')).submit();
+
+      await normalizeWriteEntered.promise;
+      releaseCommitRead.resolve();
+      const outcome = await detachedLeaveResult.promise;
+      assert.equal(outcome, 'failed', `detached leave must fail: ${JSON.stringify(events)}`);
+      releaseNormalizeWrite.resolve();
+
+      assert.ok(
+        await waitFor(() => events.includes('completed:accepted'), 10_000),
+        `events: ${JSON.stringify(events)}`
+      );
+      assert.equal(events.includes('room:left'), false, `events: ${JSON.stringify(events)}`);
+      const probe = await client.requestToActor('player', new Probe()).timeout(5_000).submit();
+      assert.equal(probe.spot, 'room');
+    } finally {
+      releaseCommitRead.resolve();
+      releaseNormalizeWrite.resolve();
+      for (const app of apps.reverse()) {
+        await Promise.race([app.close(), delay(5_000, undefined, { ref: false })]);
+      }
+    }
+  }
+);

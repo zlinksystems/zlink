@@ -299,11 +299,7 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         canonicalJoin,
                         payload,
                         host::actorJoinPreparationTime,
-                        actor ->
-                                host.notifySpotActorJoined(
-                                        entrySpot,
-                                        actor,
-                                        java.util.UUID.fromString(request.transferId())),
+                        actor -> host.notifySpotActorJoined(entrySpot, actor),
                         actorId ->
                                 CompletableFuture.completedFuture(
                                         ZLinkSpotActorJoinResult.accept()),

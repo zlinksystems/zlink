@@ -94,8 +94,10 @@ final class SpotLeaveAfterTransferIntegrationTest {
     private static Map<String, CompletableFuture<Void>> joins;
     private static volatile boolean leaveInsideJoined;
     private static volatile boolean leaveOutsideJoined;
+    private static volatile boolean leaveDetachedInsideJoined;
     private static CompletableFuture<String> leaveInsideJoinedResult;
     private static CompletableFuture<String> leaveOutsideJoinedResult;
+    private static CompletableFuture<String> leaveDetachedInsideJoinedResult;
     private static List<String> joinedLeaveTimeline;
     private static CompletableFuture<String> completionSpot;
     private static volatile boolean entryFails;
@@ -131,8 +133,10 @@ final class SpotLeaveAfterTransferIntegrationTest {
         joins = new ConcurrentHashMap<>();
         leaveInsideJoined = false;
         leaveOutsideJoined = false;
+        leaveDetachedInsideJoined = false;
         leaveInsideJoinedResult = new CompletableFuture<>();
         leaveOutsideJoinedResult = new CompletableFuture<>();
+        leaveDetachedInsideJoinedResult = new CompletableFuture<>();
         joinedLeaveTimeline = new CopyOnWriteArrayList<>();
         completionSpot = new CompletableFuture<>();
         entryFails = false;
@@ -494,6 +498,52 @@ final class SpotLeaveAfterTransferIntegrationTest {
                 });
     }
 
+    /**
+     * When OnJoinedActor starts leaveActor without awaiting it and returns while the Store read is
+     * still in flight, the resumed commit must not be exempted.
+     */
+    @Test
+    void detachedLeaveResumingAfterOnJoinedActorEndsIsRejected() throws Exception {
+        leaveDetachedInsideJoined = true;
+        leavesSubmitted.complete(null);
+        leaveCallbacksDone = new CountDownLatch(1);
+        var releaseRead = new CompletableFuture<Void>();
+        var releaseNormalize = new CompletableFuture<Void>();
+        var normalizeEntered = new CompletableFuture<Void>();
+        store.releaseRoutedRead = releaseRead;
+        store.routedWrites = releaseNormalize;
+        store.routedWriteEntered = normalizeEntered;
+        var driver =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                normalizeEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                                releaseRead.complete(null);
+                                leaveDetachedInsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                            } catch (Exception ignored) {
+                            } finally {
+                                releaseRead.complete(null);
+                                releaseNormalize.complete(null);
+                            }
+                        });
+        try {
+            runInRoom(
+                    List.of(ROUTED),
+                    (runtime, room) -> {
+                        assertEquals(
+                                "failed",
+                                leaveDetachedInsideJoinedResult.get(
+                                        WAIT_SECONDS, TimeUnit.SECONDS));
+                        assertEquals(ROOM, request(runtime, new Probe()));
+                        assertEquals(List.of(), leaveCallbacks);
+                    });
+        } finally {
+            releaseRead.complete(null);
+            releaseNormalize.complete(null);
+            driver.join();
+        }
+    }
+
     @FunctionalInterface
     private interface RoomScenario {
         void run(ZLinkFrameworkRuntime runtime, SpotRef room) throws Exception;
@@ -651,12 +701,25 @@ final class SpotLeaveAfterTransferIntegrationTest {
     private static final class LeaveStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicBoolean failNextRoutedWrite = new AtomicBoolean();
+        private final AtomicBoolean holdNextRoutedRead = new AtomicBoolean();
+        private volatile CompletableFuture<Void> routedReadEntered = new CompletableFuture<>();
+        private volatile CompletableFuture<Void> releaseRoutedRead =
+                CompletableFuture.completedFuture(null);
+        private volatile CompletableFuture<Void> routedWriteEntered = new CompletableFuture<>();
         private volatile CompletableFuture<Void> routedWrites =
                 CompletableFuture.completedFuture(null);
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (key.value().contains(ROUTED) && holdNextRoutedRead.compareAndSet(true, false)) {
+                return inner.read(key, cancellation)
+                        .thenCompose(
+                                result -> {
+                                    routedReadEntered.complete(null);
+                                    return releaseRoutedRead.thenApply(ignored -> result);
+                                });
+            }
             return inner.read(key, cancellation);
         }
 
@@ -670,6 +733,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                             mutation instanceof ZLinkStorePut put
                                                     && put.key().value().contains(ROUTED));
             if (!routed) return inner.write(request, cancellation);
+            routedWriteEntered.complete(null);
             return failNextRoutedWrite.compareAndSet(true, false)
                     ? CompletableFuture.failedFuture(
                             new IllegalStateException("leave commit failed"))
@@ -837,6 +901,17 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                                     + roomActors.isMoving(actor));
                                     return null;
                                 });
+            }
+            if (leaveDetachedInsideJoined) {
+                store.holdNextRoutedRead.set(true);
+                context.leaveActor(actor)
+                        .handle(
+                                (ignored, failure) -> {
+                                    leaveDetachedInsideJoinedResult.complete(
+                                            failure == null ? "left" : "failed");
+                                    return null;
+                                });
+                return store.routedReadEntered.copy().orTimeout(WAIT_SECONDS, TimeUnit.SECONDS);
             }
             if (!leaveInsideJoined) return CompletableFuture.completedFuture(null);
             joinedLeaveTimeline.add("room:joined-start");

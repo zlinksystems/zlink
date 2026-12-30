@@ -3095,20 +3095,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const read = requireAuthority(store, key, signal);
     const current = await (signal === undefined ? read : raceAbort(read, signal));
     signal?.throwIfAborted();
-    const activeStage =
-      exemptRelocationId !== undefined ? this.activeActorJoinFinalizations.get(actorId) : undefined;
-    const skipStage =
-      exemptRelocationId !== undefined &&
-      activeStage?.staging.envelope.aggregateId === exemptRelocationId
-        ? activeStage
-        : undefined;
-    await this.waitForPreviousTarget(
-      key,
-      current,
-      skipStage === undefined ? undefined : exemptRelocationId,
-      signal,
-      skipStage
-    );
+    await this.waitForPreviousTarget(key, current, exemptRelocationId, signal);
   }
 
   private findTargetStage(relocationId: string): LocalStage | undefined {
@@ -3124,8 +3111,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     key: ZLinkAuthorityKey,
     authority: ZLinkAuthoritySnapshot,
     relocationId: string | undefined,
-    signal?: AbortSignal,
-    skipStage?: LocalStage
+    signal?: AbortSignal
   ): Promise<ZLinkAuthoritySnapshot> {
     const previous = authority.relocation;
     if (
@@ -3140,12 +3126,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       previous === undefined
         ? [...this.targetStages.values()].find(
             (stage) =>
-              stage !== skipStage &&
+              stage.staging.envelope.aggregateId !== relocationId &&
               stage.committedRows !== undefined &&
               stage.staging.hidden.has(key.value)
           )
         : this.findTargetStage(previous.relocationId);
-    if (targetStage !== undefined && targetStage === skipStage) return authority;
     const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
     if (terminal !== undefined)

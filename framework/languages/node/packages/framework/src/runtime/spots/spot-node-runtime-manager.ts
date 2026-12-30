@@ -1063,7 +1063,7 @@ export class ZLinkSpotNodeRuntimeManager {
     if (this.options.registration.spotNodes.get(meshName)?.entrySpotType !== undefined) {
       await this.ensureEntryActivation(meshName);
     }
-    const activation = this.entryActivations.get(meshName) ?? this.primaryEntryActivation();
+    const activation = this.entryActivations.get(meshName);
     if (activation === undefined) return;
     await activation.notifyJoinActor(actor, signal, (error) =>
       reportActorJoinCallbackFailure(

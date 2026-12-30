@@ -6522,11 +6522,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     @Override
-    CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining) {
-        return leaveActor(actor, source, joining, null);
-    }
-
-    @Override
     CompletionStage<Void> leaveActor(
             ZLinkActor actor, String source, boolean joining, Supplier<UUID> joiningRelocationId) {
         if (actor == null) {

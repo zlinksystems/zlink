@@ -222,17 +222,6 @@ final class ZLinkActorLocationCoordinator {
             RoutingId nodeRid,
             String entrySpotId,
             long entrySpotGeneration,
-            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
-                    cancellation) {
-        return actorMovedToEntrySpot(
-                actor, nodeRid, entrySpotId, entrySpotGeneration, cancellation, null);
-    }
-
-    CompletionStage<Void> actorMovedToEntrySpot(
-            ZLinkActor actor,
-            RoutingId nodeRid,
-            String entrySpotId,
-            long entrySpotGeneration,
             systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation cancellation,
             java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         if (lifecycle == null) {
