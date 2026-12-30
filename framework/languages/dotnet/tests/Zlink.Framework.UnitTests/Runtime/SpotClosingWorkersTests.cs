@@ -2,12 +2,14 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -390,13 +392,16 @@ public sealed class SpotClosingWorkersTests
         try
         {
             var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
-            var created = Assert.IsType<ZLinkSpotCreateResult.Created>(
-                await spots.GetOrCreate("cancel-before-run", UserType).Async()
-            );
+            _ = await spots
+                .GetOrCreate("cancel-before-run", UserType)
+                .InMesh(Mesh)
+                .Request(ZLinkMessage.Empty)
+                .Timeout(Wait)
+                .Async();
 
-            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-            var activation = runtime.SpotCatalog.TryGetActivation("cancel-before-run");
-            Assert.NotNull(activation);
+            var activation = Assert.IsAssignableFrom<ZLinkSpotActivation>(
+                probe.Contexts["cancel-before-run"]
+            );
 
             using var canceled = new CancellationTokenSource();
             canceled.Cancel();
@@ -418,28 +423,37 @@ public sealed class SpotClosingWorkersTests
     [Fact]
     public async Task ActorSubmittedWorker_IsWaitedBySubmittingSpot_BeforeOnClosing()
     {
-        var probe = new SpotProbe();
+        var probe = new SpotProbe { SubmitWorkerOnActorJoin = true };
         using var host = BuildHost(probe);
         await host.StartAsync();
         try
         {
             var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
-            var created = Assert.IsType<ZLinkSpotCreateResult.Created>(
-                await spots.GetOrCreate("actor-worker-spot", UserType).Async()
-            );
-            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-            var activation = runtime.SpotCatalog.TryGetActivation("actor-worker-spot");
-            Assert.NotNull(activation);
+            var created = await spots
+                .GetOrCreate("actor-worker-spot", UserType)
+                .InMesh(Mesh)
+                .Request(ZLinkMessage.Empty)
+                .Timeout(Wait)
+                .Async();
+            var actors = host.Services.GetRequiredService<IZLinkActorManager>();
+            _ = await actors
+                .GetOrCreate("actor-w-1", "probe-actor")
+                .InMesh(Mesh)
+                .Request(ZLinkMessage.Empty)
+                .Timeout(Wait)
+                .Async();
+            var actorClient = host.Services.GetRequiredService<IZLinkActorClient>();
+            _ = await actorClient
+                .RequestToActor("actor-w-1", new JoinSpotCommand("actor-worker-spot"))
+                .Timeout(Wait)
+                .Async<JoinSpotAck>();
 
-            var actor = new ProbeActor("actor-w-1");
-            await activation.JoinActorAsync(actor, CancellationToken.None);
-
-            // Submit worker while Actor is a member of this Spot, then leave before closing.
-            using var worker = StartHeldWorker(probe.ContextOf("actor-worker-spot"), io: true);
+            await probe.ActorLeftSignal.Task.WaitAsync(Wait);
+            using var worker = probe.ActorHeldWorker;
+            Assert.NotNull(worker);
             await worker.WaitStartedAsync();
-            await activation.LeaveActorAsync(actor, CancellationToken.None);
 
-            var closeTask = spots.Close(created.Ref).Async().AsTask();
+            var closeTask = spots.CloseAsync(created.Spot).AsTask();
             await Task.Delay(40);
             Assert.False(closeTask.IsCompleted);
             Assert.Equal(0, probe.ClosingCount("actor-worker-spot"));
@@ -506,6 +520,10 @@ public sealed class SpotClosingWorkersTests
                     var server = mesh.Objects().Server();
                     server
                         .AddEntrySpot<ProbeEntrySpot>()
+                        .AddActorFactory<ProbeActor, ProbeActorFactory>(
+                            "probe-actor",
+                            f => f.DisableRelocation()
+                        )
                         .AddSpotFactory<ProbeUserSpot>(UserType, f => f.DisableRelocation())
                         .AddInstanceSpotFactory<ProbeInstanceSpot>(
                             InstanceType,
@@ -589,6 +607,10 @@ public sealed class SpotClosingWorkersTests
         public ConcurrentDictionary<string, TaskCompletionSource> ClosedSignals { get; } = new();
         public bool RunWorkerInClosing { get; init; }
         public bool HoldOnClosing { get; init; }
+        public bool SubmitWorkerOnActorJoin { get; init; }
+        public HeldWorker? ActorHeldWorker { get; set; }
+        public TaskCompletionSource ActorLeftSignal { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int CallbackWorkerResult { get; set; }
         public TaskCompletionSource ClosingEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -652,18 +674,97 @@ public sealed class SpotClosingWorkersTests
         ) => ValueTask.FromResult(new PingReply(request.Text));
     }
 
-    private sealed class ProbeEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot
+    private sealed record JoinSpotCommand(string SpotId);
+
+    private sealed record JoinSpotAck;
+
+    private sealed class ProbeActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+    }
+
+    private sealed class ProbeActorFactory : IZLinkActorFactory<ProbeActor>
+    {
+        public ValueTask<ProbeActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new ProbeActor(context));
+    }
+
+    private sealed class JoinSpotHandler
+        : IZLinkEntrySpotActorRequestHandler<
+            ProbeEntrySpot,
+            ProbeActor,
+            JoinSpotCommand,
+            JoinSpotAck
+        >
+    {
+        public ValueTask<JoinSpotAck> HandleAsync(
+            ProbeEntrySpot spot,
+            ProbeActor actor,
+            IZLinkMessageContext context,
+            JoinSpotCommand request,
+            CancellationToken cancellationToken
+        )
+        {
+            actor.Context.JoinSpot(request.SpotId).Defer();
+            return ValueTask.FromResult(new JoinSpotAck());
+        }
+    }
+
+    private sealed class ProbeEntrySpot(IZLinkEntrySpotContext context)
+        : IZLinkEntrySpot<ProbeActor>
     {
         public IZLinkEntrySpotContext Context { get; } = context;
 
-        public void Configure() { }
+        public void Configure()
+        {
+            Context.Handlers.AddActorPacket<JoinSpotHandler, ProbeActor>();
+        }
+
+        public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+            ProbeActor actor,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
+
+        public ValueTask OnJoinedActorAsync(
+            ProbeActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
-    private sealed class ProbeUserSpot(IZLinkSpotContext context, SpotProbe probe) : IZLinkSpot
+    private sealed class ProbeUserSpot(IZLinkSpotContext context, SpotProbe probe)
+        : IZLinkSpot<ProbeActor>
     {
         public IZLinkSpotContext Context { get; } = context;
 
         public void Configure() => probe.Contexts[Context.SpotId] = Context;
+
+        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public async ValueTask OnJoinedActorAsync(
+            ProbeActor actor,
+            CancellationToken cancellationToken
+        )
+        {
+            if (probe.SubmitWorkerOnActorJoin)
+            {
+                probe.ActorHeldWorker = StartHeldWorker(Context, io: true);
+                await Context.LeaveActorAsync(actor, cancellationToken).ConfigureAwait(false);
+                probe.ActorLeftSignal.TrySetResult();
+            }
+        }
+
+        public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
 
         public ValueTask OnClosingAsync(
             ZLinkSpotClosingContext closing,
