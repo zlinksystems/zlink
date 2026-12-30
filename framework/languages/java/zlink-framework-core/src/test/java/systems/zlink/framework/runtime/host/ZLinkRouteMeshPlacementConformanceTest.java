@@ -117,19 +117,21 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                 .addEntrySpot(PlacementEntrySpot.class);
         try (var runtime = startPlacementHost(options, store);
                 var observation =
-                        new ReadyObservation(mesh, runtime.routeMeshRuntime().observe(mesh, 8))) {
+                        new MeshObservation(mesh, runtime.routeMeshRuntime().observe(mesh, 8))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
             assertTrue(renew(runtime));
-            observation.ready.get(10, TimeUnit.SECONDS);
+            observation.pending.get(10, TimeUnit.SECONDS);
+            observation.expectNext(ZLinkTopologyState.DEGRADED);
             store.unavailable = true;
             try {
                 assertFalse(renew(runtime));
-                observation.degraded.get(10, TimeUnit.SECONDS);
+                observation.pending.get(10, TimeUnit.SECONDS);
+                observation.expectNext(ZLinkTopologyState.READY);
             } finally {
                 store.unavailable = false;
             }
             assertTrue(renew(runtime));
-            observation.recovered.get(10, TimeUnit.SECONDS);
+            observation.pending.get(10, TimeUnit.SECONDS);
         }
     }
 
@@ -354,13 +356,13 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     private static final class MeshReadiness implements AutoCloseable {
         private final ZLinkFrameworkRuntime host;
-        private final List<ReadyObservation> observations = new ArrayList<>();
+        private final List<MeshObservation> observations = new ArrayList<>();
 
         MeshReadiness(ZLinkFrameworkRuntime runtime, JsonNode scenario) {
             host = runtime;
             for (JsonNode node : scenario.path("meshNodes")) {
                 observations.add(
-                        new ReadyObservation(
+                        new MeshObservation(
                                 node.path("meshName").asText(),
                                 runtime.routeMeshRuntime()
                                         .observe(node.path("meshName").asText(), 8)));
@@ -368,9 +370,9 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         }
 
         void await() throws Exception {
-            for (ReadyObservation observation : observations) {
+            for (MeshObservation observation : observations) {
                 try {
-                    observation.ready.get(10, TimeUnit.SECONDS);
+                    observation.pending.get(10, TimeUnit.SECONDS);
                 } catch (TimeoutException timeout) {
                     var current = host.routeMeshRuntime().snapshot(observation.meshName);
                     throw new AssertionError(
@@ -390,22 +392,22 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
         @Override
         public void close() {
-            observations.forEach(ReadyObservation::close);
+            observations.forEach(MeshObservation::close);
         }
     }
 
-    private static final class ReadyObservation
+    private static final class MeshObservation
             implements Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>, AutoCloseable {
         private final String meshName;
-        private final CompletableFuture<Void> ready = new CompletableFuture<>();
-        private final CompletableFuture<Void> degraded = new CompletableFuture<>();
-        private final CompletableFuture<Void> recovered = new CompletableFuture<>();
+        private CompletableFuture<Void> pending = new CompletableFuture<>();
+        private ZLinkTopologyState expected = ZLinkTopologyState.READY;
+        private long afterSequence = -1;
         private Flow.Subscription subscription;
         private volatile ZLinkObservedStatus<ZLinkMeshNodeSnapshot> last;
         private volatile int notifications;
         private volatile boolean completed;
 
-        ReadyObservation(
+        MeshObservation(
                 String meshName,
                 Flow.Publisher<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>> publisher) {
             this.meshName = meshName;
@@ -418,24 +420,26 @@ final class ZLinkRouteMeshPlacementConformanceTest {
             subscription.request(Long.MAX_VALUE);
         }
 
+        synchronized void expectNext(ZLinkTopologyState state) {
+            afterSequence = last.status().sequence();
+            expected = state;
+            pending = new CompletableFuture<>();
+        }
+
         @Override
-        public void onNext(ZLinkObservedStatus<ZLinkMeshNodeSnapshot> value) {
+        public synchronized void onNext(ZLinkObservedStatus<ZLinkMeshNodeSnapshot> value) {
             last = value;
             notifications++;
             if (meshName.equals(value.status().meshName())
-                    && value.status().state() == ZLinkTopologyState.READY) {
-                if (degraded.isDone()) recovered.complete(null);
-                ready.complete(null);
-            } else if (ready.isDone() && value.status().state() == ZLinkTopologyState.DEGRADED) {
-                degraded.complete(null);
+                    && value.status().sequence() > afterSequence
+                    && value.status().state() == expected) {
+                pending.complete(null);
             }
         }
 
         @Override
-        public void onError(Throwable failure) {
-            ready.completeExceptionally(failure);
-            degraded.completeExceptionally(failure);
-            recovered.completeExceptionally(failure);
+        public synchronized void onError(Throwable failure) {
+            pending.completeExceptionally(failure);
         }
 
         @Override
