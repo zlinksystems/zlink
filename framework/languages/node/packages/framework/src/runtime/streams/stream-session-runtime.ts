@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { requireOneWayCompletion, ZLinkSubmitStatus } from '../messaging/submission-result';
@@ -467,6 +468,20 @@ export class ZLinkStreamSessionRuntime {
     return this.creation.rejected;
   }
 
+  private callbackName?: string;
+  private callbackStarted = 0;
+
+  collectRunning(items: RunningApplication[]): void {
+    if (this.callbackName !== undefined) {
+      items.push({
+        owner: this.stream.sessionId,
+        kind: 'session',
+        name: this.callbackName,
+        started: this.callbackStarted
+      });
+    }
+  }
+
   shutdownSnapshot(): Record<string, unknown> {
     return {
       sessionId: this.stream.sessionId,
@@ -836,7 +851,13 @@ export class ZLinkStreamSessionRuntime {
       }, this.options.replacementCallbackTimeoutMs ?? DEFAULT_SESSION_REPLACEMENT_CALLBACK_TIMEOUT_MS);
 
       try {
-        await session.onActorBindingReplaced?.(this.context, actor.actorId);
+        this.callbackName = 'onActorBindingReplaced';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onActorBindingReplaced?.(this.context, actor.actorId);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         this.options.onError?.(error);
       } finally {
@@ -918,7 +939,7 @@ export class ZLinkStreamSessionRuntime {
             )
               return;
             this.stopLivenessChecks();
-            await this.stream.closeForDrain();
+            await this.stream.closeForDrain(this.stream.shutdownSignal);
             if (!this.disconnected && !this.stream.isShutdownForced()) {
               this.markDisconnected();
               await this.complete(undefined);
@@ -972,6 +993,8 @@ export class ZLinkStreamSessionRuntime {
       });
     } catch (error) {
       if (!this.stream.isShutdownForced() || !isAbortError(error)) throw error;
+      // Discarding the final control turn must not detach a running application turn.
+      await this.serial.dispose();
     }
   }
 
@@ -984,7 +1007,13 @@ export class ZLinkStreamSessionRuntime {
     this.scheduleLivenessCheck();
     this.options.metrics?.change(METRIC_NAMES.StreamConnectionsActive, 1, { transport: 'tcp' });
     this.options.metrics?.count(METRIC_NAMES.StreamConnectionsOpened, 1, { transport: 'tcp' });
-    await session.onConnected?.(this.context);
+    this.callbackName = 'onConnected';
+    this.callbackStarted = performance.now();
+    try {
+      await session.onConnected?.(this.context);
+    } finally {
+      this.callbackName = undefined;
+    }
   }
 
   private async dispatchPacket(
@@ -1139,6 +1168,8 @@ export class ZLinkStreamSessionRuntime {
             );
             releaseApplicationJobPermitBeforeHandler();
             ticketUsed?.();
+            this.callbackName = 'onDispatch';
+            this.callbackStarted = performance.now();
             try {
               const onDispatch = session.onDispatch;
               if (
@@ -1152,6 +1183,7 @@ export class ZLinkStreamSessionRuntime {
                 await onDispatch.call(session, sessionDispatchContext, frameworkPayload);
               }
             } finally {
+              this.callbackName = undefined;
               releasePermit?.();
             }
           }
@@ -1429,11 +1461,17 @@ export class ZLinkStreamSessionRuntime {
       creationFailed = session === undefined;
       if (session === undefined || this.stream.isShutdownForced()) return;
       if (error !== undefined) {
-        await session.onError?.(this.context, {
-          error: ZLinkStreamSessionError.TransportError,
-          message: error instanceof Error ? error.message : String(error),
-          ...(disconnectReason === undefined ? {} : { disconnectReason })
-        });
+        this.callbackName = 'onError';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onError?.(this.context, {
+            error: ZLinkStreamSessionError.TransportError,
+            message: error instanceof Error ? error.message : String(error),
+            ...(disconnectReason === undefined ? {} : { disconnectReason })
+          });
+        } finally {
+          this.callbackName = undefined;
+        }
         if (this.stream.isShutdownForced()) return;
       }
 
@@ -1444,7 +1482,13 @@ export class ZLinkStreamSessionRuntime {
       );
       let failure: { error: unknown } | undefined;
       try {
-        await session.onDisconnected?.(this.context);
+        this.callbackName = 'onDisconnected';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onDisconnected?.(this.context);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         failure = { error };
         throw error;
@@ -1859,14 +1903,20 @@ export class ZLinkStreamSessionNodeRuntime {
       await this.receiveLoop;
       await this.monitorLoop;
       const sessions = [...this.liveSessions()];
-      this.sessions.clear();
       for (const packet of this.availablePackets.splice(0)) packet.close();
-      for (const session of sessions) {
-        await session.dispose(shutdownSignal);
-      }
+      const results = await Promise.allSettled(
+        sessions.map((session) => session.dispose(shutdownSignal))
+      );
+      this.sessions.clear();
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure !== undefined) throw failure.reason;
     } finally {
       this.options.readablePoller.dispose();
     }
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    for (const session of this.liveSessions()) session.collectRunning(items);
   }
 
   shutdownSnapshot(): readonly Record<string, unknown>[] {

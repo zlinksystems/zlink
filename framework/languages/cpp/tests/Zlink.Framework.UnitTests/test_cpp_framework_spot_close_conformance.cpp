@@ -325,19 +325,23 @@ TEST (ZLinkFrameworkSpotCloseConformance, EntryShutdownPreservesDeadlineAndClean
 
 TEST (ZLinkFrameworkSpotCloseConformance, EntryShutdownDeadlineCancelsCleanup)
 {
-    run_and_check (nlohmann::json{{"name", "entry-shutdown-cancellation"},
-                                  {"given", {{"authority", "Ready"}, {"entryBlocks", true}}},
-                                  {"act", "shutdownEntryClosing"},
-                                  {"expect",
-                                   {{"entryDeadlinePreserved", true},
-                                    {"entryShutdownReason", true},
-                                    {"entrySharesCleanupToken", true},
-                                    {"entryStoppedAtInvocation", false},
-                                    {"entryNativeNodesAtInvocation", 1},
-                                    {"entryCleanupStopped", true},
-                                    {"entrySawCancellation", true},
-                                    {"terminalObserved", true},
-                                    {"deadlineExceeded", true}}}});
+    for (const bool pending : {false, true})
+        run_and_check (nlohmann::json{
+          {"name", "entry-shutdown-cancellation"},
+          {"given", {{"authority", "Ready"}, {"entryBlocks", true}, {"pendingStore", pending}}},
+          {"act", "shutdownEntryClosing"},
+          {"expect",
+           {{"entryDeadlinePreserved", true},
+            {"entryShutdownReason", true},
+            {"entrySharesCleanupToken", true},
+            {"entryStoppedAtInvocation", false},
+            {"entryNativeNodesAtInvocation", 1},
+            {"entryCleanupStopped", true},
+            {"entrySawCancellation", true},
+            {"terminalObserved", true},
+            {"storeWaitEnded", pending},
+            {"teardownFailed", pending},
+            {"deadlineExceeded", !pending}}}});
 }
 
 TEST (ZLinkFrameworkSpotCloseConformance, CloseAllSpotsReturnsFalseWhenCleanupCancelsDuringClosing)
@@ -398,6 +402,19 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownClosingFailureReportsTeardownF
             {"otherAuthority", "Missing"},
             {"annexAuthority", "Missing"}}}});
     }
+}
+
+TEST (ZLinkFrameworkSpotCloseConformance, HostShutdownClosingWorkers)
+{
+    run_and_check (nlohmann::json{
+      {"name", "shutdown-closing-workers"},
+      {"given", {{"authority", "Ready"}, {"onClosing", "throws"}, {"closingWorker", true}}},
+      {"act", "shutdownWithOtherRooms"},
+      {"expect",
+       {{"teardownFailed", true},
+        {"onClosingCalls", 3},
+        {"workerCompleted", true},
+        {"diagnostics", nlohmann::json::array ({"onClosingFailed"})}}}});
 }
 
 TEST (ZLinkFrameworkSpotCloseConformance, ShutdownFinishesOtherSpotsWhenOneCloseFails)

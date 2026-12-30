@@ -1,7 +1,5 @@
 'use strict';
 
-// Host relocation flow §14: a handler that ignores its cancellation does not keep the host past
-// its Shutdown deadline, and the next host can use the same address.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
@@ -29,7 +27,7 @@ async function run(t, kind, late) {
   return JSON.parse(stdout.trim().split('\n').at(-1));
 }
 
-test('shutdown returns at its deadline while a handler ignores cancellation', async (t) => {
+test('Host relocation section 14 handler order', async (t) => {
   const cases = [
     ['clientServer', 'reply'],
     ['clientServer', 'throw'],
@@ -65,12 +63,14 @@ test('shutdown returns at its deadline while a handler ignores cancellation', as
             },
             text
           );
-          assert.equal(facts.endedAtReturn, 0, text);
+          assert.equal(facts.expired, true, text);
+          assert.equal(facts.endedAtReturn, facts.entered, text);
           assert.equal(facts.sameAddress, 'started', text);
-          // The host is gone when the handler ends: its reply is not sent and its failure is not
-          // left unhandled.
           assert.equal(facts.ended, facts.entered, text);
-          for (const request of facts.requests) assert.equal(request?.reply, undefined, text);
+          if (late === 'reply' && !kind.startsWith('fanout') && !kind.endsWith('Local'))
+            assert.ok(facts.requests.some(request => request?.reply?.value === 'held'), text);
+          if (late === 'throw')
+            for (const request of facts.requests) assert.equal(request?.reply, undefined, text);
           assert.deepEqual(facts.unhandled, [], text);
         });
     })

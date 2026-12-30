@@ -306,6 +306,7 @@ class channel_host_service_t::server_loop_t
     }
 
     void seal_application_dispatch () { _source->mailbox ().close (); }
+    void expire_application () { _handler_executor->expire_application (); }
 
     void finish_replies ()
     {
@@ -320,8 +321,19 @@ class channel_host_service_t::server_loop_t
         _shutdown_deadline = deadline;
         if (_handler_executor->wait_for_application_until (deadline))
             return _source->wait_for_replies_until (deadline);
-        _source->finish_replies ();
         return false;
+    }
+
+    std::string running_application ()
+    {
+        return _handler_executor->running_application ("channel");
+    }
+
+    void wait_for_application_return ()
+    {
+        _shutdown_deadline = std::chrono::steady_clock::now ();
+        _handler_executor->wait_for_application_until (
+          std::chrono::steady_clock::time_point::max ());
     }
 
     void stop ()
@@ -457,7 +469,10 @@ class channel_host_service_t::server_loop_t
                     // An ordinary Channel claim reserves FIFO entry, not terminal lifetime.
                     // Preserve the drain ambient while a suspended pipeline keeps its own.
                     flow_context_t::scope_t flow_scope (flow_context_t::current ());
-                    dispatch_application (std::move (*original));
+                    if (_handler_executor->application_expired ())
+                        report_dispatch_rejection (*original, true);
+                    else
+                        dispatch_application (std::move (*original));
                 }
                 mailbox.release (*claim);
                 claim.reset ();
@@ -749,6 +764,16 @@ class channel_host_service_t::subscriber_loop_t
     }
 
     ~subscriber_loop_t () { stop (); }
+    void expire_application () { _handler_executor->expire_application (); }
+    std::string running_application ()
+    {
+        return _handler_executor->running_application ("subscriber");
+    }
+    void wait_for_application_return ()
+    {
+        _handler_executor->wait_for_application_until (
+          std::chrono::steady_clock::time_point::max ());
+    }
 
     void run ()
     {
@@ -820,6 +845,8 @@ class channel_host_service_t::subscriber_loop_t
             std::move (parts));
         auto work = [this, shared_parts, application_job = std::move (application_job),
                      received_at] () mutable {
+            if (_handler_executor->application_expired ())
+                return;
             _runtime.runtime_failures ()->capture ([&] {
                 auto scope = detail::service_scope_t::create (
                   *_services, detail::service_scope_kind_t::handler_invocation);
@@ -985,6 +1012,32 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
             settled = loop->wait_for_accepted_callbacks_until (deadline);
         }) && settled;
     });
+}
+
+void channel_host_service_t::cancel_execution_waits () noexcept
+{
+    for (auto &loop : _loops)
+        loop->expire_application ();
+    for (auto &loop : _subscriber_loops)
+        loop->expire_application ();
+}
+
+std::string channel_host_service_t::running_application ()
+{
+    std::string record;
+    for (auto &loop : _loops)
+        record += loop->running_application ();
+    for (auto &loop : _subscriber_loops)
+        record += loop->running_application ();
+    return record;
+}
+
+void channel_host_service_t::wait_for_application_return () noexcept
+{
+    for (const auto &loop : _loops)
+        _runtime_failures->capture ([&] { loop->wait_for_application_return (); });
+    for (const auto &loop : _subscriber_loops)
+        _runtime_failures->capture ([&] { loop->wait_for_application_return (); });
 }
 
 void channel_host_service_t::request_stop () noexcept

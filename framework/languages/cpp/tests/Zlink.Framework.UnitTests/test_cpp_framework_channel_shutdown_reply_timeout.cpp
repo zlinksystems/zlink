@@ -82,7 +82,30 @@ struct held_request_state_t
     std::mutex mutex;
     std::condition_variable changed;
     std::size_t entered = 0;
+    bool filter_entered = false;
     bool released = false;
+};
+
+class held_filter_t
+{
+  public:
+    explicit held_filter_t (held_request_state_t &state) : _state (state) {}
+
+    zlink::framework::task_t<void> invoke (const zlink::framework::handler_filter_context_t &,
+                                           zlink::framework::handler_next_t next)
+    {
+        {
+            std::unique_lock lock (_state.mutex);
+            _state.filter_entered = true;
+            ++_state.entered;
+            _state.changed.notify_all ();
+            _state.changed.wait (lock, [this] { return _state.released; });
+        }
+        co_await next ();
+    }
+
+  private:
+    held_request_state_t &_state;
 };
 
 class held_request_handler_t
@@ -210,7 +233,7 @@ class host_cleanup_t
 
 // Contract/integration test: draining with a positive deadline still delivers
 // replies to a live DEALER client, and force-stop/stop transitions cleanly.
-TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientReply)
+void host_relocation_reply (bool expired, bool filtered = false)
 {
     auto context = std::make_shared<zlink::context_t> ();
     context->options ().auto_hwm_enabled (false);
@@ -232,6 +255,8 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     auto provider = services.build_provider ();
     auto &state = provider.get_required<held_request_state_t> ();
     zlink::framework::handler_registry_t handlers;
+    if (filtered)
+        handlers.use_filter<held_filter_t> ();
     handlers.on_request<held_request_handler_t, request_t, reply_t> (
       channel_name, "request", &held_request_handler_t::handle,
       {.packet_name = request_t::packet_name});
@@ -256,9 +281,17 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
 
     ASSERT_TRUE (state.wait_until_entered (1, 2s));
 
-    const auto drain_deadline = std::chrono::steady_clock::now () + 2s;
+    const auto drain_deadline = std::chrono::steady_clock::now () + (expired ? 0s : 2s);
     host.begin_drain (drain_deadline);
     host.seal_application_dispatch ();
+    if (expired)
+        EXPECT_FALSE (host.wait_for_accepted_callbacks_until (drain_deadline));
+    if (filtered) {
+        host.cancel_execution_waits ();
+        const std::lock_guard lock (state.mutex);
+        EXPECT_TRUE (state.filter_entered);
+        EXPECT_EQ (state.entered, 1u);
+    }
     state.release ();
 
     const auto response = await_reply_parts (std::move (pending)).result ();
@@ -274,9 +307,24 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     EXPECT_EQ ("42", std::string (reinterpret_cast<const char *> (record_view.payload.data ()),
                                   record_view.payload.size ()));
 
-    EXPECT_TRUE (host.wait_for_accepted_callbacks_until (drain_deadline));
+    EXPECT_TRUE (host.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + 2s));
     host.request_stop ();
     host.stop ();
+}
+
+TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientReply)
+{
+    host_relocation_reply (false);
+}
+
+TEST (ChannelShutdownReplyTimeout, HostRelocationSection14FilterTurn)
+{
+    host_relocation_reply (true, true);
+}
+
+TEST (ChannelShutdownReplyTimeout, HostRelocationSection14)
+{
+    host_relocation_reply (true);
 }
 
 // Deterministic regression test for #56: when a DEALER client sends 16

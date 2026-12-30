@@ -34,12 +34,13 @@ public final class ZLinkBlockedCarrierShutdownProbe {
     public record Pong(String value) {}
 
     public static final class NeverCompletingHandler implements ZLinkRequestHandler<Ping, Pong> {
+        static final CompletableFuture<Pong> RESPONSE = new CompletableFuture<>();
         static final CountDownLatch ENTERED = new CountDownLatch(1);
 
         @Override
         public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
             ENTERED.countDown();
-            return new CompletableFuture<>();
+            return RESPONSE;
         }
     }
 
@@ -166,6 +167,14 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                 .requestToChannel("held", new Ping("hold"))
                 .timeout(Duration.ofSeconds(60))
                 .submit(Pong.class);
+        server.hostStop
+                .forced()
+                .thenRun(
+                        () -> {
+                            ZLinkBlockedCarriers.report(
+                                    "HANDLER_AT_FORCE", !server.hostStop.settled());
+                            NeverCompletingHandler.RESPONSE.complete(new Pong("returned"));
+                        });
         if (!NeverCompletingHandler.ENTERED.await(10, TimeUnit.SECONDS))
             throw new AssertionError("handler was not entered");
     }

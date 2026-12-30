@@ -331,6 +331,7 @@ class stream_runtime_t
                                            actor_binding_replaced_dispatch_t dispatch,
                                            async_dispatch_completion_t completion = {}) const;
     void drain_async_dispatch (stream_t &stream) const;
+    std::string running_application (stream_t &stream) const;
     // Runs a host-owned job in the session lane: the lane starts the next job only after this
     // callback's task settles, so a job that awaits (e.g. the Core route) holds later packets.
     result_t<void> dispatch_infrastructure_async (stream_t &stream,

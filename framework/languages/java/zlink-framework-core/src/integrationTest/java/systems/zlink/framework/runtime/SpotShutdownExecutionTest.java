@@ -24,7 +24,7 @@ final class SpotShutdownExecutionTest {
     }
 
     @Test
-    void heldRequestDoesNotKeepShutdownWaiting() throws Exception {
+    void shutdownWaitsForHeldRequestAfterDeadline() throws Exception {
         exercise(false);
     }
 
@@ -44,7 +44,6 @@ final class SpotShutdownExecutionTest {
                         options, new ZLinkJavaBackendAdapterFactory());
         CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
         ZLinkFrameworkTerminationResult result;
-        boolean returned = false;
         try {
             probe.target =
                     runtime.spotManager()
@@ -69,36 +68,28 @@ final class SpotShutdownExecutionTest {
             shutdown =
                     (complete ? runtime.shutdown() : runtime.shutdown(Duration.ofMillis(50)))
                             .toCompletableFuture();
-            try {
-                shutdown.get(5, TimeUnit.SECONDS);
-                returned = true;
-            } catch (TimeoutException expected) {
-                System.out.println("shutdown did not return while target response was held");
+            if (!complete) {
+                ZLinkFrameworkRuntimeTestAccess.forcedStopStarted(runtime)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+                assertFalse(shutdown.isDone());
+                assertEquals(java.util.List.of("target-started"), probe.events);
+                assertTrue(probe.release.complete("late reply"));
+                assertFalse(probe.release.complete("duplicate reply"));
             }
-            if (returned) {
-                if (!complete) {
-                    assertEquals(java.util.List.of("target-started"), probe.events);
-                    probe.release.complete("late reply");
-                    probe.release.complete("duplicate reply");
-                }
-                probe.disposed.get(5, TimeUnit.SECONDS);
-                probe.timerCancelled.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertEquals(
-                        java.util.List.of(
-                                "target-started",
-                                "target-ended",
-                                "target-closing",
-                                "target-disposed"),
-                        probe.events);
-                assertEquals(1, probe.terminals.get());
-            }
+            result = shutdown.get(5, TimeUnit.SECONDS);
+            probe.disposed.get(5, TimeUnit.SECONDS);
+            probe.timerCancelled.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(
+                    java.util.List.of(
+                            "target-started", "target-ended", "target-closing", "target-disposed"),
+                    probe.events);
+            assertEquals(1, probe.terminals.get());
         } finally {
             probe.release.complete("late reply");
             if (shutdown == null) runtime.close();
             else shutdown.get(10, TimeUnit.SECONDS);
         }
-        result = shutdown.get();
-        assertTrue(returned, "shutdown must return before the application releases its response");
         assertEquals(
                 complete
                         ? ZLinkFrameworkTerminationOutcome.STOPPED

@@ -255,6 +255,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void post_async (std::string name, async_work_t work, serial_work_options_t options);
     void run (std::string name, std::function<void ()> work);
     void drain ();
+    std::string running_application (std::string owner);
     // The owner has sealed and drained this queue. Its final callback still
     // owns a turn, even when no new work can be submitted to the executor.
     task_t<void> run_drained_lifecycle (std::function<task_t<void> ()> callback);
@@ -550,6 +551,10 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Ready callbacks independently retain the entry they were issued for.
     std::vector<std::shared_ptr<execution_policy_t>> _execution_policies;
     std::atomic<execution_policy_t *> _execution_policy{nullptr};
+    // The gate links each root turn until its handler returns. Shutdown
+    // can sample these links even if a synchronous handler holds the gate.
+    std::atomic<serial_turn_handle_impl_t *> _running{nullptr};
+    std::atomic_bool _sampling{false};
     mutable std::mutex _mutex;
     std::condition_variable _empty;
     lane_state_t _application;

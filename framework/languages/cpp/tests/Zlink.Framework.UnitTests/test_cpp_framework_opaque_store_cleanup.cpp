@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
@@ -505,6 +506,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         ~stop_on_exit_t () { app.request_stop (); }
     } guard{app};
     ASSERT_TRUE (wait_ready_with_manual_renewal (app));
+    zlink::framework::test::stop_mesh_observation (app);
     const auto terminal = app.shutdown (20ms).result_for (10s);
     ASSERT_TRUE (terminal.has_value ());
     ASSERT_TRUE (*terminal);

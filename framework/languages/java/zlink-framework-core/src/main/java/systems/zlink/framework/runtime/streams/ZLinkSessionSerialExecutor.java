@@ -30,6 +30,11 @@ final class ZLinkSessionSerialExecutor {
         return true;
     }
 
+    void collectRunning(java.util.List<String> items, String owner) {
+        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectRunning(
+                queue, items, owner);
+    }
+
     boolean admissionSealed() {
         return !queue.steady();
     }

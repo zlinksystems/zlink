@@ -213,8 +213,16 @@ for (const route of ROUTES) {
 
       const shutdownExpiresFirst = expected === ErrorKind.ShuttingDown;
       const shutdown = hosts.asking.shutdown(shutdownExpiresFirst ? 2000 : LONG_DEADLINE_MS);
-      // The deadline ends its wait for the handler that still runs.
-      if (peer === 'disconnected') await hosts.answering.shutdown(500);
+      // Disconnect the transport independently of the answering application's lifetime.
+      if (peer === 'disconnected') {
+        if (route === 'ClientServer') {
+          const socket = hosts.answering.host.channelRuntime.clientServerServerSocket(NAME);
+          socket.lingerMs = 0;
+          socket.close();
+        } else {
+          await hosts.answering.host.requirePrimaryMeshNode().close();
+        }
+      }
 
       assert.equal(await outcome, expected);
       const { reason } = await shutdown;

@@ -51,6 +51,7 @@ internal sealed class ZLinkFanoutPacketDispatcher
             return;
         }
         var header = envelope.Header!;
+        Execution.ZLinkProcessExecutionPool.NameHandler(header.MessageName);
 
         var admission = _runtime is null
             ? new ZLinkInboundOperationAdmission(

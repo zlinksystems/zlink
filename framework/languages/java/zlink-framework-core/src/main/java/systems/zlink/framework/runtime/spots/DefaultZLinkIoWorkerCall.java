@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.spots.ZLinkIoWorkerTask;
 import systems.zlink.framework.spots.ZLinkWorkerCall;
 
@@ -15,7 +18,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
     private final ZLinkWorkerPool pool;
@@ -23,7 +25,15 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
     private final AtomicBoolean terminated = new AtomicBoolean();
     private Duration timeout;
 
+    private final ZLinkWorkerShutdown.Owner owner;
+
     DefaultZLinkIoWorkerCall(ZLinkWorkerPool pool, ZLinkIoWorkerTask<T> work) {
+        this(pool, work, null);
+    }
+
+    DefaultZLinkIoWorkerCall(
+            ZLinkWorkerPool pool, ZLinkIoWorkerTask<T> work, ZLinkWorkerShutdown.Owner owner) {
+        this.owner = owner;
         this.pool = Objects.requireNonNull(pool, "pool");
         this.work = Objects.requireNonNull(work, "work");
     }
@@ -60,31 +70,46 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                                     }
                                 },
                                 timeout);
-        AtomicReference<Runnable> unregisterShutdown = new AtomicReference<>(() -> {});
+
+        var worker =
+                new ZLinkWorkerShutdown(work, "io-worker", owner) {
+                    @Override
+                    public void run() {
+                        if (cancelQueued()) {
+                            if (settled.compareAndSet(false, true)) {
+                                if (timeoutFuture != null) timeoutFuture.cancel(false);
+                                result.completeExceptionally(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                "Worker pool stopped."));
+                            }
+                        } else result.cancel(false);
+                        cancellation.cancel();
+                    }
+                };
         result.whenComplete(
                 (ignored, error) -> {
+                    worker.cancelQueued();
                     if (result.isCancelled() && settled.compareAndSet(false, true)) {
                         cancellation.cancel();
                         if (timeoutFuture != null) {
                             timeoutFuture.cancel(false);
                         }
                     }
-                    unregisterShutdown.get().run();
                 });
-        unregisterShutdown.set(
-                pool.registerShutdownListener(
-                        () -> {
-                            result.cancel(false);
-                            cancellation.cancel();
-                        }));
-        if (result.isDone()) {
-            unregisterShutdown.get().run();
+        Runnable unregister = pool.registerShutdownListener(worker);
+        if (!worker.start(settled)) {
+            worker.finish();
+            unregister.run();
+            return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
         try {
             CompletionStage<T> stage =
                     Objects.requireNonNull(work.run(cancellation), "I/O worker result");
             stage.whenComplete(
                     (value, error) -> {
+                        worker.finish();
+                        unregister.run();
                         if (!settled.compareAndSet(false, true)) {
                             return;
                         }
@@ -103,13 +128,21 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     });
         } catch (CancellationException error) {
+            worker.finish();
+            unregister.run();
             if (settled.compareAndSet(false, true)) {
                 if (timeoutFuture != null) {
                     timeoutFuture.cancel(false);
                 }
                 result.cancel(false);
             }
+        } catch (Error fatal) {
+            worker.finish();
+            unregister.run();
+            throw fatal;
         } catch (Exception error) {
+            worker.finish();
+            unregister.run();
             if (settled.compareAndSet(false, true)) {
                 if (timeoutFuture != null) {
                     timeoutFuture.cancel(false);

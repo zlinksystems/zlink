@@ -113,6 +113,8 @@ internal sealed class ZLinkSerialWorkItem
         _completion?.Task
         ?? throw new InvalidOperationException("Mailbox readiness has no payload completion.");
 
+    internal string CallbackName => _callback.Method.Name;
+
     internal ZLinkSerialWorkItem? Next;
 
     // Publication links belong to the publisher and the acquiring cursor;

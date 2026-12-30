@@ -45,7 +45,7 @@ import { ZLinkInternalMeshNodeWriteIntent } from '../locations/domain-store-cont
 import { ZLinkOwnerLeaseReleaseDelayPendingError } from '../locations/owner-lease-release-delay';
 import type { ZLinkLocationOptionOverrides } from '../../contracts/Locations/Options';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations/Writes';
-import { awaitWithAbort, createAbortError } from '../abort';
+import { createAbortError } from '../abort';
 import type { ZLinkActivationConcurrency } from '../activation-admission';
 import type { ZLinkRemoteBoundSessionTarget } from '../actors';
 import type { ZLinkActorHandoffPacket } from '../actors/actor-handoff';
@@ -1161,11 +1161,7 @@ export class ZLinkSpotNodeRuntimeManager {
         })
       );
       this.locationAutoConnect?.requestSources.dispose();
-      await settle(
-        entryActivations
-          .reverse()
-          .map((activation) => awaitWithAbort(activation.dispose(deadline), signal))
-      );
+      await settle(entryActivations.reverse().map((activation) => activation.dispose(deadline)));
       await settle(meshPumps.reverse().map((pump) => pump.dispose(signal)));
       await settle(
         meshNodes.reverse().map(async (node) => {

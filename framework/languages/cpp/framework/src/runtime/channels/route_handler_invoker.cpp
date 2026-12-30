@@ -46,7 +46,8 @@ route_handler_invoker_t::invoke (const route_handler_registry_t::entry_t &handle
                                       handler_start_callback_ref_t (enter_handler));
           });
         if (!pending.await_ready () && executor)
-            terminal.retain_physical_work (executor->retain_internal_work ());
+            terminal.retain_physical_work (
+              executor->retain_internal_work (&handler.descriptor.packet_name));
         auto reply = co_await pending;
         result = result_t<zlink::message_t>::success (std::move (reply));
     }

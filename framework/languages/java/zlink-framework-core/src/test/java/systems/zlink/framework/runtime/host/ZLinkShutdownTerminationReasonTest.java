@@ -309,6 +309,9 @@ final class ZLinkShutdownTerminationReasonTest {
             if (handoff) {
                 store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
             }
+            runtime.hostStop.forced().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertTrue(!shutdown.isDone());
+            probe.release.complete("late reply");
             var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
             assertEquals(

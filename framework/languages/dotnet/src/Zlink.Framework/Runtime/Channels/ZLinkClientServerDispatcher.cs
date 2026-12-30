@@ -46,6 +46,7 @@ internal sealed class ZLinkClientServerDispatcher(
             if (envelope.Error is { } error)
                 throw error;
             header = envelope.Header!;
+            Execution.ZLinkProcessExecutionPool.NameHandler(header.MessageName);
             if (!StringComparer.Ordinal.Equals(header.ChannelName, channelName))
             {
                 LogWrongChannel(channelName, header.ChannelName, received, resolvePeerAddress);

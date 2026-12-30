@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -14,6 +15,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkWorkerFailedException;
 import systems.zlink.framework.errors.ZLinkWorkerTimeoutException;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.spots.ZLinkIoWorkerTask;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkWorkerCancellation;
@@ -21,6 +23,7 @@ import systems.zlink.framework.spots.ZLinkWorkerTask;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
@@ -32,6 +35,199 @@ import java.util.function.Supplier;
 
 class DefaultZLinkWorkerCallTest {
     private ZLinkWorkerPool pool;
+
+    @Test
+    void hostRelocationSection14SpotWorkers() throws Exception {
+        for (boolean io : new boolean[] {false, true}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var first = new ZLinkWorkerShutdown.Owner("one");
+                var second = new ZLinkWorkerShutdown.Owner("two");
+                var entered = new CountDownLatch(1);
+                var release = new CompletableFuture<Integer>();
+                var a = new AtomicInteger();
+                var b = new AtomicInteger();
+                var handle =
+                        io
+                                ? new DefaultZLinkIoWorkerCall<Integer>(
+                                                workers,
+                                                token -> {
+                                                    entered.countDown();
+                                                    return release;
+                                                },
+                                                first)
+                                        .submit()
+                                : new DefaultZLinkWorkerCall<Integer>(
+                                                workers,
+                                                token -> {
+                                                    entered.countDown();
+                                                    return release.join();
+                                                },
+                                                first)
+                                        .submit();
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    handle.toCompletableFuture().cancel(false);
+                    assertTrue(handle.toCompletableFuture().isDone());
+                    var closing =
+                            first.beforeClosing(
+                                    () -> {
+                                        a.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                    second.beforeClosing(
+                                    () -> {
+                                        b.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+                    assertEquals(0, a.get());
+                    assertEquals(1, b.get());
+                    release.complete(42);
+                    closing.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(1, a.get());
+                } finally {
+                    release.complete(42);
+                }
+            }
+        }
+    }
+
+    @Test
+    void closingCanUseWorkersBeforeDeadline() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var owner = new ZLinkWorkerShutdown.Owner("one");
+        var answer = new AtomicInteger();
+        owner.beforeClosing(
+                        () ->
+                                new DefaultZLinkWorkerCall<Integer>(pool, token -> 42, owner)
+                                        .submit()
+                                        .thenCompose(
+                                                n ->
+                                                        new DefaultZLinkIoWorkerCall<Integer>(
+                                                                        pool,
+                                                                        token ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                n
+                                                                                                        + 1),
+                                                                        owner)
+                                                                .submit())
+                                        .thenAccept(answer::set))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(43, answer.get());
+    }
+
+    @Test
+    void closingFollowsQueuedWorker() throws Exception {
+        for (String terminal : new String[] {"run", "timeout", "stop"}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var owner = new ZLinkWorkerShutdown.Owner("one");
+                var entered = new CountDownLatch(1);
+                var release = new CompletableFuture<Void>();
+                var ran = new AtomicInteger();
+                var closed = new AtomicInteger();
+                workers.execute(
+                        () -> {
+                            entered.countDown();
+                            release.join();
+                        });
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    var call =
+                            new DefaultZLinkWorkerCall<Integer>(
+                                    workers, token -> ran.incrementAndGet(), owner);
+                    if (terminal.equals("timeout")) call.timeout(Duration.ofMillis(100));
+                    var queued = call.submit().toCompletableFuture();
+                    var closing =
+                            owner.beforeClosing(
+                                            () -> {
+                                                closed.incrementAndGet();
+                                                return CompletableFuture.completedFuture(null);
+                                            })
+                                    .toCompletableFuture();
+                    if (!terminal.equals("timeout")) assertFalse(closing.isDone());
+                    if (terminal.equals("run")) {
+                        release.complete(null);
+                        assertEquals(1, queued.get(5, TimeUnit.SECONDS));
+                    } else {
+                        if (terminal.equals("stop")) Thread.startVirtualThread(workers::close);
+                        var cause =
+                                assertThrows(
+                                                ExecutionException.class,
+                                                () -> queued.get(5, TimeUnit.SECONDS))
+                                        .getCause();
+                        if (terminal.equals("timeout"))
+                            assertInstanceOf(ZLinkWorkerTimeoutException.class, cause);
+                        else
+                            assertEquals(
+                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                    assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+                    }
+                    closing.get(5, TimeUnit.SECONDS);
+                    assertEquals(1, closed.get());
+                    assertEquals(terminal.equals("run") ? 1 : 0, ran.get());
+                } finally {
+                    release.complete(null);
+                }
+            }
+        }
+    }
+
+    @Test
+    void shutdownAlsoWaitsForWorkersSubmittedWithoutAwaitingInClosing() throws Exception {
+        for (boolean failed : new boolean[] {false, true}) {
+            try (var workers = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30))) {
+                var owner = new ZLinkWorkerShutdown.Owner("one");
+                var other = new ZLinkWorkerShutdown.Owner("two");
+                var release = new CompletableFuture<Integer>();
+                var io = new CompletableFuture<Integer>();
+                var error = new IllegalStateException("closing failed");
+                try {
+                    var first =
+                            owner.beforeClosing(
+                                    () -> {
+                                        new DefaultZLinkWorkerCall<Integer>(
+                                                        workers, token -> release.join(), owner)
+                                                .submit();
+                                        new DefaultZLinkIoWorkerCall<Integer>(
+                                                        workers, token -> io, owner)
+                                                .submit();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                    var second =
+                            other.beforeClosing(
+                                    () ->
+                                            failed
+                                                    ? CompletableFuture.failedFuture(error)
+                                                    : CompletableFuture.completedFuture(null));
+                    var returned =
+                            ZLinkSpotRuntime.finishClosing(
+                                            workers,
+                                            List.of(
+                                                    first.toCompletableFuture(),
+                                                    second.toCompletableFuture()))
+                                    .toCompletableFuture();
+                    assertFalse(returned.isDone());
+                    release.complete(1);
+                    assertFalse(returned.isDone());
+                    io.complete(2);
+                    if (failed)
+                        assertEquals(
+                                error,
+                                assertThrows(
+                                                ExecutionException.class,
+                                                () -> returned.get(5, TimeUnit.SECONDS))
+                                        .getCause());
+                    else returned.get(5, TimeUnit.SECONDS);
+                } finally {
+                    release.complete(0);
+                    io.complete(0);
+                }
+            }
+        }
+    }
 
     @AfterEach
     void closePool() {
@@ -266,8 +462,88 @@ class DefaultZLinkWorkerCallTest {
         assertInstanceOf(ZLinkWorkerTimeoutException.class, failure.getCause());
         assertTrue(cancellation.get().isCancellationRequested());
 
-        pending.complete(42);
+        var stopping = new CompletableFuture<Void>();
+        pool.registerShutdownListener(() -> stopping.complete(null));
+        var closing =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            pool.close();
+                            return pending.isDone();
+                        });
+        try {
+            stopping.get(5, TimeUnit.SECONDS);
+            assertFalse(closing.isDone());
+        } finally {
+            pending.completeExceptionally(new IllegalStateException());
+        }
+        assertTrue(closing.get(5, TimeUnit.SECONDS));
         assertTrue(result.isCompletedExceptionally());
+    }
+
+    @Test
+    void hostRelocationSection14WorkerOrder() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var started = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var stopping = new CompletableFuture<Void>();
+        var returned = new CompletableFuture<Void>();
+        pool.registerShutdownListener(() -> stopping.complete(null));
+        pool.execute(
+                () -> {
+                    started.complete(null);
+                    release.join();
+                    returned.complete(null);
+                });
+        started.get(5, TimeUnit.SECONDS);
+        var closing = Thread.ofPlatform().daemon().start(pool::close);
+        try {
+            stopping.get(5, TimeUnit.SECONDS);
+            // Wait for the close owner to join the worker or to exit.
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (closing.isAlive()
+                    && closing.getState() != Thread.State.WAITING
+                    && closing.getState() != Thread.State.TIMED_WAITING
+                    && System.nanoTime() < limit) {
+                Thread.onSpinWait();
+            }
+            assertTrue(closing.isAlive());
+        } finally {
+            release.complete(null);
+        }
+        assertTrue(closing.join(Duration.ofSeconds(5)));
+        assertTrue(returned.isDone());
+    }
+
+    @Test
+    void hostRelocationSection14IoOrder() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var release = new CompletableFuture<Integer>();
+        var signal = new AtomicReference<ZLinkWorkerCancellation>();
+        var result =
+                new DefaultZLinkIoWorkerCall<>(
+                                pool,
+                                cancellation -> {
+                                    signal.set(cancellation);
+                                    return release;
+                                })
+                        .submit()
+                        .toCompletableFuture();
+        var closing =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            pool.close();
+                            return release.isDone();
+                        });
+        try {
+            assertThrows(
+                    java.util.concurrent.CancellationException.class,
+                    () -> result.get(5, TimeUnit.SECONDS));
+            awaitCondition(() -> signal.get().isCancellationRequested());
+            assertFalse(closing.isDone());
+        } finally {
+            release.complete(1);
+        }
+        assertTrue(closing.get(5, TimeUnit.SECONDS));
     }
 
     @Test

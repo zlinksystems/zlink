@@ -78,6 +78,10 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
   spot_closing_context_t context,
   std::stop_token cleanup_cancellation)
 {
+    if (context.reason == spot_close_reason_t::host_shutdown && worker_scheduler)
+        co_await worker_scheduler->drain ();
+    if (!callback || !instance)
+        co_return;
     if (cleanup_cancellation.stop_requested ()
         && context.reason != spot_close_reason_t::host_shutdown)
         std::rethrow_exception (make_cancellation_exception (
@@ -85,14 +89,22 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
     auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
     // Normal Close already holds the lifecycle turn. Teardown after drain
     // cannot post a new item or skip HostShutdown when its deadline expires.
-    if (is_entry_spot () && serial_queue && !owns_current_serial_turn ())
-        return serial_queue->run_drained_lifecycle (
-          [callback = std::move (callback), instance, closing_context, cleanup_cancellation] {
-              return callback (instance, *closing_context, cleanup_cancellation);
-          });
-    auto closing = callback (instance, *closing_context, cleanup_cancellation);
-    observe_task_terminal (closing, [closing_context] (const result_t<void> &) {});
-    return closing;
+    auto invoke = [this, callback = std::move (callback), instance, closing_context,
+                   cleanup_cancellation] {
+        closing_started.store (std::chrono::steady_clock::now ());
+        return callback (instance, *closing_context, cleanup_cancellation);
+    };
+    try {
+        auto closing = is_entry_spot () && serial_queue && !owns_current_serial_turn ()
+                         ? serial_queue->run_drained_lifecycle (std::move (invoke))
+                         : invoke ();
+        co_await closing;
+        closing_started.store ({});
+    }
+    catch (...) {
+        closing_started.store ({});
+        throw;
+    }
 }
 
 void spot_context_state_t::close_now (
@@ -531,7 +543,8 @@ void spot_context_state_t::run_local_close_steps (
         const auto instance = spot_instance;
         auto on_closing =
           owner->lane.run ([&] { return std::exchange (lifecycle.on_closing, {}); }).get ();
-        if (on_closing && instance) {
+        if ((on_closing && instance)
+            || (reason == spot_close_reason_t::host_shutdown && worker_scheduler)) {
             runtime::host::after_close_step (
               invoke_spot_closing (std::move (on_closing), instance.get (),
                                    spot_closing_context_t{reason, deadline}, cleanup_cancellation),
