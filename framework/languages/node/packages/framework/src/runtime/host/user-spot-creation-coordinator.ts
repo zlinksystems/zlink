@@ -669,7 +669,8 @@ export class ZLinkUserSpotCreationCoordinator {
     let local: ZLinkLocalSpotCreateResult | undefined;
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
-    let readyCommitSubmitted = false;
+    let materializing: Promise<ZLinkLocalSpotCreateResult> | undefined;
+    let materializingSettled = false;
     try {
       signal?.throwIfAborted();
       const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
@@ -678,18 +679,17 @@ export class ZLinkUserSpotCreationCoordinator {
       }
       signal?.throwIfAborted();
       invokingApplication = true;
-      const materializing = materialize(
-        requestPayload,
-        creating,
-        signal ?? new AbortController().signal
-      );
-      const observed = materializing.then(async (materialized) => {
-        if (signal?.aborted === true && !readyCommitSubmitted) {
-          await abortPublicationSafely(materialized.publication);
-          await discard?.().catch(() => undefined);
+      materializing = materialize(requestPayload, creating, signal ?? new AbortController().signal);
+      const observed = materializing.then(
+        (materialized) => {
+          materializingSettled = true;
+          return materialized;
+        },
+        (err) => {
+          materializingSettled = true;
+          throw err;
         }
-        return materialized;
-      });
+      );
       local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
       invokingApplication = false;
       signal?.throwIfAborted();
@@ -704,6 +704,47 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
     } catch (error) {
+      if (materializing !== undefined && !materializingSettled) {
+        // Detached settlement: wait for in-flight materialize and local publication disposal
+        // BEFORE aborting the Store reservation so a subsequent creation of the same ID never
+        // observes a leftover local object.
+        void materializing
+          .then(
+            async (materialized) => {
+              await abortPublicationSafely(materialized.publication);
+              await discard?.().catch(() => undefined);
+            },
+            async () => {
+              await discard?.().catch(() => undefined);
+            }
+          )
+          .then(async () => {
+            const settled = await settleTargetCreationWithKey({
+              store: this.options.store,
+              authorityKey,
+              initialAuthority: creating,
+              reservationId,
+              operation,
+              ownsLive,
+              leaseLost: leaseSignal.signal,
+              submit: (authority) =>
+                this.options.store.abort({
+                  key,
+                  reservationId,
+                  expectedStoreVersion: authority.storeVersion.value,
+                  target
+                }),
+              isApplied: (res) => res.kind !== 'stale'
+            })
+              .catch(() => undefined)
+              .finally(() => leaseSignal.dispose());
+            if (settled?.kind === 'applied' || settled?.kind === 'terminalFound') {
+              tracker?.finishReservation(reservationId);
+            }
+          });
+        if (signal?.aborted === true) throw signal.reason ?? error;
+        throw error;
+      }
       const recordFailure =
         invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
       // Local discard MUST complete before reservation abort so the next creation of the same ID
@@ -912,7 +953,6 @@ export class ZLinkUserSpotCreationCoordinator {
 
     let settled;
     try {
-      readyCommitSubmitted = !isRejected;
       settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,

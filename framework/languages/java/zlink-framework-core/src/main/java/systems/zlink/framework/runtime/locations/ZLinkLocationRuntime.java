@@ -706,12 +706,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 ZLinkLocationRepository store,
                 ZLinkObjectReservation held,
                 Throwable cause) {
+            if (creation != null) creation.tracked();
             return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
                             () -> store.abort(held, () -> false))
                     .handle(
                             (ignored, unanswered) -> {
-                                if (unanswered != null && creation != null)
-                                    creation.retryAbort(held);
+                                if (creation != null) {
+                                    if (unanswered != null) creation.retryAbort(held);
+                                    else creation.clearEndedReservation(held);
+                                }
                                 return cause;
                             })
                     .thenCompose(CompletableFuture::failedFuture);
@@ -719,6 +722,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         private void retryAbort(ZLinkObjectReservation held) {
             endedReservations.add(held);
+        }
+
+        private void clearEndedReservation(ZLinkObjectReservation held) {
+            endedReservations.remove(held);
         }
 
         /**

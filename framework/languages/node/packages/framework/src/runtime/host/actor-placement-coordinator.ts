@@ -729,7 +729,8 @@ export class ZLinkActorPlacementCoordinator {
     );
     let local: Awaited<ReturnType<typeof materialize>> | undefined;
     let localDiscarded = false;
-    let readyCommitSubmitted = false;
+    let materializing: Promise<Awaited<ReturnType<typeof materialize>>> | undefined;
+    let materializingSettled = false;
     const discardOnce = async (
       candidate?: Awaited<ReturnType<typeof materialize>>
     ): Promise<void> => {
@@ -741,36 +742,8 @@ export class ZLinkActorPlacementCoordinator {
         await Promise.resolve(fn()).catch(() => undefined);
       }
     };
-    try {
-      signal.throwIfAborted();
-      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
-      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      }
-      signal.throwIfAborted();
-      const materializing = materialize(requestPayload, creating, signal);
-      const observed = materializing.then(async (materialized) => {
-        if (signal.aborted && !readyCommitSubmitted) {
-          await discardOnce(materialized);
-        }
-        return materialized;
-      });
-      local = await awaitWithAbort(observed, signal);
-      signal.throwIfAborted();
-      if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
-          true
-        );
-      }
-    } catch (error) {
-      // Local discard MUST complete before reservation abort so the next creation of the same ID
-      // never observes a leftover local object.
-      await discardOnce();
-      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
-      // NEVER write terminal Failed.
-      const aborted = await settleTargetCreationWithKey({
+    const abortReservation = () =>
+      settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
         initialAuthority: creating,
@@ -787,6 +760,60 @@ export class ZLinkActorPlacementCoordinator {
           }),
         isApplied: (res) => res.kind !== 'stale'
       }).finally(() => leaseSignal.dispose());
+    try {
+      signal.throwIfAborted();
+      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      }
+      signal.throwIfAborted();
+      materializing = materialize(requestPayload, creating, signal);
+      const observed = materializing.then(
+        (materialized) => {
+          materializingSettled = true;
+          return materialized;
+        },
+        (err) => {
+          materializingSettled = true;
+          throw err;
+        }
+      );
+      local = await awaitWithAbort(observed, signal);
+      signal.throwIfAborted();
+      if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+          `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
+          true
+        );
+      }
+    } catch (error) {
+      if (materializing !== undefined && !materializingSettled) {
+        // Detached settlement: wait for in-flight materialize and local discard BEFORE
+        // aborting the Store reservation so a subsequent creation of the same ID never
+        // observes a leftover local object.
+        void materializing
+          .then(
+            async (materialized) => {
+              await discardOnce(materialized);
+            },
+            () => undefined
+          )
+          .then(async () => {
+            const aborted = await abortReservation().catch(() => undefined);
+            if (aborted?.kind === 'applied' || aborted?.kind === 'terminalFound') {
+              tracker?.finishReservation(reservationId);
+            }
+          });
+        if (signal.aborted) throw signal.reason ?? error;
+        throw error;
+      }
+      // Local discard MUST complete before reservation abort so the next creation of the same ID
+      // never observes a leftover local object.
+      await discardOnce();
+      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
+      // NEVER write terminal Failed.
+      const aborted = await abortReservation();
       if (aborted.kind === 'applied') {
         tracker?.finishReservation(reservationId);
       } else if (aborted.kind === 'terminalFound') {
@@ -870,7 +897,6 @@ export class ZLinkActorPlacementCoordinator {
                 terminal: terminalPublication(record, terminalEnvelope)
               };
 
-      readyCommitSubmitted = completionKind === 'created';
       settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,

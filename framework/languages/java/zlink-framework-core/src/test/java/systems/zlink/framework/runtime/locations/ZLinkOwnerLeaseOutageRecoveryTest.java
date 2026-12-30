@@ -357,7 +357,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             }
             f.assertRecordRemoved(id);
 
-            // The new reservation is in the Store before the old Ready answer comes back.
+            // Under target-owned settlement, lease loss aborts waiting on the unanswered commit
+            // reply and discards the prepared activation without publishing it; releasing the late
+            // commit reply must not publish the discarded generation either.
             var reserved = f.holdReservation();
             var next = f.submitCreate(id);
             var parked = new HeldAnswer();
@@ -367,8 +369,6 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertTrue(nextGeneration > oldGeneration);
                 if (id.equals(RetainedHost.ROOM)) assertFalse(f.isLocal(id));
 
-                // User Spot publication inserts the old activation before the lane judges Ready.
-                // The Actor is already registered when it submits the write.
                 var lane =
                         CompletableFuture.runAsync(
                                 () ->
@@ -381,6 +381,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 try {
                     get(parked.started());
                     oldReady.release().complete(null);
+                    if (id.equals(RetainedHost.ROOM)) assertFalse(f.isLocal(id));
                     reserved.release().complete(null);
                 } finally {
                     parked.release().complete(null);
@@ -587,11 +588,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         && !f.locations.currentOwnerToken().equals(ended)
                                         && f.locations.localGenerationCount() == 1);
                 f.reserveHigherRoom(old);
+                var replies = new AtomicInteger();
                 var slot =
                         f.roomTarget(
-                                expected == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
-                                        ? System.currentTimeMillis() + 5000
-                                        : Long.MAX_VALUE);
+                                        expected == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                                                ? System.currentTimeMillis() + 5000
+                                                : Long.MAX_VALUE)
+                                .whenComplete((value, failure) -> replies.incrementAndGet());
                 RetainedHost.awaitCondition(
                         "the higher generation did not wait",
                         () ->
@@ -601,6 +604,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 if (expected == ZLinkFrameworkErrorKind.UNAVAILABLE) f.replaceLease();
                 if (expected == ZLinkFrameworkErrorKind.SHUTTING_DOWN) get(f.locations.stop());
                 assertFails(expected, slot);
+                assertEquals(1, replies.get());
                 f.awaitDiscardedRecord(id);
                 assertEquals(before, f.state.roomFactories.get());
                 busy.release().complete(null);
