@@ -23,6 +23,22 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static void hold_spot_admission (public_host_runtime_t &host,
+                                     std::shared_ptr<task_completion_source_t<void>> prepared,
+                                     std::shared_ptr<task_completion_source_t<void>> release)
+    {
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &target = host._native_spot_target;
+            target = [prepare = target, prepared, release] (auto key, auto route) mutable
+              -> task_t<std::shared_ptr<runtime::serial_application_target_t>> {
+                auto result = co_await prepare (std::move (key), std::move (route));
+                (void) prepared->complete (result_t<void>::success ());
+                co_await release->task ();
+                co_return result;
+            };
+        });
+    }
+
     static auto count_spot_fence_lookups (public_host_runtime_t &host)
     {
         auto count = std::make_shared<std::atomic_uint> (0);

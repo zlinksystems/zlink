@@ -270,6 +270,10 @@ void verify_native_spot_seal (bool fail_second,
                          : fail_second   ? (std::vector<std::uint64_t>{1, 2, 4})
                                          : (std::vector<std::uint64_t>{1, 2, 3, 4}));
     EXPECT_EQ (objects.pending (spot, stateful::turn_domain_t::application), 0u);
+    // A preserved source must accept a fresh application turn after replay.
+    ASSERT_TRUE (gate->try_post ("preserved", [&] { executed.push_back (5); }));
+    gate->drain ();
+    EXPECT_EQ (executed.back (), 5u);
     gate->close ();
     gate->drain ();
     worker.request_stop ();
@@ -311,7 +315,7 @@ TEST (FrameworkRelocationSealContract, per_actor_spot_abort_restores_originals_b
     verify_native_spot_seal (true, true);
 }
 
-TEST (FrameworkRelocationSealContract, native_spot_commit_releases_source_gate)
+void verify_committed_gate (bool per_actor)
 {
     using namespace zlink::framework::runtime;
     auto host = std::make_shared<host::public_host_runtime_t> (
@@ -329,7 +333,10 @@ TEST (FrameworkRelocationSealContract, native_spot_commit_releases_source_gate)
     offload_executor_t worker (1, "source-commit");
     auto gate = std::make_shared<serial_execution_queue_t> (
       worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
-      serial_lane_policy_t::spot_wide ());
+      per_actor ? serial_lane_policy_t::per_actor_spot () : serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<serial_execution_queue_t> (
+      worker, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{});
+    actor->attach_spot_gate (gate);
     host->configure_relocation_gate (
       [gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
           co_return gate;
@@ -340,19 +347,34 @@ TEST (FrameworkRelocationSealContract, native_spot_commit_releases_source_gate)
                stateful::stateful_error_t::none);
     ASSERT_EQ (host->objects ().finalize_relocation_cutover (sealed.seal.token).result ().value (),
                stateful::stateful_error_t::none);
-    int executed = 0;
-    ASSERT_TRUE (gate->try_post ("ordinary-after-commit", [&] { ++executed; }));
-    std::promise<void> observed;
-    auto completed = observed.get_future ();
-    ASSERT_TRUE (worker.try_submit_internal ([&] { observed.set_value (); }));
-    completed.get ();
-    EXPECT_EQ (executed, 1);
+    std::atomic_int executed = 0;
+    EXPECT_FALSE (gate->try_post ("ordinary-after-commit", [&] { ++executed; }));
+    // Only the SpotWide member belongs to the committed unit.
+    EXPECT_EQ (actor->try_post ("member", [&] { ++executed; }), per_actor);
+    serial_work_options_t lifecycle;
+    lifecycle.lane = serial_work_lane_t::lifecycle;
+    ASSERT_TRUE (gate->try_post ("cleanup", [&] { ++executed; }, lifecycle));
+    ASSERT_TRUE (actor->try_post ("leave", [&] { ++executed; }, lifecycle));
+    actor->drain ();
+    gate->drain ();
+    EXPECT_EQ (executed.load (), per_actor ? 3 : 2);
+    actor->close ();
     gate->cancel_pending ();
     gate->close ();
     gate->drain ();
     worker.request_stop ();
     worker.drain ();
     host->close ();
+}
+
+TEST (FrameworkRelocationSealContract, native_spot_commit_allows_only_lifecycle_on_source)
+{
+    verify_committed_gate (false);
+}
+
+TEST (FrameworkRelocationSealContract, per_actor_shell_commit_keeps_member_admission_open)
+{
+    verify_committed_gate (true);
 }
 
 TEST (FrameworkRelocationSealContract, native_spot_fallback_rereads_remote_and_local_original)

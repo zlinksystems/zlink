@@ -14,6 +14,7 @@
 #include "../support/relocated_spot_initialization.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/state_lane_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -606,6 +607,93 @@ TEST (UserSpotRouting, ResolvedSendAndRequestFollowTheSameOwner)
     const auto missing = hosts.route->send_to_spot ("missing", sent_t{7}).async ().result ();
     ASSERT_FALSE (missing);
     EXPECT_EQ (missing.error_kind (), fw::framework_error_kind_t::not_found);
+}
+
+void verify_prepared_source_admission (bool requested)
+{
+    scenario_t scenario;
+    two_hosts_t hosts (scenario, coordination_t::framework_managed);
+    auto prepared = std::make_shared<scenario_t::signal_t> ();
+    auto release = std::make_shared<scenario_t::signal_t> ();
+    auto committed = std::make_shared<scenario_t::signal_t> ();
+    auto cleanup = std::make_shared<scenario_t::signal_t> ();
+    fw::test::scope_exit_t release_steps ([&] {
+        scenario_t::raise (*release);
+        scenario_t::raise (*cleanup);
+        release_steps_of (scenario);
+    });
+    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    auto runtime =
+      fw::detail::spot_node_runtime_t::from (hosts.source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    auto gate = hosts.gate.lock ();
+    ASSERT_TRUE (gate);
+    hosts.start_items (false);
+    for (int item : {1, 2}) {
+        ASSERT_TRUE (hosts.send (item));
+        ASSERT_TRUE (observe ([&] {
+            return gate->pending_count (serial_work_lane_t::application)
+                   == static_cast<std::size_t> (item);
+        }));
+    }
+    auto moving = hosts.relocate ();
+    ASSERT_TRUE (observe ([&] { return scenario.capturing.task ().await_ready (); }));
+    hosts.start_items (true);
+    // Hold the actual source object selected during capture, before queue admission.
+    fw::runtime::host::public_host_runtime_test_access_t::hold_spot_admission (
+      *runtime->native_node (), prepared, release);
+    std::optional<fw::request_task_t<asked_t>> reply;
+    if (requested)
+        reply.emplace (hosts.route->request_to_spot (room_id, asked_t{3})
+                         .timeout (relocation_budget)
+                         .async<asked_t> ());
+    else
+        ASSERT_TRUE (hosts.send (3));
+    ASSERT_TRUE (observe ([&] { return prepared->task ().await_ready (); }));
+    scenario_t::raise (scenario.capture_release);
+    ASSERT_TRUE (
+      observe ([&] { return scenario.locations->commit_waiting.task ().await_ready (); }));
+    // Let the source settle its seal, keeping the original Spot alive until delivery.
+    ASSERT_TRUE (
+      fw::runtime::stateful::stateful_object_runtime_test_access_t::hold_after_source_commit (
+        runtime->native_node ()->objects (), committed, cleanup));
+    scenario_t::raise (scenario.locations->release);
+    ASSERT_TRUE (observe ([&] { return committed->task ().await_ready (); }));
+    ASSERT_TRUE (hosts.source_knows_commit ());
+    ASSERT_TRUE (scenario.committed ());
+    ASSERT_EQ (scenario.executions.total (3), 0);
+    scenario_t::raise (*release);
+    ASSERT_TRUE (observe ([&] { return scenario.executions.total (3) != 0; }));
+    scenario_t::raise (*cleanup);
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
+    EXPECT_TRUE (scenario.source_closed_after_commit.load ());
+    EXPECT_EQ (scenario.executions.on_target (3), 1) << scenario.executions.describe ();
+    EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{1, 2, 3}));
+    for (int item : {1, 2, 3})
+        EXPECT_EQ (scenario.executions.total (item), 1);
+    if (reply) {
+        ASSERT_TRUE (observe ([&] { return reply->await_ready (); }));
+        const auto answer = reply->result ();
+        ASSERT_TRUE (answer);
+        EXPECT_EQ (answer.value ().item, 3);
+    }
+    for (auto *host : {&hosts.target, &hosts.source}) {
+        const auto stopped = host->app.shutdown ().result ();
+        ASSERT_TRUE (stopped);
+        EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+    }
+}
+
+TEST (UserSpotRouting, PreparedSourceAdmissionFollowsAfterCommit)
+{
+    verify_prepared_source_admission (false);
+}
+
+TEST (UserSpotRouting, PreparedSourceAdmissionReturnsTheTargetReply)
+{
+    verify_prepared_source_admission (true);
 }
 
 TEST (UserSpotRouting, AcceptedSendFollowsTheCommittedOwner)

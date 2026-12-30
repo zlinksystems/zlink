@@ -1934,6 +1934,22 @@ serial_execution_queue_t::hold_relocation_restore ()
     });
 }
 
+task_t<bool> serial_execution_queue_t::commit_relocation_source (
+  std::shared_ptr<stateful::relocation_seal_binding_t> binding)
+{
+    return control_async<bool> ([this, binding = std::move (binding)] {
+        std::unique_lock lock (_mutex, std::defer_lock);
+        if (!owns_shared_gate ())
+            lock.lock ();
+        if (_relocation_seal != binding)
+            return false;
+        // Keep native admissions on the post-cut path, even if preparation
+        // selected this gate before commit. Lifecycle turns still own cleanup.
+        _relocated.store (true, std::memory_order_release);
+        return true;
+    });
+}
+
 task_t<bool> serial_execution_queue_t::release_relocation_seal (
   std::shared_ptr<stateful::relocation_seal_binding_t> binding)
 {
@@ -3096,8 +3112,13 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                                std::function<void ()> resume)
 {
     if (options.lane == serial_work_lane_t::application
-        && std::holds_alternative<new_handler_t> (origin) && execution_paused ())
-        return false;
+        && std::holds_alternative<new_handler_t> (origin)) {
+        // PerActor members move independently of the Spot shell (host relocation §10.2).
+        const auto *owner = shared_spot_gate ();
+        if ((owner ? owner : this)->_relocated.load (std::memory_order_acquire)
+            || execution_paused ())
+            return false;
+    }
     auto &lane = lane_locked (options.lane);
     work_item_t item;
     std::shared_ptr<serial_turn_handle_impl_t> admitted_turn;
