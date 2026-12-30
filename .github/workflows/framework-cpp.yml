@@ -31,7 +31,7 @@ jobs:
           if (!(Test-Path .zlink/downloads/zlink-framework-cpp-0.36.0-windows-x64.tar.gz)) { throw "archive" }
           cmake -P bootstrap.cmake
           if ($LASTEXITCODE) { throw 'bootstrap' }
-          cmake --build build --config Release --target test_cpp_framework_process_executor plain --parallel 2
+          cmake --build build --config Release --target test_cpp_framework_process_executor --parallel 2
           if ($LASTEXITCODE) { throw 'build' }
           $env:PATH = "$PWD/.zlink/install/bin;$env:PATH"
           ./process.ps1

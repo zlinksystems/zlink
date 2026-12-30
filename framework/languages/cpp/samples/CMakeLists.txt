@@ -43,6 +43,3 @@ target_compile_definitions(zlink_process_executor_fixture PRIVATE NOMINMAX WIN32
 add_test(NAME test_cpp_framework_process_executor_live_host COMMAND test_cpp_framework_process_executor live host)
 set_tests_properties(test_cpp_framework_process_executor_live_host PROPERTIES TIMEOUT 15)
 target_link_libraries(zlink_process_executor_fixture PRIVATE Boost::headers)
-add_executable(plain ../tests/Zlink.Framework.UnitTests/test_cpp_framework_process_executor.cpp)
-target_compile_features(plain PRIVATE cxx_std_20)
-target_compile_definitions(plain PRIVATE PLAIN)

@@ -77,20 +77,20 @@ function Get-Text([string]$Path) {
 }
 
 
-$plain = (Get-ChildItem -Path "$PSScriptRoot/build" -Recurse -Filter plain.exe | Select-Object -First 1).FullName
-foreach ($app in @($binary, $plain)) {
-$counts = @{ok=0; status=0; late=0; missing=0}
-foreach ($i in 1..1200) {
-    [void](Start-Role "client" $app @("multicast", "standalone"))
-    $rc = Wait-RoleExit "client" 15000
-    $path = $RoleStdout["client"]
-    if ($rc -ne 0) { $counts.status++; continue }
-    if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.ok++; continue }
-    Write-Host "event $app $path code=$rc data=$([Convert]::ToHexString([IO.File]::ReadAllBytes($path))) err=$([IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.')))"
-    Start-Sleep -Milliseconds 250
-    if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.late++ } else { $counts.missing++ }
+$results = foreach ($i in 1..1200) {
+    foreach ($mode in @("normal", "direct")) {
+        [void](Start-Role "client" $binary @("multicast", "standalone", $mode))
+        $rc = Wait-RoleExit "client" 15000
+        $path = $RoleStdout["client"]
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $evidence = [IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.'))
+        $hex = [Convert]::ToHexString($bytes)
+        if ($rc -ne 0 -or $hex -ne "73746172740D0A636F6D706C6574650D0A" -or
+            !$evidence.StartsWith("mode=$mode good=1") -or
+            ($mode -eq "direct" -and $evidence -notmatch "result=0 .*size=17 ferror=0")) {
+            Write-Host "event $i $mode code=$rc data=$hex evidence=$evidence"
+        }
+        "code=$rc length=$($bytes.Length) $evidence"
+    }
 }
-Write-Host ($counts | ConvertTo-Json -Compress)
-}
-Get-ChildItem -Path "$LogDir/*.stdout.log" | Group-Object Length | Format-Table Count,Name
-Get-ChildItem -Path "$LogDir/*.stderr.log" | Group-Object Length | Format-Table Count,Name
+$results | Group-Object | ForEach-Object { Write-Host "rows $($_.Count) $($_.Name)" }

@@ -5,24 +5,37 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
+
+static bool direct;
 
 extern "C" int run_process_executor (const char *name, bool hosted);
 
 int main (int argc, char **argv)
 {
-    if (argc != 3)
+    if (argc != 4)
         return 2;
+    direct = std::string_view (argv[3]) == "direct";
     std::osyncstream (std::cout) << "start" << std::endl;
-    std::atexit ([] {
-        const char *text = std::cout.good () && !std::ferror (stdout) ? "ok" : "bad";
-        DWORD bytes;
-        WriteFile (GetStdHandle (STD_ERROR_HANDLE), text, (DWORD)strlen(text), &bytes, nullptr);
-    });
-#ifdef PLAIN
-    auto rc = 0;
-#else
+    if (std::atexit ([] {
+        HANDLE output = GetStdHandle (STD_OUTPUT_HANDLE);
+        const auto ok = std::cout.good () && !std::ferror (stdout);
+        errno = 0;
+        SetLastError (0);
+        const int result = direct ? std::fflush (stdout) : -2;
+        const DWORD error = GetLastError ();
+        const int code = errno;
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx (output, &size)) size.QuadPart = -1;
+        char text[192];
+        int n = std::snprintf (text, sizeof text,
+          "mode=%s good=%d result=%d errno=%d error=%lu size=%lld ferror=%d",
+          direct ? "direct" : "normal", int(ok), result, code, error, size.QuadPart,
+          std::ferror (stdout));
+        DWORD bytes = 0;
+        WriteFile (GetStdHandle (STD_ERROR_HANDLE), text, DWORD(n), &bytes, nullptr);
+    }) != 0) return 3;
     auto rc = run_process_executor (argv[1], std::string_view (argv[2]) == "host");
-#endif
     std::cout << "complete\n";
     return rc;
 }
