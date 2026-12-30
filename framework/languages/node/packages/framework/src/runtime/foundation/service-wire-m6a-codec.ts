@@ -52,58 +52,71 @@ function encodeApplicationPayloadWith(
 
 type MultipartBytes = Uint8Array | string;
 
-/** The mesh writes both parts into the record. Byte-oriented callers can also read the frame. */
-class ChannelMultipart extends Array<Buffer> implements RecordPayloadWriter {
+const PACKED_APPLICATION_FRAME = Symbol('packed application frame');
+type PackedParts = [Buffer] & { [PACKED_APPLICATION_FRAME]?: ChannelMultipart };
+
+class ChannelMultipart implements RecordPayloadWriter {
   readonly byteLength: number;
   private frame?: Buffer;
 
-  constructor(
-    private readonly header: Buffer,
-    private readonly payload: MultipartBytes
-  ) {
-    super(1);
+  private header?: Buffer;
+  private payload?: MultipartBytes;
+
+  constructor(header: Buffer, payload: MultipartBytes) {
+    this.header = header;
+    this.payload = payload;
     this.byteLength = checkedMultipartLength(2, header.byteLength + multipartPartLength(payload));
   }
 
-  // Array operations such as slice must return ordinary arrays of frames.
-  static override get [Symbol.species](): ArrayConstructor {
-    return Array;
-  }
-
-  get 0(): Buffer {
-    if (this.frame === undefined) this.writeTo(allocatePayloadBytes(this.byteLength), 0);
+  bytes(): Buffer {
+    if (this.frame === undefined) this.writeTo(allocatePayloadBytes(this.byteLength), 0, true);
     return this.frame!;
   }
 
-  writeTo(destination: Buffer, offset: number): void {
+  writeTo(destination: Buffer, offset: number, owned = false): void {
     if (this.frame !== undefined) {
       destination.set(this.frame, offset);
       return;
     }
     destination.writeUInt32BE(2, offset);
-    const next = writeMultipartPart(destination, offset + 4, this.header);
-    writeMultipartPart(destination, next, this.payload);
-    this.frame = destination.subarray(offset, offset + this.byteLength);
+    const next = writeMultipartPart(destination, offset + 4, this.header!);
+    writeMultipartPart(destination, next, this.payload!);
+    if (owned) {
+      this.frame = destination.subarray(offset, offset + this.byteLength);
+      this.header = undefined;
+      this.payload = undefined;
+    }
   }
 }
+
+const frameProperty = {
+  enumerable: true,
+  get(this: PackedParts) {
+    return this[PACKED_APPLICATION_FRAME]!.bytes();
+  }
+};
 
 export function borrowPackedMultipartApplicationFrame(
   parts: readonly unknown[]
 ): Buffer | undefined {
-  return parts instanceof ChannelMultipart ? parts[0] : undefined;
+  return (parts as PackedParts)[PACKED_APPLICATION_FRAME]?.bytes();
 }
 
 export function packedMultipartWriter(parts: readonly unknown[]): RecordPayloadWriter | undefined {
-  return parts instanceof ChannelMultipart ? parts : undefined;
+  return (parts as PackedParts)[PACKED_APPLICATION_FRAME];
 }
 
 export function encodeChannelMultipartApplicationPayload(
   header: Uint8Array,
   headerLength: number,
   payload: MultipartBytes
-): readonly Buffer[] {
+): readonly [Buffer] {
   // The channel encoder resets its scratch as soon as this call returns.
-  return new ChannelMultipart(Buffer.from(header.subarray(0, headerLength)), payload);
+  const owned = Buffer.allocUnsafe(headerLength);
+  Buffer.prototype.copy.call(header, owned, 0, 0, headerLength);
+  const parts = [] as unknown as PackedParts;
+  parts[PACKED_APPLICATION_FRAME] = new ChannelMultipart(owned, payload);
+  return Object.defineProperty(parts, 0, frameProperty);
 }
 
 export function prepareMultipartPayload(parts: readonly MultipartBytes[]): RecordPayloadWriter {

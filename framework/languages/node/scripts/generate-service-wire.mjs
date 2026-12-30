@@ -67,7 +67,7 @@ if (args.length === 0) {
       '-w',
       'commonjs',
       '--dependency',
-      '../service-wire-runtime',
+      '../../foundation/service-wire-runtime',
       '--root',
       'zlink-service-wire',
       '--no-verify',

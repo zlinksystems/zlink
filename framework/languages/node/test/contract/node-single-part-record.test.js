@@ -65,6 +65,20 @@ test('RouteMesh sends one Core part for an application ServiceRecord', async () 
   }
 });
 
+test('temporary record storage can be reused without changing the queued frame', () => {
+  const { encodeChannelMultipartApplicationPayload, packedMultipartWriter } = require(
+    '../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec'
+  );
+  const parts = encodeChannelMultipartApplicationPayload(Buffer.of(4), 1, Buffer.of(5));
+  assert.deepEqual(Object.keys(parts), ['0']);
+  const writer = packedMultipartWriter(parts);
+  const scratch = Buffer.alloc(writer.byteLength);
+  writer.writeTo(scratch, 0);
+  const expected = Buffer.from(scratch);
+  scratch.fill(0);
+  assert.deepEqual(parts[0], expected);
+});
+
 test('queued channel requests retain their own headers when submitted out of order', () => {
   const {
     packedMultipartWriter,
