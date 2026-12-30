@@ -4328,18 +4328,18 @@ test('Session relocation seal timeout stops admission before physical close and 
       ownerLeaseGeneration: 13n,
       bindingGeneration: 8n,
       acceptedHighWater: 41n
-    })
+    }),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
 
-  // Physical close still sees the closing session binding and delivers disconnect once per actor.
+  // Release the in-flight relay frame while keeping the timed-out Session's physical close held.
   releaseFrame();
   await frame;
   context.exitDispatch();
-  await originalClose(closeRequests[0].actorId, closeRequests[0].expected);
-  await host.streamBindingRuntime.cleanup(context);
-  assert.deepEqual(disconnects.sort(), [actor1.actorId, actor2.actorId]);
+  assert.equal(disconnects.length, 0);
 
-  // A new session can still bind the same Actor and is untouched by stale seal timeouts.
+  // While the timed-out Session's physical disconnect is still held, another Session can bind
+  // the same Actor immediately (§13), receives pushes exclusively, and survives old cleanup.
   const context2 = host.streamBindingRuntime.createSessionContext(
     fakeStream('session-seal-timeout-successor', 'session-2')
   );
@@ -4352,6 +4352,22 @@ test('Session relocation seal timeout stops admission before physical close and 
     bindingGeneration: 9n,
     acceptedHighWater: 41n
   });
+  assert.equal(await routes.find(actor1.actorId), successor);
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, actor1.bindingToken, async () => 'old'),
+    undefined
+  );
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, successor.bindingToken, async () => 'new'),
+    'new'
+  );
+
+  // Releasing old Session's physical close notifies remaining bound actor2 once and leaves
+  // the successor binding untouched; stale seal timeout also has no effect.
+  await originalClose(closeRequests[0].actorId, closeRequests[0].expected);
+  await host.streamBindingRuntime.cleanup(context);
+  assert.deepEqual(disconnects.sort(), [actor2.actorId]);
+
   await routes.clearRelocation(
     actor1.actorId,
     new framework.ZLinkFrameworkException(

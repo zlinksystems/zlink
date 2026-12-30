@@ -238,7 +238,7 @@ final class ZLinkRouteMeshPeerStateHostTest {
             // Keep writes suppressed so the peer cannot renew before the observer reads Store.
             store.suppressWritesForOwner(true);
             clock.advance(Duration.ofSeconds(15));
-            store.awaitScans(6, WAIT);
+            store.awaitMeshScans(6, WAIT);
 
             // While admitted, the peer remains in the list even though its descriptor expired.
             var stillAdmitted = observer.routeMeshRuntime().snapshot(MESH);
@@ -481,6 +481,7 @@ final class ZLinkRouteMeshPeerStateHostTest {
         private final AtomicBoolean failReads = new AtomicBoolean();
         private final AtomicBoolean suppressWrites = new AtomicBoolean();
         private final AtomicInteger scanCount = new AtomicInteger();
+        private final AtomicInteger meshScanCount = new AtomicInteger();
 
         ControllableStore(ZLinkLocationStore delegate) {
             this.delegate = delegate;
@@ -495,9 +496,18 @@ final class ZLinkRouteMeshPeerStateHostTest {
         }
 
         void awaitScans(int count, Duration timeout) throws InterruptedException {
-            int start = scanCount.get();
+            awaitCounter(scanCount, count, timeout);
+        }
+
+        void awaitMeshScans(int count, Duration timeout) throws InterruptedException {
+            awaitCounter(meshScanCount, count, timeout);
+        }
+
+        private static void awaitCounter(AtomicInteger counter, int count, Duration timeout)
+                throws InterruptedException {
+            int start = counter.get();
             long deadline = System.nanoTime() + timeout.toNanos();
-            while (scanCount.get() < start + count) {
+            while (counter.get() < start + count) {
                 if (System.nanoTime() >= deadline) {
                     fail("Timed out waiting for Location Store scan");
                 }
@@ -535,7 +545,12 @@ final class ZLinkRouteMeshPeerStateHostTest {
             return delegate.scan(request, cancellation)
                     .whenComplete(
                             (result, error) -> {
-                                if (error == null) scanCount.incrementAndGet();
+                                if (error == null) {
+                                    scanCount.incrementAndGet();
+                                    if (request.prefix().contains("mesh")) {
+                                        meshScanCount.incrementAndGet();
+                                    }
+                                }
                             });
         }
     }

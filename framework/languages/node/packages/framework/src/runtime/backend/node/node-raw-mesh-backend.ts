@@ -263,6 +263,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   >();
   private liveDiscoveryPeers?: ReadonlySet<string>;
   private readonly manualPeerRids = new Set<string>();
+  private readonly monitoringStateChangedListeners = new Set<() => void>();
   constructor(
     private readonly meshName: string,
     routingId: string | undefined,
@@ -1034,6 +1035,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.manualPeerRids.add(nodeRoutingId);
   }
 
+  onMonitoringStateChanged(listener: () => void): () => void {
+    this.monitoringStateChangedListeners.add(listener);
+    return () => {
+      this.monitoringStateChangedListeners.delete(listener);
+    };
+  }
+
   updateLiveDiscoveryPeers(liveNodeRids: ReadonlySet<string>): void {
     if (
       this.liveDiscoveryPeers !== undefined &&
@@ -1043,6 +1051,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       return;
     }
     this.liveDiscoveryPeers = new Set(liveNodeRids);
+    for (const listener of [...this.monitoringStateChangedListeners]) {
+      listener();
+    }
   }
 
   private shouldIncludeMonitoredPeer(rid: string, source: RouteMeshPeerSource): boolean {

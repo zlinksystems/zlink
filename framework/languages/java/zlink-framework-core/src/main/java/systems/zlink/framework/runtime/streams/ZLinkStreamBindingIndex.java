@@ -109,7 +109,9 @@ public final class ZLinkStreamBindingIndex {
             return update(
                     () -> {
                         requireActive();
-                        if (session.retired || !session.admissionOpen.getAsBoolean()) {
+                        if (session.retired
+                                || session.admissionClosed
+                                || !session.admissionOpen.getAsBoolean()) {
                             throw unavailable();
                         }
                         if (generation <= 0) {
@@ -253,6 +255,7 @@ public final class ZLinkStreamBindingIndex {
         private final ZLinkBackendStreamSocket stream;
         private final RoutingId sessionRid;
         private volatile boolean retired;
+        private volatile boolean admissionClosed;
         private final Set<Attempt> prepared = new HashSet<>();
         private final Set<String> actorIds = new HashSet<>();
 
@@ -293,7 +296,7 @@ public final class ZLinkStreamBindingIndex {
                 long bindingGeneration,
                 int actorSlot,
                 int udpGeneration) {
-            if (retired || !admissionOpen.getAsBoolean()) throw unavailable();
+            if (retired || admissionClosed || !admissionOpen.getAsBoolean()) throw unavailable();
             Binding current = byActor.get(actorId);
             // §8.3 step 2: the node-wide generation orders publications across
             // Sessions.
@@ -390,6 +393,35 @@ public final class ZLinkStreamBindingIndex {
             return retired;
         }
 
+        public boolean admissionClosed() {
+            return admissionClosed;
+        }
+
+        /**
+         * §8.1: stops admitting new binds, pushes, and replies for this Session on seal timeout
+         * while retaining its entries in {@code byActor} so another Session replaces them normally
+         * and physical close completes cleanup.
+         */
+        public CompletionStage<Boolean> isSupersededByAnotherSession(
+                String actorId, long bindingGeneration) {
+            return lane.runNowOrQueue(
+                    () -> {
+                        Binding current = byActor.get(actorId);
+                        return current != null
+                                && current.session() != this
+                                && current.bindingGeneration() > bindingGeneration;
+                    });
+        }
+
+        public CompletionStage<Void> closeAdmission() {
+            admissionClosed = true;
+            return update(
+                    () -> {
+                        admissionClosed = true;
+                        for (var attempt : List.copyOf(prepared)) attempt.discard();
+                    });
+        }
+
         public CompletionStage<Void> retireAll() {
             retired = true;
             return update(
@@ -431,6 +463,7 @@ public final class ZLinkStreamBindingIndex {
         Binding current = byActor.get(actorId);
         if (current != null
                 && !current.session().retired
+                && !current.session().admissionClosed
                 && current.actorSlot() != 0
                 && current.objectGeneration() == objectGeneration
                 && current.bindingGeneration() == bindingGeneration
@@ -442,6 +475,7 @@ public final class ZLinkStreamBindingIndex {
         Attempt attempt = bucket.get(bindingGeneration);
         return attempt != null
                         && !attempt.session.retired
+                        && !attempt.session.admissionClosed
                         && attempt.identity.objectGeneration() == objectGeneration
                         && (session == null || attempt.session == session)
                 ? attempt

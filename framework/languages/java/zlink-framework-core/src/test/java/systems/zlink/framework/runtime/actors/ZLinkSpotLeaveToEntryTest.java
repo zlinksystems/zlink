@@ -45,6 +45,8 @@ final class ZLinkSpotLeaveToEntryTest {
     private static volatile CountDownLatch roomLeft;
     private static volatile boolean firstLeaveYields;
     private static volatile boolean destroyOnEntryJoin;
+    private static volatile boolean rejoinOnEntryJoin;
+    private static volatile CompletableFuture<Void> rejoinedFromEntry;
     private static volatile boolean leaveOnJoined;
     private static volatile String heldEntryJoinActor;
     private static volatile CompletableFuture<Void> entryJoinEntered;
@@ -293,6 +295,93 @@ final class ZLinkSpotLeaveToEntryTest {
             heldEntryJoinActor = null;
             entryJoinEntered = null;
             holdEntryJoin = null;
+        }
+    }
+
+    @Test
+    void entryOnJoinedActorCanDeferRejoinWithoutDeadlock() throws Exception {
+        leaveOnJoined = true;
+        firstLeaveYields = false;
+        destroyOnEntryJoin = false;
+        rejoinOnEntryJoin = true;
+        rejoinedFromEntry = new CompletableFuture<>();
+        heldEntryJoinActor = null;
+        entryJoinEntered = null;
+        holdEntryJoin = null;
+        EVENTS.clear();
+        MEMBERS.clear();
+        ROOMS.clear();
+        entryLeft = new CountDownLatch(2);
+        roomLeft = new CountDownLatch(PLAYERS.size());
+        try {
+            DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+            options.addLocationStore(new Store());
+            options.configureDispatch()
+                    .messageFlow(
+                            systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.ERRORS);
+            var node = options.addRouteMesh("game");
+            node.listen("inproc://spot-leave-entry-rejoin-" + System.nanoTime())
+                    .setRoutingId(RoutingId.from("spot-leave-entry-rejoin"));
+            var objects = node.objects().server();
+            objects.addEntrySpot(Entry.class);
+            objects.addSpotFactory(
+                    "room",
+                    Room.class,
+                    factory -> {
+                        factory.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                        factory.recreateOnRelocation();
+                    });
+            objects.addActorFactory(
+                    "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+            try (ZLinkFrameworkRuntime runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+                ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                assertTrue(
+                        ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                runtime.spotManager()
+                        .getOrCreate(ROOM, "room")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                for (String actorId : PLAYERS) {
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class,
+                            runtime.actorManager()
+                                    .create(actorId, "player")
+                                    .submit()
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS));
+                    joined = new CompletableFuture<>();
+                    assertEquals(
+                            "scheduled",
+                            runtime.actorClient()
+                                    .requestToActor(actorId, new JoinRoom())
+                                    .timeout(Duration.ofSeconds(3))
+                                    .submit(String.class)
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS));
+                    joined.get(3, TimeUnit.SECONDS);
+                }
+                assertTrue(roomLeft.await(3, TimeUnit.SECONDS));
+                rejoinedFromEntry.get(3, TimeUnit.SECONDS);
+                assertTrue(EVENTS.contains("entry-rejoin-rejected:" + PLAYERS.getLast()));
+                joined = new CompletableFuture<>();
+                assertEquals(
+                        "scheduled",
+                        runtime.actorClient()
+                                .requestToActor(PLAYERS.getLast(), new JoinRoom())
+                                .timeout(Duration.ofSeconds(3))
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                joined.get(3, TimeUnit.SECONDS);
+            }
+        } finally {
+            rejoinOnEntryJoin = false;
+            rejoinedFromEntry = null;
         }
     }
 
@@ -684,7 +773,35 @@ final class ZLinkSpotLeaveToEntryTest {
                 gate = holdEntryJoin;
             }
             if (!destroyOnEntryJoin) {
-                return gate.thenRun(() -> EVENTS.add("entry-joined-done:" + actorId));
+                return gate.thenRun(
+                        () -> {
+                            EVENTS.add("entry-joined-done:" + actorId);
+                            if (rejoinOnEntryJoin
+                                    && actorId.equals(PLAYERS.getLast())
+                                    && MEMBERS.containsKey(actorId)) {
+                                rejoinOnEntryJoin = false;
+                                try {
+                                    ZLinkFrameworkException rejected =
+                                            assertThrows(
+                                                    ZLinkFrameworkException.class,
+                                                    () ->
+                                                            actor.context()
+                                                                    .joinSpot(ROOM, new JoinRoom())
+                                                                    .defer());
+                                    assertEquals(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE, rejected.kind());
+                                    EVENTS.add("entry-rejoin-rejected:" + actorId);
+                                    if (rejoinedFromEntry != null) {
+                                        rejoinedFromEntry.complete(null);
+                                    }
+                                } catch (Throwable failure) {
+                                    if (rejoinedFromEntry != null) {
+                                        rejoinedFromEntry.completeExceptionally(failure);
+                                    }
+                                    throw failure;
+                                }
+                            }
+                        });
             }
             return gate.thenCompose(
                     ignored ->
@@ -736,6 +853,11 @@ final class ZLinkSpotLeaveToEntryTest {
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
             MEMBERS.put(actor.context().actorId(), actor);
+            if (rejoinedFromEntry != null
+                    && !rejoinOnEntryJoin
+                    && actor.context().actorId().equals(PLAYERS.getLast())) {
+                rejoinedFromEntry.complete(null);
+            }
             if (leaveOnJoined && MEMBERS.size() == PLAYERS.size()) {
                 leaveOnJoined = false;
                 return leaveAll().thenApply(ignored -> null);

@@ -2445,6 +2445,109 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void otherSessionReplacesActorWhileTimedOutSessionWaitsForPhysicalClose() throws Exception {
+        var index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
+        var bindingGenerations = new AtomicLong();
+        var spotNode = authoritySpotNode(Map.of());
+
+        FakeStream oldStream = new FakeStream();
+        var oldCloseRequested = new CompletableFuture<Throwable>();
+        ZLinkSessionActorsRuntime oldRuntime =
+                new ZLinkSessionActorsRuntime(
+                        spotNode,
+                        oldStream,
+                        SESSION,
+                        null,
+                        new RawSerializer(),
+                        null,
+                        true,
+                        ZLinkStreamCodec.RAW,
+                        null,
+                        Duration.ofMinutes(1),
+                        bindingGenerations::incrementAndGet,
+                        index,
+                        () -> true,
+                        Map.of(MESH, spotNode),
+                        oldCloseRequested::complete);
+        oldStream.runtime = oldRuntime;
+
+        FakeStream newStream = new FakeStream();
+        newStream.nativeBindingGeneration = BINDING_GENERATION + 1;
+        var newCloseRequested = new CompletableFuture<Throwable>();
+        ZLinkSessionActorsRuntime newRuntime =
+                new ZLinkSessionActorsRuntime(
+                        spotNode,
+                        newStream,
+                        RoutingId.from("session-replacement"),
+                        null,
+                        new RawSerializer(),
+                        null,
+                        true,
+                        ZLinkStreamCodec.RAW,
+                        null,
+                        Duration.ofMinutes(1),
+                        bindingGenerations::incrementAndGet,
+                        index,
+                        () -> true,
+                        Map.of(MESH, spotNode),
+                        newCloseRequested::complete);
+        newStream.runtime = newRuntime;
+
+        oldRuntime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        oldRuntime.bind(new ActorRef("actor-2", 8, MESH, NODE_A)).toCompletableFuture().join();
+        long oldGen = oldRuntime.boundBindingGeneration("actor-1").orElseThrow();
+        long actor2Gen = oldRuntime.boundBindingGeneration("actor-2").orElseThrow();
+        oldRuntime
+                .applyRelocationSealCommand(seal(relocation(), 7, NODE_A, 9))
+                .toCompletableFuture()
+                .join();
+        var sealTerminal = currentSealTerminal(oldRuntime);
+
+        // Expire old Session's seal while holding its physical close.
+        expireRelocationSeal(oldRuntime, sealTerminal);
+        oldCloseRequested.get(5, TimeUnit.SECONDS);
+        assertEquals(0, oldStream.disconnectNotifications);
+
+        // Closing Session itself still rejects new binds.
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        oldRuntime
+                                .bind(new ActorRef("actor-3", 9, MESH, NODE_A))
+                                .toCompletableFuture()
+                                .join());
+
+        // Another Session binds the same Actor immediately (§13) without waiting for old close.
+        newRuntime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        long newGen = newRuntime.boundBindingGeneration("actor-1").orElseThrow();
+        assertTrue(newGen > oldGen);
+
+        // Outbound push goes only to the new Session; old generation and closing actor-2 are
+        // rejected.
+        assertFalse(push(oldRuntime, boundSend(NODE_A, 3, 9, 4, 7, oldGen), "push-old"));
+        assertFalse(
+                push(
+                        oldRuntime,
+                        new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                        new ZLinkBackendActorRef(NODE_A, "actor-2", 8), 3, 9, 4),
+                                actor2Gen),
+                        "push-actor2-closing"));
+        assertTrue(push(newRuntime, boundSend(NODE_A, 3, 9, 4, 7, newGen), "push-new"));
+        assertTrue(oldStream.boundPushes.isEmpty());
+        assertEquals(1, newStream.boundPushes.size());
+
+        // Releasing old Session's physical close notifies only actor-2 once and leaves
+        // the new Session's actor-1 binding intact.
+        oldRuntime.notifyDisconnectedAll().toCompletableFuture().join();
+        assertEquals(List.of("actor-2"), oldStream.disconnectActorIds);
+        assertEquals(1, oldStream.disconnectNotifications);
+        assertTrue(push(newRuntime, boundSend(NODE_A, 3, 9, 4, 7, newGen), "push-after-old-close"));
+        assertEquals(2, newStream.boundPushes.size());
+        assertFalse(newCloseRequested.isDone());
+    }
+
+    @Test
     void staleSealTimeoutAndOldSessionRetirementDoNotAffectNewSessionBinding() throws Exception {
         FakeStream stream = new FakeStream();
         var spotNode = authoritySpotNode(Map.of());
@@ -2968,6 +3071,8 @@ final class ZLinkSessionActorBindingContractTest {
         private final Set<String> nativePublished = ConcurrentHashMap.newKeySet();
         private CompletableFuture<Command36Observation> command36Observation;
         private final List<String> otherEvents = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final List<String> disconnectActorIds =
+                java.util.Collections.synchronizedList(new ArrayList<>());
         private int disconnectNotifications;
         private RuntimeException disconnectSubmissionFailure;
         private RuntimeException unbindFailure;
@@ -3394,6 +3499,7 @@ final class ZLinkSessionActorBindingContractTest {
             relayHeaders.add(header);
             if (ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
                     header.packetName())) {
+                disconnectActorIds.add(actorId);
                 disconnectNotifications++;
                 if (pendingDisconnectNotification != null) {
                     CompletableFuture<List<Message>> pending = pendingDisconnectNotification;
@@ -3419,6 +3525,7 @@ final class ZLinkSessionActorBindingContractTest {
                 disconnectPacketName = header.packetName();
                 disconnectCodec = header.codec();
                 disconnectBody = parts.getFirst().toByteArray();
+                disconnectActorIds.add(actor.actorId());
                 disconnectNotifications++;
                 if (disconnectSubmissionFailure != null) {
                     RuntimeException failure = disconnectSubmissionFailure;

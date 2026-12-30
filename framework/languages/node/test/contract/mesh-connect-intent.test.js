@@ -855,15 +855,31 @@ test('RouteMesh peer list follows live discovery descriptors independently of §
     );
 
     // Recover Store with server-b expired; nowMs is well within the 10s §10 grace window.
+    // Subscribe before recovery so we verify Store-expiry-only change pushes ONE notification
+    // immediately without waiting for any transport event, while unchanged reads push nothing.
+    const observed = [];
+    const subscription = runtime.observe('mesh');
+    const iterator = subscription[Symbol.asyncIterator]();
+    const firstObserved = await iterator.next();
+    observed.push(firstObserved.value.status);
+    assert.equal(firstObserved.value.status.state, ZLinkTopologyState.Degraded);
+
     failReads = false;
     livePeers = [];
     nowMs += 100;
     await reconciler.tick();
     assert.equal(reconciler.shouldDeferMissingTarget(), true);
-    const afterRecovery = runtime.snapshot('mesh');
-    assert.deepEqual(afterRecovery.peers, []);
-    assert.equal(afterRecovery.isReady, true);
-    assert.equal(afterRecovery.state, ZLinkTopologyState.Ready);
+    const notified = await iterator.next();
+    observed.push(notified.value.status);
+    assert.deepEqual(notified.value.status.peers, []);
+    assert.equal(notified.value.status.isReady, true);
+    assert.equal(notified.value.status.state, ZLinkTopologyState.Ready);
+
+    // A subsequent read with the same empty live set does not wake the observer.
+    const sequenceAfterRecovery = notified.value.status.sequence;
+    await reconciler.tick();
+    assert.equal(runtime.snapshot('mesh').sequence, sequenceAfterRecovery);
+    await iterator.return();
   } finally {
     await node.close();
   }
