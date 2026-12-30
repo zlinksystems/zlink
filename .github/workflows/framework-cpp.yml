@@ -7,31 +7,33 @@ permissions:
 jobs:
   test:
     runs-on: windows-2025
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: '52647914612'
-            package: framework-cpp-0.36.0-windows-x64
-          - id: '52666881439'
-            package: framework-cpp-check-windows-x64
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          run-id: ${{ matrix.id }}
+          run-id: 52647914612
           github-token: ${{ github.token }}
-          name: ${{ matrix.package }}
-          path: framework/languages/cpp/samples/.zlink/downloads
-      - working-directory: framework/languages/cpp/samples
+          name: framework-cpp-0.36.0-windows-x64
+          path: artifacts/before/downloads
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52666881439
+          github-token: ${{ github.token }}
+          name: framework-cpp-check-windows-x64
+          path: artifacts/after/downloads
+      - working-directory: framework/languages/cpp
         run: |
-          if (!(Test-Path .zlink/downloads/zlink-framework-cpp-0.36.0-windows-x64.tar.gz)) { throw "archive" }
-          cmake -P bootstrap.cmake
-          if ($LASTEXITCODE) { throw 'bootstrap' }
-          cmake --build build --config Release --target test_cpp_framework_process_executor plain --parallel 2
-          if ($LASTEXITCODE) { throw 'build' }
-          $env:PATH = "$PWD/.zlink/install/bin;$env:PATH"
-          ./process.ps1
+          foreach ($tag in @("before","after")) {
+            $root = "$env:GITHUB_WORKSPACE/artifacts/$tag"
+            $archive = "$root/downloads/zlink-framework-cpp-0.36.0-windows-x64.tar.gz"
+            Get-FileHash $archive | Format-List
+            Copy-Item -Recurse samples $tag
+            cmake "-DZLINK_ROOT=$root" -P "$tag/bootstrap.cmake"
+            if ($LASTEXITCODE) { throw 'bootstrap' }
+            cmake --build "$tag/build" --config Release --target test_cpp_framework_process_executor plain --parallel 2
+            if ($LASTEXITCODE) { throw 'build' }
+          }
+          ./samples/process.ps1

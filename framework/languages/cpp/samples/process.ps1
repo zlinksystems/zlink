@@ -3,7 +3,6 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/../../dotnet/samples/windows-process-common.ps1"
 $CppRoot = (Resolve-Path "$PSScriptRoot/..").Path
 $LogDir = (New-Item -ItemType Directory -Path "$PSScriptRoot/process-logs").FullName
-$binary = (Get-ChildItem -Path "$PSScriptRoot/build" -Recurse -Filter test_cpp_framework_process_executor.exe | Select-Object -First 1).FullName
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 $RoleProcesses = @{}
 $RoleStdout = @{}
@@ -77,20 +76,29 @@ function Get-Text([string]$Path) {
 }
 
 
-$plain = (Get-ChildItem -Path "$PSScriptRoot/build" -Recurse -Filter plain.exe | Select-Object -First 1).FullName
-foreach ($app in @($binary, $plain)) {
-$counts = @{ok=0; status=0; late=0; missing=0}
-foreach ($i in 1..1200) {
-    [void](Start-Role "client" $app @("multicast", "standalone"))
-    $rc = Wait-RoleExit "client" 15000
-    $path = $RoleStdout["client"]
-    if ($rc -ne 0) { $counts.status++; continue }
-    if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.ok++; continue }
-    Write-Host "event $app $path code=$rc data=$([Convert]::ToHexString([IO.File]::ReadAllBytes($path))) err=$([IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.')))"
-    Start-Sleep -Milliseconds 250
-    if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.late++ } else { $counts.missing++ }
+$originalPath = $env:PATH
+$apps = @{}
+$counts = @{}
+foreach ($tag in @("plain","before","after")) {
+    $tree = if ($tag -eq "plain") { "before" } else { $tag }
+    $exe = if ($tag -eq "plain") { "plain.exe" } else { "test_cpp_framework_process_executor.exe" }
+    $apps[$tag] = (Get-ChildItem -Path "$CppRoot/$tree/build" -Recurse -Filter $exe | Select-Object -First 1).FullName
+    $counts[$tag] = @{ok=0; status=0; late=0; missing=0}
 }
-Write-Host ($counts | ConvertTo-Json -Compress)
+foreach ($i in 1..12000) {
+    foreach ($tag in @("plain","before","after")) {
+        $env:PATH = if ($tag -eq 'plain') { $originalPath } else { "$env:GITHUB_WORKSPACE/artifacts/$tag/install/bin;$originalPath" }
+        $proc = Start-Role $tag $apps[$tag] @("multicast", "standalone")
+        $rc = Wait-RoleExit $tag 15000
+        $proc.Dispose()
+        $path = $RoleStdout[$tag]
+        $hex = [Convert]::ToHexString([IO.File]::ReadAllBytes($path))
+        if ($rc -eq 0 -and $hex -eq '73746172740D0A636F6D706C6574650D0A') { $counts[$tag].ok++; continue }
+        $err = [IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.'))
+        Write-Host "event $i $tag code=$rc data=$hex err=$err"
+        if ($rc -ne 0) { $counts[$tag].status++; continue }
+        Start-Sleep -Milliseconds 250
+        if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts[$tag].late++ } else { $counts[$tag].missing++ }
+    }
+    if ($i % 1000 -eq 0) { Write-Host "rows $i $($counts | ConvertTo-Json -Compress)" }
 }
-Get-ChildItem -Path "$LogDir/*.stdout.log" | Group-Object Length | Format-Table Count,Name
-Get-ChildItem -Path "$LogDir/*.stderr.log" | Group-Object Length | Format-Table Count,Name
