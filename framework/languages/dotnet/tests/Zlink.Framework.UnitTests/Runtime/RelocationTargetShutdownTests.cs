@@ -338,12 +338,14 @@ public sealed partial class RelocationBehaviorConformanceTests
         if (order == 4)
             source.Runtime.Registration.Locations.Options.MessageFollowDuration =
                 TimeSpan.FromMilliseconds(100);
+        var shutdownClock = completion == "expire" ? new ControllableTimeProvider() : null;
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
             roots,
             spot,
+            timeProvider: shutdownClock,
             canonicalTransportProbe: probe,
             relocateSpots: spot,
             configureServices: services => services.AddTransient<ShutdownWorkHandler>()
@@ -559,9 +561,11 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 targetShutdownActivation = await targetSpot.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
+            var stopTimeout = TimeSpan.FromSeconds(expire ? 1 : 3);
+            var deadlineArmed = shutdownClock?.WaitForNextTimerAsync(stopTimeout);
             var shutdown = target
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                .ShutdownAsync(TimeSpan.FromSeconds(expire ? 1 : 3))
+                .ShutdownAsync(stopTimeout)
                 .AsTask();
             await WaitUntilAsync(() => target.Runtime.DrainAdmission.IsSealedForShutdown);
             if (failure is not null)
@@ -577,6 +581,16 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.False(shutdown.IsCompleted);
                 if (expire)
                 {
+                    // Hold initialization across the deadline without handing off a Store call.
+                    await deadlineArmed!.WaitAsync(TimeSpan.FromSeconds(5));
+                    await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                        target.Runtime.Registration.Locations,
+                        () =>
+                            shutdownClock!.AdvanceMonotonicAndFireTimerAsync(
+                                stopTimeout,
+                                stopTimeout
+                            )
+                    );
                     await WaitUntilAsync(() =>
                         target.Runtime.ForceStopToken.IsCancellationRequested
                     );
@@ -585,13 +599,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                     releaseInitialize.TrySetResult();
                     var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
                     Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, forced.Outcome);
-                    // Discovery can still have a Store call in flight at the deadline (§14).
-                    Assert.Equal(
-                        target.Runtime.Registration.Locations.HandedOffStoreCalls
-                            ? ZLinkFrameworkTerminationReason.TeardownFailed
-                            : ZLinkFrameworkTerminationReason.DeadlineExceeded,
-                        forced.Reason
-                    );
+                    Assert.False(target.Runtime.Registration.Locations.HandedOffStoreCalls);
+                    Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, forced.Reason);
                     await trace.WaitAsync("initialized");
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                         stage.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5))
