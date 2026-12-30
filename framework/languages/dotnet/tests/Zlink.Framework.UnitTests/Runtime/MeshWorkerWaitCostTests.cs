@@ -586,6 +586,111 @@ public sealed class MeshWorkerWaitCostTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task ExecutionReportsFollowHostOwnership()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MeshWorkerWaitCostTests),
+                nameof(ExecutionReportsFollowHostOwnership)
+            )
+        )
+            return;
+        await VerifyApplicationReportsAsync(false);
+        await VerifyApplicationReportsAsync(true);
+    }
+
+    private static async Task VerifyApplicationReportsAsync(bool worker)
+    {
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller();
+        var failure = new InvalidOperationException("Injected execution failure.");
+        if (!worker)
+            poller.BeforeWait = () => throw failure;
+        var receiver = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        await poller.FirstWait.Task.WaitAsync(TestGuard);
+        using var host = new ZLinkRuntimeErrorSink();
+        using var otherHost = new ZLinkRuntimeErrorSink();
+        var errors = new ConcurrentQueue<Exception>();
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sources = new List<ZLinkProcessExecutionPool.ApplicationSource>();
+        ZLinkProcessExecutionPool.ApplicationSource Add(IZLinkRuntimeFailureReporter? owner)
+        {
+            var source = ZLinkProcessExecutionPool.CreateApplicationSource(
+                _ => ValueTask.CompletedTask,
+                error =>
+                {
+                    errors.Enqueue(error);
+                    reported.TrySetResult();
+                },
+                owner: owner
+            );
+            sources.Add(source);
+            return source;
+        }
+        var first = Add(host);
+        Add(host);
+        Add(null);
+        try
+        {
+            if (worker)
+            {
+                var failing = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                var throwing = ZLinkProcessExecutionPool.CreateApplicationSource(
+                    _ => throw new InvalidOperationException("Stop this turn."),
+                    // Run routes the first turn error to its reporter. Only an
+                    // exception that escapes that boundary fails the worker.
+                    static _ => { },
+                    hasMoreWork: () =>
+                    {
+                        failing.TrySetResult();
+                        throw failure;
+                    }
+                );
+                sources.Add(throwing);
+                throwing.Signal();
+                await failing.Task.WaitAsync(TestGuard);
+                await reported.Task.WaitAsync(TestGuard);
+                poller.ReleaseWait();
+            }
+            else
+                poller.AllowWait();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.Removed.Task.WaitAsync(TestGuard)
+            );
+            Assert.Same(failure, first.PoolFailure);
+            await reported.Task.WaitAsync(TestGuard);
+            Assert.Same(failure, Assert.Single(errors));
+            Assert.False(first.Completion.IsCompleted);
+            Assert.NotNull(first.PoolFailure);
+            var secondReport = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            otherHost.UnhandledCallbackException += _ => secondReport.TrySetResult();
+            var next = ZLinkProcessExecutionPool.CreateApplicationSource(
+                _ => ValueTask.CompletedTask,
+                error => otherHost.ReportRuntimeTaskException("application", error),
+                owner: otherHost
+            );
+            Assert.Null(next.PoolFailure);
+            Assert.False(secondReport.Task.IsCompleted);
+            await next.DisposeAsync().AsTask().WaitAsync(TestGuard);
+            foreach (var source in sources)
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    source.DisposeAsync().AsTask().WaitAsync(TestGuard)
+                );
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.DisposeAsync().AsTask().WaitAsync(TestGuard)
+            );
+            Assert.Single(errors);
+        }
+        finally
+        {
+            poller.ReleaseWait();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -620,7 +725,8 @@ public sealed class MeshWorkerWaitCostTests(ITestOutputHelper output)
                     reports.Enqueue(error);
                     reported.TrySetResult();
                 },
-                factory
+                factory,
+                owner: new ZLinkRuntimeErrorSink()
             );
             await reported.Task.WaitAsync(TestGuard);
             Assert.Same(failure, Assert.Single(reports));
