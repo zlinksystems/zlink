@@ -480,7 +480,15 @@ final class ZLinkActorDisconnectIngressTest {
             } else {
                 entry.release.complete(null);
             }
-            dispatchDisconnect(activation, ref, identity(sessionOwner, -1L, 7L));
+            ZLinkTargetEarlyAdmissionTest.replayFollowedDisconnect(
+                    identity(sessionOwner, -1L, 7L),
+                    () -> {
+                        assertEquals(0, entry.callbacks.get());
+                        assertNotNull(binding.get());
+                    },
+                    payload ->
+                            org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                                    () -> dispatchDisconnect(activation, ref, payload)));
             assertNull(binding.get());
             assertEquals(1, entry.callbacks.get());
             long oldToken =
