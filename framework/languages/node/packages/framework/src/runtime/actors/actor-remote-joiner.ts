@@ -31,8 +31,8 @@ export interface ZLinkActorNativeJoinCoordinatorOptions extends Pick<
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
   readonly dispatchErrors?: ZLinkActorJoinCoordinator['dispatchErrors'];
-  readonly node: ZLinkBackendMeshNode | (() => ZLinkBackendMeshNode);
-  readonly completionTableProvider: () => ZLinkMeshCompletionTable | undefined;
+  readonly node: ZLinkBackendMeshNode | ((meshName?: string) => ZLinkBackendMeshNode);
+  readonly completionTableProvider: (meshName?: string) => ZLinkMeshCompletionTable | undefined;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
   readonly locationLifecycle?: ZLinkLocationLifecycle;
   readonly remoteActorBinder?: (
@@ -115,7 +115,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     const release = this.options.admission?.claimMembershipOperation('Actor JoinSpot');
     let retained = false;
     try {
-      const node = this.node();
+      const meshName = state.meshName ?? actor.context.meshName;
+      const node = this.node(meshName);
       const actorRef =
         state.nativeActorRef ??
         lookupNativeActorRef(node, actor.context.actorId) ??
@@ -190,13 +191,13 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     }
     let retained = false;
     try {
-      const node = this.node();
+      const meshName = state.meshName ?? actor.context.meshName;
+      const node = this.node(meshName);
       const actorRef =
         state.nativeActorRef ??
         lookupNativeActorRef(node, actor.context.actorId) ??
         node.createActor(actor.context.actorId);
       state.setNativeActorRef(actorRef as never);
-      const meshName = state.meshName ?? actor.context.meshName;
       if (leave !== undefined) {
         // Leave always returns to this node. The Store uses the registered Entry
         // id even when the native Entry routing id differs.
@@ -313,8 +314,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     };
   }
 
-  private node(): ZLinkBackendMeshNode {
-    return typeof this.options.node === 'function' ? this.options.node() : this.options.node;
+  private node(meshName?: string): ZLinkBackendMeshNode {
+    return typeof this.options.node === 'function' ? this.options.node(meshName) : this.options.node;
   }
 }
 

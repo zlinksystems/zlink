@@ -840,7 +840,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var target = ResolveActorHandoffTarget(spotId);
+        var target = ResolveActorHandoffTarget(spotId, actorState.MeshName);
         var import = actorState.Handoff.Import(request);
         if (!import.OwnsImport)
         {
@@ -892,7 +892,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         bool ownsCompletion = false
     )
     {
-        var target = ResolveActorHandoffTarget(spotId);
+        var target = ResolveActorHandoffTarget(spotId, actorState.MeshName);
         var actorRef =
             actorState.NativeActorRef
             ?? throw new ZLinkFrameworkException(
@@ -1086,7 +1086,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             // is sent one-way before lifecycle callbacks, and only then do target
             // OnJoinedActor, source actorLeft, Join completion Accepted, and target
             // dispatch opening run.
-            _ = ResolveActorHandoffTarget(spotId);
+            _ = ResolveActorHandoffTarget(spotId, actorState.MeshName);
             var lifecycleCompleted = true;
             var normalizedBeforeJoinCompletion = false;
             await ZLinkActorTargetActivation
@@ -1869,14 +1869,20 @@ internal sealed partial class ZLinkFrameworkRuntime
             TargetSpotAuthorityOwnerGeneration: request.TargetAuthorityOwnerGeneration,
             Canonical: new ZLinkCanonicalActorJoinAdmission(request)
         );
-        return await AdmitRoutedActorJoinAsync(spotId, admission, cancellationToken)
+        return await AdmitRoutedActorJoinAsync(
+                spotId,
+                admission,
+                cancellationToken,
+                sourceAuthority.MeshName
+            )
             .ConfigureAwait(false);
     }
 
     internal async ValueTask<ZLinkRemoteActorAdmissionReply> AdmitRoutedActorJoinAsync(
         string spotId,
         ZLinkRemoteActorAdmissionRequest request,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        string? meshName = null
     )
     {
         //  Entry point for the target side of a relocation. Without this a
@@ -1897,7 +1903,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         using (admissionLease)
         {
-            var target = ResolveActorHandoffTarget(spotId);
+            var target = ResolveActorHandoffTarget(spotId, meshName);
 
             return await _actorHandoffAdmissions
                 .AdmitAsync(
@@ -2173,7 +2179,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         return _actorHandoffAdmissions.AbortReservationAsync(request, spotId, cancellationToken);
     }
 
-    internal ActorHandoffTarget ResolveActorHandoffTarget(string spotId)
+    internal ActorHandoffTarget ResolveActorHandoffTarget(string spotId, string? meshName = null)
     {
         var state =
             _state
@@ -2182,10 +2188,25 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         // Node registration and Entry activation are initialized before Running;
         // resolving a target does not require a state-lane turn.
-        var entryNode = state.SpotNodes.Values.FirstOrDefault(node =>
-            node.EntrySpotActivation is { } entrySpot
-            && string.Equals(entrySpot.SpotId, spotId, StringComparison.Ordinal)
-        );
+        ZLinkSpotNodeRuntime? entryNode = null;
+        if (!string.IsNullOrWhiteSpace(meshName))
+        {
+            if (
+                state.SpotNodes.TryGetValue(meshName, out var namedNode)
+                && namedNode.EntrySpotActivation is { } namedEntry
+                && string.Equals(namedEntry.SpotId, spotId, StringComparison.Ordinal)
+            )
+            {
+                entryNode = namedNode;
+            }
+        }
+        else
+        {
+            entryNode = state.SpotNodes.Values.FirstOrDefault(node =>
+                node.EntrySpotActivation is { } entrySpot
+                && string.Equals(entrySpot.SpotId, spotId, StringComparison.Ordinal)
+            );
+        }
         if (entryNode?.EntrySpotActivation is { } entrySpot)
             return new ActorHandoffTarget(
                 spotId,

@@ -253,7 +253,8 @@ internal sealed class ZLinkSpotActivationDispatcher
                     .AdmitRoutedActorJoinAsync(
                         ZLinkSpotId.FromNativeRoutingId(nativeSpot.RoutingId),
                         admissionRequest,
-                        cancellationToken
+                        cancellationToken,
+                        channelName
                     )
                     .ConfigureAwait(false);
                 var admissionReplyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(

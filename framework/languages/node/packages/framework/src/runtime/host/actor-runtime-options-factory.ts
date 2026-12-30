@@ -10,7 +10,7 @@ import {
   type ZLinkBackendMeshNode,
   type ZLinkMeshCompletionTable
 } from '../backend';
-import type { ZLinkFrameworkRegistration } from '../configuration';
+import { ZLinkConfigurationException, type ZLinkFrameworkRegistration } from '../configuration';
 import type { DefaultZLinkActorManager } from '../actors';
 import type { DefaultZLinkSpotManager } from '../spots';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
@@ -193,8 +193,25 @@ export class ZLinkActorRuntimeOptionsFactory {
         admission: this.options.admission,
         messageFlow: () => this.options.messageFlow?.(),
         dispatchErrors: this.options.dispatchErrors,
-        node: this.options.primaryMeshNode,
-        completionTableProvider: this.options.primaryMeshCompletions,
+        node: (meshName?: string) => {
+          const trimmed = meshName?.trim();
+          if (trimmed !== undefined && trimmed.length > 0) {
+            const node = this.options.meshNode(trimmed);
+            if (node === undefined) {
+              throw new ZLinkConfigurationException(
+                `MeshNode '${trimmed}' is not registered on this host.`
+              );
+            }
+            return node;
+          }
+          return this.options.primaryMeshNode();
+        },
+        completionTableProvider: (meshName?: string) => {
+          const trimmed = meshName?.trim();
+          return trimmed !== undefined && trimmed.length > 0
+            ? this.options.meshCompletions(trimmed)
+            : this.options.primaryMeshCompletions();
+        },
         spotRouteResolver,
         selectEntrySpot: spotRouteResolver === undefined ? undefined : this.options.selectEntrySpot,
         locationLifecycle: this.options.locationLifecycle(),

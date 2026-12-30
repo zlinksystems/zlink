@@ -887,6 +887,7 @@ export class ZLinkActorTransferRuntime {
     const local = this.resolveMeshNode(actor.context.meshName).status();
     if (
       authority.kind !== 'snapshot' ||
+      authority.allocation.descriptor.meshName !== actor.context.meshName ||
       !routingIdsEqual(local.routingId, actorRef.nodeRid) ||
       authority.objectGeneration !== actorRef.generation ||
       authority.authorityOwnerGeneration !== state.locationGeneration ||
