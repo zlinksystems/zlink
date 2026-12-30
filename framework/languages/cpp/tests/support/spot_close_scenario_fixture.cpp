@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/shutdown_mesh_observation.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -816,6 +817,7 @@ class scenario_client_t final : public zf::hosted_service_t
         }
         if (act == "shutdownEntryClosing") {
             auto &locations = services.get_required<zf::location_repository_t> ();
+            zf::test::stop_mesh_observation (*_app);
             const bool hold = given.value ("pendingStore", false);
             store.hold_read_once = hold;
             auto held = store.read_held.get_future ();
@@ -863,6 +865,8 @@ class scenario_client_t final : public zf::hosted_service_t
         if (act == "shutdownOnClosing") {
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
             const bool blocks = current ().on_closing_blocks;
+            if (blocks)
+                zf::test::stop_mesh_observation (*_app);
             std::future<std::coroutine_handle<>> suspended;
             if (blocks)
                 suspended = current ().closing_gate.emplace ().suspended.get_future ();

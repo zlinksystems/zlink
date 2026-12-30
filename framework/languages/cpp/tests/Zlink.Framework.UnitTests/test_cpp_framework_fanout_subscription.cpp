@@ -1593,17 +1593,16 @@ TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)
             (void) app.shutdown (100ms);
     });
     int completed = 0;
-    ASSERT_TRUE (fw::test::host_lifecycle::wait_until (
-      [&] {
-          completed = submitted.load ();
+    const auto publish_blocked = [&] {
+        completed = submitted.load ();
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-          if (started.load () != completed + 1)
-              return false;
+        if (started.load () != completed + 1)
+            return false;
 #endif
-          return completed > 0 && sending.wait_for (150ms) == std::future_status::timeout
-                 && submitted.load () == completed;
-      },
-      5s));
+        return completed > 0 && sending.wait_for (150ms) == std::future_status::timeout
+               && submitted.load () == completed;
+    };
+    ASSERT_TRUE (fw::test::host_lifecycle::wait_until (publish_blocked, 5s));
     auto shutdown = app.shutdown (100ms);
     EXPECT_EQ (sending.wait_for (3s), std::future_status::ready);
     const auto result = sending.get ();

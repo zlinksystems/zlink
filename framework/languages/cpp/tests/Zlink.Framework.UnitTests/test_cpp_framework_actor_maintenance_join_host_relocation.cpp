@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
@@ -252,6 +253,8 @@ void verify_shutdown_order (bool expire)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
+    if (expire)
+        fw::test::stop_mesh_observation (host.app);
     const auto stopped = host.app.shutdown (expire ? 1s : wait_budget).result ();
     ASSERT_TRUE (stopped);
     EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::force_stopped);
