@@ -506,60 +506,79 @@ test('cached Ready direct Spot route applies host admission before Spot Close se
   assert.equal(routedCalls, 2);
 });
 
-test('owner ingress admits a direct request before the Close authority commit', async () => {
-  const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
-  const owner = new ServiceStatefulRuntime({ setServiceIngress() {} }, 'node-a', 3n);
-  const fence = {
-    spot: { spotId: 'close-race-room', generation: 4n },
-    targetNodeRid: 'node-a',
-    targetNodeGeneration: 3n,
-    authorityOwnerGeneration: 5n,
-    ownerLeaseGeneration: 2n,
-    storeVersion: 'ready-v1'
-  };
-  owner.restoreUserSpotAuthority('close-race-room', 'Room', 4n, 5n);
-  owner.rememberSpotRoute(fence);
-  let dispatched = 0;
-  owner.enqueueApplicationFrame = () => {
-    dispatched++;
-    return 'application';
-  };
-  const ingress = { parts: [Buffer.alloc(0), Buffer.alloc(0)] };
-  const record = { kind: 'spotRequest', target: fence, correlation: 'corr-race' };
-  assert.equal(await owner.handleIngress(ingress, record, Buffer.alloc(0)), 'application');
-  assert.equal(dispatched, 1);
-});
-
-test('local loopback Spot request admits before the Close authority commit', async () => {
-  const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
-  const {
-    encodeSpotHeader
-  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-  const owner = new ServiceStatefulRuntime({ setServiceIngress() {} }, 'node-a', 3n);
-  const fence = {
-    spot: { spotId: 'local-close-race', generation: 4n },
-    targetNodeRid: 'node-a',
-    targetNodeGeneration: 3n,
-    authorityOwnerGeneration: 5n,
-    ownerLeaseGeneration: 2n,
-    storeVersion: 'ready-v1'
-  };
-  owner.restoreUserSpotAuthority('local-close-race', 'Room', 4n, 5n);
-  owner.rememberSpotRoute(fence);
-  let dispatched = 0;
-  owner.enqueueApplicationFrame = () => {
-    dispatched++;
-    return 'application';
-  };
-  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
-  const descriptor = { packetName: 'Fixture', contentType: 'application/octet-stream' };
-  const parts = [
-    encodeSpotHeader('spotRequest', 'source-spot', fence, 1n, undefined, 0, descriptor),
-    Buffer.alloc(0)
-  ];
-  await owner.submitLocalRequest({ ...decodeRouteMeshIngress(parts, true), parts }, { id: 1n }, 'spotRequest');
-  assert.equal(dispatched, 1);
-});
+for (const [local, title] of [
+  [false, 'owner ingress admits a direct request before the Close authority commit'],
+  [true, 'local loopback Spot request admits before the Close authority commit']
+]) {
+  test(title, async (t) => {
+    const { rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
+    const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
+    const { encodeSpotHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+    const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+    const queue = new internal.ApplicationJobQueue(internal.resolveApplicationJobQueueConfiguration());
+    const { runtime: raw } = rawMeshFixture({
+      descriptor: serviceNodeDescriptor('node-a', { lifecycleGeneration: 3n }),
+      applicationJobQueue: queue
+    });
+    const owner = new internal.ServiceStatefulRuntime(raw, 'node-a', 3n);
+    t.after(() => {
+      owner.close();
+      raw.close();
+    });
+    const route = {
+      spot: { spotId: 'close-race-room', generation: 4n },
+      targetNodeRid: 'node-a',
+      targetNodeGeneration: 3n,
+      authorityOwnerGeneration: 5n,
+      ownerLeaseGeneration: 2n,
+      storeVersion: 'ready-v1'
+    };
+    owner.restoreUserSpotAuthority(route.spot.spotId, 'Room', 4n, 5n);
+    owner.rememberSpotRoute(route);
+    const payload = {
+      packetName: 'Fixture',
+      contentType: 'application/octet-stream',
+      payload: Buffer.alloc(0)
+    };
+    if (local) {
+      let admitted;
+      const accepted = new Promise(resolve => { admitted = resolve; });
+      const pending = owner.requestToSpot('caller', route, payload, 1000, admitted);
+      await Promise.race([accepted, pending.promise.then(() => assert.fail('reply before admission'))]);
+    } else {
+      const parts = [
+        encodeSpotHeader('spotRequest', 'caller', route, 1n, undefined, 0, payload),
+        payload.payload
+      ];
+      const applicationJobOwner = ApplicationIngressRecordOwner.create(
+        queue, await queue.acquire(undefined, 'remote'), { close() {} }, parts[0].length
+      );
+      try {
+        const result = await owner.ingress({
+          ...decodeRouteMeshIngress(parts, true),
+          sourceRoutingId: 'node-b',
+          requestSequence: 1n,
+          parts,
+          applicationJobOwner
+        });
+        assert.equal(result, 'application');
+      } finally {
+        applicationJobOwner.close();
+      }
+    }
+    const claim = raw.mailbox.tryClaim('application', 1, Number.MAX_SAFE_INTEGER);
+    assert.ok(claim);
+    try {
+      assert.equal(claim.owner, 'spot:close-race-room');
+      assert.equal(claim.records.length, 1);
+      assert.equal(claim.records[0].stateful.receiveKind, internal.ReceiveKind.SpotRequest);
+      claim.records[0].applicationJob.close();
+    } finally {
+      raw.mailbox.release(claim);
+    }
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  });
+}
 
 test('authority Spot resolution does not re-cache a route invalidated during the read', async () => {
   let reads = 0;
