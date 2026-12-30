@@ -317,10 +317,10 @@ co_await entry_context_.destroy_actor(actor); // Entry Spot: Actor를 완전히 
 대상으로 한다. `destroy_actor`(`entry_spot_context_t` 전용)는 Actor를 완전히 파기한다 —
 `leave_actor`와 달리 membership 해제가 아니라 Actor 자체를 없앤다.
 
-**`leave_actor`의 반환 시점.** 이 Spot의 handler나 내보낼 Actor 자신의 handler에서 부르면 요청을 받은 때에 성공으로 돌아오고, Actor는
-handler가 끝난 뒤에 Entry Spot으로 돌아간다. 그때까지 Actor는 이 Spot의 member로 남고, 돌려보내다 난 실패는 이 호출로 알 수
-없다. `per_actor` Spot에서 한 Actor의 handler가 다른 Actor를 내보내면 돌려보내는 일의 결과를 기다린다
-([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
+**`leave_actor`의 반환 시점.** Handler, timer, lifecycle callback 어디에서 호출하든 Entry Spot으로의 membership 변경이 확정되면 성공한다.
+Entry Spot의 `on_actor_joined`와 떠난 Spot의 `on_leave_actor`가 끝날 때까지 기다리지 않는다.
+변경에 실패하면 Actor는 원래 Spot에 남고 호출자는 오류를 받는다
+([Spot과 Actor membership §4.1](../../common/spec/server/03-spot-actor/05-spot-actor-membership.ko.md#leave-actor-completion)).
 
 **`close`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
 handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다

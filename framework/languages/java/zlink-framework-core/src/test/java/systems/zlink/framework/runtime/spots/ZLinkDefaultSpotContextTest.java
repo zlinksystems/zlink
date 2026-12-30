@@ -1269,7 +1269,7 @@ final class ZLinkDefaultSpotContextTest {
         }
 
         @Override
-        CompletionStage<Void> leaveActor(ZLinkActor actor) {
+        CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining) {
             return CompletableFuture.completedFuture(null);
         }
 

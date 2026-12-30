@@ -158,6 +158,12 @@ internal sealed class DestroyHost : IAsyncDisposable
     {
         switch (turn)
         {
+            case "closing":
+                Probe.OnClosing = work;
+                await EntrySpot.CloseAsync(
+                    ZLinkSpotClosingDeadline.After(Limit, TimeProvider.System)
+                );
+                break;
             case "callback":
                 Probe.OnCreate = work;
                 await CreateAsync($"destroy-callback-{Guid.NewGuid():N}");
