@@ -45,8 +45,7 @@ spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
               return result_t<std::optional<disconnect_plan_t>>::success (std::nullopt);
           const auto context_state = context->second._state;
           const auto admission = context_state->actor_admissions.find (actor_type);
-          if (admission == context_state->actor_admissions.end ()
-              || !admission->second.on_disconnect_actor)
+          if (admission == context_state->actor_admissions.end ())
               return result_t<std::optional<disconnect_plan_t>>::success (std::nullopt);
           return result_t<std::optional<disconnect_plan_t>>::success (disconnect_plan_t{
             actor_ref_access_t::make (context_state->node_rid, indexed->second.first,
@@ -86,14 +85,29 @@ spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
             || current->binding_generation != identity.binding_generation))
         co_return zlink::message_t{};
     const auto key = actor_key (plan.actor);
-    co_await plan.context_state->run_serial_task (
-      "spot-lifecycle-disconnect",
-      [key, context_state = plan.context_state, spot_instance = plan.spot_instance,
-       actor_instance = plan.actor_instance, disconnect_callback = plan.disconnect_callback] {
-          runtime::actor_execution_scope_t actor_execution (key,
-                                                            std::string (context_state->spot_id));
-          return disconnect_callback (spot_instance.get (), actor_instance.get ());
-      });
+    std::exception_ptr failure;
+    try {
+        if (plan.disconnect_callback)
+            co_await plan.context_state->run_serial_task (
+              "spot-lifecycle-disconnect",
+              [key, context_state = plan.context_state, spot_instance = plan.spot_instance,
+               actor_instance = plan.actor_instance,
+               disconnect_callback = plan.disconnect_callback] {
+                  runtime::actor_execution_scope_t actor_execution (
+                    key, std::string (context_state->spot_id));
+                  return disconnect_callback (spot_instance.get (), actor_instance.get ());
+              });
+    }
+    catch (...) {
+        failure = std::current_exception ();
+    }
+    // §7: finish the exact binding in this Actor turn, before replying.
+    if (current && current->session_rid)
+        (void) gateway.retire_bound_session_route (plan.actor, current->node_rid,
+                                                   current->node_generation, *current->session_rid,
+                                                   current->binding_generation);
+    if (failure)
+        std::rethrow_exception (failure);
     co_return zlink::message_t{};
 }
 

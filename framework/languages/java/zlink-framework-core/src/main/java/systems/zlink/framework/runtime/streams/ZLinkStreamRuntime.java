@@ -1271,6 +1271,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         Objects.requireNonNull(route, "route");
         ZLinkInternalMeshNode ownerNode =
                 localSessionOwnerNode(actorMeshName, route.sessionOwnerNodeRid());
+        // Only a different owner needs a remote request. A local Session can already have
+        // retired the binding while the accepted destroy waited for its Actor turn (§5).
+        if (!matchesLocalSessionOwner(ownerNode, route))
+            return CompletableFuture.completedFuture(false);
         SessionState state =
                 inStateLane(
                         () ->
@@ -1280,16 +1284,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         candidate
                                                                 .routingId()
                                                                 .equals(route.sessionRid()))
-                                        .filter(
-                                                candidate ->
-                                                        ownerNode != null
-                                                                && matchesLocalSessionOwner(
-                                                                        ownerNode, route))
                                         .findFirst()
                                         .orElse(null));
-        if (state == null) return CompletableFuture.completedFuture(false);
-        if (state.actorRuntime() == null) return CompletableFuture.completedFuture(false);
-        return state.actorRuntime().unbindActorForDestroy(actor, route.bindingGeneration());
+        if (state == null || state.actorRuntime() == null)
+            return CompletableFuture.completedFuture(true);
+        return state.actorRuntime()
+                .unbindActorForDestroy(actor, route.bindingGeneration())
+                .thenApply(removed -> true);
     }
 
     /**

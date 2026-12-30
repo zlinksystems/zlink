@@ -3732,10 +3732,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        var nodeRuntime = GetMeshNodeRuntime(binding.MeshName);
-
         try
         {
+            var nodeRuntime = GetMeshNodeRuntime(binding.MeshName);
             await _actorBoundSessionCoordinator
                 .NotifyDisconnectedAsync(
                     binding,
@@ -3747,7 +3746,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         finally
         {
-            RemoveActorSessionBinding(binding.ActorRef.ActorId, binding.BindingToken);
+            // The Actor turn owns its binding even when both owners share this runtime.
+            UnbindSessionActor(binding.ActorRef.ActorId, binding.Context, binding.BindingToken);
         }
     }
 

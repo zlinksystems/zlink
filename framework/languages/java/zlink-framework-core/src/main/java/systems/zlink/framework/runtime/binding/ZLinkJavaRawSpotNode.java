@@ -3445,6 +3445,19 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 });
     }
 
+    @Override
+    public void retireDisconnectedSession(ZLinkBackendActorRef actor, BoundSessionRoute expected) {
+        var entry = actorBindings.get(actor.actorId());
+        if (entry != null
+                && entry.binding().actor().equals(actor)
+                && entry.binding()
+                        .route()
+                        .sessionBindingIdentity()
+                        .equals(expected.sessionBindingIdentity())) {
+            removeActorBinding(actor.actorId(), entry);
+        }
+    }
+
     private boolean removeActorBinding(String actorId, BindingEntry entry) {
         if (!actorBindings.remove(actorId, entry)) return false;
         owner.retireOrderedActorRelays(actorId);
@@ -3856,7 +3869,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private CompletionStage<Void> removeStreamBinding(
+    CompletionStage<Void> removeStreamBinding(
             RoutingId sessionRid,
             ZLinkBackendActorRef actor,
             long bindingGeneration,

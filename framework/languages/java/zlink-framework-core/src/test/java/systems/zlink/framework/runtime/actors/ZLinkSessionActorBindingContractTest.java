@@ -3058,6 +3058,12 @@ final class ZLinkSessionActorBindingContractTest {
         }
 
         @Override
+        public CompletionStage<Void> releaseDisconnectedActor(
+                RoutingId sessionRid, String actorId, long generation, Duration timeout) {
+            return unbindActor(sessionRid, actorId).submit(timeout);
+        }
+
+        @Override
         public ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId) {
             return timeout -> {
                 if (deferUnbind) {

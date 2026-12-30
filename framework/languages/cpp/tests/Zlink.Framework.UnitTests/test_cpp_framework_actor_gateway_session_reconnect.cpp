@@ -312,11 +312,11 @@ int old_stream_disconnect_does_not_retire_reconnected_binding ()
 
     for (const auto &retiring : disconnect_snapshot) {
         if (sessions.is_current (retiring)) {
-            (void) gateway.retire_bound_session_route (actor, session_owner, old_rid,
+            (void) gateway.retire_bound_session_route (actor, session_owner, 11, old_rid,
                                                        retiring.binding_generation);
         }
     }
-    if (gateway.retire_bound_session_route (actor, session_owner, old_rid,
+    if (gateway.retire_bound_session_route (actor, session_owner, 11, old_rid,
                                             old_binding.binding_generation)) {
         return 3;
     }

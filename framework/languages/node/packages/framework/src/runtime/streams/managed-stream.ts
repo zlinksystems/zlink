@@ -593,6 +593,13 @@ export class ZLinkManagedStream implements ZLinkStream {
     this.nativeActorBindings.set(actor.actorId, { actor: nativeActor });
   }
 
+  releaseDisconnectedActor(actorId: string, binding: ServiceStreamSessionBinding): void {
+    const current = this.nativeActorBindings.get(actorId);
+    if (current?.binding !== binding) return;
+    current.route?.service.releaseSessionDelivery(binding);
+    this.nativeActorBindings.delete(actorId);
+  }
+
   async unbindActor(
     actorId: string,
     timeoutMs: number,

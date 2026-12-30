@@ -612,6 +612,7 @@ class actor_gateway_runtime_t
                                  const runtime::protocol::actor_route_fence_t *target = nullptr);
     result_t<void> retire_bound_session_route (const actor_ref_t &actor_ref,
                                                const zlink::routing_id_t &session_owner_node,
+                                               std::uint64_t session_owner_generation,
                                                const zlink::routing_id_t &session_rid,
                                                std::uint64_t retired_binding_generation);
     bool

@@ -448,8 +448,7 @@ class mesh_node_runtime_t
      * unwind before the first resume (arguments must survive suspension). */
     task_t<void> retire_application_actor_session (runtime::stateful::stream_binding_t binding,
                                                    zlink::routing_id_t session_rid,
-                                                   std::chrono::milliseconds timeout,
-                                                   bool accept_only = false);
+                                                   std::chrono::milliseconds timeout);
 
     task_t<void> notify_application_actor_disconnected (const actor_ref_t &actor,
                                                         runtime::stateful::stream_binding_t binding,

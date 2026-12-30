@@ -628,22 +628,10 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 managedActor.isPresent() && !nativeRebound
-                                        ? actors.clearSessionBinding(
-                                                        managedActor.get(), bindingToken)
-                                                .thenCompose(
-                                                        cleared ->
-                                                                cleared
-                                                                                && (forcedStop
-                                                                                                == null
-                                                                                        || !forcedStop
-                                                                                                .isDone())
-                                                                        ? actors.notifyDisconnected(
-                                                                                managedActor.get(),
-                                                                                disconnectIdentity)
-                                                                        : CompletableFuture
-                                                                                .<Void>
-                                                                                        completedFuture(
-                                                                                                null))
+                                        ? actors.notifyDisconnected(
+                                                managedActor.get(),
+                                                disconnectIdentity,
+                                                bindingToken)
                                         : notifyRemoteDisconnected());
         var notificationTerminal = notification.toCompletableFuture();
         var boundedTerminal =
@@ -655,26 +643,18 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                         ? boundedTerminal
                         : CompletableFuture.anyOf(boundedTerminal, forcedStop))
                 .handle((ignored, notifyError) -> notifyError)
-                //  The disconnect notification can complete inline inside the
-                //  transport's reply callback, still inside the native router
-                //  submit that carried it. Submitting the unbind request from that
-                //  frame re-enters the same socket while its non-reentrant public
-                //  API sync is held and livelocks the service pump (observed as a
-                //  shutdown hang that ends in SIGKILL). Always hop off the
-                //  completing thread before the unbind submit.
+                // Leave the transport reply stack before releasing the Session slot.
                 .thenComposeAsync(
                         notifyError -> {
                             if (forcedStop != null && forcedStop.isDone()) {
                                 return CompletableFuture.completedFuture(null);
                             }
-                            CompletableFuture<Void> unbindAccepted = new CompletableFuture<>();
                             CompletionStage<Void> unbind =
-                                    awaitReplyOrAcceptOnDrain(
-                                            stream.unbindActor(sessionRid, ref.actorId())
-                                                    .submit(timeout, unbindAccepted),
-                                            unbindAccepted,
-                                            drainSignal,
-                                            false);
+                                    stream.releaseDisconnectedActor(
+                                            sessionRid,
+                                            ref.actorId(),
+                                            bindingGeneration(),
+                                            timeout);
                             return unbind.handle(
                                     (ignored, unbindError) -> {
                                         if (notifyError != null) {
@@ -730,7 +710,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
                             actorSpotNode,
                             accepted);
-            return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal, true)
+            return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal)
                     .thenAccept(
                             response -> {
                                 if (response == null) {
@@ -745,16 +725,15 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         }
     }
 
-    static <T> CompletableFuture<T> awaitReplyOrAcceptOnDrain(
-            CompletionStage<T> replyStage,
+    static CompletableFuture<List<Message>> awaitReplyOrAcceptOnDrain(
+            CompletionStage<List<Message>> replyStage,
             CompletableFuture<Void> accepted,
-            ZLinkShutdownDrainSignal drainSignal,
-            boolean closeListOnDiscard) {
-        CompletableFuture<T> reply = replyStage.toCompletableFuture();
+            ZLinkShutdownDrainSignal drainSignal) {
+        CompletableFuture<List<Message>> reply = replyStage.toCompletableFuture();
         if (drainSignal == null) {
             return reply;
         }
-        CompletableFuture<T> result = new CompletableFuture<>();
+        CompletableFuture<List<Message>> result = new CompletableFuture<>();
         if (reply.isDone()) {
             reply.whenComplete(
                     (value, failure) -> {
@@ -791,11 +770,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     if (failure == null) {
                         boolean delivered = result.complete(value);
                         accepted.complete(null);
-                        if (!delivered && closeListOnDiscard && value instanceof List<?> list) {
-                            @SuppressWarnings("unchecked")
-                            List<Message> messages = (List<Message>) list;
-                            Message.closeAll(messages);
-                        }
+                        if (!delivered && value != null) Message.closeAll(value);
                     } else {
                         accepted.completeExceptionally(failure);
                         result.completeExceptionally(failure);

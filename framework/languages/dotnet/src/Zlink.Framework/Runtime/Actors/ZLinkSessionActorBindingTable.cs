@@ -29,6 +29,7 @@ internal sealed record ZLinkSessionBindingEntry(
 {
     internal ZLinkStateLane EgressLane { get; } = new();
     internal required ushort WireBindingGeneration { get; init; }
+    internal bool ClosingAfterSealTimeout { get; init; }
 
     internal ulong ObjectGeneration => Route.Ref.ObjectGeneration;
     internal ulong AuthorityOwnerGeneration => Route.AuthorityOwnerGeneration;
@@ -506,10 +507,13 @@ internal sealed class ZLinkSessionActorBindingTable
                                 sessionEntry.BindingToken
                             );
                             CancelCanonicalSealTimeout(sessionKey);
-                            RemoveEntry(
+                            // Keep the exact route for physical disconnect, but fence late controls.
+                            StoreEntry(
                                 sessionKey,
-                                sessionEntry,
-                                ZLinkMessageFlowReason.StaleTarget
+                                sessionEntry with
+                                {
+                                    ClosingAfterSealTimeout = true,
+                                }
                             );
                             DropHeldRelays(sessionKey, ZLinkMessageFlowReason.TargetClosed);
                             timedOut.Add(sessionEntry);
@@ -750,8 +754,13 @@ internal sealed class ZLinkSessionActorBindingTable
                 _table._pending.Remove(key.ActorId);
         }
 
+        private Func<ValueTask>? _retireUnpublished;
+
+        internal void OnUnpublished(Func<ValueTask> retire) => _retireUnpublished = retire;
+
         internal void Publish(ZLinkSessionBindingEntry entry)
         {
+            _retireUnpublished = null;
             Remove();
             foreach (var item in _items)
                 ZLinkUnawaitedSubmit.Observe(
@@ -808,10 +817,16 @@ internal sealed class ZLinkSessionActorBindingTable
             _items.Clear();
         }
 
-        internal ValueTask EndAsync()
+        internal async ValueTask EndAsync()
         {
             _registration.Unregister();
-            return _table._lane.RunAsync(Abort);
+            await _table._lane.RunAsync(Abort).ConfigureAwait(false);
+            if (_retireUnpublished is { } retire)
+                ZLinkUnawaitedSubmit.Observe(
+                    retire(),
+                    "unpublished Session binding",
+                    context.Runtime.ErrorSink
+                );
         }
     }
 
@@ -1697,7 +1712,7 @@ internal sealed class ZLinkSessionActorBindingTable
             {
                 Task? signalTask = null;
                 var key = ZLinkSessionBindingKey.FromBoundary(actorId, bindingToken);
-                if (!TryGetEntry(key, out var entry))
+                if (!TryGetEntry(key, out var entry) || entry.ClosingAfterSealTimeout)
                     return ValueTask.FromResult(false);
                 if (entry.RelocationHandoffId is null && entry.CanonicalRelocationSeal is null)
                     return ValueTask.FromResult(true);
@@ -2115,6 +2130,7 @@ internal sealed class ZLinkSessionActorBindingTable
         );
         if (
             exact is not null
+            && !exact.ClosingAfterSealTimeout
             && exact.ObjectGeneration == actor.ObjectGeneration
             && TryGetCurrentEntry(actorId, out var current)
             && ReferenceEquals(exact, current)
