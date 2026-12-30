@@ -672,6 +672,15 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     CompletionStage<Void> closeResourcesAsync() {
+        return closeResourcesAsync(context::closeResourcesAsync);
+    }
+
+    CompletionStage<Void> detachResourcesAsync() {
+        return closeResourcesAsync(context::detachResourcesAsync);
+    }
+
+    private CompletionStage<Void> closeResourcesAsync(
+            java.util.function.Supplier<CompletionStage<Void>> releaseContext) {
         return onStateLane(
                         () -> {
                             if (resourcesClosed) {
@@ -692,7 +701,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                             }
                             backendSpot.closeInstanceSpot();
                             closeActiveRouteReceives();
-                            return context.closeResourcesAsync();
+                            return releaseContext.get();
                         });
     }
 

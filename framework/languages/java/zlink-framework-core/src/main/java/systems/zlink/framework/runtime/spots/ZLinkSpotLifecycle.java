@@ -503,7 +503,7 @@ final class ZLinkSpotLifecycle {
         return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
     }
 
-    CompletionStage<Void> discardExecution(DefaultSpotContext context) {
+    CompletionStage<Void> detachExecution(DefaultSpotContext context) {
         SpotActivation activation = spots.get(context.spotId());
         if (activation == null
                 || activation.context != context
@@ -512,7 +512,16 @@ final class ZLinkSpotLifecycle {
         recordSpotCount(activation.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
         activation.discardCloseCoordinator();
-        return context.closeResourcesAsync();
+        return context.detachResourcesAsync();
+    }
+
+    CompletionStage<Void> discardExecution(DefaultSpotContext context) {
+        return detachExecution(context)
+                .handle(
+                        (ignored, failure) ->
+                                SpotActivationBase.finishCleanup(
+                                        failure, context.closeSerialsAsync()))
+                .thenCompose(stage -> stage);
     }
 
     ZLinkSpot<?> spotFor(String spotId) {

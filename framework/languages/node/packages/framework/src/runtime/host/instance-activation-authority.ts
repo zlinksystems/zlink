@@ -250,22 +250,25 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     requireCommitIdentity(target, reservation, creating, spot, this.options.meshName);
     let result: Awaited<ReturnType<ZLinkObjectCreationStore['commit']>>;
     try {
-      result = await this.options.store.commit({
-        key: { kind: 'instance_spot', globalId: target.targetSpotId },
-        reservationId: reservation.token,
-        expectedStoreVersion: creating.storeVersion.value,
-        target: this.creationTarget(target, owner),
-        readyPayload: encodeServiceInstanceAuthorityPayload({
-          state: 'ready',
-          stableType: spot.stableType,
-          spotId: spot.ref.spotId,
-          ownerId: owner.ownerId,
-          ownerLeaseGeneration: owner.leaseGeneration,
-          ownerMeshName: this.options.meshName,
-          ownerNodeRid: target.targetNodeRid,
-          ownerNodeGeneration: target.targetNodeGeneration
-        })
-      });
+      result = await this.options.store.commit(
+        {
+          key: { kind: 'instance_spot', globalId: target.targetSpotId },
+          reservationId: reservation.token,
+          expectedStoreVersion: creating.storeVersion.value,
+          target: this.creationTarget(target, owner),
+          readyPayload: encodeServiceInstanceAuthorityPayload({
+            state: 'ready',
+            stableType: spot.stableType,
+            spotId: spot.ref.spotId,
+            ownerId: owner.ownerId,
+            ownerLeaseGeneration: owner.leaseGeneration,
+            ownerMeshName: this.options.meshName,
+            ownerNodeRid: target.targetNodeRid,
+            ownerNodeGeneration: target.targetNodeGeneration
+          })
+        },
+        this.options.shutdownSignal
+      );
     } catch (error) {
       const failure =
         error instanceof ZLinkFrameworkException

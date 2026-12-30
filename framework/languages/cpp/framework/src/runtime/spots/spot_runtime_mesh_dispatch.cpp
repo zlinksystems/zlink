@@ -1010,6 +1010,35 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 stamp_handoff_actor_route (relay_metadata.values, *record.actor_route,
                                            record.message_follow_hop_count);
             }
+            if (record.kind == runtime::host::record_kind_t::actor_request
+                && record.application_record && !record.reply_token.stream_reply_submission) {
+                record.application_record->settle_before_turn_end =
+                  [request_header, reply_token = record.reply_token,
+                   terminal_claimed] (const result_t<zlink::message_t> &result) mutable {
+                      if (terminal_claimed->exchange (true, std::memory_order_acq_rel))
+                          return;
+                      try {
+                          detail::channel_reply_writer_t writer;
+                          const auto reply =
+                            result ? detail::encode_actor_reply (
+                                       writer.create_reply_header (
+                                         runtime::messaging::message_kind_t::response,
+                                         request_header.channel_name, request_header),
+                                       result.value ().copy ())
+                                   : detail::encode_actor_reply (
+                                       writer.create_error_header (
+                                         request_header.channel_name, request_header,
+                                         result.error ()
+                                           ? *result.error ()
+                                           : framework_exception_t (detail::failure_kind (result),
+                                                                    "Actor handler failed")),
+                                       zlink::message_t{});
+                          (void) runtime::host::reply (reply_token, reply.items ());
+                      }
+                      catch (...) {
+                      }
+                  };
+            }
             return relay_actor_packet (
               actor, std::move (actor_context),
               record.kind == runtime::host::record_kind_t::actor_send

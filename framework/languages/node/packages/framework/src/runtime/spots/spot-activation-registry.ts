@@ -103,9 +103,10 @@ export class ZLinkSpotActivationRegistry {
     return this.activations.get(spotActivationKey(meshName, spotId));
   }
 
-  finishClose(meshName: string, spotId: RoutingId): void {
+  finishClose(meshName: string, spotId: RoutingId, expected?: ZLinkSpotActivation): void {
     const key = spotActivationKey(meshName, spotId);
     const activation = this.activations.get(key);
+    if (expected !== undefined && activation !== expected) return;
     if (activation !== undefined) {
       this.activations.delete(key);
       this.recordPopulation(activation, -1);
@@ -290,7 +291,10 @@ export class ZLinkSpotActivationRegistry {
     const pending = this.pending.get(key);
     if (pending === undefined) {
       const ready = Promise.resolve().then(create);
-      const pending: PendingSpotActivation = { spotType, ready };
+      const pending: PendingSpotActivation & { tracked?: Promise<ZLinkLocalSpotCreateResult> } = {
+        spotType,
+        ready
+      };
       this.pending.set(key, pending);
       const tracked = ready.finally(() => {
         if (this.pending.get(key) === pending) {
@@ -298,6 +302,7 @@ export class ZLinkSpotActivationRegistry {
           this.resolveEmptyWaiters();
         }
       });
+      pending.tracked = tracked;
       return { owner: true, ready: tracked };
     }
     if (pending.spotType !== spotType) {
@@ -314,6 +319,29 @@ export class ZLinkSpotActivationRegistry {
           : { spotId, state: result.state, reply: result.reply }
       )
     };
+  }
+
+  detachDiscardedPending(
+    meshName: string,
+    spotId: RoutingId,
+    ready: Promise<ZLinkLocalSpotCreateResult>
+  ): boolean {
+    const key = spotActivationKey(meshName, spotId);
+    const pending = this.pending.get(key) as
+      (PendingSpotActivation & { tracked?: Promise<ZLinkLocalSpotCreateResult> }) | undefined;
+    if (pending === undefined || (pending.ready !== ready && pending.tracked !== ready)) {
+      return false;
+    }
+    this.pending.delete(key);
+    const preparing = this.activations.get(key);
+    if (preparing !== undefined) {
+      this.activations.delete(key);
+      this.staged.delete(key);
+      this.failedClose.delete(key);
+      this.recordPopulation(preparing, -1);
+    }
+    this.resolveEmptyWaiters();
+    return true;
   }
 
   private isEmpty(): boolean {

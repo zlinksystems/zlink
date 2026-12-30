@@ -574,7 +574,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
               // This adapter delivers the task result in both execution modes.
               // A current-turn replay belongs to its enclosing handler task;
               // only a newly acquired queued handler reports a gate terminal.
-              auto finish_handler = [completion, admission_terminal, complete,
+              auto finish_handler = [completion, admission_terminal, complete, application_record,
                                      turn = actor_queue_dispatch == actor_queue_dispatch_t::acquire
                                               ? detail::capture_current_serial_turn ()
                                               : nullptr,
@@ -596,6 +596,11 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                           terminal.value ();
                       });
                       return;
+                  }
+                  if (application_record) {
+                      if (auto settle =
+                            std::exchange (application_record->settle_before_turn_end, {}))
+                          settle (result);
                   }
                   complete ([completion, admission_terminal, turn, terminal,
                              result = std::move (result)] () mutable {

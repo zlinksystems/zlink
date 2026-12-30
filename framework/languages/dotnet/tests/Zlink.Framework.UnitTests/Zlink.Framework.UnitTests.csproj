@@ -97,6 +97,7 @@
         <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
         <Compile Include="Runtime/StoredCreationResultLookupTests.cs"/>
         <Compile Include="Runtime/TargetOwnedCreationTests.cs"/>
+        <Compile Include="Runtime/ObjectCreationOrderingContractTests.cs"/>
         <Compile Include="Runtime/RealHostCreationStoredResultTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>

@@ -167,7 +167,8 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
     if (attempt.discarded ())
         throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                        "Actor creation was discarded");
-    auto result = co_await store->complete_creation (std::move (request));
+    const auto shutdown_stop = node ? node->relocation_stop_token () : std::stop_token{};
+    auto result = co_await store->complete_creation (std::move (request), shutdown_stop);
     bool ready = false;
     if (const auto *completed = std::get_if<object_creation_completed_result_t> (&result))
         ready = completed->ready.has_value ();
@@ -453,7 +454,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         prepared_terminal = {creation_failed_envelope (reserve_key.kind), false, true};
     else
         try {
-            if (!joined.value ().reply.is_empty ()) {
+            if (joined.value ().has_reply || !joined.value ().reply.is_empty ()) {
                 reply = message_t::from_raw (joined.value ().reply, serializers);
                 terminal_reply = protocol::application_payload_t{
                   stable_type, "application/octet-stream", joined.value ().reply.to_bytes ()};

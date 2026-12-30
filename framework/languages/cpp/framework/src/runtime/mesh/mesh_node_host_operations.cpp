@@ -153,10 +153,21 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     const auto source_live = make_target_owns_live (current_location_owner ());
     const auto source_attempt =
       _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
+    const bool source_accepted_open = !source_attempt.paused ();
+    bool placement_refresh_available = true;
     while (std::chrono::steady_clock::now () < deadline) {
         if (_stop.load ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "Actor creation source is stopping");
+        if (source_accepted_open && source_attempt.paused ()) {
+            const auto opened = co_await await_result (source_attempt.await_open (deadline));
+            if (!opened)
+                co_return detail::propagate_failure<actor_create_result_t> (
+                  opened, "Actor creation source execution wait failed");
+            if (!opened.value ())
+                co_return result_t<actor_create_result_t>::failure (
+                  framework_error_kind_t::unavailable, "Actor creation source is no longer active");
+        }
         if (source_attempt.discarded ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::unavailable, "Actor creation source is no longer active");
@@ -231,7 +242,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
               return epoch
                      && unavailable_targets.contains (
                        {descriptor.rid.to_hex (), descriptor.lifecycle_generation, *epoch});
-          });
+          },
+          placement_refresh_available);
         if (_stop.load ())
             co_return result_t<actor_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "Actor creation is stopping");

@@ -483,7 +483,8 @@ class stateful_object_runtime_t
     enum class destroy_mode_t
     {
         immediate,
-        finish_closing
+        finish_closing,
+        discard
     };
     task_t<stateful_error_t> destroy_actor_async (object_ref_t actor,
                                                   destroy_mode_t mode = destroy_mode_t::immediate,

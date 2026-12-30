@@ -28,6 +28,9 @@ internal sealed class ZLinkActorCreationCoordinator(
     )
     {
         var factoryType = ResolveActorFactory(actorType);
+        await runtime
+            .AwaitLocalDiscardAsync(ZLinkAuthorityKeyCodec.EncodeActor(actorId), cancellationToken)
+            .ConfigureAwait(false);
 
         var creation = await state
             .GetOrStartActorCreationAsync(
@@ -71,6 +74,8 @@ internal sealed class ZLinkActorCreationCoordinator(
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var authorityKey = ZLinkAuthorityKeyCodec.EncodeActor(actorId);
+        await runtime.AwaitLocalDiscardAsync(authorityKey, cancellationToken).ConfigureAwait(false);
         var factoryType = ResolveActorFactory(actorType);
         state.BeginReservedCreation();
         try
@@ -96,7 +101,22 @@ internal sealed class ZLinkActorCreationCoordinator(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            var actor = await creation.Task.ConfigureAwait(false);
+            using var cancelCreationRegistration = creation.Created
+                ? cancellationToken.Register(() =>
+                {
+                    var discardSlot = runtime.BeginLocalDiscard(authorityKey);
+                    _ = state
+                        .DetachDiscardedCreationAsync(creation.Task, CancellationToken.None)
+                        .AsTask()
+                        .ContinueWith(
+                            _ => discardSlot?.Dispose(),
+                            CancellationToken.None,
+                            TaskContinuationOptions.ExecuteSynchronously,
+                            TaskScheduler.Default
+                        );
+                })
+                : default;
+            var actor = await creation.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             return new CreateActorResult(
                 actor,
                 creation.Created,

@@ -205,6 +205,17 @@ struct wire_operation_id_t
     friend bool operator== (const wire_operation_id_t &, const wire_operation_id_t &) = default;
 };
 
+struct bound_session_reply_t
+{
+    wire_operation_id_t operation;
+    std::uint64_t source_binding_generation = 0;
+    std::uint64_t source_session_sequence = 0;
+    std::uint32_t terminal_result = pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
+
+    friend bool operator== (const bound_session_reply_t &, const bound_session_reply_t &) = default;
+};
+
 using message_follow_route_t = std::variant<actor_route_fence_t, spot_route_fence_t>;
 
 struct message_follow_notice_t
@@ -919,6 +930,11 @@ zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
 zlink::message_t encode_bound_session_service_send (const bound_session_send_t &send,
                                                     const application_payload_t &application,
                                                     std::size_t payload_bytes);
+zlink::message_t
+encode_bound_session_service_reply (const bound_session_reply_t &reply,
+                                    const application_payload_t *application = nullptr,
+                                    std::optional<std::size_t> payload_bytes = std::nullopt);
+std::vector<std::uint8_t> encode_bound_session_replied_reply (std::uint64_t correlation);
 std::pmr::vector<std::span<const std::byte>>
 decode_service_multipart_views (std::span<const std::uint8_t> bytes,
                                 std::pmr::memory_resource *resource);

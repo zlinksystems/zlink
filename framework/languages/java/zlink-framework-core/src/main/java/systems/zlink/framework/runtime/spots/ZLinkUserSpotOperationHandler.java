@@ -1341,7 +1341,11 @@ final class ZLinkUserSpotOperationHandler
                                                         current,
                                                         ready,
                                                         terminalFor(terminal, current),
-                                                        () -> !ownsLive(current, creation)),
+                                                        () ->
+                                                                !ownsLive(current, creation)
+                                                                        || (creation != null
+                                                                                && creation
+                                                                                        .isHostShutdownStopReached())),
                                         result ->
                                                 result == ZLinkObjectCommitResult.COMMITTED
                                                         || result

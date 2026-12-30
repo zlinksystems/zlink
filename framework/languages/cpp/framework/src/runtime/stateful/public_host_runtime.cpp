@@ -448,6 +448,27 @@ public_host_runtime_t::public_host_runtime_t (host_options_t options) :
     /* Thread the host's flow-capture provider (flow-correlation §4) into the
      * relocation replay wire; the host outlives the coordinator it owns. */
     _relocation_wire->set_flow_capture_provider ([this] { return capture_flow (); });
+    _outbound_order_gate->sessions = &_sessions;
+    _transport->set_bound_session_outbound_order (
+      {[gate = _outbound_order_gate] (
+         const std::string &actor_id, std::uint64_t object_generation,
+         std::uint64_t binding_generation) -> std::pair<task_t<void>, std::shared_ptr<void>> {
+           std::lock_guard lock (gate->mutex);
+           if (!gate->sessions)
+               return {task_t<void> (result_t<void>::success ()), nullptr};
+           return gate->sessions->reserve_outbound_slot (actor_id, object_generation,
+                                                         binding_generation);
+       },
+       [gate = _outbound_order_gate] (
+         const std::string &actor_id, std::uint64_t object_generation,
+         std::uint64_t binding_generation,
+         std::function<void ()> on_ready) -> std::pair<bool, std::shared_ptr<void>> {
+           std::lock_guard lock (gate->mutex);
+           if (!gate->sessions)
+               return {true, nullptr};
+           return gate->sessions->reserve_outbound_turn (actor_id, object_generation,
+                                                         binding_generation, std::move (on_ready));
+       }});
     const auto &descriptor = _options.mesh.descriptor;
     _relocation_metrics =
       std::make_shared<runtime::relocation_metrics_t> (_options.mesh.metric_provider);
@@ -467,8 +488,71 @@ public_host_runtime_t::public_host_runtime_t (host_options_t options) :
 
 public_host_runtime_t::~public_host_runtime_t ()
 {
+    _transport->set_bound_session_outbound_order ({});
+    {
+        std::lock_guard lock (_outbound_order_gate->mutex);
+        _outbound_order_gate->sessions = nullptr;
+    }
     close ();
 }
+
+namespace
+{
+stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_session_reply_handler (
+  std::shared_ptr<mesh::raw_mesh_node_owner_t> transport,
+  decltype (bound_session_operations_t::enqueue_bound_session_reply) enqueue)
+{
+    return [transport = std::move (transport), enqueue = std::move (enqueue)] (
+             const stateful::object_ref_t &actor, const protocol::frozen_record_t &frozen,
+             mesh::service_mailbox_record_t mailbox_record,
+             std::optional<protocol::application_payload_t> reply) -> bool {
+        if (!frozen.source_session_routing_id || frozen.source_binding_generation == 0
+            || frozen.source_session_sequence == 0)
+            return false;
+        const auto session_rid = zlink::routing_id_t::from (*frozen.source_session_routing_id);
+        auto retained_transport =
+          std::make_shared<mesh::service_mailbox_record_t> (std::move (mailbox_record));
+        const auto has_reply = reply.has_value ();
+        protocol::bound_session_reply_t wire_reply{
+          frozen.operation, frozen.source_binding_generation, frozen.source_session_sequence,
+          has_reply
+            ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK)
+            : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+          has_reply
+            ? static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+            : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
+        auto shared_reply =
+          std::make_shared<std::optional<protocol::application_payload_t>> (std::move (reply));
+        return enqueue (
+          actor.key, actor.object_generation, session_rid, frozen.source_binding_generation,
+          [transport, wire_reply,
+           shared_reply] (std::vector<std::uint8_t> session_owner_rid) -> task_t<result_t<void>> {
+              const auto result = co_await transport->send_bound_session_reply_result (
+                session_owner_rid, wire_reply, std::move (*shared_reply));
+              if (result == zlink::submit_result_t::ok)
+                  co_return result_t<void>::success ();
+              co_return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                 "bound Session reply send was not accepted");
+          },
+          [transport, retained_transport] (result_t<void> terminal) {
+              if (terminal) {
+                  (void) transport->reply_bound_session_replied (*retained_transport);
+              } else {
+                  const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+                    framework_error_kind_t::unavailable);
+                  (void) transport->reply_failure (
+                    *retained_transport,
+                    failure ? failure->terminal_result
+                            : static_cast<std::uint32_t> (
+                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                    failure ? failure->failure_code
+                            : static_cast<std::uint32_t> (
+                                protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+              }
+          });
+    };
+}
+} // namespace
 
 void public_host_runtime_t::configure_stateful_dispatch (
   stateful::accepted_record_authority_resolver_t resolver, live_location_reader_t *sources)
@@ -561,6 +645,10 @@ void public_host_runtime_t::configure_stateful_dispatch (
         _stateful_dispatch->set_flow_capture_provider ([this] { return capture_flow (); });
         if (_message_follow_handler)
             _stateful_dispatch->set_local_message_follow_handler (_message_follow_handler);
+        if (_bound_session_operations && _bound_session_operations->enqueue_bound_session_reply) {
+            _stateful_dispatch->set_bound_session_reply_handler (make_bound_session_reply_handler (
+              _transport, _bound_session_operations->enqueue_bound_session_reply));
+        }
     });
     // The source seal cut takes accepted originals through this stateful dispatch.
     _objects.configure_relocation_cut (
@@ -606,6 +694,10 @@ void public_host_runtime_t::configure_bound_session_operations (
             throw std::logic_error ("bound Session operations must be configured before start");
         _bound_session_operations =
           std::make_shared<const bound_session_operations_t> (std::move (operations));
+        if (_stateful_dispatch && _bound_session_operations->enqueue_bound_session_reply) {
+            _stateful_dispatch->set_bound_session_reply_handler (make_bound_session_reply_handler (
+              _transport, _bound_session_operations->enqueue_bound_session_reply));
+        }
     });
 }
 
@@ -884,6 +976,14 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
     const bool remote_ingress =
       mailbox_record.source_routing_id != _options.mesh.descriptor.node_routing_id;
+    std::optional<task_t<void>> outbound_ready;
+    std::shared_ptr<void> outbound_ticket;
+    if (auto *push = mailbox_record.application.bound_session_push ()) {
+        outbound_ready = std::move (push->outbound_ready);
+        outbound_ticket = std::move (push->outbound_ticket);
+    }
+    if (outbound_ready && !outbound_ready->await_ready ())
+        co_await *outbound_ready;
     const auto submitted = co_await _sessions.submit_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
       _options.mesh.dispatch,

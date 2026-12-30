@@ -72,45 +72,93 @@ internal sealed partial class ZLinkActorSessionManager(
             ? ValueTask.CompletedTask
             : DiscardLocationExecutionAsync(state);
 
-    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
+    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state) =>
+        DiscardLocationExecutionAsync(state, onDetached: null);
+
+    internal async ValueTask DiscardLocationExecutionAsync(
+        ZLinkActorRuntimeState state,
+        Action<Exception?>? onDetached
+    )
     {
         // Capture this generation before dispatches drain. Forced stop can terminate
         // the destroy request while the transport is still open for local cleanup.
         var outboundStop = runtime.OutboundStopToken;
-        state.FenceRuntimeGeneration();
-        var bound = state.TryGetBoundSession(out var session);
-        var nativeActor = state.NativeActorRef;
-        var instance = state.Actor;
-        var parent = state.Activation;
-        return state.InvalidateRuntimeGenerationAfterDispatchesAsync(
-            expectedActivation: null,
-            cleanup: async () =>
+        var bound = false;
+        ZLinkActorBoundSession session = default;
+        ZLinkBackendActorRef? nativeActor;
+        IZLinkActor? instance;
+        ZLinkSpotActivation? parent;
+        Task? invalidation = null;
+        Exception? detachError = null;
+        try
+        {
+            state.FenceRuntimeGeneration();
+            bound = state.TryGetBoundSession(out session);
+            nativeActor = state.NativeActorRef;
+            instance = state.Actor;
+            parent = state.Activation;
+            if (bound)
+                runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
+            _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
+            if (instance is not null)
+                runtime.ForgetDiscardedActorMembership(
+                    instance,
+                    parent,
+                    nativeActor?.NodeRid ?? default
+                );
+            // Start invalidation before native disposal so mailbox and handlers always close even
+            // if native disposal fails unexpectedly.
+            invalidation = state
+                .InvalidateRuntimeGenerationAfterDispatchesAsync(expectedActivation: null)
+                .AsTask();
+            if (nativeActor is { } native && getActorSpotNode() is { } node)
             {
-                if (instance is not null)
-                    runtime.ForgetDiscardedActorMembership(
-                        instance,
-                        parent,
-                        nativeActor?.NodeRid ?? default
-                    );
-                if (bound)
-                    runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
-                if (nativeActor is { } native && getActorSpotNode() is { } node)
+                try
                 {
-                    try
-                    {
-                        await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-                    catch (ZLinkFrameworkException error)
-                        when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
-                                error,
-                                outboundStop
-                            )
-                        ) { }
+                    await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
-                _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
+                catch (ZLinkFrameworkException error)
+                    when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
+                            error,
+                            outboundStop
+                        )
+                    ) { }
             }
-        );
+        }
+        catch (Exception error)
+        {
+            detachError = error;
+        }
+        finally
+        {
+            onDetached?.Invoke(detachError);
+            try
+            {
+                await runtime.MarkLocalDetachedAsync(state, detachError).ConfigureAwait(false);
+            }
+            catch (Exception markError)
+            {
+                detachError = detachError is null
+                    ? markError
+                    : new AggregateException(detachError, markError);
+            }
+        }
+        if (invalidation is not null)
+        {
+            try
+            {
+                await invalidation.ConfigureAwait(false);
+            }
+            catch (Exception invError)
+            {
+                if (detachError is null)
+                    throw;
+                throw new AggregateException(detachError, invError);
+            }
+        }
+        if (detachError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(detachError).Throw();
     }
 
     internal int CountActiveActors(string meshName) => _actorSessions.CountActive(meshName);
@@ -207,6 +255,9 @@ internal sealed partial class ZLinkActorSessionManager(
         long? createdAttempt = null
     )
     {
+        await runtime
+            .AwaitLocalDiscardAsync(ZLinkAuthorityKeyCodec.EncodeActor(actorId), cancellationToken)
+            .ConfigureAwait(false);
         var id = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
         var state = _actorSessions.GetOrCreate(id);
         // A new reservation can reach this owner after the Closing Delete

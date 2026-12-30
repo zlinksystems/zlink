@@ -595,6 +595,13 @@ class actor_gateway_runtime_t
                               const zlink::routing_id_t &session_rid,
                               std::uint64_t binding_generation,
                               std::function<void ()> on_admission = {}) const;
+    bool enqueue_bound_session_reply (
+      const std::string &actor_id,
+      std::uint64_t object_generation,
+      const zlink::routing_id_t &session_rid,
+      std::uint64_t binding_generation,
+      std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)> send_reply,
+      std::function<void (result_t<void>)> on_complete) const;
     result_t<void> record_session_relay_source (const actor_ref_t &actor_ref,
                                                 zlink::routing_id_t session_rid,
                                                 std::uint64_t binding_generation);

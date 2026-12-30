@@ -660,6 +660,60 @@ actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_i
     return [reservation] { return reservation->admitted.load (std::memory_order_acquire); };
 }
 
+bool actor_gateway_runtime_t::enqueue_bound_session_reply (
+  const std::string &actor_id,
+  std::uint64_t object_generation,
+  const zlink::routing_id_t &session_rid,
+  std::uint64_t binding_generation,
+  std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)> send_reply,
+  std::function<void (result_t<void>)> on_complete) const
+{
+    using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
+    std::optional<key_t> key;
+    std::optional<actor_bound_session_route_t> route;
+    std::vector<std::uint8_t> session_owner_rid;
+    _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found == _state->actors_by_id.end () || !found->second.bound
+            || found->second.disconnected
+            || found->second.ref.object_generation () != object_generation
+            || !found->second.bound_session_route || !found->second.bound_session_route->session_rid
+            || found->second.bound_session_route->binding_generation != binding_generation
+            || *found->second.bound_session_route->session_rid != session_rid)
+            return;
+        route = *found->second.bound_session_route;
+        key = bound_session_send_queue_key (actor_id, *route);
+        session_owner_rid = route->node_rid.to_bytes ();
+    });
+    if (!key || !route) {
+        if (on_complete)
+            on_complete (
+              result_t<void>::failure (framework_error_kind_t::unavailable,
+                                       "actor bound session route is no longer current"));
+        return false;
+    }
+    const auto admitted = enqueue_bound_session_send (
+      _state, *key, actor_id,
+      {[send_reply = std::move (send_reply), session_owner_rid = std::move (session_owner_rid)] (
+         auto) mutable -> task_t<result_t<void>> {
+           try {
+               co_return co_await send_reply (std::move (session_owner_rid));
+           }
+           catch (const framework_exception_t &) {
+               co_return detail::current_exception_result<void> ();
+           }
+           catch (const std::exception &error) {
+               co_return detail::result_access_t::failure<void> (detail::with_cause (
+                 framework_exception_t (framework_error_kind_t::internal_failure, error.what ())));
+           }
+       },
+       std::move (on_complete),
+       actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t::blocking,
+       {}},
+      std::nullopt, {}, &*route);
+    return static_cast<bool> (admitted);
+}
+
 namespace
 {
 // Service command correlation owns Actor replies; STREAM requires a nonzero sequence.

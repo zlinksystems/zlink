@@ -1132,19 +1132,30 @@ task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (
             if (relocation_source_seal_on_lane (*record)
                 && !finalized_relocation_source_on_lane (*record))
                 return defer ();
-            if (state_on_lane (*record) == object_state_t::moving
-                || record->state == object_state_t::recovering) {
+            if (mode == destroy_mode_t::discard) {
+                if (relocation_source_seal_on_lane (*record)
+                    || record->state == object_state_t::recovering) {
+                    return stateful_error_t::moving;
+                }
+                if (record->state == object_state_t::moving) {
+                    std::erase_if (_membership_moves, [&] (const auto &entry) {
+                        return same_exact_ref (entry.second.token.actor, record->reference);
+                    });
+                }
+            } else if (state_on_lane (*record) == object_state_t::moving
+                       || record->state == object_state_t::recovering) {
                 return stateful_error_t::moving;
             }
-            auto candidate =
-              std::find_if (_candidates.begin (), _candidates.end (), [&] (const auto &value) {
-                  return value.mesh_name == record->reference.mesh_name
-                         && value.node_id == record->reference.node_id;
-              });
-            if (candidate == _candidates.end () || candidate->active_count == 0) {
-                return stateful_error_t::conflict;
+            if (record->state != object_state_t::creating) {
+                for (auto &candidate : _candidates) {
+                    if (candidate.mesh_name == record->reference.mesh_name
+                        && candidate.node_id == record->reference.node_id
+                        && candidate.active_count != 0) {
+                        --candidate.active_count;
+                        break;
+                    }
+                }
             }
-            --candidate->active_count;
             erase_object_on_lane (key_for (actor));
             return stateful_error_t::none;
         });

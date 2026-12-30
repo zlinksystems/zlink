@@ -1232,9 +1232,9 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
         std::uint64_t attempt;
         result_t<request_reply_t> result;
     };
-    std::vector<matched_completion_t> completed_requests;
+    using inbound_delivery_t = std::variant<dispatch_envelope_t, matched_completion_t>;
+    std::vector<inbound_delivery_t> inbound_deliveries;
     std::vector<std::uint64_t> waiting_requests;
-    std::vector<dispatch_envelope_t> pushed_packets;
     std::vector<error_t> stream_errors;
     std::unordered_set<std::uint64_t> claimed_replies;
     deferred_delivery_scope_t admission_deliveries (*state);
@@ -1374,10 +1374,10 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                         && waiting_in_admission_queue (request->second)) {
                         request->second.admission_wait = std::monostate{};
                         clear_empty_admission_queue_locked (*state);
-                        completed_requests.emplace_back (
-                          initiator, 0,
-                          result_t<request_reply_t>::failure (failure.code,
-                                                              std::move (failure.message)));
+                        inbound_deliveries.emplace_back (
+                          matched_completion_t{initiator, 0,
+                                               result_t<request_reply_t>::failure (
+                                                 failure.code, std::move (failure.message))});
                     }
                 }
                 continue;
@@ -1389,43 +1389,43 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
          * request it answers, or the error handler for any other packet
          * (a Response that answers nothing is dropped, §5.2). */
                 if (reply_to_pending) {
-                    completed_requests.emplace_back (
-                      request_id, attempt,
-                      result_t<request_reply_t>::failure (packet.error ()->code,
-                                                          packet.error ()->message));
+                    inbound_deliveries.emplace_back (
+                      matched_completion_t{request_id, attempt,
+                                           result_t<request_reply_t>::failure (
+                                             packet.error ()->code, packet.error ()->message)});
                 } else if (header.kind != message_kind_t::response) {
                     stream_errors.push_back (*packet.error ());
                 }
             } else if (reply_to_pending) {
                 if (header.kind == message_kind_t::response) {
-                    completed_requests.emplace_back (
-                      request_id, attempt,
-                      result_t<request_reply_t>::success (
-                        request_reply_t{std::move (packet.value ()->packet)}));
+                    inbound_deliveries.emplace_back (
+                      matched_completion_t{request_id, attempt,
+                                           result_t<request_reply_t>::success (request_reply_t{
+                                             std::move (packet.value ()->packet)})});
                 } else {
                     auto decision = classify_request_error (packet.value ()->packet);
                     if (auto *error = std::get_if<error_t> (&decision)) {
-                        completed_requests.emplace_back (
-                          request_id, attempt,
-                          result_t<request_reply_t>::failure (error->code,
-                                                              std::move (error->message)));
+                        inbound_deliveries.emplace_back (
+                          matched_completion_t{request_id, attempt,
+                                               result_t<request_reply_t>::failure (
+                                                 error->code, std::move (error->message))});
                     } else {
                         const auto found = state->pending_requests.find (request_id);
                         if (found != state->pending_requests.end ()
                             && found->second.attempt_seq == attempt) {
                             if (received_at >= found->second.deadline) {
-                                completed_requests.emplace_back (request_id, attempt,
-                                                                 request_timeout ());
+                                inbound_deliveries.emplace_back (
+                                  matched_completion_t{request_id, attempt, request_timeout ()});
                             } else {
                                 auto failure = begin_admission_wait_locked (
                                   state, request_id, found->second, received_at,
                                   std::get<admission_rejection_t> (decision),
                                   admission_write_accepted);
                                 if (failure) {
-                                    completed_requests.emplace_back (
+                                    inbound_deliveries.emplace_back (matched_completion_t{
                                       request_id, 0,
                                       result_t<request_reply_t>::failure (
-                                        failure->code, std::move (failure->message)));
+                                        failure->code, std::move (failure->message))});
                                 } else {
                                     waiting_requests.push_back (request_id);
                                 }
@@ -1440,7 +1440,7 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                     ? error_t{error_code_t::remote_error, std::move (remote_error.value ().message)}
                     : *remote_error.error ());
             } else if (header.kind != message_kind_t::response) {
-                pushed_packets.push_back (std::move (*packet.value ()));
+                inbound_deliveries.emplace_back (std::move (*packet.value ()));
             }
         }
         state->inbound_buffer.erase (state->inbound_buffer.begin (),
@@ -1483,15 +1483,17 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
     for (auto &error : stream_errors) {
         publish_error (*state, std::move (error));
     }
-    for (auto &packet : pushed_packets) {
-        if (packet.actor_event) {
-            packet.actor_event ();
-            continue;
+    for (auto &delivery : inbound_deliveries) {
+        if (auto *packet = std::get_if<dispatch_envelope_t> (&delivery)) {
+            if (packet->actor_event) {
+                packet->actor_event ();
+                continue;
+            }
+            route_inbound_packet (state, std::move (*packet));
+        } else {
+            auto &[request_id, attempt, result] = std::get<matched_completion_t> (delivery);
+            complete_pending_request (state, request_id, std::move (result), attempt);
         }
-        route_inbound_packet (state, std::move (packet));
-    }
-    for (auto &[request_id, attempt, result] : completed_requests) {
-        complete_pending_request (state, request_id, std::move (result), attempt);
     }
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);

@@ -17,6 +17,14 @@ interface PlacementRecord extends PlacementNode {
 export class ZLinkPlacementExclusions {
   private readonly nodes = new Set<string>();
   private readonly records = new Set<string>();
+  private refreshUsed = false;
+
+  /** MeshNode §5.2: at most one discovery refresh per creation attempt. */
+  consumeRefresh(): boolean {
+    if (this.refreshUsed) return false;
+    this.refreshUsed = true;
+    return true;
+  }
 
   /** Excludes every record of the target's node lifecycle. */
   excludeNode(target: PlacementNode): void {
