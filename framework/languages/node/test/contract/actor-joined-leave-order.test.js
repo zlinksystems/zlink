@@ -29,6 +29,13 @@ async function waitFor(condition, milliseconds) {
   return condition();
 }
 
+async function awaitWithTimeout(promise, milliseconds, label) {
+  const timer = delay(milliseconds, undefined, { ref: false }).then(() => {
+    throw new Error(`Timed out waiting for ${label}`);
+  });
+  return await Promise.race([promise, timer]);
+}
+
 for (const mode of ['SpotWide', 'PerActor']) {
   test(
     `remote Join OnJoinedActor leaveActor completes before OnLeaveActor (${mode})`,
@@ -170,6 +177,7 @@ for (const mode of ['SpotWide', 'PerActor']) {
 
       try {
         const source = await start('source');
+        await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
         const target = await start('target');
         for (const app of apps) {
           assert.ok(
@@ -180,7 +188,6 @@ for (const mode of ['SpotWide', 'PerActor']) {
             'peer ready'
           );
         }
-        await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
         await target
           .get(nest.ZLINK_SPOT_MANAGER)
           .getOrCreate('helper', 'target-helper')
@@ -362,6 +369,7 @@ for (const mode of ['SpotWide', 'PerActor']) {
 
       try {
         const source = await start('source');
+        await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
         const target = await start('target');
         for (const app of apps) {
           assert.ok(
@@ -372,7 +380,6 @@ for (const mode of ['SpotWide', 'PerActor']) {
             'peer ready'
           );
         }
-        await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
         await target
           .get(nest.ZLINK_SPOT_MANAGER)
           .getOrCreate('room', 'target')
@@ -542,6 +549,7 @@ test(
 
     try {
       const source = await start('source');
+      await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
       const target = await start('target');
       for (const app of apps) {
         assert.ok(
@@ -552,7 +560,6 @@ test(
           'peer ready'
         );
       }
-      await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
       await target
         .get(nest.ZLINK_SPOT_MANAGER)
         .getOrCreate('room', 'target')
@@ -605,38 +612,35 @@ test(
   { timeout: 60_000 },
   async () => {
     const locations = new ZLinkInMemoryProviderLocationStore();
+    const actorAuthorityKey = 'authority\0actor\0player';
     let holdCommitRead = false;
     let holdNormalizeWrite = false;
-    let leaveReadCount = 0;
     const commitReadEntered = deferred();
     const releaseCommitRead = deferred();
     const normalizeWriteEntered = deferred();
     const releaseNormalizeWrite = deferred();
 
-    const originalRead = locations.read.bind(locations);
-    locations.read = async (key, signal) => {
-      const result = await originalRead(key, signal);
-      if (holdCommitRead && String(key?.value ?? key).includes('player')) {
-        leaveReadCount += 1;
-        if (leaveReadCount === 2) {
-          holdCommitRead = false;
-          commitReadEntered.resolve();
-          await releaseCommitRead.promise;
-        }
+    const targetLocations = Object.create(locations);
+    targetLocations.read = async (key, signal) => {
+      const holdThisRead = holdCommitRead && String(key?.value ?? key) === actorAuthorityKey;
+      if (holdThisRead) holdCommitRead = false;
+      const result = await locations.read(key, signal);
+      if (holdThisRead) {
+        commitReadEntered.resolve();
+        await releaseCommitRead.promise;
       }
       return result;
     };
-    const originalWrite = locations.write.bind(locations);
-    locations.write = async (request, signal) => {
-      const touchesPlayer = request?.mutations?.some((m) =>
-        String(m?.key?.value ?? m?.key ?? '').includes('player')
-      );
-      if (holdNormalizeWrite && touchesPlayer) {
+    targetLocations.write = async (request, signal) => {
+      const touchesPlayerAuthority =
+        request?.mutations?.some((m) => String(m?.key?.value ?? m?.key ?? '') === actorAuthorityKey) ??
+        false;
+      if (holdNormalizeWrite && touchesPlayerAuthority) {
         holdNormalizeWrite = false;
         normalizeWriteEntered.resolve();
         await releaseNormalizeWrite.promise;
       }
-      return await originalWrite(request, signal);
+      return await locations.write(request, signal);
     };
 
     const events = [];
@@ -682,14 +686,14 @@ test(
       async onJoinedActor(actor) {
         events.push('room:joined-start');
         holdCommitRead = true;
-        holdNormalizeWrite = true;
         this.context
           .leaveActor(actor)
           .then(
             () => detachedLeaveResult.resolve({ status: 'left' }),
             (error) => detachedLeaveResult.resolve({ status: 'failed', error })
           );
-        await commitReadEntered.promise;
+        await awaitWithTimeout(commitReadEntered.promise, 15_000, 'commitReadEntered');
+        holdNormalizeWrite = true;
         events.push('room:joined-end');
       }
       async onLeaveActor() {
@@ -724,7 +728,9 @@ test(
     })(RoomProbeHandler);
 
     async function start(name) {
-      const builder = nest.zlinkFramework().addLocationStore(locations);
+      const builder = nest
+        .zlinkFramework()
+        .addLocationStore(name === 'target' ? targetLocations : locations);
       builder.configureLocations().pollingIntervalMs(20);
       const mesh = builder
         .addRouteMesh(MESH)
@@ -754,6 +760,7 @@ test(
 
     try {
       const source = await start('source');
+      await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
       const target = await start('target');
       for (const app of apps) {
         assert.ok(
@@ -764,7 +771,6 @@ test(
           'peer ready'
         );
       }
-      await source.get(nest.ZLINK_ACTOR_MANAGER).create('player', 'Player').inMesh(MESH).submit();
       await target
         .get(nest.ZLINK_SPOT_MANAGER)
         .getOrCreate('room', 'target')
@@ -775,9 +781,13 @@ test(
       const client = source.get(nest.ZLINK_ACTOR_CLIENT);
       await client.sendToActor('player', new Join('room')).submit();
 
-      await normalizeWriteEntered.promise;
+      await awaitWithTimeout(normalizeWriteEntered.promise, 15_000, 'normalizeWriteEntered');
       releaseCommitRead.resolve();
-      const outcome = await detachedLeaveResult.promise;
+      const outcome = await awaitWithTimeout(
+        detachedLeaveResult.promise,
+        15_000,
+        'detachedLeaveResult'
+      );
       assert.equal(outcome.status, 'failed', `detached leave must fail: ${JSON.stringify(events)}`);
       assert.ok(outcome.error instanceof framework.ZLinkFrameworkException);
       assert.equal(outcome.error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
