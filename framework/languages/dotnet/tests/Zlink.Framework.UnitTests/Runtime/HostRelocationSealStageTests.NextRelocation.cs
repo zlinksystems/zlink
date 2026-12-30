@@ -155,7 +155,6 @@ public sealed partial class HostRelocationSealStageTests
                         "next",
                         trace,
                         stores.StoreInstance!,
-                        stores.RelocationStoreInstance!,
                         true,
                         relocateSpots: true,
                         spotType: "successor-join-type"

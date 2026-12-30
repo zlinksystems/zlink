@@ -43,8 +43,6 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import { settleCreationCommit } from '../locations/creation-commit-settlement';
-import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
@@ -553,19 +551,13 @@ export class ZLinkUserSpotCreationCoordinator {
     const creationTerm = this.options.admission?.captureExecutionTerm();
     const reserveDecision = this.options.admission?.checkExecutionTerm(creationTerm);
     if (reserveDecision === 'paused' || reserveDecision === 'lost') {
-      try {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      } catch (error) {
-        if (signal?.aborted !== true) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-            `Target node cannot host User Spot '${record.spotId}' because execution right ended before reservation.`,
-            true,
-            error
-          );
-        }
-        throw error;
-      }
+      // §5 / §7: a creation command arriving while target admission is closed is not held;
+      // reply routeNotConnected immediately so the caller can pick another candidate.
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Target node cannot host User Spot '${record.spotId}' because target admission is closed.`,
+        true
+      );
     }
     const ownsLive = () => {
       const currentOwner = host.owner();
@@ -1376,11 +1368,6 @@ export class ZLinkUserSpotCreationCoordinator {
       );
     }
     if (result.terminalResult !== 0 || result.tail?.kind !== 'userSpotCreate') {
-      if (
-        internalFrameworkErrorKindFromWireReply(result.terminalResult, result.failureCode) ===
-        ZLinkFrameworkInternalErrorKind.RouteNotConnected
-      )
-        return undefined;
       throw remoteUserSpotFailure(
         result.terminalResult,
         result.failureCode,

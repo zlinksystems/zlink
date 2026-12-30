@@ -6,6 +6,7 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
+import java.util.function.Supplier;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -302,14 +303,15 @@ final class ZLinkUserSpotOperationHandler
                                                     failure ->
                                                             abortCreation(
                                                                             admission.reservation(),
-                                                                            failure)
+                                                                            creation,
+                                                                            unwrap(failure))
                                                                     .thenApply(
                                                                             ignored -> (Void) null))
                                             .thenCompose(
                                                     ignored ->
-                                                            createWithoutTerminal(
+                                                            createFromPayload(
                                                                     request, operation, creation,
-                                                                    closed));
+                                                                    admission));
                             }
                             return createFromPayload(request, operation, creation, admission);
                         });

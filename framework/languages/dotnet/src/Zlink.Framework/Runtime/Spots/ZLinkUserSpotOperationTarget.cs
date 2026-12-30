@@ -551,6 +551,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
             settled = await ZLinkTargetReservation
                 .SettleDetachedForCallerAsync(
                     catalog.Runtime,
+                    authorityStore,
+                    reservation,
+                    operationId,
                     IsTargetLive,
                     (current, token) =>
                         authorityStore.CompleteCreationAsync(

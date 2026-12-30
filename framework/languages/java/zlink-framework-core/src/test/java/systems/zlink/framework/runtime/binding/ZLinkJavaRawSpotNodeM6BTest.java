@@ -3338,7 +3338,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 close.toCompletableFuture().join();
 
                 node.setSessionRelocationSealHandler(
-                        (source, command) -> {
+                        (receiver, source, command) -> {
                             events.add("seal");
                             return CompletableFuture.completedFuture(
                                     new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
@@ -3425,7 +3425,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         return CompletableFuture.completedFuture(null);
                     });
             node.setSessionRelocationSealHandler(
-                    (source, command) -> {
+                    (receiver, source, command) -> {
                         events.add("42 seal");
                         return CompletableFuture.completedFuture(
                                 new ZLinkServiceM6BWireCodec.SessionRelocationSealed(

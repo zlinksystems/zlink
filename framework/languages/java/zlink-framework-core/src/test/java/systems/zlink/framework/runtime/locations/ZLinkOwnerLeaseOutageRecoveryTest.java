@@ -352,7 +352,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             long oldGeneration = f.authorityOf(id).objectGeneration();
             f.replaceLease();
             if (id.equals(RetainedHost.ROOM)) {
-                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+                assertInstanceOf(ZLinkSpotCreateResult.class, get(first));
             } else {
                 assertInstanceOf(ZLinkActorCreateResult.Created.class, get(first));
             }
@@ -382,8 +382,6 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 try {
                     get(parked.started());
                     oldReady.release().complete(null);
-                    RetainedHost.awaitCondition(
-                            "the old activation was not published", () -> f.isLocal(id));
                     reserved.release().complete(null);
                 } finally {
                     parked.release().complete(null);
@@ -572,20 +570,24 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             throws Exception {
         String id = RetainedHost.ROOM;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            var old = f.holdReadyAnswer(id);
-            var first = f.submitCreate(id);
-            get(old.started());
-            f.replaceLease();
-            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
-            f.assertRecordRemoved(id);
+            f.create(id);
+            var old = f.authorityOf(id);
+            var busy = f.holdNext(f.state.handling);
+            var processing = f.start(id, CompletableFuture.completedFuture(null));
             int before = f.state.roomFactories.get();
             // Fence the target's deadline independently of the requester's timeout.
-            var held = f.holdReservation();
-            var requester = f.submitCreate(id);
-            var replies = new AtomicInteger();
-            var observed = requester.whenComplete((value, failure) -> replies.incrementAndGet());
             try {
-                get(held.started());
+                get(busy.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var renewal = f.locations.renewOwnerLeaseOnce();
+                RetainedHost.awaitCondition(
+                        "the old room did not start cleanup",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended)
+                                        && f.locations.localGenerationCount() == 1);
+                f.reserveHigherRoom(old);
                 var slot =
                         f.roomTarget(
                                 expected == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
@@ -602,12 +604,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertFails(expected, slot);
                 f.awaitDiscardedRecord(id);
                 assertEquals(before, f.state.roomFactories.get());
-                held.release().complete(null);
-                get(observed.handle((value, failure) -> null));
-                assertEquals(1, replies.get());
+                busy.release().complete(null);
+                get(renewal);
+                get(processing.handle((value, failure) -> null));
             } finally {
-                held.release().complete(null);
-                old.release().complete(null);
+                busy.release().complete(null);
             }
             RetainedHost.awaitCondition(
                     "local work remained", () -> f.locations.localGenerationCount() == 0);
@@ -626,17 +627,24 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     void aHigherGenerationReleasesEachExpiredWaitBeforeTheOldCleanupEnds() throws Exception {
         String id = RetainedHost.ROOM;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
-            var old = f.holdReadyAnswer(id);
+            f.create(id);
+            var ready = f.authorityOf(id);
+            var busy = f.holdNext(f.state.handling);
+            var processing = f.start(id, CompletableFuture.completedFuture(null));
             try {
-                var initial = f.submitCreate(id);
-                get(old.started());
-                var ready = f.authorityOf(id);
-                f.replaceLease();
-                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, initial);
-                f.assertRecordRemoved(id);
+                get(busy.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var renewal = f.locations.renewOwnerLeaseOnce();
+                RetainedHost.awaitCondition(
+                        "the old room did not start cleanup",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended)
+                                        && f.locations.localGenerationCount() == 1);
+                f.reserveHigherRoom(ready);
                 int before = f.state.roomFactories.get();
                 for (int i = 0; i < 3; ++i) {
-                    f.reserveHigherRoom(ready);
                     var next = f.roomTarget(System.currentTimeMillis() + 5000);
                     RetainedHost.awaitCondition(
                             "the higher generation did not wait",
@@ -650,8 +658,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     assertEquals(0, f.locations.localWaiterCount(RetainedHost.key(id)));
                     assertEquals(before, f.state.roomFactories.get());
                 }
+                busy.release().complete(null);
+                get(renewal);
+                get(processing.handle((value, failure) -> null));
             } finally {
-                old.release().complete(null);
+                busy.release().complete(null);
             }
             RetainedHost.awaitCondition(
                     "the old work remained", () -> f.locations.localGenerationCount() == 0);
@@ -1707,65 +1718,25 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             var owner = locations.currentOwnerToken();
             String key = key(ROOM);
             assertTrue(get(provider.cleanupDiscarded(key, old, owner, () -> false)));
-            var placement = old.allocation();
-            var descriptor = placement.descriptor();
-            var creating =
-                    new ZLinkServiceAuthorityPayloadCodec()
-                            .encodeUser(
-                                    ZLinkServiceAuthorityPayloadCodec.State.CREATING,
-                                    "room",
-                                    ROOM,
-                                    owner.ownerId(),
-                                    owner.leaseGeneration(),
-                                    descriptor.meshName(),
-                                    descriptor.rid(),
-                                    placement.descriptorLifecycleGeneration());
-            var request =
-                    new ZLinkServiceM6AWireCodec()
-                            .encodeApplicationPayload(
-                                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                            "zlink.user-spot-create",
-                                            "application/json",
-                                            "{}"
-                                                    .getBytes(
-                                                            java.nio.charset.StandardCharsets
-                                                                    .UTF_8)));
-            var reserve =
-                    new ZLinkObjectReservationRequest(
-                            ZLinkPlacementObjectKind.USER_SPOT,
-                            key,
-                            "room",
-                            request,
-                            descriptor,
-                            placement.descriptorLifecycleGeneration(),
-                            owner,
-                            creating,
-                            placement.capacityBundle());
-            pendingRoom =
-                    assertInstanceOf(
-                                    ZLinkObjectReserved.class,
-                                    get(provider.reserve(reserve, () -> false)))
-                            .reservation();
-            assertTrue(pendingRoom.objectGeneration() > old.objectGeneration());
         }
 
         CompletionStage<?> roomTarget(long deadline) {
-            var held = pendingRoom;
-            var descriptor = held.targetDescriptor();
-            var fence =
-                    new ZLinkServiceM6BWireCodec.ReservationFence(
-                            held.reservationVersion(),
-                            held.storeVersion(),
-                            held.objectGeneration(),
-                            held.authorityOwnerGeneration(),
-                            descriptor.rid(),
-                            held.targetDescriptorLifecycleGeneration(),
-                            held.targetOwner().ownerId(),
-                            held.targetOwner().leaseGeneration(),
-                            1);
+            var target = node();
+            var status = target.status();
+            var payload =
+                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            "zlink.user-spot-create",
+                            "application/json",
+                            "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var intent =
-                    new ZLinkInternalMeshNode.UserSpotCreateIntent(ROOM, "room", fence, deadline);
-            return node().requestUserSpotCreate(descriptor.rid(), intent, DEADLINE, null);
+                    new ZLinkInternalMeshNode.UserSpotCreateIntent(
+                            ROOM,
+                            "room",
+                            status.routingId(),
+                            status.lifecycleGeneration(),
+                            payload,
+                            deadline);
+            return target.requestUserSpotCreate(status.routingId(), intent, DEADLINE, null);
         }
 
         /** Holds the answer to the next reservation, which the Store has applied. */

@@ -322,6 +322,7 @@ final class ZLinkActorOutageExecutionTest {
             var owner = f.runtime.currentOwnerToken();
             var prepared =
                     actors.prepareRelocatedActor(
+                                    "mesh",
                                     "failed-ready",
                                     "probe",
                                     new byte[0],
@@ -372,6 +373,7 @@ final class ZLinkActorOutageExecutionTest {
             var owner = f.runtime.currentOwnerToken();
             var prepared =
                     actors.prepareRelocatedActor(
+                                    "mesh",
                                     "failed-register",
                                     "probe",
                                     new byte[0],

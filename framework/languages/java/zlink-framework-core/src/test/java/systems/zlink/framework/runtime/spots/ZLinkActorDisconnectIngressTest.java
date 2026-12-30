@@ -96,6 +96,7 @@ final class ZLinkActorDisconnectIngressTest {
                         java.util.concurrent.CompletionException.class,
                         () ->
                                 spots.replyActorDispatchError(
+                                                "mesh",
                                                 null,
                                                 header,
                                                 received,

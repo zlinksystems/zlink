@@ -280,7 +280,7 @@ final class ZLinkInstanceSpotLostBeforeRegistrationTest {
             AtomicInteger closeCount,
             RuntimeException closeFailure)
             throws Exception {
-        var realBackend = spots.nodeByRid(nodeRid).createSpot(spotId, objectGeneration);
+        var realBackend = spots.nodeByRid("mesh", nodeRid).createSpot(spotId, objectGeneration);
         var backendSpot =
                 (ZLinkBackendSpot)
                         Proxy.newProxyInstance(

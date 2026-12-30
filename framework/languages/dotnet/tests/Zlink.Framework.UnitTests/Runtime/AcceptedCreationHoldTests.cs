@@ -296,7 +296,6 @@ public sealed class AcceptedCreationHoldTests
             {
                 options.DisableImplicitHandlerAutoRegistration();
                 options.AddLocationStore(store);
-                options.AddRelocationStore(new InMemoryRelocationStore());
                 options.UseTestTimeProvider(clock);
                 var server = options
                     .AddRouteMesh(Mesh)

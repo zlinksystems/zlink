@@ -340,7 +340,6 @@ TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
     };
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t first, second;
     release_callbacks_t release{*evidence};
     scope_exit_t unblock ([&] {
@@ -348,7 +347,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
             commit.complete (fw::result_t<void>::success ());
     });
     // Use the fixture's uncached routes so each send addresses the current owner.
-    configure (first, evidence, first_rid, store, relocations, source_follow_duration);
+    configure (first, evidence, first_rid, store, source_follow_duration);
     first.start ();
     ASSERT_TRUE (ready (first));
     auto a = first.app.advanced ().services ().build_provider ();
@@ -362,7 +361,7 @@ TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
                    .result ());
     auto &sender = a.get_required<fw::actor_client_t> ();
     ASSERT_TRUE (move_to (sender, *evidence, local_spot, 1));
-    configure (second, evidence, second_rid, store, relocations, source_follow_duration);
+    configure (second, evidence, second_rid, store, source_follow_duration);
     second.start ();
     ASSERT_TRUE (ready (second));
     auto b = second.app.advanced ().services ().build_provider ();

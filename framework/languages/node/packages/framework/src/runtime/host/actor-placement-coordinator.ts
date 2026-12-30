@@ -34,7 +34,6 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import { settleCreationCommit } from '../locations/creation-commit-settlement';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
@@ -135,7 +134,6 @@ export class ZLinkActorPlacementCoordinator {
         if (typeof outcome === 'boolean') return outcome;
         if (sent) {
           await waitForAuthorityChange(deadline.signal);
-          reselect = true;
           continue;
         }
         const { descriptor, descriptorLifecycleGeneration } = outcome.allocation;
@@ -341,10 +339,8 @@ export class ZLinkActorPlacementCoordinator {
           operationId
         };
         let remote: ServiceUserSpotOperationResult;
-        let targetDispatched = false;
         try {
           deadline.signal.throwIfAborted();
-          targetDispatched = true;
           remote = await awaitWithAbort(
             this.sendAndRecover(
               actorId,
@@ -633,19 +629,13 @@ export class ZLinkActorPlacementCoordinator {
     const creationTerm = this.options.admission?.captureExecutionTerm();
     const reserveDecision = this.options.admission?.checkExecutionTerm(creationTerm);
     if (reserveDecision === 'paused' || reserveDecision === 'lost') {
-      try {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      } catch (error) {
-        if (!signal.aborted) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-            `Target node cannot host Actor '${record.actorId}' because execution right ended before reservation.`,
-            true,
-            error
-          );
-        }
-        throw error;
-      }
+      // §5 / §7: a creation command arriving while target admission is closed is not held;
+      // reply routeNotConnected immediately so the caller can pick another candidate.
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Target node cannot host Actor '${record.actorId}' because target admission is closed.`,
+        true
+      );
     }
     const ownsLive = () => {
       const currentOwner = host.owner();

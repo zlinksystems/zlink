@@ -2105,7 +2105,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             return blockedSend;
                         });
                 node.setSessionRelocationSealHandler(
-                        (sender, command) ->
+                        (receiver, sender, command) ->
                                 CompletableFuture.completedFuture(
                                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
                                                 command,
@@ -2494,7 +2494,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 target,
                                 2);
                 node.setSessionRelocationSealHandler(
-                        (sender, command) -> {
+                        (receiver, sender, command) -> {
                             assertEquals(target, sender);
                             assertEquals(seal, command);
                             assertEquals(List.of(receipt ? "target result" : outcome), client);

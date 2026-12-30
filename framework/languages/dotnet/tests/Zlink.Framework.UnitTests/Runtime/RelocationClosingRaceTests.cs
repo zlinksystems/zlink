@@ -38,8 +38,7 @@ public sealed class RelocationClosingRaceTests
     )
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"mismatch-actor-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
 
@@ -92,8 +91,7 @@ public sealed class RelocationClosingRaceTests
     public async Task Actor_closing_read_before_local_cleanup_is_skipped()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"closing-cleanup-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
 
@@ -134,8 +132,7 @@ public sealed class RelocationClosingRaceTests
     public async Task Actor_destroyed_before_different_generation_closing_read_is_skipped()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"closing-different-generation-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
 
@@ -180,8 +177,7 @@ public sealed class RelocationClosingRaceTests
     public async Task Spot_closing_authority_mismatch_fails_relocation_decision(string mismatch)
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        await using var source = await RaceHost.StartAsync("source", rawStore);
         var spotId = $"mismatch-instance-{Guid.NewGuid():N}";
         _ = await source
             .SpotClient.RequestToSpot(spotId, new RacePing("init"))

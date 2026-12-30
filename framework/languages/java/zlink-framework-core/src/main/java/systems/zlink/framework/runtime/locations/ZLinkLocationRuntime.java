@@ -556,6 +556,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         if (result.isCancelled()) {
                             if (requester && dispatched) {
                                 tracked();
+                                creation.toCompletableFuture().cancel(false);
                                 return;
                             }
                             lost.cancel(false);
@@ -686,11 +687,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor);
         }
 
-        /** True after the accepted creation's caller or target execution right has ended. */
-        public boolean isEnded() {
-            return ended || lost.isDone();
-        }
-
         /** Asked before Ready is written and before the queue opens. */
         public void requireHeld(ZLinkLocationOwnerToken reservedFor) {
             if (isHeld(reservedFor)) return;
@@ -698,6 +694,31 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             // The Store refuses the ended lease, and a renewal removes the record instead.
             abandonUnconfirmedReady();
             throw rightLost();
+        }
+
+        /**
+         * Aborts a held reservation before any target submission has been sent. If the abort itself
+         * is unanswered, records the reservation for later cleanup and still fails with {@code
+         * cause}.
+         */
+        public static <T> CompletionStage<T> abortBeforeSubmission(
+                Creation creation,
+                ZLinkLocationRepository store,
+                ZLinkObjectReservation held,
+                Throwable cause) {
+            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                            () -> store.abort(held, () -> false))
+                    .handle(
+                            (ignored, unanswered) -> {
+                                if (unanswered != null && creation != null)
+                                    creation.retryAbort(held);
+                                return cause;
+                            })
+                    .thenCompose(CompletableFuture::failedFuture);
+        }
+
+        private void retryAbort(ZLinkObjectReservation held) {
+            endedReservations.add(held);
         }
 
         /**
@@ -2682,7 +2703,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private CompletionStage<Void> settleEndedRecord(
             String authorityKey,
             ZLinkLocationOwnerToken owner,
-            List<EndedReservation> left,
+            List<ZLinkObjectReservation> left,
             Execution discarded) {
         var cleanups = new ArrayList<CompletableFuture<?>>();
         for (var reservation : left)

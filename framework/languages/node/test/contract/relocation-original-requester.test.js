@@ -1609,6 +1609,60 @@ test('terminal reply relay retires permanent delivery failure after one diagnost
   }
 });
 
+test('terminal reply relay permanent delivery failure releases sessionOrder for later replies', async () => {
+  const client = [];
+  const f = await fixture('C', false, 'A', false, client);
+  void f.pending.promise.catch(() => {});
+  const target = new ServiceStatefulRuntime(
+    {
+      setServiceIngress() {},
+      sendBoundSession: async () => SubmitResult.Ok,
+      closeBoundSession: async () => {}
+    },
+    'C',
+    11n
+  );
+  f.targetNode.sessionOrder = target.sessionOrder;
+  const binding = f.stream.binding;
+  const order = [];
+  const diagnostics = [];
+  const stopObserving = observeDiagnosticSubmissions((record) => diagnostics.push(record));
+  const shutdown = new AbortController();
+  f.target.options.shutdownSignal = () => shutdown.signal;
+  const stopTimer = setTimeout(() => shutdown.abort(new Error('test stopped')), 1000);
+  let attempts = 0;
+  f.targetNode.sendInfrastructureControlFrames = async () => {
+    attempts++;
+    throw new Error('permanent relay failure');
+  };
+  try {
+    const relay = f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    const followUp = target.sessionOrder.submit(binding, async () => {
+      order.push('next');
+    });
+    await Promise.all([relay, followUp]);
+    assert.equal(attempts, 1);
+    assert.equal(diagnostics.filter(({ marker }) => marker === '[zlink.runtime.relocation.delivery_failed]').length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'alreadyTerminal');
+    assert.deepEqual(order, ['next']);
+    assert.equal(target.sessionOrder.retained.size, 0);
+    assert.equal(target.sessionOrder.lanes.size, 0);
+  } finally {
+    clearTimeout(stopTimer);
+    shutdown.abort(new Error('test complete'));
+    stopObserving();
+    target.close();
+    await f.target.dispose();
+    const closed = assert.rejects(f.pending.promise);
+    f.requester.close();
+    await closed;
+  }
+});
+
 test('the requester registry tracks only requests awaiting direct or relayed results', async () => {
   const f = await fixture();
   const direct = [f.startRequest(), f.startRequest()];

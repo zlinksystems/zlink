@@ -153,8 +153,7 @@ void verify_local_policy (policy_subject_t subject)
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t source;
-    configure (source, evidence, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> (), 1s, 0,
+    configure (source, evidence, first_rid, store, 1s, 0,
                subject == policy_subject_t::member);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -244,8 +243,7 @@ void verify_shutdown_order (bool expire)
     };
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (host, evidence, first_rid, store);
     host.app.add_hosted_service (std::move (service));
     host.start ();
     ASSERT_TRUE (ready (host));
@@ -282,8 +280,7 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenInventory)
     auto evidence = std::make_shared<observations_t> ();
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t host;
-    configure (host, evidence, first_rid, store,
-               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    configure (host, evidence, first_rid, store);
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -1075,9 +1072,8 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveActor)
     auto store = std::make_shared<gated_location_store_t> (
       std::string (std::string_view{"authority\0actor\0", sizeof ("authority\0actor\0") - 1})
       + actor_id);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations);
+    configure (source, evidence_owner, first_rid, store);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -1086,7 +1082,7 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveActor)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations);
+    configure (target, evidence_owner, second_rid, store);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
@@ -1139,9 +1135,8 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
     auto store = std::make_shared<gated_location_store_t> (
       std::string (std::string_view{"authority\0spot\0", sizeof ("authority\0spot\0") - 1})
       + local_spot);
-    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, default_follow_duration, 0,
+    configure (source, evidence_owner, first_rid, store, default_follow_duration, 0,
                true);
     source.start ();
     ASSERT_TRUE (ready (source));
@@ -1152,7 +1147,7 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
                            .async ()
                            .result ();
     ASSERT_TRUE (created);
-    configure (target, evidence_owner, second_rid, store, relocations, default_follow_duration, 0,
+    configure (target, evidence_owner, second_rid, store, default_follow_duration, 0,
                true);
     target.start ();
     ASSERT_TRUE (ready (target));

@@ -1242,12 +1242,20 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             factoryType,
                             notifyCreated,
                             intent,
-                            responseSink);
+                            responseSink,
+                            Long.MAX_VALUE,
+                            null);
         } catch (RuntimeException | Error failure) {
             creation.close();
             throw failure;
         }
         return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
+    }
+
+    private static CompletionStage<Void> awaitCreationOpen(Creation creation, long deadlineUnixMs) {
+        return creation == null
+                ? CompletableFuture.completedFuture(null)
+                : creation.awaitOpen(deadlineUnixMs);
     }
 
     private CompletionStage<ZLinkActor> claimAndActivateLocalActor(
@@ -1257,7 +1265,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Class<? extends ZLinkActorFactory> factoryType,
             boolean notifyCreated,
             ZLinkLocationWriteIntent intent,
-            Consumer<ZLinkActorCreateResponse> responseSink) {
+            Consumer<ZLinkActorCreateResponse> responseSink,
+            long deadlineUnixMs,
+            Creation acceptedCreation) {
         Object createContext = actorCreateContextSupplier.get();
         if (locations.claimsActors(intent)) {
             return awaitCreationOpen(acceptedCreation, deadlineUnixMs)
@@ -1549,18 +1559,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return serializeActorCreation(
                 actorId,
                 () -> {
-                    locations.ensureOwnerAdmissionOpen();
-                    ZLinkActor existing = actorRegistry.actor(actorId);
-                    if (existing != null) {
-                        ActorRef ref = publicRefFor(existing);
-                        if (ref.objectGeneration() != objectGeneration) {
-                            throw new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "reserved Actor generation differs from local Actor: "
-                                            + actorId);
-                        }
-                        return CompletableFuture.completedFuture(
-                                new ZLinkActorCreateResult.Existing(ref));
+                    CompletionStage<Void> ownerOpen;
+                    if (creation == null) {
+                        locations.ensureOwnerAdmissionOpen();
+                        ownerOpen = CompletableFuture.completedFuture(null);
+                    } else {
+                        ownerOpen = creation.awaitOpen(deadlineUnixMs);
                     }
                     return ownerOpen.thenCompose(
                             ignored -> {
@@ -1687,7 +1691,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     adapterKey,
                                     transferState,
                                     factoryType,
-                                    reentryActorRef)
+                                    reentryActorRef,
+                                    meshName)
                             .thenCompose(prepared -> publishPreparedTransferredActor(prepared));
                 });
     }
@@ -1933,6 +1938,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 markJoinedState(prepared.actor, prepared.actorRef, targetSpotId, membershipSpot);
             }
             if (publish.targetSpotId() != null) {
+                var spotNode = ownerNode(prepared.context.meshName());
                 spotNode.registerTransferredActor(
                         publish.actorRef(),
                         publish.targetSpotId(),
@@ -2715,11 +2721,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         // §7: publish the Actor authority route only after execution tracking confirms Ready.
         return ready.thenRun(
                 () ->
-                        spotNode.rememberActorAuthority(
-                                refFor(actor),
-                                committed.authorityOwnerGeneration(),
-                                committed.ownerLeaseGeneration(),
-                                committed.allocation().descriptorLifecycleGeneration()));
+                        ownerNode(context.meshName())
+                                .rememberActorAuthority(
+                                        refFor(actor),
+                                        committed.authorityOwnerGeneration(),
+                                        committed.ownerLeaseGeneration(),
+                                        committed.allocation().descriptorLifecycleGeneration()));
     }
 
     private CompletionStage<Void> discardExecution(DefaultActorContext context) {

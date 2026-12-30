@@ -1192,16 +1192,13 @@ static void verify_unsent_reply_releases_expired_writer ()
         }
     } provider;
     auto locations = std::make_shared<runtime::provider_location_repository_t> (provider);
-    runtime::in_memory_relocation_store_t blobs;
-    auto relocations = std::make_shared<runtime::provider_relocation_repository_t> (blobs);
     auto target = std::make_shared<host::public_host_runtime_t> (
       host::host_options_t{mesh::raw_mesh_node_options_t{
         .descriptor = descriptor ("writer-lease-retry-target"),
         .runtime_failures =
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
     target->configure_relocation (
-      std::make_shared<stateful::public_authority_store_adapter_t> (*locations),
-      std::make_shared<stateful::public_relocation_store_adapter_t> (relocations));
+      std::make_shared<stateful::public_authority_store_adapter_t> (*locations));
     const auto claim = [&] (std::string id) {
         return std::get<owner_lease_claimed_t> (
                  locations->claim_owner_lease (std::move (id), 15s).result ().value ())

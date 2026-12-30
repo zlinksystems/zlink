@@ -5575,7 +5575,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         intent.operationLow(),
                         intent),
                 creation,
-                () -> application != null && application.isEnded());
+                () -> (application != null && application.isEnded()) || creation.isEnded());
     }
 
     @Override
@@ -5626,7 +5626,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 new ZLinkInternalMeshNode.UserSpotCreateRequest(
                         routingId, localGeneration, operationHigh, operationLow, intent),
                 creation,
-                () -> application != null && application.isEnded());
+                () -> (application != null && application.isEnded()) || creation.isEnded());
     }
 
     @Override

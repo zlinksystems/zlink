@@ -4502,7 +4502,8 @@ final class ZLinkStreamRuntimeIngressTest {
         var seal =
                 sessionSeal(new ZLinkServiceM6BWireCodec.RelocationIdentity(4, 2), ref, PEER_A, 1);
         var pending =
-                runtime.handleSessionRelocationSeal(ref.nodeRid(), seal).toCompletableFuture();
+                runtime.handleSessionRelocationSeal(MESH, ref.nodeRid(), ref.nodeRid(), seal)
+                        .toCompletableFuture();
         stateLane.runAsync(() -> null).toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertFalse(pending.isDone());
         if (expired) clock.addAndGet(Duration.ofDays(1).toNanos());
@@ -4550,7 +4551,8 @@ final class ZLinkStreamRuntimeIngressTest {
         var seal =
                 sessionSeal(new ZLinkServiceM6BWireCodec.RelocationIdentity(4, 2), ref, PEER_A, 1);
         var pending =
-                runtime.handleSessionRelocationSeal(ref.nodeRid(), seal).toCompletableFuture();
+                runtime.handleSessionRelocationSeal(MESH, ref.nodeRid(), ref.nodeRid(), seal)
+                        .toCompletableFuture();
         assertFalse(pending.isDone());
         var abort = sessionAbort(seal);
         runtime.handleSessionRelocationRoute(abort.coordinator().nodeRid(), abort)
