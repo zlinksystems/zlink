@@ -53,6 +53,7 @@ for (const remote of [false, true])
           finishDisconnect = resolve;
         });
         let disconnectCount = 0;
+        let room;
         let pauseOwner;
         let releaseOwner;
         class Player {
@@ -78,6 +79,7 @@ for (const remote of [false, true])
         class Room {
           constructor(context) {
             this.context = context;
+            room = this;
           }
           configure() {}
           async onActorJoin() {
@@ -94,7 +96,6 @@ for (const remote of [false, true])
         }
         class DropEntry {
           async handle(_spot, actor) {
-            pauseOwner?.();
             await actor.context.boundSession.disconnect();
             return { closed: true };
           }
@@ -192,16 +193,30 @@ for (const remote of [false, true])
         );
         const sessionOwner = remote ? await start(true) : owner;
         if (remote && join) {
-          const runtime = owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).locationOwner.runtime;
+          const host = owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+          const runtime = host.locationOwner.runtime;
+          const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
+          const { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+          const dispatch = host.dispatchMeshRecord.bind(host);
+          let received = false;
           const waiting = new Set();
           let resume;
           const admitted = new Promise((resolve) => { resume = resolve; });
           pauseOwner = () => {
             const ingress = t.mock.getter(runtime, 'ownerAdmissionOpen', () => false);
+            const observe = t.mock.method(host, 'dispatchMeshRecord', (...args) => {
+              const record = args[3];
+              if (record.kind === framework.ReceiveKind.ActorRequest || record.kind === framework.ReceiveKind.ActorSend) {
+                if (decodeStreamHeader(record.parts[0].data(), false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
+                  received = true;
+                }
+              }
+              return dispatch(...args);
+            });
             const gate = t.mock.method(runtime, 'executionDecision', (object, wake) => {
               if (wake) {
                 waiting.add(wake);
-                resume();
+                if (received && object === room) resume();
               }
               return 'paused';
             });
@@ -210,6 +225,7 @@ for (const remote of [false, true])
                 await admitted;
                 assert.equal(disconnectCount, 0);
               } finally {
+                observe.mock.restore();
                 ingress.mock.restore();
                 gate.mock.restore();
                 for (const wake of waiting) wake();
