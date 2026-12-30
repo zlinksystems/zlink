@@ -882,9 +882,15 @@ every new callback.
   also ends with `ShuttingDown`. `Unavailable` in the table above is the result while open.
 - A timer tick not yet queued is not queued. It is kept and delivered after the gate opens again, under
   the [Spot timer](../03-spot-actor/10-spot-timer.en.md) rules.
-- Holding does not extend an operation's deadline or delay its cancellation. If the deadline passes or the
-  operation is cancelled while held, it ends once with that result and does not run when the gate
-  opens again.
+- **Holding does not extend an operation's deadline or delay its cancellation.** Work whose deadline has already
+  passed, or which is known to be cancelled, when the gate opens again does not run and ends once with that result. It does not matter whether
+  the deadline passed before or while the gate was closed. The caller already ended at its own deadline and may have requested
+  the same work again, so running a request held for a long time easily runs it twice.
+  - A request sent by another host is judged by the deadline delivered with it. A cancellation that was not delivered is
+    unknown to this host and is not used.
+  - One-way sends and timer ticks have no deadline and run under the rules above.
+  - A request whose deadline passes after the gate opens runs in its existing order under
+    [Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget).
 - Processing and cleanup of results from work that already started can proceed within a separate
   deadline. No new Store change is made with owner eligibility that has become invalid.
 
@@ -2649,6 +2655,10 @@ store record golden fixture. Each item maps to one test.
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
+- When the deadline of a request already accepted into the queue passes while temporarily closed, its handler does not run after the
+  gate opens again and the permit it held is returned. Requests with time left, one-way sends and timer ticks in the same queue run
+  once each in their existing order. This holds for requests sent by the same host and by another host.
+- A request whose deadline passes after the gate opens, while it waits for an earlier handler to finish, runs once in its existing order.
 - When a host resumes from a pause, one contact keeps its connection, the host is not paused again by the measure of rule 4 during the
   confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has

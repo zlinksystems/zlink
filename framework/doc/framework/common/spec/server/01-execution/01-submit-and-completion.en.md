@@ -449,6 +449,8 @@ invalidating any stale route. When the caller observes the result, this cleanup 
 A request that the target queue already accepted but whose handler has not started still runs at its existing FIFO
 position regardless of the caller's cancellation or deadline. A request that returned its permit while it was held acquires one
 again, without waiting, when it can run ([Application job queue §3](04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order)). This matches the rule that a remote handler's work is not rolled back.
+The only exception is a request held while the host confirms its execution right. If its deadline has already passed when the gate opens again, it does
+not run, as [Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) defines.
 
 ## 10. Operation Identity and Where Completion Happens (Implementation)
 
