@@ -1152,6 +1152,14 @@ class serial_turn_handle_impl_t final
     phase_t _phase = phase_t::open;
 };
 
+void serial_execution_queue_t::begin_lifecycle_callback ()
+{
+    assert (is_current_lifecycle_turn ());
+    auto turn =
+      std::static_pointer_cast<serial_turn_handle_impl_t> (detail::capture_current_serial_turn ());
+    turn->set_holds_application_while_waiting (true);
+}
+
 bool serial_execution_queue_t::is_current_lifecycle_turn () const noexcept
 {
     const auto turn =
@@ -2207,6 +2215,29 @@ bool serial_execution_queue_t::try_post_deferred_task (std::string name,
         return false;
     return static_cast<bool> (
       turn->register_deferred (std::move (name), std::move (work), {}, true));
+}
+
+task_t<void>
+serial_execution_queue_t::run_drained_lifecycle (std::function<task_t<void> ()> callback)
+{
+    auto turn = std::make_shared<serial_turn_handle_impl_t> (
+      *this, "spot-closing", serial_work_lane_t::lifecycle, item_origin_t{}, true);
+    turn->set_completion ([] (auto finish) { finish (); });
+    auto terminal = std::make_shared<task_completion_source_t<void>> ();
+    detail::serial_turn_scope_t scope (turn);
+    try {
+        auto pending = callback ();
+        detail::observe_task_terminal (pending, [turn, terminal, callback = std::move (callback)] (
+                                                  const result_t<void> &result) {
+            turn->finish_handler ({}, static_cast<bool> (result));
+            terminal->complete (result);
+        });
+    }
+    catch (...) {
+        turn->finish_handler ({}, false);
+        throw;
+    }
+    return terminal->task ();
 }
 
 void serial_execution_queue_t::run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,

@@ -431,9 +431,6 @@ export class DefaultZLinkSpotManager {
       nodeRidProvider: options.nodeRidProvider,
       entryNodeRid: options.entryNodeRid,
       entryNodeRidProvider: options.entryNodeRidProvider,
-      entrySpotIdProvider: options.entrySpotIdProvider,
-      spotRouteResolver: options.spotRouteResolver,
-      actorTransferRuntime: options.actorTransferRuntime,
       admission: options.admission
     });
     this.actorIngressMembership = {
@@ -1858,10 +1855,11 @@ export class DefaultZLinkSpotManager {
   async notifyActorLeftAfterTransfer(
     spotId: RoutingId,
     actor: ZLinkActor,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    joined?: Promise<void>
   ): Promise<void> {
     try {
-      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+      await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
     } finally {
       this.completeRelocationSource(actor.context.meshName, spotId);
     }

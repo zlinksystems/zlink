@@ -287,7 +287,8 @@ internal sealed class ZLinkFrameworkActorFacade(
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        TaskCompletionSource? leaveCommitted = null
     )
     {
         var actorState = actorSessionManager.GetOrCreateState(actor.Context.ActorId);
@@ -298,7 +299,7 @@ internal sealed class ZLinkFrameworkActorFacade(
                 $"Actor '{actor.Context.ActorId}' does not have an owner Mesh."
             );
         return await _entrySpotJoin
-            .JoinAsync(meshName, spotNodeRid, actor, request, cancellationToken)
+            .JoinAsync(meshName, spotNodeRid, actor, request, cancellationToken, leaveCommitted)
             .ConfigureAwait(false);
     }
 

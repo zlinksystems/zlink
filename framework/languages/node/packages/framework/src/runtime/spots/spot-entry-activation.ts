@@ -413,7 +413,7 @@ export class ZLinkEntrySpotActivation {
     onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     throwIfAborted(signal);
-    return this.serial.execute(async () => {
+    const joined = this.serial.execute(async () => {
       try {
         await notifyEntryActorJoined(this.entrySpot, actor);
       } catch (error) {
@@ -421,6 +421,17 @@ export class ZLinkEntrySpotActivation {
         onCallbackFailure(error);
       }
     });
+    // The Entry Spot and its Actor have separate gates. Put the same callback
+    // ahead of the Actor's next dispatch and teardown without taking its gate
+    // from the Join that is still running.
+    void this.spotSerialExecutor
+      .executeActor(actor.context.actorId, () => joined, {
+        lane: 'lifecycle'
+      })
+      .catch(() => {
+        // The caller observes joined. A closed mailbox has no next dispatch.
+      });
+    return joined;
   }
 
   /**
