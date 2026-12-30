@@ -419,7 +419,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     },
     spotManager: () => ({
       executeActorTurn: (_mesh, _spotId, _actorId, operation) => operation(),
-      remoteActorAdmissions: {
+      formalRemoteActorAdmissions: {
         discardUnclaimedAccepted() {}
       }
     }),
