@@ -122,9 +122,12 @@ struct spot_shutdown_deadline_t
     {
         if (signal.stop_requested () || now < monotonic_time)
             return signal;
-        std::stop_source expired;
-        expired.request_stop ();
-        return expired.get_token ();
+        static const auto expired = [] {
+            std::stop_source source;
+            source.request_stop ();
+            return source.get_token ();
+        }();
+        return expired;
     }
 };
 

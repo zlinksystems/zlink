@@ -38,13 +38,23 @@ TEST (SpotClosingWorkers, HostShutdownClosingSignal)
     auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
     spot->lane_owner = owner;
     std::stop_source source;
-    owner->shutdown_closing_active.store (true);
     const auto now = std::chrono::steady_clock::now ();
-    owner->shutdown_closing_deadline = {std::chrono::system_clock::now (), now,
-                                        source.get_token ()};
-    EXPECT_EQ (source.get_token (), owner->shutdown_closing_deadline.signal_at (now - 1ms));
+    const fw::detail::spot_shutdown_deadline_t deadline{std::chrono::system_clock::now (), now,
+                                                        source.get_token ()};
+    EXPECT_EQ (source.get_token (), deadline.signal_at (now - 1ms));
+    owner->host_lifecycle = [deadline] {
+        fw::detail::host_lifecycle_snapshot_t snapshot;
+        snapshot.shutdown_deadline = deadline.wall_time;
+        snapshot.shutdown_at = deadline.monotonic_time;
+        snapshot.cleanup_cancellation = deadline.signal;
+        return snapshot;
+    };
     for (auto reason :
          {fw::spot_close_reason_t::explicit_close, fw::spot_close_reason_t::host_shutdown}) {
+        if (reason == fw::spot_close_reason_t::host_shutdown) {
+            owner->shutdown_closing_deadline = deadline;
+            owner->shutdown_closing_active.store (true);
+        }
         bool invoked = false;
         spot
           ->invoke_spot_closing (
@@ -52,6 +62,7 @@ TEST (SpotClosingWorkers, HostShutdownClosingSignal)
                  std::stop_token signal) -> fw::task_t<void> {
                 invoked = true;
                 EXPECT_EQ (reason, context.reason);
+                EXPECT_EQ (deadline.wall_time, context.deadline);
                 EXPECT_TRUE (signal.stop_requested ());
                 EXPECT_FALSE (source.stop_requested ());
                 co_return;

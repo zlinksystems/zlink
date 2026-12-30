@@ -29,6 +29,8 @@ test('Spot model §3.4 HostShutdown closing signal', async () => {
   assert.equal(received.length, 2);
   assert.equal(received[0], signal);
   assert.equal(received[1].aborted, true);
+  const { isDeadlineExceededError } = require('../../packages/framework/dist/runtime/abort');
+  assert.equal(isDeadlineExceededError(received[1].reason), true);
   assert.equal(signal.aborted, false);
 });
 
@@ -562,6 +564,7 @@ test(
     const closingEntered = createDeferred();
     const closingFinish = createDeferred();
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    let shutdownDeadline;
     let observed;
     let ctx;
 
@@ -585,6 +588,7 @@ test(
       defaultRequestTimeoutMs: 5000,
       detachedTaskRunner: createRunner(),
       spotFactories: [ShutdownMidWaitSpot],
+      getHostShutdownDeadline: () => shutdownDeadline,
       workerRuntime: pool
     });
 
@@ -599,11 +603,11 @@ test(
 
       const expiredController = new AbortController();
       const expiredWallTime = new Date(Date.now() - 1000);
-      const shutdownPromise = manager.drainForShutdown(MESH, undefined, {
+      shutdownDeadline = {
         wallTime: expiredWallTime,
         at: performance.now(),
         signal: expiredController.signal
-      });
+      };
 
       held.release();
       await closingEntered.promise;
@@ -613,7 +617,8 @@ test(
       assert.equal(observed.aborted, true);
       assert.equal(expiredController.signal.aborted, false);
 
-      // Under HostShutdown §14, onClosing is still awaited even when deadline expired.
+      const shutdownPromise = manager.drainForShutdown(MESH, undefined, shutdownDeadline);
+      // Host relocation §14 awaits onClosing even after cancellation.
       let shutdownResolved = false;
       void shutdownPromise.then(() => {
         shutdownResolved = true;

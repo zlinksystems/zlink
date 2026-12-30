@@ -379,19 +379,20 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.NotNull(activation);
         Assert.NotNull(context);
         await LifecycleLaneIsFreeAsync(activation);
-        var ownerYielded = new TaskCompletionSource(
+        var firstRelease = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         ZLinkSerialExecutionQueue? gate = null;
         host.Store.HoldNextPutFor = spotId;
-        host.Store.BeforeHeldPut = ownerYielded.Task;
+        // Let the handler return the lane before the store announces its held write.
+        host.Store.BeforeHeldPut = firstRelease.Task;
         host.State.OnInstanceHandler = _ =>
         {
             gate = ZLinkSerialTurn.Current!.ExecutionGate!;
             gate.GateOperation = operation =>
             {
                 if (operation == ZLinkSerialGateOperation.Release)
-                    ownerYielded.TrySetResult();
+                    firstRelease.TrySetResult();
             };
             host.State.ContextCloseTask = context.CloseAsync().AsTask();
             if (!joinAfterOwnerYields)
@@ -401,7 +402,13 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await host.RequestInstanceAsync(spotId, "close-twice");
-            await Task.WhenAll(ownerYielded.Task, host.Store.PutHeld.Task).WaitAsync(Wait);
+            await host.Store.PutHeld.Task.WaitAsync(Wait);
+            // A turn on the same gate confirms the Close owner has yielded.
+            var sealedBeforeJoin = await gate!
+                .RunOnSharedGateAsync(() => activation.HasClosingSeal)
+                .AsTask()
+                .WaitAsync(Wait);
+            Assert.True(sealedBeforeJoin);
             if (joinAfterOwnerYields)
                 host.State.JoinedContextCloseTask = catalog
                     .CloseFromContextAsync(activation, CancellationToken.None)
@@ -422,7 +429,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
         finally
         {
-            ownerYielded.TrySetResult();
+            firstRelease.TrySetResult();
             host.Store.ReleasePut.TrySetResult();
             if (gate is not null)
                 gate.GateOperation = null;

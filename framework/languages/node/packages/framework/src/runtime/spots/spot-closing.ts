@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import { createDeadlineExceededError } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkSpotCloseReason, type ZLinkSpotClosingContext } from '../../contracts';
 
@@ -40,7 +41,9 @@ export async function invokeSpotClosing(
 ): Promise<void> {
   if (reason === ZLinkSpotCloseReason.HostShutdown || awaitAfterAbort) {
     const closingSignal =
-      !signal.aborted && at !== undefined && performance.now() >= at ? AbortSignal.abort() : signal;
+      !signal.aborted && at !== undefined && performance.now() >= at
+        ? AbortSignal.abort(createDeadlineExceededError('Shutdown deadline exceeded.'))
+        : signal;
     await callback?.({ reason, deadline: new Date(wallTime.getTime()) }, closingSignal);
     return;
   }

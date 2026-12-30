@@ -259,6 +259,7 @@ interface ActiveRelocationOperation {
 }
 
 interface HostShutdownDeadline {
+  readonly signal: AbortSignal;
   readonly controller: AbortController;
   readonly at: number;
   readonly wallTime: Date;
@@ -1689,7 +1690,13 @@ export class ZLinkFrameworkRuntimeHost
         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')
       );
     }, at);
-    const owned: HostShutdownDeadline = { controller: deadline, at, wallTime, timer };
+    const owned: HostShutdownDeadline = {
+      controller: deadline,
+      signal: deadline.signal,
+      at,
+      wallTime,
+      timer
+    };
     this.shutdownDeadline = owned;
     try {
       return await operation(owned);
@@ -2268,11 +2275,6 @@ export class ZLinkFrameworkRuntimeHost
       return;
     }
     const activeDeadline = this.shutdownDeadline ?? shutdownDeadline!;
-    const closingDeadline = {
-      at: activeDeadline.at,
-      wallTime: activeDeadline.wallTime,
-      signal: activeDeadline.controller.signal
-    };
     this.shutdownRequested.abort(new Error('Shutdown requested.'));
     this.channelRuntime?.markClientServerStopped();
     state.abortController.abort();
@@ -2287,7 +2289,7 @@ export class ZLinkFrameworkRuntimeHost
     await stopRuntimeParts({
       state,
       locationSnapshot,
-      cleanupDeadline: closingDeadline,
+      cleanupDeadline: activeDeadline,
       listenerLingerDeadline: this.shutdownForced
         ? undefined
         : this.streamLingerDeadline(activeDeadline),
@@ -2295,7 +2297,7 @@ export class ZLinkFrameworkRuntimeHost
         this.shutdownOperation !== undefined &&
         !this.shutdownForced &&
         !activeDeadline.controller.signal.aborted
-          ? closingDeadline
+          ? activeDeadline
           : undefined,
       shutdownSignal: activeDeadline.controller.signal,
       streamRuntime,
@@ -2630,21 +2632,13 @@ export class ZLinkFrameworkRuntimeHost
       );
     }
     const shutdownDeadline = this.shutdownDeadline;
-    const closingDeadline =
-      shutdownDeadline === undefined
-        ? undefined
-        : {
-            at: shutdownDeadline.at,
-            wallTime: shutdownDeadline.wallTime,
-            signal: shutdownDeadline.controller.signal
-          };
     const closeSpots = () =>
       traceShutdownStep(
         'owner_cleanup.spots',
         async () => {
           const closed = await Promise.allSettled([
-            this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
-            this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(closingDeadline)
+            this.spotManager?.drainForShutdown(meshName, signal, shutdownDeadline),
+            this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(shutdownDeadline)
           ]);
           for (const result of closed) if (result.status === 'rejected') throw result.reason;
         },
@@ -2653,7 +2647,7 @@ export class ZLinkFrameworkRuntimeHost
     const notify = () =>
       traceShutdownStep(
         'session_barrier.notify',
-        async () => this.streamRuntime?.notifyServerDrain(meshName, closingDeadline),
+        async () => this.streamRuntime?.notifyServerDrain(meshName, shutdownDeadline),
         meshName
       );
     if (forceReason !== undefined) {
@@ -3094,7 +3088,8 @@ export class ZLinkFrameworkRuntimeHost
           hostState: () => this.runtimeState
         }
       }).create(this.actorTransferRuntime),
-      activationAdmission: this.activationAdmission
+      activationAdmission: this.activationAdmission,
+      getHostShutdownDeadline: () => this.shutdownDeadline
     };
   }
 

@@ -85,7 +85,7 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
         if (owner->shutdown_closing_active.load (std::memory_order_acquire)) {
             std::lock_guard lock (owner->shutdown_closing_mutex);
             shutdown = owner->shutdown_closing_deadline;
-        } else if (context.reason == spot_close_reason_t::host_shutdown && owner->host_lifecycle) {
+        } else if (owner->host_lifecycle) {
             const auto host = owner->host_lifecycle ();
             if (host.shutdown_deadline && host.shutdown_at)
                 shutdown = spot_shutdown_deadline_t{*host.shutdown_deadline, *host.shutdown_at,
