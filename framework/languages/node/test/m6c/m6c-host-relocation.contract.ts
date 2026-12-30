@@ -1197,6 +1197,26 @@ function targetCasFixture() {
   const commit = (
     runtime: ZLinkHostServiceRelocationRuntime
   ): Promise<ZLinkAuthoritySnapshot | undefined> => {
+    const stage = {
+      offer: {
+        prepare,
+        prepareFingerprint: 'prepare',
+        authenticatedSourceNodeRid: coordinator.nodeRid,
+        envelope
+      },
+      // Only a verified cutover lets the target submit its CAS (spec 28 §4.4).
+      cutoverReceived: true,
+      boundaryRelay: [],
+      staging: { primaryAuthorityKey: actorKey, envelope, hidden: new Map() }
+    };
+    (
+      runtime as unknown as {
+        targetStages: Map<string, unknown>;
+      }
+    ).targetStages.set(
+      `${prepare.relocation.high}:${prepare.relocation.low}:${prepare.targetAttemptGeneration}`,
+      stage
+    );
     return (
       runtime as unknown as {
         commitTargetReservation(
@@ -1204,47 +1224,33 @@ function targetCasFixture() {
           reservation: unknown
         ): Promise<ZLinkAuthoritySnapshot | undefined>;
       }
-    ).commitTargetReservation(
-      {
-        offer: {
-          prepare,
-          prepareFingerprint: 'prepare',
-          authenticatedSourceNodeRid: coordinator.nodeRid,
-          envelope
+    ).commitTargetReservation(stage, {
+      prepared: {
+        fence: {
+          aggregateId: { value: envelope.aggregateId },
+          aggregateGeneration: envelope.aggregateGeneration
         },
-        // Only a verified cutover lets the target submit its CAS (spec 28 §4.4).
-        cutoverReceived: true,
-        boundaryRelay: [],
-        staging: { primaryAuthorityKey: actorKey, envelope, hidden: new Map() }
-      },
-      {
-        prepared: {
-          fence: {
-            aggregateId: { value: envelope.aggregateId },
-            aggregateGeneration: envelope.aggregateGeneration
-          },
-          plan: {
-            envelope,
-            participants: [
-              {
-                key: actorKey,
-                expected,
-                ownerTransition: 'newOwner',
-                authorityPayload: expected.payload,
-                membershipMutation: Buffer.from('membership')
-              }
-            ],
-            targetDescriptor: { meshName: 'mesh-a', rid: target.nodeRid },
-            targetDescriptorLifecycleGeneration: target.nodeGeneration,
-            capacity: expected.allocation.capacity,
-            targetOwner: {
-              ownerId: target.ownerId,
-              leaseGeneration: target.ownerLeaseGeneration
+        plan: {
+          envelope,
+          participants: [
+            {
+              key: actorKey,
+              expected,
+              ownerTransition: 'newOwner',
+              authorityPayload: expected.payload,
+              membershipMutation: Buffer.from('membership')
             }
+          ],
+          targetDescriptor: { meshName: 'mesh-a', rid: target.nodeRid },
+          targetDescriptorLifecycleGeneration: target.nodeGeneration,
+          capacity: expected.allocation.capacity,
+          targetOwner: {
+            ownerId: target.ownerId,
+            leaseGeneration: target.ownerLeaseGeneration
           }
         }
       }
-    );
+    });
   };
   return {
     envelope,
