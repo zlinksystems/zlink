@@ -166,7 +166,7 @@ test(
       try {
         await host.start();
         if (restarted) await passReleaseWait(host);
-        const node = host.requirePrimaryMeshNode();
+        const node = host.requireMeshNode(undefined);
         assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
         return {
           host,

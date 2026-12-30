@@ -47,20 +47,34 @@ test('RemoteActorPacketTargetStore checks locality using the actor MeshName with
 
 test('ActorTransferRuntime rejects an unregistered or omitted MeshName on a multi-mesh host', () => {
   const alphaNode = {
-    status: () => ({ routingId: 'rid-alpha', lifecycleGeneration: 1n })
+    status: () => ({ routingId: 'rid-alpha', lifecycleGeneration: 1n }),
+    actorLookup: (actorId: string) => ({
+      actor: { actorId, nodeRid: 'rid-alpha', generation: 1n }
+    })
   } as unknown as ZLinkBackendMeshNode;
   const betaNode = {
-    status: () => ({ routingId: 'rid-beta', lifecycleGeneration: 1n })
+    status: () => ({ routingId: 'rid-beta', lifecycleGeneration: 1n }),
+    actorLookup: (actorId: string) => ({
+      actor: { actorId, nodeRid: 'rid-beta', generation: 1n }
+    })
   } as unknown as ZLinkBackendMeshNode;
   const nodes = new Map<string, ZLinkBackendMeshNode>([
     ['mesh-alpha', alphaNode],
     ['mesh-beta', betaNode]
   ]);
+  const installed: Array<{ nodeRid: RoutingId }> = [];
 
   const runtime = new ZLinkActorTransferRuntime({
     routeTransport: {} as never,
     spotManager: () => undefined,
-    actorManager: () => undefined,
+    actorManager: () =>
+      ({
+        getState: () => ({
+          setNativeActorRef: (ref: { nodeRid: RoutingId }) => {
+            installed.push(ref);
+          }
+        })
+      }) as never,
     requireMeshNode: (meshName) => {
       const trimmed = meshName?.trim();
       const node = trimmed !== undefined && trimmed.length > 0 ? nodes.get(trimmed) : undefined;
@@ -77,13 +91,22 @@ test('ActorTransferRuntime rejects an unregistered or omitted MeshName on a mult
     clearRemoteActorPacketTarget: () => {}
   });
 
-  const resolveMeshNode = (
-    runtime as unknown as { resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode }
-  ).resolveMeshNode.bind(runtime);
+  const actor = (meshName: string): ZLinkActor =>
+    ({ context: { actorId: 'actor-1', meshName } }) as unknown as ZLinkActor;
 
-  assert.equal(resolveMeshNode('mesh-alpha'), alphaNode);
-  assert.equal(resolveMeshNode('mesh-beta'), betaNode);
-  assert.throws(() => resolveMeshNode('mesh-missing'), ZLinkConfigurationException);
-  assert.throws(() => resolveMeshNode(''), ZLinkConfigurationException);
-  assert.throws(() => resolveMeshNode(undefined), ZLinkConfigurationException);
+  runtime.bindRoutedActorRef(actor('mesh-alpha'), makeActorRef('mesh-alpha', 'rid-alpha'));
+  runtime.bindRoutedActorRef(actor('mesh-beta'), makeActorRef('mesh-beta', 'rid-beta'));
+  assert.deepEqual(
+    installed.map((entry) => entry.nodeRid),
+    ['rid-alpha', 'rid-beta']
+  );
+  assert.throws(
+    () =>
+      runtime.bindRoutedActorRef(actor('mesh-missing'), makeActorRef('mesh-missing', 'rid-alpha')),
+    ZLinkConfigurationException
+  );
+  assert.throws(
+    () => runtime.bindRoutedActorRef(actor(''), makeActorRef('', 'rid-alpha')),
+    ZLinkConfigurationException
+  );
 });
