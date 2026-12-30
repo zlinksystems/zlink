@@ -1221,7 +1221,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         request,
                         cancellationToken,
                         durableCreation: true,
-                        claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
+                        onActivationCreated: preparation.TryAttachActivation
                     )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
@@ -1236,7 +1236,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         requestedSpotId,
                         cancellationToken,
                         logicalTimers,
-                        claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
+                        onActivationCreated: preparation.TryAttachActivation
                     )
                     .ConfigureAwait(false);
                 response = null;
@@ -1346,7 +1346,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     restoreLogicalTimers,
                     logicalTimers,
                     relocationTarget,
-                    claimNativeSpotDispose: preparation.TryClaimNativeSpotDispose
+                    onActivationCreated: preparation.TryAttachActivation
                 )
                 .ConfigureAwait(false);
             await preparation
@@ -1372,10 +1372,12 @@ internal sealed class ZLinkSpotNodeCatalog(
         private readonly PendingSpotCreation _pending;
         private readonly ZLinkActivationConcurrencyAdmission.Lease _admission;
         private readonly string _label;
+        private readonly object _ownershipLock = new();
         private readonly CancellationTokenRegistration _cancelRegistration;
         private IDisposable? _leaseLostRegistration;
         private IZLinkBackendSpot? _createdNativeSpot;
         private ZLinkSpotActivation? _activation;
+        private bool _activationReturnedFromFactory;
         private bool _ownsPreparedRegistration;
 
         // 0 = active, 1 = committed to _preparedSpots, 2 = discarded
@@ -1405,20 +1407,33 @@ internal sealed class ZLinkSpotNodeCatalog(
             _cancelRegistration = cancellationToken.Register(DetachPending);
         }
 
-        public bool TryClaimNativeSpotDispose() =>
-            Interlocked.Exchange(ref _createdNativeSpot, null) is not null;
+        public bool TryAttachActivation(ZLinkSpotActivation activation)
+        {
+            lock (_ownershipLock)
+            {
+                if (Volatile.Read(ref _state) != 0 || _createdNativeSpot is null)
+                    return false;
+                _createdNativeSpot = null;
+                _activation = activation;
+                return true;
+            }
+        }
 
         public async ValueTask AttachNativeSpotAsync(
             IZLinkBackendSpot nativeSpot,
             CancellationToken cancellationToken
         )
         {
-            Volatile.Write(ref _createdNativeSpot, nativeSpot);
-            if (Volatile.Read(ref _state) != 0)
+            bool discarded;
+            lock (_ownershipLock)
             {
-                var nativeToDispose = Interlocked.Exchange(ref _createdNativeSpot, null);
-                if (nativeToDispose is not null)
-                    await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                discarded = Volatile.Read(ref _state) != 0;
+                if (!discarded)
+                    _createdNativeSpot = nativeSpot;
+            }
+            if (discarded)
+            {
+                await nativeSpot.DisposeAsync().ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
@@ -1432,7 +1447,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             CancellationToken cancellationToken
         )
         {
-            _activation = activation;
+            _activationReturnedFromFactory = true;
             var stillOwned =
                 Interlocked.CompareExchange(ref _state, 1, 0) == 0
                 && await _catalog
@@ -1485,18 +1500,18 @@ internal sealed class ZLinkSpotNodeCatalog(
                         _catalog._preparedSpots.Remove(_requestedSpotId);
                 })
                 .ConfigureAwait(false);
-            if (_activation is not null)
+            IZLinkBackendSpot? nativeToDispose;
+            ZLinkSpotActivation? activationToDispose;
+            lock (_ownershipLock)
             {
-                if (!TryClaimNativeSpotDispose())
-                    _activation.MarkNativeSpotReleased();
-                await _activation.DisposeAsync().ConfigureAwait(false);
+                nativeToDispose = _createdNativeSpot;
+                _createdNativeSpot = null;
+                activationToDispose = _activationReturnedFromFactory ? _activation : null;
             }
-            else
-            {
-                // Activation factory startup already disposes nativeSpot on failure, and
-                // AttachNativeSpotAsync/DetachPending dispose it on discard.
-                Interlocked.Exchange(ref _createdNativeSpot, null);
-            }
+            if (activationToDispose is not null)
+                await activationToDispose.DisposeAsync().ConfigureAwait(false);
+            else if (nativeToDispose is not null)
+                await nativeToDispose.DisposeAsync().ConfigureAwait(false);
             _admission.Release();
             await _catalog.EndCreationAsync().ConfigureAwait(false);
         }
@@ -1529,8 +1544,19 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 _catalog._pending.Remove(_requestedSpotId);
                         })
                         .ConfigureAwait(false);
-                    var nativeToDispose = Interlocked.Exchange(ref _createdNativeSpot, null);
-                    if (nativeToDispose is not null)
+                    IZLinkBackendSpot? nativeToDispose;
+                    ZLinkSpotActivation? activationToDetach;
+                    lock (_ownershipLock)
+                    {
+                        nativeToDispose = _createdNativeSpot;
+                        _createdNativeSpot = null;
+                        activationToDetach = _activation;
+                    }
+                    if (activationToDetach is not null)
+                        await activationToDetach
+                            .DetachNativeSpotForDiscardAsync()
+                            .ConfigureAwait(false);
+                    else if (nativeToDispose is not null)
                         await nativeToDispose.DisposeAsync().ConfigureAwait(false);
                 }
                 catch (Exception error)

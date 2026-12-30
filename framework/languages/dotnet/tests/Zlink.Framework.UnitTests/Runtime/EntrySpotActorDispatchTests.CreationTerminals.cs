@@ -20,6 +20,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("deadline-after-prepare")]
     [InlineData("late-accept")]
     [InlineData("late-accept-after-discard")]
+    [InlineData("late-accept-discard-retry")]
     [InlineData("cancel")]
     [InlineData("before-callback")]
     [InlineData("pre-cancel")]
@@ -30,6 +31,20 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task UserSpotCreationUsesFencedTerminalOrAbort(string exit)
     {
         var node = new CapturingSpotNode();
+        if (exit == "late-accept-discard-retry")
+        {
+            var disposeAttempts = 0;
+            node.CreatedSpotFactory = () =>
+                new CapturingSpot
+                {
+                    DisposeHandler = () =>
+                        Interlocked.Increment(ref disposeAttempts) == 1
+                            ? ValueTask.FromException(
+                                new InvalidOperationException("first native dispose failed")
+                            )
+                            : ValueTask.CompletedTask,
+                };
+        }
         IZLinkLocationRepository store = null!;
         var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var acceptedLate = new TaskCompletionSource(
@@ -52,7 +67,12 @@ public sealed partial class EntrySpotActorDispatchTests
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 if (exit == "deadline-after-prepare")
                     await released.Task;
-                if (exit is "late-accept" or "late-accept-after-discard")
+                if (
+                    exit
+                    is "late-accept"
+                        or "late-accept-after-discard"
+                        or "late-accept-discard-retry"
+                )
                 {
                     await released.Task;
                     acceptedLate.SetResult();
@@ -62,6 +82,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         is "accept-replay"
                             or "late-accept"
                             or "late-accept-after-discard"
+                            or "late-accept-discard-retry"
                             or "deadline-after-prepare"
                     ? ZLinkSpotCreateResponse.Accept()
                     : ZLinkSpotCreateResponse.Reject("denied");
@@ -162,7 +183,11 @@ public sealed partial class EntrySpotActorDispatchTests
                         DateTimeOffset
                             .UtcNow.AddSeconds(
                                 exit == "deadline-after-prepare" ? 2
-                                : exit is "late-accept" or "late-accept-after-discard" ? 0.3
+                                : exit
+                                    is "late-accept"
+                                        or "late-accept-after-discard"
+                                        or "late-accept-discard-retry"
+                                    ? 0.3
                                 : 5
                             )
                             .ToUnixTimeMilliseconds()
@@ -292,6 +317,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     break;
                 case "late-accept":
                 case "late-accept-after-discard":
+                case "late-accept-discard-retry":
                     await AssertDeadlineAbortsBeforeLateAcceptAsync(
                         () => target.CreateAsync(operation, cancellation.Token).AsTask(),
                         cancellation,
@@ -301,7 +327,9 @@ public sealed partial class EntrySpotActorDispatchTests
                         acceptedLate.Task,
                         store,
                         key,
-                        beforeRelease: exit == "late-accept-after-discard"
+                        beforeRelease: exit
+                            is "late-accept-after-discard"
+                                or "late-accept-discard-retry"
                             ? async ct =>
                             {
                                 while (Assert.Single(node.CreatedSpots).DisposeCount < 1)
@@ -316,7 +344,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     {
                         while (Assert.Single(node.CreatedSpots).DisposeCount < 1)
                             await Task.Delay(10, waitDispose.Token);
-                        if (exit == "late-accept-after-discard")
+                        if (exit is "late-accept-after-discard" or "late-accept-discard-retry")
                         {
                             var lateAdmission = runtime
                                 .GetMeshNodeRuntime("entry")
@@ -325,7 +353,10 @@ public sealed partial class EntrySpotActorDispatchTests
                                 await Task.Delay(10, waitDispose.Token);
                         }
                     }
-                    Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
+                    Assert.Equal(
+                        exit == "late-accept-discard-retry" ? 2 : 1,
+                        Assert.Single(node.CreatedSpots).DisposeCount
+                    );
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                         await store.ReadCreationTerminalAsync(operationId)
                     );
@@ -479,6 +510,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("fence")]
     [InlineData("late-accept")]
     [InlineData("late-accept-after-discard")]
+    [InlineData("late-accept-discard-retry")]
     [InlineData("entry-unaccepted")]
     [InlineData("callback-exception")]
     [InlineData("unencodable-accept")]
@@ -494,6 +526,20 @@ public sealed partial class EntrySpotActorDispatchTests
         ZLinkFrameworkRuntime runtime = null!;
         IZLinkBoundSession? retainedBoundSession = null;
         var node = new CapturingSpotNode();
+        if (exit == "late-accept-discard-retry")
+        {
+            var disposeAttempts = 0;
+            node.CreatedSpotFactory = () =>
+                new CapturingSpot
+                {
+                    DisposeHandler = () =>
+                        Interlocked.Increment(ref disposeAttempts) == 1
+                            ? ValueTask.FromException(
+                                new InvalidOperationException("first native dispose failed")
+                            )
+                            : ValueTask.CompletedTask,
+                };
+        }
         IZLinkLocationRepository store = null!;
         var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var acceptedLate = new TaskCompletionSource(
