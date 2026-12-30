@@ -25,6 +25,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private Func<ZLinkSerialExecutionQueue?>? _executionOwnerProvider;
     private ZLinkSerialWorkItem? _readyItem;
     private readonly Func<CancellationToken, ValueTask> _notifyShared;
+
+    // Only a reservation marker. PublishDrain schedules the source so the turn keeps its original pool.
     private static readonly Func<CancellationToken, ValueTask> StandaloneReservation = static _ =>
         ValueTask.CompletedTask;
     private readonly Action<ZLinkSerialWorkItem> _importSharedApplication;

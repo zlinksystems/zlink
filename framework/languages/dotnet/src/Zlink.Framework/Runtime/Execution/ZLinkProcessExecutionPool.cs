@@ -440,10 +440,10 @@ internal sealed class ZLinkProcessExecutionPool
                                 _applicationWakes++;
                         }
                     }
+                    worker.Application?.BeforeClaim?.Invoke();
 #else
                     worker.Wake.WaitOne();
 #endif
-                    worker.Application?.BeforeClaim?.Invoke();
                     continue;
                 }
                 if (worker.Receiving)
@@ -1273,7 +1273,9 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
+#if DEBUG
         internal Action? BeforeClaim { get; set; }
+#endif
         internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
 
         internal void QueueFallback() =>

@@ -72,6 +72,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(0, node.PendingOperationCount);
     }
 
+#if DEBUG
     [Fact]
     public async Task FallbackContractApplicationTurnsKeepTheirReservation()
     {
@@ -132,6 +133,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             poller.ReleaseWait();
         }
     }
+#endif
 
     [Fact]
     public async Task FallbackContractSubmittedWorkHonorsCancellation()
