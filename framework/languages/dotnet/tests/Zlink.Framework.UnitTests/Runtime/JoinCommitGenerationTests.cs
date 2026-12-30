@@ -321,6 +321,42 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
             .Async<BehaviorAck>();
+        if (!crossNode && mode == 5)
+        {
+            // Location runtime §5.1: same-node Join observes Store Actor authority
+            // reincarnation, discards the stale Actor (OwnershipLost), and omits the
+            // unstarted OnJoinCompletedAsync callback without committing target membership.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var state = source.Runtime.GetOrCreateActorState(actorId);
+                if (
+                    state.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+                    && state.Actor is null
+                )
+                    break;
+                await Task.Delay(10);
+            }
+            var finalState = source.Runtime.GetOrCreateActorState(actorId);
+            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, finalState.ExecutionStatus);
+            Assert.Null(finalState.Actor);
+            Assert.Empty(trace.JoinCompletions);
+            Assert.Equal(0, trace.TargetLifecycleAttemptCount);
+            var retained = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                )
+            );
+            Assert.Equal(source.LocalNodeRid, retained.Snapshot.Allocation.Descriptor.Rid);
+            Assert.True(
+                ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                    retained.Snapshot.Payload.Span,
+                    out var retainedPayload
+                )
+            );
+            Assert.NotEqual(activation.SpotId, retainedPayload.CurrentSpotId);
+            return;
+        }
         try
         {
             await trace.WaitAsync("publicJoinCompleted");

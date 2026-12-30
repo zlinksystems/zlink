@@ -248,11 +248,16 @@ export class ZLinkActorRuntimeState {
   }
 
   /**
-   * Location runtime §5.1: an Actor whose execution right was lost or whose local instance was
-   * cleared must not invoke unstarted Join completion callbacks.
+   * Location runtime §5.1: an Actor whose execution right was lost or whose local slot was
+   * replaced by another instance must not invoke unstarted Join completion callbacks.
+   * Normal destroy (`clearAfterDestroy`) clears `actorValue` without marking execution lost,
+   * so an in-flight Join still delivers its completion callback.
    */
   canDeliverJoinCompletion(actor: ZLinkActor): boolean {
-    return this.actorValue === actor && this.executionDecision?.(actor) !== 'lost';
+    return (
+      this.executionDecision?.(actor) !== 'lost' &&
+      (this.actorValue === undefined || this.actorValue === actor)
+    );
   }
 
   get spot(): ZLinkSpot | undefined {

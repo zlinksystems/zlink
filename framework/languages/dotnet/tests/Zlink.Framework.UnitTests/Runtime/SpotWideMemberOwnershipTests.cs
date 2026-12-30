@@ -247,25 +247,19 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
                 await WaitUntilAsync(() => stages.ActiveStageCount == 0, TimeSpan.FromSeconds(1));
-                await trace.SecondJoinCompletion.Task.WaitAsync(timeout);
-                Assert.Collection(
-                    trace.JoinCompletions,
-                    completion =>
-                    {
-                        Assert.Equal("source", completion.Node);
-                        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
-                    },
-                    completion =>
-                    {
-                        Assert.Equal("target", completion.Node);
-                        Assert.Equal(
-                            ZLinkFrameworkErrorKind.Unavailable,
-                            Assert
-                                .IsType<ZLinkActorJoinCompletion.Failed>(completion.Completion)
-                                .Kind
-                        );
-                    }
+                await WaitUntilAsync(
+                    () =>
+                        target.Runtime.GetOrCreateActorState(actorId).ExecutionStatus
+                            == ZLinkObjectExecutionStatus.OwnershipLost
+                        && target.Runtime.GetOrCreateActorState(actorId).Actor is null,
+                    timeout
                 );
+                // Location runtime §5.1: the discarded Actor must not receive an unstarted
+                // Join completion callback after lease loss.
+                var single = Assert.Single(trace.JoinCompletions);
+                Assert.Equal("source", single.Node);
+                Assert.IsType<ZLinkActorJoinCompletion.Accepted>(single.Completion);
+                Assert.False(trace.SecondJoinCompletion.Task.IsCompleted);
                 return;
             }
             else

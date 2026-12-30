@@ -468,6 +468,42 @@ public sealed partial class RelocationBehaviorConformanceTests
                 }
                 store.ReleaseSourceAbortWrite.SetResult();
             }
+            if (fault == PrepareRollbackFault.LeaseExpiredBeforeFifo)
+            {
+                // Location runtime §5.1: lease loss discards the source Actor before
+                // OnJoinCompletedAsync starts, so the callback is omitted while the
+                // handoff still settles and leaves the source closed.
+                await source
+                    .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Empty(trace.DeliveredMarkers);
+                Assert.Single(prepares);
+                Assert.Equal(1, store.SourceAbortWriteCount);
+                Assert.Empty(trace.JoinCompletions);
+                Assert.False(transport.ReadyReplyReceived.Task.IsCompleted);
+                Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
+                Assert.Equal(0, trace.TargetAuthorityMutationCount);
+                Assert.True(
+                    sourceState.Handoff.RetainsSourceTombstone || sourceState.Actor is null
+                );
+                Assert.Equal(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    (
+                        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                            await saved.WaitAsync(TimeSpan.FromSeconds(5))
+                        )
+                    ).Kind
+                );
+                Assert.Equal(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    (
+                        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                            await prefix.WaitAsync(TimeSpan.FromSeconds(5))
+                        )
+                    ).Kind
+                );
+                return;
+            }
             await trace.WaitAsync("completionCallbackStarted");
             if (fault != PrepareRollbackFault.None)
             {
@@ -485,35 +521,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Empty(trace.DeliveredMarkers);
-                if (fault != PrepareRollbackFault.LeaseExpiredBeforeFifo)
-                {
-                    Assert.True(sourceState.Handoff.IsSourceMigrationInProgress);
-                    Assert.Null(store.ConfirmedSourceAbort);
-                    Assert.False(saved.IsCompleted);
-                    Assert.False(prefix.IsCompleted);
-                }
-                else
-                {
-                    Assert.True(
-                        sourceState.Handoff.RetainsSourceTombstone || sourceState.Actor is null
-                    );
-                    Assert.Equal(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        (
-                            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                                await saved.WaitAsync(TimeSpan.FromSeconds(5))
-                            )
-                        ).Kind
-                    );
-                    Assert.Equal(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        (
-                            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                                await prefix.WaitAsync(TimeSpan.FromSeconds(5))
-                            )
-                        ).Kind
-                    );
-                }
+                Assert.True(sourceState.Handoff.IsSourceMigrationInProgress);
+                Assert.Null(store.ConfirmedSourceAbort);
+                Assert.False(saved.IsCompleted);
+                Assert.False(prefix.IsCompleted);
                 return;
             }
             Assert.Equal(2, await sourceFifoAdmission.Task.WaitAsync(TimeSpan.FromSeconds(5)));
