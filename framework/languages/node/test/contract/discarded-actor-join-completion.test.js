@@ -428,7 +428,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   runtime.sourceActorJoinProfiles.set(captured.envelope.aggregateId, profile);
   const prepareEntered = deferred();
   const releasePrepare = deferred();
-  runtime.submitControlFrame = async () => {
+  runtime.sendControl = async () => {
     prepareEntered.resolve();
     await releasePrepare.promise;
     throw new Error('Relocation aborted.');
