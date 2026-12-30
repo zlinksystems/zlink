@@ -30,31 +30,32 @@ jobs:
           Get-ChildItem Env: | Where-Object { $_.Name -notin $keep } | ForEach-Object {
             [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process')
           }
-          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path D:/sample-run).FullName
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path D:/a/zlink/zlink/sample-run).FullName
           $env:ZLINK_CPP_HOST_STOP_TRACE = '1'
+          $env:ZLINK_CTX_DEBUG_SOCKETS = "1"
           foreach ($i in 1..10) {
             Write-Host "ZoneWorld $i"
             pwsh -NoProfile -File ./ZoneWorld/run_sample.ps1
-            if (Test-Path D:/sample-run/zone.dmp) { throw 'ZoneWorld' }
+            if (Test-Path D:/a/zlink/zlink/sample-run/zone.dmp) { throw 'ZoneWorld' }
             if ($LASTEXITCODE) { Write-Warning "ZoneWorld $i failed" }
           }
           exit 0
       - name: Read ZoneWorld thread stacks
         if: failure()
         run: |
-          if (!(Test-Path D:/sample-run/zone.dmp)) { exit 0 }
+          if (!(Test-Path D:/a/zlink/zlink/sample-run/zone.dmp)) { exit 0 }
           $bin = (Resolve-Path framework/languages/cpp/samples/build/Release).Path
           curl.exe -fsSL --retry 2 https://windbg.download.prss.microsoft.com/dbazure/prod/1-2612-1001-0/windbg.msixbundle -o dbg.zip
           if ((Get-FileHash dbg.zip).Hash -ne '79e3f24d34d2858a06da383e99c8ef79b13d1c869fbbfd5812821bd7962cf63b') { throw 'WinDbg SHA256' }
           tar -xf dbg.zip windbg_win-x64.msix
           tar -xf windbg_win-x64.msix amd64
-          ./amd64/cdb.exe -z D:/sample-run/zone.dmp -i $bin -y "$bin;srv*D:/symbols*https://msdl.microsoft.com/download/symbols" -logo D:/sample-run/stacks.txt -c ".reload; ~* k 80; lm; q" > $null
+          ./amd64/cdb.exe -z D:/a/zlink/zlink/sample-run/zone.dmp -i $bin -y "$bin;srv*D:/symbols*https://msdl.microsoft.com/download/symbols" -logo D:/a/zlink/zlink/sample-run/stacks.txt -c ".reload; ~* k 80; lm; q" > $null
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: ZoneWorld
           retention-days: 2
           path: |
-            D:/sample-run
+            D:/a/zlink/zlink/sample-run
             D:/a/zlink/zlink/framework/languages/cpp/samples/build/Release/sample_cpp_framework_zoneworld_zone_node.*
             D:/a/zlink/zlink/framework/languages/cpp/samples/build/Release/*.dll
