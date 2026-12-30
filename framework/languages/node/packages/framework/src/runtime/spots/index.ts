@@ -529,15 +529,7 @@ export class DefaultZLinkSpotManager {
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
-            const discardLifecycle = this.localDiscardLifecycle();
-            const finishDiscard = discardLifecycle?.beginLocalDiscard?.(
-              encodeAuthorityKey('user_spot', String(activation.spotId))
-            );
-            try {
-              this.activations.finishClose(activation.meshName, activation.spotId, activation);
-            } finally {
-              finishDiscard?.();
-            }
+            this.activations.finishClose(activation.meshName, activation.spotId, activation);
             activation.serial.closeAdmission();
             const disposal = activation.serial.whenIdle().then(async () => {
               // An already submitted Join can commit while the discard closes admission.
@@ -1268,26 +1260,16 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    const checkSpotCreateAdmission = () => {
-      try {
-        throwIfAborted(args.signal);
-        if (authority === undefined) {
-          this.options.admission?.requireSpotCreate('SPOT create', meshName);
-        } else {
-          this.options.admission?.requireRequest('SPOT create', meshName);
-        }
-      } catch (error) {
-        if (authority === undefined) throw error;
-        throw creationPreparationError(error);
+    try {
+      throwIfAborted(args.signal);
+      if (authority === undefined) {
+        this.options.admission?.requireSpotCreate('SPOT create', meshName);
+      } else {
+        this.options.admission?.requireRequest('SPOT create', meshName);
       }
-    };
-    checkSpotCreateAdmission();
-    const spotAuthorityKey = encodeAuthorityKey('user_spot', String(spotId));
-    const discardLifecycle = this.localDiscardLifecycle();
-    const pendingDiscard = discardLifecycle?.awaitLocalDiscard?.(spotAuthorityKey, args.signal);
-    if (pendingDiscard !== undefined) {
-      await pendingDiscard;
-      checkSpotCreateAdmission();
+    } catch (error) {
+      if (authority === undefined) throw error;
+      throw creationPreparationError(error);
     }
     const createdInTerm = this.options.admission?.captureExecutionTerm();
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
@@ -1324,14 +1306,9 @@ export class DefaultZLinkSpotManager {
         unsubscribeLeaseEnded = undefined;
         unsubscribe?.();
       };
-      unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+      unsubscribeLeaseEnded = this.ownerLeaseLifecycle()?.onOwnerLeaseEnded?.(() => {
         releaseLeaseListener();
-        const finishDiscard = discardLifecycle.beginLocalDiscard?.(spotAuthorityKey);
-        try {
-          this.activations.detachDiscardedPending(meshName, spotId, operation.ready);
-        } finally {
-          finishDiscard?.();
-        }
+        this.activations.detachDiscardedPending(meshName, spotId, operation.ready);
       });
       void operation.ready.then(
         () => releaseLeaseListener(),
@@ -1355,15 +1332,8 @@ export class DefaultZLinkSpotManager {
       .filter(({ spotId }) => !this.isSpotClosing(meshName, spotId));
   }
 
-  private localDiscardLifecycle():
+  private ownerLeaseLifecycle():
     | {
-        beginLocalDiscard?(
-          authorityKey: ReturnType<typeof encodeAuthorityKey> | string
-        ): () => void;
-        awaitLocalDiscard?(
-          authorityKey: ReturnType<typeof encodeAuthorityKey> | string,
-          signal?: AbortSignal
-        ): Promise<void> | undefined;
         onOwnerLeaseEnded?(listener: () => void): () => void;
       }
     | undefined {

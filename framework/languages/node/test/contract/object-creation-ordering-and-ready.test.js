@@ -151,13 +151,11 @@ test('Location runtime §5.1: blocked Actor creation detaches on lease loss and 
     const secondActor = secondResult.actor;
     assert.equal(secondActor.generation, 2);
     assert.equal(await actors.findActor('actor-1'), secondActor);
-    assert.equal(runtime.localDiscardSlotCount(), 0);
 
     // Late completion of the blocked first factory must not disturb the second generation.
     releaseFirst.resolve();
     await Promise.allSettled([firstCreate]);
     assert.equal(await actors.findActor('actor-1'), secondActor);
-    assert.equal(runtime.localDiscardSlotCount(), 0);
   } finally {
     releaseFirst.resolve();
   }
@@ -222,45 +220,13 @@ test('Location runtime §5.1: blocked Spot creation detaches on lease loss and l
     });
     assert.equal(secondResult.state, ZLinkSpotCreateState.Created);
     assert.ok(await spots.find('mesh', 'spot-1'));
-    assert.equal(runtime.localDiscardSlotCount(), 0);
 
     // Late completion of the blocked first Spot callback must not disturb the second generation.
     releaseFirst.resolve();
     await Promise.allSettled([firstCreate]);
     assert.ok(await spots.find('mesh', 'spot-1'));
-    assert.equal(runtime.localDiscardSlotCount(), 0);
   } finally {
     releaseFirst.resolve();
-  }
-});
-
-test('Location runtime §5.1: discarding slots are removed after local detach for many IDs', async () => {
-  const runtime = new ZLinkLocationRuntime({
-    ownerId: 'owner-slots',
-    stores: {
-      locationStore: { setStoreObserver() {} },
-      ownerLeaseStore: {},
-      meshNodeStore: {}
-    }
-  });
-  assert.equal(typeof runtime.beginLocalDiscard, 'function');
-  assert.equal(typeof runtime.awaitLocalDiscard, 'function');
-  assert.equal(typeof runtime.localDiscardSlotCount, 'function');
-
-  for (let i = 0; i < 64; i += 1) {
-    const key = `authority\0actor\0id-${i}`;
-    const finish = runtime.beginLocalDiscard(key);
-    assert.equal(runtime.localDiscardSlotCount(), 1);
-    let resumed = false;
-    const wait = runtime.awaitLocalDiscard(key).then(() => {
-      resumed = true;
-    });
-    await Promise.resolve();
-    assert.equal(resumed, false);
-    finish();
-    await wait;
-    assert.equal(resumed, true);
-    assert.equal(runtime.localDiscardSlotCount(), 0);
   }
 });
 

@@ -1053,6 +1053,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
             std::shared_ptr<void> instance;
             std::shared_ptr<runtime::serial_execution_queue_t> queue;
             std::uint64_t owner_generation = 0;
+            std::shared_ptr<void> discard_slot = {};
         };
         std::shared_ptr<service::spot_t> native;
         std::vector<member_t> members;

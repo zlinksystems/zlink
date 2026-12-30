@@ -1498,6 +1498,77 @@ TEST_F (LocalPlacementOwner, LocalDiscardSlotsOrderSameGenerationAndLeaveZeroSlo
     }
 }
 
+TEST_F (LocalPlacementOwner, ActorRecreationWaitsWhilePreparedDiscardIsHeld)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created) << room.message;
+    const auto first = create (caller (), object_t::actor);
+    ASSERT_TRUE (first.succeeded && first.created) << first.message;
+
+    const auto key = key_of (object_t::actor);
+    const auto before = read (key);
+    ASSERT_TRUE (before);
+
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto accepted = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto cleanup = runtime ().discarded_authority_cleanup ();
+    node->lane.run_sync ([&] {
+        node->discarded_authority_cleanup = [cleanup = std::move (cleanup), release, accepted,
+                                             key] (fw::authority_key_t k,
+                                                   fw::authority_snapshot_t fence,
+                                                   fw::task_t<void> settled) -> fw::task_t<void> {
+            if (k.value == key.value) {
+                accepted->complete (fw::result_t<void>::success ());
+                co_await release->task ();
+            }
+            co_await cleanup (std::move (k), std::move (fence), std::move (settled));
+        };
+    });
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &start;
+        ~unblock_t () { start.complete (fw::result_t<void>::success ()); }
+    } unblock{*release};
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto requested = accepted->task ().result_for (wait_budget);
+    ASSERT_TRUE (requested && *requested);
+    EXPECT_GE (runtime ().local_discard_slot_count (), 1u);
+
+    // Simulate another host releasing the expired record while this host's prepared cleanup is
+    // still held, so a same-ID recreation arrives before discard_local_actor_async detaches.
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    const auto removed = repository.cleanup_discarded (key, *before, *owner_token).result ();
+    ASSERT_TRUE (removed) << (removed.error () ? removed.error ()->what () : "");
+    ASSERT_TRUE (removed.value ());
+    ASSERT_FALSE (read (key));
+
+    const auto admission_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+           && std::chrono::steady_clock::now () < admission_deadline) {
+        renew ();
+        std::this_thread::yield ();
+    }
+    ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
+
+    const auto before_instances = gate->instances.load ();
+    auto recreated = std::async (
+      std::launch::async, [this] { return create (caller (), object_t::actor, creation_timeout); });
+    EXPECT_EQ (std::future_status::timeout, recreated.wait_for (std::chrono::milliseconds (100)));
+
+    release->complete (fw::result_t<void>::success ());
+    const auto next = recreated.get ();
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+    const auto reply = ask (caller (), object_t::actor);
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, reply.value ().value);
+}
+
 TEST_F (LocalPlacementOwner, PlacementCandidatesRefreshesDiscoveryAtMostOncePerCreation)
 {
     ASSERT_NO_FATAL_FAILURE (start_hosts (false));

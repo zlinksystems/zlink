@@ -72,14 +72,11 @@ internal sealed partial class ZLinkActorSessionManager(
             ? ValueTask.CompletedTask
             : DiscardLocationExecutionAsync(state);
 
-    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
+    internal async ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
     {
         // Capture this generation before dispatches drain. Forced stop can terminate
         // the destroy request while the transport is still open for local cleanup.
         var outboundStop = runtime.OutboundStopToken;
-        var discardSlot = runtime.BeginLocalDiscard(
-            ZLinkAuthorityKeyCodec.EncodeActor(state.ActorId)
-        );
         var bound = false;
         ZLinkActorBoundSession session = default;
         ZLinkBackendActorRef? nativeActor;
@@ -98,35 +95,41 @@ internal sealed partial class ZLinkActorSessionManager(
         }
         finally
         {
-            discardSlot?.Dispose();
+            await runtime.MarkLocalDetachedAsync(state).ConfigureAwait(false);
         }
-        return state.InvalidateRuntimeGenerationAfterDispatchesAsync(
-            expectedActivation: null,
-            cleanup: async () =>
-            {
-                if (instance is not null)
-                    runtime.ForgetDiscardedActorMembership(
-                        instance,
-                        parent,
-                        nativeActor?.NodeRid ?? default
-                    );
-                if (nativeActor is { } native && getActorSpotNode() is { } node)
+        await state
+            .InvalidateRuntimeGenerationAfterDispatchesAsync(
+                expectedActivation: null,
+                cleanup: async () =>
                 {
-                    try
+                    if (instance is not null)
+                        runtime.ForgetDiscardedActorMembership(
+                            instance,
+                            parent,
+                            nativeActor?.NodeRid ?? default
+                        );
+                    if (nativeActor is { } native && getActorSpotNode() is { } node)
                     {
-                        await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
-                            .ConfigureAwait(false);
+                        try
+                        {
+                            await DestroyNativeActorAttemptAsync(
+                                    node,
+                                    native,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false);
+                        }
+                        catch (ZLinkFrameworkException error)
+                            when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
+                                    error,
+                                    outboundStop
+                                )
+                            ) { }
                     }
-                    catch (ZLinkFrameworkException error)
-                        when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
-                                error,
-                                outboundStop
-                            )
-                        ) { }
+                    _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
                 }
-                _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
-            }
-        );
+            )
+            .ConfigureAwait(false);
     }
 
     internal int CountActiveActors(string meshName) => _actorSessions.CountActive(meshName);

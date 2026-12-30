@@ -998,6 +998,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             ? locations.AwaitLocalDiscardAsync(key, cancellationToken)
             : ValueTask.CompletedTask;
 
+    internal ValueTask MarkLocalDetachedAsync(object execution) =>
+        _locationRuntime is { } locations
+            ? locations.MarkLocalDetachedAsync(execution)
+            : ValueTask.CompletedTask;
+
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
         _locationRuntime is { } locations
             ? locations.DiscardExecutionsAndWaitAsync(new HashSet<object> { execution })

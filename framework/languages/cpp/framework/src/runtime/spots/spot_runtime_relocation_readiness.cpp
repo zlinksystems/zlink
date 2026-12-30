@@ -107,6 +107,7 @@ struct discarded_actor_t
     actor_ref_t actor;
     status_t status;
     settlement_t settled = {};
+    std::shared_ptr<void> discard_slot = {};
 };
 
 framework_error_kind_t
@@ -445,8 +446,13 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::shared_ptr<std::vector<discarded_spot_t>> spots,
           std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
         {
-            if (!native)
+            if (!native) {
+                for (const auto &item : *spots)
+                    if (auto &membership = item.spot->discarded_membership)
+                        for (auto &member : membership->members)
+                            member.discard_slot.reset ();
                 co_return;
+            }
             auto discarded =
               co_await native->objects ().discard_location_execution (std::move (allowed));
             member_queues.clear ();
@@ -457,6 +463,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           std::string (member.actor.actor_id ().value ()));
                         if (found != discarded.actor_owners.end ())
                             member.owner_generation = found->second;
+                        // Local lane registration was erased on state->lane and native object
+                        // discard just completed; release the member's local discard slot now.
+                        member.discard_slot.reset ();
                     }
             if (cleanup)
                 for (auto &[key, fence] : discarded.authorities) {
@@ -473,13 +482,13 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                            discarded_actor_t discarded)
         {
             const auto result = co_await spot_node_runtime_t (state).discard_local_actor_async (
-              discarded.actor, discarded.status, discard_disposal (discarded.status));
+              discarded.actor, discarded.status, discard_disposal (discarded.status),
+              std::move (discarded.discard_slot));
             if (!result)
                 std::rethrow_exception (result.exception ());
         }
 
-        static task_t<void> discard_spot (std::shared_ptr<spot_node_builder_state_t> state,
-                                          discarded_spot_t discarded)
+        static task_t<void> discard_spot (discarded_spot_t discarded)
         {
             for (auto &completion : discarded.completions)
                 co_await completion;
@@ -540,7 +549,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
             for (auto &spot : *spots) {
                 const auto settled = spot.settled;
                 auto spot_id = std::string (spot.spot->spot_id);
-                settle (state, discard_spot (state, std::move (spot)), settled, std::move (spot_id),
+                settle (state, discard_spot (std::move (spot)), settled, std::move (spot_id),
                         "location_discard_failed");
             }
             // Ordinary cleanup waits for terminal drain, including failed Close callbacks.
@@ -619,11 +628,16 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                                      ended->second);
                       if (spot->discarded_membership) {
                           const auto instance = state->actor_instances.find (key);
+                          std::shared_ptr<void> discard_slot;
+                          if (state->location_lifecycle)
+                              discard_slot =
+                                state->location_lifecycle->execution_runtime ()
+                                  .begin_local_discard (runtime::actor_authority_key (id));
                           spot->discarded_membership->members.push_back (
                             {::zlink::framework::detail::actor_ref_access_t::make (
                                spot->node_rid, type, id, state->actor_generations.at (key)),
                              instance == state->actor_instances.end () ? nullptr : instance->second,
-                             executor ? executor->queue () : nullptr});
+                             executor ? executor->queue () : nullptr, 0, std::move (discard_slot)});
                       }
                       continue;
                   }
@@ -641,23 +655,19 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           }
                       }
                       executor->queue ()->cancel_pending (status);
-                      actors.push_back (
-                        {actor, status, settlement (runtime::actor_authority_key (id))});
+                      std::shared_ptr<void> discard_slot;
+                      if (state->location_lifecycle)
+                          discard_slot =
+                            state->location_lifecycle->execution_runtime ().begin_local_discard (
+                              runtime::actor_authority_key (id));
+                      actors.push_back ({actor, status,
+                                         settlement (runtime::actor_authority_key (id)),
+                                         std::move (discard_slot)});
                   }
               }
               // Location runtime §5.1. Retire the whole binding on its owner lane before
               // scheduling Close. Its callbacks keep their own instances through OnClosing.
               {
-                  std::vector<std::shared_ptr<void>> spot_discard_slots;
-                  if (state->location_lifecycle) {
-                      for (const auto &discarded : *spots) {
-                          if (discarded.status != status_t::ownership_lost || !discarded.spot)
-                              continue;
-                          spot_discard_slots.push_back (
-                            state->location_lifecycle->execution_runtime ().begin_local_discard (
-                              runtime::spot_authority_key (discarded.spot->spot_id)));
-                      }
-                  }
                   for (const auto &discarded : *spots) {
                       if (discarded.status != status_t::ownership_lost)
                           continue;

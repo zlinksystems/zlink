@@ -39,9 +39,14 @@ internal sealed partial class ZLinkLocationRuntime
     private ActiveIsolationRenewal? _activeIsolationRenewal;
     private readonly Dictionary<object, DiscardedExecution> _discardedExecutions = [];
     private readonly object _localDiscardLock = new();
-    private readonly Dictionary<string, List<TaskCompletionSource>> _localDiscards = new(
+
+    // In-flight creations have no registered execution in _discardedExecutions yet.
+    private readonly Dictionary<string, List<TaskCompletionSource>> _pendingLocalDiscards = new(
         StringComparer.Ordinal
     );
+    private int _pendingLocalDiscardCount;
+    private int _activeDiscardedDetaches;
+    private int _pendingDiscardTurns;
     private readonly HashSet<Action> _ownerLeaseLostListeners = [];
 
     internal IDisposable OnOwnerLeaseLost(Action callback)
@@ -96,7 +101,7 @@ internal sealed partial class ZLinkLocationRuntime
         get
         {
             lock (_localDiscardLock)
-                return _localDiscards.Count;
+                return _pendingLocalDiscards.Count + Volatile.Read(ref _activeDiscardedDetaches);
         }
     }
 
@@ -106,35 +111,107 @@ internal sealed partial class ZLinkLocationRuntime
         var keyValue = key.Value;
         lock (_localDiscardLock)
         {
-            if (!_localDiscards.TryGetValue(keyValue, out var entries))
+            if (!_pendingLocalDiscards.TryGetValue(keyValue, out var entries))
             {
                 entries = [];
-                _localDiscards.Add(keyValue, entries);
+                _pendingLocalDiscards.Add(keyValue, entries);
             }
             entries.Add(slot);
+            _pendingLocalDiscardCount++;
         }
         return new LocalDiscardHandle(this, keyValue, slot);
     }
 
-    internal async ValueTask AwaitLocalDiscardAsync(
+    internal ValueTask AwaitLocalDiscardAsync(
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken = default
     )
     {
-        Task[]? pending = null;
+        if (
+            Volatile.Read(ref _pendingDiscardTurns) == 0
+            && Volatile.Read(ref _activeDiscardedDetaches) == 0
+            && Volatile.Read(ref _pendingLocalDiscardCount) == 0
+        )
+            return ValueTask.CompletedTask;
+        return AwaitLocalDiscardCoreAsync(key, cancellationToken);
+    }
+
+    private async ValueTask AwaitLocalDiscardCoreAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    )
+    {
+        List<Task>? pending = null;
         lock (_localDiscardLock)
         {
-            if (_localDiscards.TryGetValue(key.Value, out var entries) && entries.Count > 0)
+            if (_pendingLocalDiscards.TryGetValue(key.Value, out var entries) && entries.Count > 0)
             {
-                pending = new Task[entries.Count];
+                pending = new List<Task>(entries.Count);
                 for (var i = 0; i < entries.Count; i++)
-                    pending[i] = entries[i].Task;
+                    pending.Add(entries[i].Task);
+            }
+        }
+        if (
+            Volatile.Read(ref _pendingDiscardTurns) > 0
+            || Volatile.Read(ref _activeDiscardedDetaches) > 0
+        )
+        {
+            var registered = await _lane
+                .RunAsync(() =>
+                {
+                    List<Task>? matches = null;
+                    foreach (var entry in _discardedExecutions.Values)
+                    {
+                        if (
+                            entry.Key is { } entryKey
+                            && entryKey.Equals(key)
+                            && !entry.LocalDetached.Task.IsCompleted
+                        )
+                        {
+                            matches ??= [];
+                            matches.Add(entry.LocalDetached.Task);
+                        }
+                    }
+                    return matches;
+                })
+                .ConfigureAwait(false);
+            if (registered is not null)
+            {
+                pending ??= [];
+                pending.AddRange(registered);
             }
         }
         if (pending is null)
             return;
-        for (var i = 0; i < pending.Length; i++)
+        for (var i = 0; i < pending.Count; i++)
             await pending[i].WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal ValueTask MarkLocalDetachedAsync(object execution) =>
+        Volatile.Read(ref _activeDiscardedDetaches) == 0
+            ? ValueTask.CompletedTask
+            : _lane.RunAsync(() =>
+            {
+                if (_discardedExecutions.TryGetValue(execution, out var entry))
+                    CompleteLocalDetach(entry.LocalDetached);
+            });
+
+    private TaskCompletionSource CreateLocalDetachSlot()
+    {
+        Interlocked.Increment(ref _activeDiscardedDetaches);
+        return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private void CompleteLocalDetach(TaskCompletionSource slot)
+    {
+        if (slot.TrySetResult())
+            Interlocked.Decrement(ref _activeDiscardedDetaches);
+    }
+
+    private void CompleteLocalDetaches(TaskCompletionSource[] slots)
+    {
+        for (var i = 0; i < slots.Length; i++)
+            CompleteLocalDetach(slots[i]);
     }
 
     private sealed class LocalDiscardHandle(
@@ -151,11 +228,12 @@ internal sealed partial class ZLinkLocationRuntime
                 return;
             lock (runtime._localDiscardLock)
             {
-                if (runtime._localDiscards.TryGetValue(key, out var entries))
+                if (runtime._pendingLocalDiscards.TryGetValue(key, out var entries))
                 {
-                    entries.Remove(slot);
+                    if (entries.Remove(slot))
+                        runtime._pendingLocalDiscardCount--;
                     if (entries.Count == 0)
-                        runtime._localDiscards.Remove(key);
+                        runtime._pendingLocalDiscards.Remove(key);
                 }
             }
             slot.TrySetResult();
@@ -338,7 +416,8 @@ internal sealed partial class ZLinkLocationRuntime
         ZLinkAuthorityKey? Key,
         object? Parent,
         Task<ZLinkAuthoritySnapshot?> Snapshot,
-        Task LocalCompletion
+        Task LocalCompletion,
+        TaskCompletionSource LocalDetached
     );
 
     internal async ValueTask DiscardExecutionsAndWaitAsync(IReadOnlySet<object> executions)
@@ -386,7 +465,13 @@ internal sealed partial class ZLinkLocationRuntime
                 foreach (var item in captured)
                     _discardedExecutions.Add(
                         item.Execution,
-                        new DiscardedExecution(item.Key, item.Parent, item.Snapshot, completion)
+                        new DiscardedExecution(
+                            item.Key,
+                            item.Parent,
+                            item.Snapshot,
+                            completion,
+                            CreateLocalDetachSlot()
+                        )
                     );
                 ExecutionsDiscarded?.Invoke(members);
                 return captured.Select(item => item.Snapshot).ToArray();
@@ -423,6 +508,9 @@ internal sealed partial class ZLinkLocationRuntime
         // Publish the terminal fence immediately; local resources remain until the captured
         // authority and the existing disposal continuation have both completed.
         ExecutionsDiscarded?.Invoke(discarded);
+        var localDetaches = new TaskCompletionSource[snapshots.Length];
+        for (var i = 0; i < snapshots.Length; i++)
+            localDetaches[i] = CreateLocalDetachSlot();
         var localCompletion = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             Task.Run(DiscardLocalAsync)
         );
@@ -437,11 +525,20 @@ internal sealed partial class ZLinkLocationRuntime
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
-        foreach (var item in snapshots)
+        for (var i = 0; i < snapshots.Length; i++)
+        {
+            var item = snapshots[i];
             _discardedExecutions.Add(
                 item.Execution,
-                new DiscardedExecution(item.Key, item.Parent, item.Snapshot, localCompletion)
+                new DiscardedExecution(
+                    item.Key,
+                    item.Parent,
+                    item.Snapshot,
+                    localCompletion,
+                    localDetaches[i]
+                )
             );
+        }
         var retriedParents = snapshots.Select(item => item.Execution).ToHashSet();
         foreach (var execution in discarded)
             if (
@@ -457,9 +554,16 @@ internal sealed partial class ZLinkLocationRuntime
 
         async Task DiscardLocalAsync()
         {
-            await Task.WhenAll(snapshots.Select(item => item.Snapshot)).ConfigureAwait(false);
-            if (DiscardExecutionsAsync is { } dispose)
-                await dispose(discarded).ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(snapshots.Select(item => item.Snapshot)).ConfigureAwait(false);
+                if (DiscardExecutionsAsync is { } dispose)
+                    await dispose(discarded).ConfigureAwait(false);
+            }
+            finally
+            {
+                CompleteLocalDetaches(localDetaches);
+            }
         }
     }
 

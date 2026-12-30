@@ -574,15 +574,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     node?.discardRelocatedActor?.(nativeActorRef);
   }
 
-  private localDiscardLifecycle():
+  private ownerLeaseLifecycle():
     | {
-        beginLocalDiscard?(
-          authorityKey: ReturnType<typeof encodeAuthorityKey> | string
-        ): () => void;
-        awaitLocalDiscard?(
-          authorityKey: ReturnType<typeof encodeAuthorityKey> | string,
-          signal?: AbortSignal
-        ): Promise<void> | undefined;
         onOwnerLeaseEnded?(listener: () => void): () => void;
       }
     | undefined {
@@ -622,17 +615,9 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         };
         const cleanup = Promise.all(steps.filter((step) => step !== disposeHandlers).map(attempt));
         if (first) {
-          const discardLifecycle = this.localDiscardLifecycle();
-          const finishDiscard = discardLifecycle?.beginLocalDiscard?.(
-            encodeAuthorityKey('actor', state.actorId)
-          );
-          try {
-            state.clearAfterDestroy();
-            if (this.detachActorStateRegistration(state))
-              this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
-          } finally {
-            finishDiscard?.();
-          }
+          state.clearAfterDestroy();
+          if (this.detachActorStateRegistration(state))
+            this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         }
         const disposal = (async () => {
           await cleanup;
@@ -927,15 +912,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   ): Promise<ZLinkActorLocalCreateResult<ActorRef | undefined>> {
     const deadline = performance.now() + timeoutMs;
     const requestedMeshName = this.actorMeshNames.get(actorId);
-    const actorAuthorityKey = encodeAuthorityKey('actor', actorId);
     for (;;) {
       throwIfAborted(signal);
-      const discardLifecycle = this.localDiscardLifecycle();
-      const pendingDiscard = discardLifecycle?.awaitLocalDiscard?.(actorAuthorityKey, signal);
-      if (pendingDiscard !== undefined) {
-        await pendingDiscard;
-        throwIfAborted(signal);
-      }
       if (requestedMeshName !== undefined && !this.actorMeshNames.has(actorId)) {
         this.actorMeshNames.set(actorId, requestedMeshName);
       }
@@ -1005,19 +983,14 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
           unsubscribeLeaseEnded = undefined;
           unsubscribe?.();
         };
-        unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+        unsubscribeLeaseEnded = this.ownerLeaseLifecycle()?.onOwnerLeaseEnded?.(() => {
           releaseLeaseListener();
-          const finishDiscard = discardLifecycle.beginLocalDiscard?.(actorAuthorityKey);
-          try {
-            if (state.detachDiscardedCreation(operation.task)) {
-              if (this.states.get(actorId) === state && !state.hasActorOrCreation) {
-                this.states.delete(actorId);
-                this.actorMeshNames.delete(actorId);
-                this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
-              }
+          if (state.clearFailedCreation(operation.task)) {
+            if (this.states.get(actorId) === state && !state.hasActorOrCreation) {
+              this.states.delete(actorId);
+              this.actorMeshNames.delete(actorId);
+              this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
             }
-          } finally {
-            finishDiscard?.();
           }
         });
         void operation.task.then(

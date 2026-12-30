@@ -2730,7 +2730,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         committed.allocation().descriptorLifecycleGeneration()));
     }
 
-    private CompletionStage<Void> discardExecution(DefaultActorContext context) {
+    private CompletionStage<Void> discardExecution(
+            DefaultActorContext context, Runnable markDetached) {
         context.state.endAuthority(AuthorityEnd.MOVED);
         String actorId = context.actorId();
         ZLinkBackendActorRef actorRef = context.actorRef();
@@ -2753,20 +2754,21 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         // Detach local state before waiting for transport or Session completion.
         var detached =
                 ZLinkHandlerStages.completeAll(
-                        List.of(
-                                () -> retired,
-                                () ->
-                                        ZLinkHandlerStages.fromRunnable(
-                                                () -> actorTimerDisposer.accept(actorId)),
-                                () -> actorRegistry.removeAsync(actorId, actor),
-                                () -> removeActorSessionRouteForContext(context),
-                                context::clearRetiredState,
-                                () ->
-                                        actorRef == null
-                                                ? CompletableFuture.completedFuture(null)
-                                                : spotNode.destroyActor(
-                                                        actorRef, defaultRequestTimeout),
-                                () -> disconnected));
+                                List.of(
+                                        () -> retired,
+                                        () ->
+                                                ZLinkHandlerStages.fromRunnable(
+                                                        () -> actorTimerDisposer.accept(actorId)),
+                                        () -> actorRegistry.removeAsync(actorId, actor),
+                                        () -> removeActorSessionRouteForContext(context),
+                                        context::clearRetiredState,
+                                        () ->
+                                                actorRef == null
+                                                        ? CompletableFuture.completedFuture(null)
+                                                        : spotNode.destroyActor(
+                                                                actorRef, defaultRequestTimeout),
+                                        () -> disconnected))
+                        .whenComplete((ignored, failure) -> markDetached.run());
         return CompletableFuture.allOf(ended.toCompletableFuture(), detached.toCompletableFuture());
     }
 
@@ -6026,7 +6028,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     new systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner(
                             handlerFactory);
             this.execution =
-                    locations.executionAsync(
+                    locations.executionAsyncWithDetach(
                             actorRef.actorId(),
                             () ->
                                     state.steady()
@@ -6038,7 +6040,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     state.spot() == null
                                             ? null
                                             : ZLinkAuthorityKeyCodec.spot(state.spotId()),
-                            () -> discardExecution(this));
+                            markDetached -> discardExecution(this, markDetached));
         }
 
         void relocationLane(ZLinkSerialExecutionQueue lane) {

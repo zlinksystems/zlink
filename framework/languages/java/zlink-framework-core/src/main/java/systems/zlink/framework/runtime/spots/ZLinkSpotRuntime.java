@@ -6626,7 +6626,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
             DefaultSpotContext context) {
         if (userSpotLocationRuntime == null) return null;
-        return userSpotLocationRuntime.executionAsync(
+        return userSpotLocationRuntime.executionAsyncWithDetach(
                 () ->
                         systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                                 context.spotId()),
@@ -6634,30 +6634,39 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> false,
                 () -> null,
                 // A failed step does not leave the members or the Spot itself behind.
-                () ->
-                        ZLinkHandlerStages.completeAll(
-                                List.of(
-                                        context.serials::discardApplications,
-                                        () -> actorAdmissions.discardTargetJoins(context.spot()),
-                                        () ->
-                                                context.awaitAllLanes(
-                                                        ZLinkSerialExecutionQueue.Quiescence.ALL),
-                                        () -> actorAdmissions.discardLocalMembers(context.spot()),
-                                        () -> spotLifecycle.discardExecution(context))));
+                // Detach local registration without waiting for running application callbacks
+                // (§5.1).
+                markDetached -> {
+                    CompletionStage<Void> detached =
+                            ZLinkHandlerStages.completeAll(
+                                            List.of(
+                                                    context.serials::discardApplications,
+                                                    () ->
+                                                            actorAdmissions.discardTargetJoins(
+                                                                    context.spot()),
+                                                    () ->
+                                                            actorAdmissions.discardLocalMembers(
+                                                                    context.spot()),
+                                                    () -> spotLifecycle.discardExecution(context)))
+                                    .whenComplete((ignored, failure) -> markDetached.run());
+                    CompletionStage<Void> quiesced =
+                            context.awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence.ALL);
+                    return ZLinkHandlerStages.completeAll(List.of(() -> detached, () -> quiesced));
+                });
     }
 
     @Override
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
             DefaultInstanceSpotContext context) {
         if (userSpotLocationRuntime == null) return null;
-        return userSpotLocationRuntime.executionAsync(
+        return userSpotLocationRuntime.executionAsyncWithDetach(
                 () ->
                         systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                                 context.spotId()),
                 context.ownerQueue()::steady,
                 () -> false,
                 () -> null,
-                () -> {
+                markDetached -> {
                     context.sealTimerAdmission();
                     return context.ownerQueue()
                             .discardApplications()
@@ -6666,9 +6675,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         ZLinkInstanceSpotActivation activation =
                                                 instanceSpotActivations.get(context.spotId());
                                         CompletionStage<Void> closed =
-                                                activation != null && activation.context == context
-                                                        ? discardInstanceSpotActivation(activation)
-                                                        : context.closeResourcesAsync();
+                                                (activation != null && activation.context == context
+                                                                ? discardInstanceSpotActivation(
+                                                                        activation)
+                                                                : context.closeResourcesAsync())
+                                                        .whenComplete(
+                                                                (done, failure) ->
+                                                                        markDetached.run());
                                         // The resources close at once. The object has ended only
                                         // when the handler that already runs has ended as well.
                                         return ZLinkHandlerStages.completeAll(

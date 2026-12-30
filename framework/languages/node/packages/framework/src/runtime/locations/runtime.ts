@@ -263,63 +263,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private lastNotifiedOwnerAdmissionOpen = false;
   private readonly ownerAdmissionChangedHandlers = new Set<(open: boolean) => void>();
   private readonly executionWakes = new Set<() => void>();
-  private readonly localDiscards = new Map<string, Set<Promise<void>>>();
-
-  beginLocalDiscard(authorityKey: ZLinkAuthorityKey | string): () => void {
-    const key = String(authorityKey);
-    let resolveDetach!: () => void;
-    const slot = new Promise<void>((resolve) => {
-      resolveDetach = resolve;
-    });
-    let active = this.localDiscards.get(key);
-    if (active === undefined) {
-      active = new Set();
-      this.localDiscards.set(key, active);
-    }
-    active.add(slot);
-    let done = false;
-    return () => {
-      if (done) return;
-      done = true;
-      const current = this.localDiscards.get(key);
-      if (current !== undefined) {
-        current.delete(slot);
-        if (current.size === 0) this.localDiscards.delete(key);
-      }
-      resolveDetach();
-    };
-  }
-
-  awaitLocalDiscard(
-    authorityKey: ZLinkAuthorityKey | string,
-    signal?: AbortSignal
-  ): Promise<void> | undefined {
-    const active = this.localDiscards.get(String(authorityKey));
-    if (active === undefined || active.size === 0) return undefined;
-    signal?.throwIfAborted();
-    const pending = [...active];
-    if (signal === undefined) {
-      return Promise.all(pending).then(() => undefined);
-    }
-    return new Promise<void>((resolve, reject) => {
-      const abort = () => reject(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-      Promise.all(pending).then(
-        () => {
-          signal.removeEventListener('abort', abort);
-          resolve();
-        },
-        (error) => {
-          signal.removeEventListener('abort', abort);
-          reject(error);
-        }
-      );
-    });
-  }
-
-  localDiscardSlotCount(): number {
-    return this.localDiscards.size;
-  }
 
   captureExecutionTerm(): number | undefined {
     return this.started ? this.executionRight.state().term : undefined;

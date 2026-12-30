@@ -74,6 +74,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -137,13 +138,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     // Changed on the state lane only. settleEndedCreation looks up one key from any thread.
     private final Map<Object, Execution> executions = new ConcurrentHashMap<>();
 
-    // Ready publication and execution disposal can overlap. The Actor target already serializes
-    // publications, so only a registered Actor's disposal belongs here.
-    private record LocalGeneration(long generation, CompletableFuture<Void> settled) {}
+    // Ready publication and execution disposal can overlap. Each entry completes as soon as the
+    // preceding generation is detached from local registration (never waiting for app callbacks).
+    private final Map<String, CompletableFuture<Void>> localGenerations = new ConcurrentHashMap<>();
 
-    private final Map<String, LocalGeneration> localGenerations = new ConcurrentHashMap<>();
-
-    private void trackLocalGeneration(String key, long generation, CompletableFuture<Void> work) {
+    private void trackLocalGeneration(String key, CompletableFuture<Void> work) {
         // Classify disposal at its source. Host stop completes the row directly and never
         // passes through this callback, even if the application reports ShuttingDown too.
         CompletableFuture<Void> terminal =
@@ -160,20 +159,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 localGenerations.compute(
                         key,
                         (id, prior) ->
-                                new LocalGeneration(
-                                        generation,
-                                        prior == null
-                                                ? terminal
-                                                : CompletableFuture.allOf(
-                                                        prior.settled(), terminal)));
-        row.settled().whenComplete((ignored, failure) -> localGenerations.remove(key, row));
+                                prior == null
+                                        ? terminal
+                                        : CompletableFuture.allOf(prior, terminal));
+        row.whenComplete((ignored, failure) -> localGenerations.remove(key, row));
     }
 
     private void stopLocalWaiters() {
         right.stopWaiters();
-        localGenerations
-                .values()
-                .forEach(row -> row.settled().completeExceptionally(ownerStopped()));
+        localGenerations.values().forEach(row -> row.completeExceptionally(ownerStopped()));
     }
 
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
@@ -490,8 +484,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final long term;
         private final CompletableFuture<Void> lost = new CompletableFuture<>();
         private final CompletableFuture<Void> finalWriteLost = new CompletableFuture<>();
-        private final java.util.concurrent.atomic.AtomicBoolean placementRefreshAvailable =
-                new java.util.concurrent.atomic.AtomicBoolean(true);
+        private final AtomicBoolean placementRefreshAvailable = new AtomicBoolean(true);
         // Guarded by this creation.
         private boolean finalWriteEntered;
         private volatile ZLinkObjectReservation reservation;
@@ -630,14 +623,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public <T> CompletionStage<T> publishSpot(
                 ZLinkObjectReservation held, Supplier<CompletionStage<T>> publish) {
             var done = new CompletableFuture<Void>();
-            trackLocalGeneration(held.authorityKey(), held.objectGeneration(), done);
+            trackLocalGeneration(held.authorityKey(), done);
             return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
                             publish)
                     .whenComplete((ignored, failure) -> done.complete(null));
         }
 
         /** Per-creation MeshNode §5.2 discovery refresh budget (at most one refresh). */
-        public java.util.concurrent.atomic.AtomicBoolean placementRefreshBudget() {
+        public AtomicBoolean placementRefreshBudget() {
             return placementRefreshAvailable;
         }
 
@@ -654,18 +647,18 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public CompletionStage<Void> precedingLocalGeneration(
                 ZLinkObjectReservation held, long deadlineUnixMs) {
             var previous = localGenerations.get(held.authorityKey());
-            if (previous == null || previous.settled().isDone()) return null;
+            if (previous == null || previous.isDone()) return null;
             return awaitOpen(deadlineUnixMs)
                     .thenCompose(ignored -> awaitLocalRelease(previous, deadlineUnixMs))
                     .thenCompose(ignored -> awaitOpen(deadlineUnixMs));
         }
 
         private CompletionStage<Void> awaitLocalRelease(
-                LocalGeneration previous, long deadlineUnixMs) {
+                CompletableFuture<Void> previous, long deadlineUnixMs) {
             // A per-attempt signal races the release. Once either completes, anyOf detaches
             // from its other inputs, including a cleanup that may never complete.
             var endedWait = new CompletableFuture<Void>();
-            var release = CompletableFuture.anyOf(previous.settled(), endedWait);
+            var release = CompletableFuture.anyOf(previous, endedWait);
             var waiting = new CompletableFuture<Void>();
             if (deadlineUnixMs != Long.MAX_VALUE)
                 ZLinkExecutionSubmission.scheduleAt(
@@ -812,7 +805,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     int localWaiterCount(String key) {
         var row = localGenerations.get(key);
-        return row == null ? 0 : Math.max(0, row.settled().getNumberOfDependents() - 1);
+        return row == null ? 0 : Math.max(0, row.getNumberOfDependents() - 1);
     }
 
     boolean hasLocalWaiter(String key) {
@@ -922,7 +915,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final boolean hostOwned;
         private final BooleanSupplier steady;
         private final BooleanSupplier relocating;
-        private final Supplier<CompletionStage<Void>> cleanup;
+        private final Function<Runnable, CompletionStage<Void>> cleanup;
         // A non-null attempt fences this incarnation permanently, including between failed
         // attempts.
         private volatile CompletableFuture<Void> localCompletion;
@@ -943,7 +936,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 BooleanSupplier steady,
                 BooleanSupplier relocating,
                 Supplier<String> parent,
-                Supplier<CompletionStage<Void>> cleanup) {
+                Function<Runnable, CompletionStage<Void>> cleanup) {
             this.hostOwned = hostOwned;
             this.authorityKey = authorityKey;
             this.steady = steady;
@@ -1079,14 +1072,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             // After stop or close, host shutdown owns the remaining object cleanup; check() keeps
             // answering SHUTTING_DOWN and the cleanup record stays untouched.
             var attempt = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, false);
+            var detached = new CompletableFuture<Void>();
+            var existing = beginDiscard(attempt, detached, false);
             if (existing != null) return existing;
             if (afterFence != null) afterFence.run();
             String parentKey = parent.get();
             parent = () -> parentKey;
             onStateLane(this::recordDiscardCore);
             resumeCore();
-            return runLocalCleanup(attempt);
+            return runLocalCleanup(attempt, detached);
         }
 
         /** The Store cleanup of an ended object continues from {@link #executions}. */
@@ -1131,31 +1125,37 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (!previous.isCompletedExceptionally()) return previous;
             // Only a later isolation scan may repeat failed disposal. Admission stays closed.
             var attempt = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, true);
-            return existing == null ? runLocalCleanup(attempt) : existing;
+            var detached = new CompletableFuture<Void>();
+            var existing = beginDiscard(attempt, detached, true);
+            return existing == null ? runLocalCleanup(attempt, detached) : existing;
         }
 
         /** Only the winning disposal installs work. Seeing discarded() also sees its row. */
         private synchronized CompletableFuture<Void> beginDiscard(
-                CompletableFuture<Void> attempt, boolean retry) {
+                CompletableFuture<Void> attempt, CompletableFuture<Void> detached, boolean retry) {
             var active = localCompletion;
             if (active != null && !(retry && active.isCompletedExceptionally())) return active;
             if (!started && active == null) return CompletableFuture.completedFuture(null);
             var snapshot = confirmed;
             if (snapshot != null && key != null && snapshot.allocation() != null)
-                trackLocalGeneration(key, snapshot.objectGeneration(), attempt);
+                trackLocalGeneration(key, detached);
             localCompletion = attempt;
             return null;
         }
 
-        private CompletableFuture<Void> runLocalCleanup(CompletableFuture<Void> attempt) {
-            systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(cleanup)
+        private CompletableFuture<Void> runLocalCleanup(
+                CompletableFuture<Void> attempt, CompletableFuture<Void> detached) {
+            Runnable markDetached = () -> detached.complete(null);
+            systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                            () -> cleanup.apply(markDetached))
                     .whenComplete(
                             (ignored, failure) -> {
                                 if (failure == null) {
+                                    detached.complete(null);
                                     attempt.complete(null);
                                     return;
                                 }
+                                detached.completeExceptionally(unwrap(failure));
                                 ZLinkTelemetryOwner.log(
                                         null,
                                         LOGGER,
@@ -1189,9 +1189,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 Objects.requireNonNull(steady),
                 () -> false,
                 () -> null,
-                () ->
+                markDetached ->
                         systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromRunnable(
-                                cleanup));
+                                        cleanup)
+                                .whenComplete((ignored, failure) -> markDetached.run()));
     }
 
     public Execution execution(
@@ -1213,6 +1214,28 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             BooleanSupplier relocating,
             Supplier<String> parent,
             Supplier<CompletionStage<Void>> cleanup) {
+        Objects.requireNonNull(cleanup);
+        return executionAsyncWithDetach(
+                authorityKey,
+                steady,
+                relocating,
+                parent,
+                markDetached ->
+                        systems.zlink.framework.runtime.handlers.ZLinkHandlerStages
+                                .fromStageSupplier(cleanup)
+                                .whenComplete((ignored, failure) -> markDetached.run()));
+    }
+
+    /**
+     * Same as {@link #executionAsync}, except {@code cleanup} receives a callback to signal as soon
+     * as local registration is detached without waiting for running application callbacks (§5.1).
+     */
+    public Execution executionAsyncWithDetach(
+            Supplier<String> authorityKey,
+            BooleanSupplier steady,
+            BooleanSupplier relocating,
+            Supplier<String> parent,
+            Function<Runnable, CompletionStage<Void>> cleanup) {
         return new Execution(
                 false,
                 Objects.requireNonNull(authorityKey),

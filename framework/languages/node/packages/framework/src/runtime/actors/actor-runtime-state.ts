@@ -524,10 +524,6 @@ export class ZLinkActorRuntimeState {
     return { task: this.creationTask, created: true };
   }
 
-  detachDiscardedCreation(task: Promise<ZLinkActorCreationAttemptResult>): boolean {
-    return this.clearFailedCreation(task);
-  }
-
   clearFailedCreation(task: Promise<ZLinkActorCreationAttemptResult>): boolean {
     if (this.creationTask === task && this.actorValue === undefined) {
       this.context?.markAuthorityAbsent();

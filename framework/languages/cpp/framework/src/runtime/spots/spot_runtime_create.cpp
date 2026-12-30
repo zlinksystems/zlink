@@ -588,9 +588,6 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                && lost (*spot->serial_queue)
                     == runtime::serial_execution_queue_t::execution_status_t::ownership_lost;
     };
-    if (state->location_lifecycle)
-        co_await state->location_lifecycle->execution_runtime ().await_local_discard (
-          runtime::spot_authority_key (id_value));
     auto admit = [&] {
         auto same_spot_type = [&] (const std::string &existing_name) {
             const auto existing_factory = state->spot_factories.find (existing_name);
