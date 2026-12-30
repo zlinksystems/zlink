@@ -344,7 +344,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   h.state.setJoinedSpot('entry', undefined, 1n, 1n);
 
   const key = encodeAuthorityKey('actor', 'actor-1');
-  const primary = {
+  let currentAuthority = {
     kind: 'snapshot',
     key,
     storeVersion: { value: 'source-version' },
@@ -361,6 +361,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       descriptorLifecycleGeneration: 1n
     }
   };
+  let authorityVersion = 1;
   const target = {
     rid: 'target',
     lifecycleGeneration: 2n,
@@ -404,28 +405,28 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     liveDescriptors: async () => [target],
     locationStore: () => ({
       async readAuthority() {
-        return primary;
+        return currentAuthority;
       },
       async readOwnerLease(ownerId) {
         return {
           kind: 'found',
-          token: { ownerId, leaseGeneration: primary.ownerLeaseGeneration },
+          token: { ownerId, leaseGeneration: currentAuthority.ownerLeaseGeneration },
           storeNow: new Date(0),
           leaseExpiresAt: new Date(60_000)
         };
       },
-      async storeAggregateInventory() {
-        return Buffer.alloc(32);
-      },
       async compareExchangeAuthority(_key, _expectedVersion, mutation) {
+        authorityVersion += 1;
+        const storeVersion = { value: `source-version-${authorityVersion}` };
+        currentAuthority = {
+          ...currentAuthority,
+          storeVersion,
+          relocation: mutation.relocation
+        };
         return {
           kind: 'stored',
-          storeVersion: { value: 'preserved-version' },
-          snapshot: {
-            ...primary,
-            storeVersion: { value: 'preserved-version' },
-            relocation: mutation.relocation
-          },
+          storeVersion,
+          snapshot: currentAuthority,
           storeNow: new Date(0)
         };
       }
