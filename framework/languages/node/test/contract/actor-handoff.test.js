@@ -1,3 +1,4 @@
+const deferred = require('./helpers/deferred.cjs');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -154,8 +155,8 @@ test('a followed Session disconnect completes in the published Actor turn', asyn
     })),
     zlink.Message.from(encodeSessionDisconnected('session-owner', 4n, 7n))
   ];
-  const publication = Promise.withResolvers();
-  const confirmed = Promise.withResolvers();
+  const publication = deferred();
+  const confirmed = deferred();
   coordinator.beginProvisional('actor-1', 1n);
   try {
     const reply = coordinator.capture(

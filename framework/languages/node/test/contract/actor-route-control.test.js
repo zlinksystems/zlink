@@ -1,3 +1,4 @@
+const deferred = require('./helpers/deferred.cjs');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const assert = require('node:assert/strict');
@@ -114,8 +115,8 @@ test('Session disconnect shares the binding lifecycle deadline', async (t) => {
   const actor = new DefaultZLinkSessionActor({}, {
     actorId: 'player', objectGeneration: 1n, nodeRid: 'owner', meshName: 'mesh'
   }, 'binding');
-  const announced = Promise.withResolvers();
-  const removed = Promise.withResolvers();
+  const announced = deferred();
+  const removed = deferred();
   const context = {
     boundActors: [actor],
     stream: {},

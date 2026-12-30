@@ -1,3 +1,4 @@
+const deferred = require('./helpers/deferred.cjs');
 const { goldenPath } = require('../../scripts/wire-paths');
 const { createRelayHost } = require('./fixtures/relay-host');
 const framework = require('../../packages/framework/dist/internal');
@@ -461,7 +462,7 @@ test('logical Session disconnect owns one terminal and releases the Session slot
   const binding = { bindingGeneration: 7n };
   const context = { stream, boundActors: [actor] };
   const route = { actor, context, bindingToken: 'token' };
-  const entered = Promise.withResolvers();
+  const entered = deferred();
   let releases = 0;
   let notifications = 0;
   let unbinds = 0;
@@ -505,7 +506,7 @@ test('Session disconnect observes the lifecycle deadline', async (t) => {
   const actor = { actorId: 'actor', bindingToken: 'token' };
   const context = { stream: {}, boundActors: [actor] };
   const route = { actor, context, bindingToken: 'token' };
-  const lane = Promise.withResolvers();
+  const lane = deferred();
   const events = [];
   const sender = new ZLinkBoundActorRelaySender(
     {
