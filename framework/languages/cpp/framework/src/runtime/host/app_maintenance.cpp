@@ -1537,12 +1537,13 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     }
 
     observation.stop ();
-    state.termination_operation.renewal_cancellation.request_stop ();
     {
         try {
             auto provider = state.services.build_provider ();
             if (auto location_runtime = provider.get<runtime::location_runtime_t> ()) {
-                if (!location_runtime->get ().cleanup_owner (deadline_at)) {
+                if (!location_runtime->get ().cleanup_owner (
+                      deadline_at, state.termination_operation.renewals.get (),
+                      state.termination_operation.cleanup_cancellation.get_token ())) {
                     force ();
                 }
             }

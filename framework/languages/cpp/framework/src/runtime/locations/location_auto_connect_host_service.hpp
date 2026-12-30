@@ -369,6 +369,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         std::function<task_t<void> (target_t)> connect_target;
         std::function<task_t<void> (target_t)> disconnect_target;
         std::function<void (const target_t &)> disconnect_target_sync;
+        std::optional<location_owner_token_t> published_owner;
         bool recovering_from_store_failure = false;
         std::optional<std::chrono::steady_clock::time_point> failure_started_at;
         std::optional<std::chrono::steady_clock::time_point> recovery_started_at;
@@ -745,12 +746,46 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 if (failure)
                     co_await handle_loop_failure (&loop, failure);
             }
+            // The completed scan informs isolation before publication opens the host.
             const auto [current, intent] = _runtime->descriptor_publication_observation (observed);
             observed = current;
-            const bool published = co_await republish_after_store_recovery (intent);
+            const auto owner = co_await republish_after_store_recovery (intent);
+            const bool published = owner.has_value ();
             if (stopped.stop_requested ())
                 co_return;
             for (auto &[loop, descriptors, defer_missing] : snapshots) {
+                // Ordinary lease renewals also advance the observation counter.
+                const auto &previous = loop->published_owner;
+                if (owner
+                    && (!previous || previous->owner_id != owner->owner_id
+                        || previous->lease_generation != owner->lease_generation
+                        || loop->recovering_from_store_failure)) {
+                    if (stopped.stop_requested ()
+                        || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
+                        co_return;
+                    try {
+                        auto latest = co_await _live_store->observe_mesh_sources (
+                          loop->mesh_name,
+                          std::chrono::steady_clock::now ()
+                            + _runtime->options ().owner_lease_renew_timeout,
+                          stopped, [loop] (const auto &rid, auto generation) {
+                              return loop->retains_admission (rid, generation);
+                          });
+                        if (!defer_missing)
+                            _live_store->peer_owner_tracker ()->confirm_absence (
+                              loop->mesh_name, latest->read_identity);
+                        descriptors = {latest, &latest->sources};
+                        loop->published_owner = owner;
+                    }
+                    catch (...) {
+                        // Reconcile the first complete snapshot and retry the refresh next tick.
+                        loop->published_owner.reset ();
+                        trace_failure ("refresh", loop->mesh_name, {}, "snapshot unavailable");
+                    }
+                    if (stopped.stop_requested ()
+                        || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
+                        co_return;
+                }
                 std::exception_ptr failure;
                 try {
                     co_await reconcile (loop, std::move (descriptors), published, defer_missing);
@@ -916,17 +951,18 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         co_return true;
     }
 
-    task_t<bool> republish_after_store_recovery (location_write_intent_t intent)
+    task_t<std::optional<location_owner_token_t>>
+    republish_after_store_recovery (location_write_intent_t intent)
     {
         try {
             const auto stopped = _stop_requested.get_token ();
             // The host opens only after this publication, so it does not ask whether it is open.
             if (stopped.stop_requested () || !_runtime->descriptor_publication_owner ())
-                co_return false;
+                co_return std::optional<location_owner_token_t>{};
             co_await register_descriptor_publisher (stopped);
             const auto deadline =
               std::chrono::steady_clock::now () + _runtime->options ().owner_lease_renew_timeout;
-            const bool published =
+            const auto published =
               co_await _runtime->republish_descriptors (intent, stopped, deadline);
             if (published && !stopped.stop_requested ())
                 _startup_publication.complete (result_t<bool>::success (true));
@@ -938,7 +974,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 _startup_publication.complete (
                   detail::result_access_t::failure<bool> (std::current_exception ()));
             _runtime->record_runtime_failure (error.what ());
-            co_return false;
+            co_return std::optional<location_owner_token_t>{};
         }
     }
 
@@ -975,8 +1011,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         std::set<std::string> claimed;
         for (const auto &[_, target] : desired)
             claimed.insert (target.endpoint);
-        // A replacement cannot use the previous registration until a later
-        // reconciliation, including when its owner moves to a new endpoint.
+        // Only registrations still held by the binding block another RID.
         std::set<std::string> reserved;
         for (auto it = loop.active.begin (); it != loop.active.end ();) {
             if (_stop_requested.stop_requested ())
@@ -992,11 +1027,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     ++it;
                     continue;
                 }
-                reserved.insert (previous.endpoint);
                 if (co_await disconnect (state, it->second))
                     it = loop.active.erase (it);
-                else
+                else {
+                    reserved.insert (previous.endpoint);
                     ++it;
+                }
                 if (_stop_requested.stop_requested ())
                     co_return;
             } else {
@@ -1016,10 +1052,6 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                  * draining row must not create a new connection. */
                 if (!target.accepting_work)
                     continue;
-                /* The previous RID may still own a physical pair on this
-                 * endpoint. Disconnect and replacement are separate
-                 * reconciliation phases; let the binding observe teardown
-                 * before submitting the replacement on a later tick. */
                 if (reserved.contains (target.endpoint))
                     continue;
                 co_await connect (state, target);

@@ -35,6 +35,17 @@ struct raw_mesh_node_owner_test_access_t
         return owner._router->monitor_open (zlink::monitor_event::connection_ready);
     }
 
+    static std::uint64_t selected_generation (raw_mesh_node_owner_t &owner,
+                                              const std::vector<std::uint8_t> &rid)
+    {
+        std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
+        std::lock_guard socket_lock (*owner._socket_mutex);
+        for (const auto &route : owner._router->routes_snapshot ())
+            if (route.routing_id.to_bytes () == rid)
+                return route.route_generation;
+        return 0;
+    }
+
     static std::size_t router_send_hwm_bytes (raw_mesh_node_owner_t &owner)
     {
         std::lock_guard lifecycle_lock (owner._lifecycle_mutex);
