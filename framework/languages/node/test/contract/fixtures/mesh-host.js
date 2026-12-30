@@ -15,7 +15,7 @@ function createMeshHost(options, internalOptions) {
       return this.resolveMeshNode(meshName);
     },
     resolveMeshCompletionTable(meshName) {
-      return this.meshCompletionTable?.(meshName) ?? this.primaryMeshCompletions;
+      return this.meshCompletionTable?.(meshName);
     }
   };
   const host = new ZLinkFrameworkRuntimeHost(options, {

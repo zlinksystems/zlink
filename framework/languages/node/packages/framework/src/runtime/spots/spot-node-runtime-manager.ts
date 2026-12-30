@@ -1064,11 +1064,6 @@ export class ZLinkSpotNodeRuntimeManager {
     );
   }
 
-  get primaryMeshCompletions(): ZLinkMeshCompletionTable | undefined {
-    const meshName = this.options.primaryMeshName ?? this.meshNodes.keys().next().value;
-    return meshName === undefined ? undefined : this.meshCompletions.get(meshName);
-  }
-
   async notifyEntrySpotActorCreated(
     meshName: string,
     nodeRid: RoutingId,

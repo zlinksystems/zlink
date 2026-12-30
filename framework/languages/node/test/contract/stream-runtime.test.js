@@ -2424,13 +2424,13 @@ test('runtime host bound session disconnect awaits the native close terminal for
     finishClose = resolve;
   });
   Object.assign(hostMesh, {
-    primaryMeshCompletions: {
+    meshCompletionTable: () => ({
       async submit(start) {
         start();
         await closed;
         return { terminalResult: 0, failureCode: 0, parts: [] };
       }
-    },
+    }),
     primaryMeshNode: {
       closeActorBoundSession(actor, generation, timeoutMs) {
         nativeDisconnects.push({ actor, generation, timeoutMs });

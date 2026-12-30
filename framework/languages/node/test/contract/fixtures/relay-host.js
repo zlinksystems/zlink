@@ -47,7 +47,7 @@ function createRelayMeshHost(options, internalOptions) {
     resolveMeshCompletionTable(meshName) {
       return typeof this.meshCompletionTable === 'function'
         ? this.meshCompletionTable(meshName)
-        : this.primaryMeshCompletions;
+        : undefined;
     }
   };
   return { ...createRelayHost(options, { ...internalOptions, spotNodeRuntime: meshRuntime }), meshRuntime };
