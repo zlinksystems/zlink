@@ -291,9 +291,10 @@ export class ZLinkRuntimeAdmissionGate {
   claim(
     meshName: string,
     operation: string,
-    kind?: ReceiveRecord['kind']
+    kind?: ReceiveRecord['kind'],
+    queued = false
   ): ZLinkApplicationWorkClaim {
-    const state = this.enter(meshName, operation, kind);
+    const state = this.enter(meshName, operation, kind, queued);
     let closed = false;
     return {
       close: () => {
@@ -316,12 +317,13 @@ export class ZLinkRuntimeAdmissionGate {
     kind?: ReceiveRecord['kind'],
     onRejected?: (this: TReceiver, error: unknown, context: TContext) => T | Promise<T>,
     receiver?: TReceiver,
-    context?: TContext
+    context?: TContext,
+    queued = false
   ): T | Promise<T> {
     let state: ZLinkMeshAdmissionState;
     let result: T | Promise<T>;
     try {
-      state = this.enter(meshName, operation, kind);
+      state = this.enter(meshName, operation, kind, queued);
     } catch (error) {
       // The domain owns admission rejection completion, just as it owns handler failure.
       return onRejected === undefined
@@ -370,10 +372,11 @@ export class ZLinkRuntimeAdmissionGate {
   private enter(
     meshName: string,
     operation: string,
-    kind?: ReceiveRecord['kind']
+    kind?: ReceiveRecord['kind'],
+    queued = false
   ): ZLinkMeshAdmissionState {
     const state = this.requireState(meshName);
-    if (this.isOpen(state, kind)) {
+    if (queued ? !state.sealed : this.isOpen(state, kind)) {
       state.active += 1;
       return state;
     }

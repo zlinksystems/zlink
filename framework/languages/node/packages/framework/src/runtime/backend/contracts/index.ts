@@ -392,6 +392,7 @@ export interface ZLinkBackendMeshNode {
   setActorJoinIngressRouter?(
     route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
   ): void;
+  setObjectIngressOpen?(open: () => boolean): void;
   setRelocationRequestAdmission?(
     resolve: import('../../foundation/service-stateful-runtime').ServiceRelocationRequestAdmissionResolver
   ): void;

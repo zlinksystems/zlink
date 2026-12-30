@@ -552,6 +552,9 @@ export class ZLinkSpotNodeRuntimeManager {
         node.setActorJoinIngressRouter?.(
           (...args) => this.options.routeActorJoinIngress?.(spotNodeName, ...args) === true
         );
+        const admission = this.options.admission;
+        if (admission !== undefined)
+          node.setObjectIngressOpen?.(() => admission.ownerAdmissionOpen());
         node.setRelocationRequestAdmission?.((request) =>
           this.options.relocationRequestAdmission?.(spotNodeName, request)
         );

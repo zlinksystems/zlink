@@ -1568,6 +1568,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.requireStateful().setActorJoinIngressRouter(route);
   }
 
+  setObjectIngressOpen(open: () => boolean): void {
+    this.requireStateful().objectIngressOpen = open;
+  }
+
   setRelocationRequestAdmission(
     resolve: import('../../foundation/service-stateful-runtime').ServiceRelocationRequestAdmissionResolver
   ): void {
@@ -3232,6 +3236,13 @@ function decodeStatefulRecord(
         }),
     ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
     statefulMailboxRecord: record,
+    acceptedObjectWork:
+      record.domain === 'application' &&
+      (stateful.receiveKind === ReceiveKind.SpotSend ||
+        stateful.receiveKind === ReceiveKind.SpotRequest ||
+        stateful.receiveKind === ReceiveKind.SpotMulticast ||
+        stateful.receiveKind === ReceiveKind.ActorSend ||
+        stateful.receiveKind === ReceiveKind.ActorRequest),
     commandId: record.ingress?.command,
     domain: readyDomain(record.domain),
     sourceNodeRid: (record.sourceRoutingId as RoutingId | undefined) ?? null,

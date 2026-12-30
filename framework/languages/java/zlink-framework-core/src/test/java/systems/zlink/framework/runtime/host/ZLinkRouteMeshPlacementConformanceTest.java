@@ -46,6 +46,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Consumes {@code framework/runtime/conformance/route-mesh-placement-v1.json}: RouteMesh placement
@@ -279,9 +280,11 @@ final class ZLinkRouteMeshPlacementConformanceTest {
     }
 
     private static final class MeshReadiness implements AutoCloseable {
+        private final ZLinkFrameworkRuntime host;
         private final List<ReadyObservation> observations = new ArrayList<>();
 
         MeshReadiness(ZLinkFrameworkRuntime runtime, JsonNode scenario) {
+            host = runtime;
             for (JsonNode node : scenario.path("meshNodes")) {
                 observations.add(
                         new ReadyObservation(
@@ -293,7 +296,22 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
         void await() throws Exception {
             for (ReadyObservation observation : observations) {
-                observation.ready.get(10, TimeUnit.SECONDS);
+                try {
+                    observation.ready.get(10, TimeUnit.SECONDS);
+                } catch (TimeoutException timeout) {
+                    var current = host.routeMeshRuntime().snapshot(observation.meshName);
+                    throw new AssertionError(
+                            observation.meshName
+                                    + " did not report READY. Current snapshot="
+                                    + current
+                                    + ", last notification="
+                                    + observation.last
+                                    + ", notifications="
+                                    + observation.notifications
+                                    + ", completed="
+                                    + observation.completed,
+                            timeout);
+                }
             }
         }
 
@@ -308,6 +326,9 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         private final String meshName;
         private final CompletableFuture<Void> ready = new CompletableFuture<>();
         private Flow.Subscription subscription;
+        private volatile ZLinkObservedStatus<ZLinkMeshNodeSnapshot> last;
+        private volatile int notifications;
+        private volatile boolean completed;
 
         ReadyObservation(
                 String meshName,
@@ -324,6 +345,8 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
         @Override
         public void onNext(ZLinkObservedStatus<ZLinkMeshNodeSnapshot> value) {
+            last = value;
+            notifications++;
             if (meshName.equals(value.status().meshName())
                     && value.status().state() == ZLinkTopologyState.READY) {
                 ready.complete(null);
@@ -336,7 +359,9 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         }
 
         @Override
-        public void onComplete() {}
+        public void onComplete() {
+            completed = true;
+        }
 
         @Override
         public void close() {
