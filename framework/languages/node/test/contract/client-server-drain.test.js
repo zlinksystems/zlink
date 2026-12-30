@@ -867,3 +867,63 @@ test('requests already queued before drain/fencing complete normally while post-
     await sockets.dispose();
   }
 });
+
+test('Host relocation section 14 channel filter turn', { timeout: 10000 }, async () => {
+  const entered = deferred();
+  const proceed = deferred();
+  let handled = 0;
+  class HeldFilter {
+    async invoke(_context, next, signal) {
+      signal.addEventListener('abort', () => proceed.resolve(), { once: true });
+      entered.resolve(signal);
+      await proceed.promise;
+      return next();
+    }
+  }
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-filter', weight: 100 },
+        requestHandlers: [
+          {
+            packetName: 'Filtered',
+            handler: {
+              handle() {
+                handled++;
+                return { accepted: true };
+              }
+            }
+          }
+        ]
+      }
+    },
+    filters: [HeldFilter]
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  await host.start();
+  const client = new AbortController();
+  const request = sendDirectRawRequest(
+    host.channelRuntime.clientServerServerSocket('orders').lastEndpoint,
+    'orders',
+    'Filtered',
+    {},
+    'filtered',
+    client.signal
+  );
+  try {
+    const signal = await Promise.race([entered.promise, request]);
+    assert.equal(signal.aborted, false);
+    assert.equal(handled, 0);
+    const shutdown = host.shutdown({ deadlineMs: 100 });
+    const [reply, result] = await Promise.all([request, shutdown]);
+    assert.equal(signal.aborted, true);
+    assert.equal(handled, 1);
+    assert.deepEqual(reply, { accepted: true });
+    assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
+  } finally {
+    proceed.resolve();
+    client.abort();
+    await request.catch(() => undefined);
+    await host.stop();
+  }
+});

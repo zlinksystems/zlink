@@ -1215,7 +1215,8 @@ export class ZLinkSpotActivationLifecycle {
       try {
         // OnClosing is user code: it runs as a Framework turn through the
         // execution gate while the Close lifecycle item keeps its FIFO slot.
-        await activation.serial.postBarrierTurn(() => {
+        await activation.serial.postBarrierTurn(async () => {
+          if (reason === ZLinkSpotCloseReason.HostShutdown) await activation.serial.workers.drain();
           const close = (closingDeadline: SpotClosingDeadline) =>
             invokeSpotClosing(
               activation.spot.onClosing?.bind(activation.spot),

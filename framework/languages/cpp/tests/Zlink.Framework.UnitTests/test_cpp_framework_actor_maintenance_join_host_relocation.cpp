@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
@@ -216,15 +217,12 @@ class shutdown_order_t final : public fw::hosted_service_t,
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override
     {
-        if (cancelled.load ()) {
-            observed.store (closed.load ());
-            return true;
-        }
         if (expire)
             std::this_thread::sleep_until (deadline);
         return false;
     }
     void cancel_execution_waits () noexcept override { cancelled.store (true); }
+    void wait_for_application_return () noexcept override { observed.store (closed.load ()); }
     const bool expire;
     std::atomic_bool cancelled{false};
     std::atomic_bool closed{false};
@@ -252,6 +250,8 @@ void verify_shutdown_order (bool expire)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
+    if (expire)
+        fw::test::stop_mesh_observation (host.app);
     const auto stopped = host.app.shutdown (expire ? 1s : wait_budget).result ();
     ASSERT_TRUE (stopped);
     EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::force_stopped);

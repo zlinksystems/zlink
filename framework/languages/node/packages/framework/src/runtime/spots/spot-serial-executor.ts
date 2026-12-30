@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import type { ZLinkExecutionPolicy } from '../admission';
 import {
@@ -56,6 +57,19 @@ export class ZLinkSpotSerialExecutor {
   private executionBarrier: ZLinkExecutionBarrier | undefined;
   private captureActorExecutionPolicy?: (actorId: string) => ZLinkExecutionPolicy | undefined;
   private captureActorExecutionOwner?: (actorId: string) => object | undefined;
+
+  collectRunning(items: RunningApplication[], name: string): void {
+    const owner = String(this.sourceSpotId);
+    this.spotSerial.collectRunning(items, owner, 'handler', name);
+    for (const [actor, serial] of this.actorSerials)
+      serial.collectRunning(items, actor, 'handler', name);
+    for (const [timer, serial] of this.timerSerials)
+      serial.collectRunning(items, owner, 'timer', timer);
+    for (const [actor, executor] of this.actorExecutors) {
+      const started = executor.scheduler.runningMailboxStart;
+      if (started !== undefined) items.push({ owner: actor, kind: 'handler', name, started });
+    }
+  }
 
   setActorExecutionPolicy(
     capture: (actorId: string) => ZLinkExecutionPolicy | undefined,
@@ -343,6 +357,16 @@ export class ZLinkSpotSerialExecutor {
    * Makes all child queues unreachable and completes them in one synchronous
    * ownership turn. Already accepted work remains drainable.
    */
+  async waitForApplication(): Promise<void> {
+    await Promise.all([
+      this.spotSerial.whenIdle(),
+      ...[...this.actorSerials.values(), ...this.timerSerials.values()].map((serial) =>
+        serial.whenIdle()
+      ),
+      ...[...this.actorExecutors.values()].map((executor) => executor.scheduler.whenIdle())
+    ]);
+  }
+
   close(): Promise<void> {
     const children = this.closeChildren();
     return Promise.all([children, this.spotSerial.whenIdle()]).then(() => undefined);

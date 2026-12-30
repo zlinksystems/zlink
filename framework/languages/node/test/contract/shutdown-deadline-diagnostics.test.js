@@ -274,3 +274,57 @@ test('shutdown deadline diagnostics omit a normal shutdown', testOptions, async 
     await app.close();
   }
 });
+
+test('Host relocation section 14 closing workers', testOptions, async (t) => {
+  const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/workers');
+  const drain = ZLinkWorkerRuntime.prototype.drain;
+  const draining = deferred();
+  t.mock.method(ZLinkWorkerRuntime.prototype, 'drain', function () {
+    draining.resolve();
+    return drain.call(this);
+  });
+  const held = heldCallback();
+  let result;
+  let failed = false;
+  class Failed {
+    async onClosing() {
+      failed = true;
+      throw new Error('closing failed');
+    }
+  }
+  class Other {
+    async onClosing() {
+      result = this.context
+        .runIoWorker(async (signal) => {
+          await held.wait();
+          return !signal.aborted;
+        })
+        .submit();
+      result.catch(() => {});
+    }
+  }
+  for (const spot of [Failed, Other]) Injectable({ scope: Scope.TRANSIENT })(spot);
+  const builder = nest.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  builder
+    .addRouteMesh(meshName)
+    .listen('tcp://127.0.0.1:0')
+    .setRoutingIdPrefix(meshName)
+    .objects()
+    .server()
+    .addSpotFactory('broken', Failed, (factory) => factory.disableRelocation())
+    .addSpotFactory('other', Other, (factory) => factory.disableRelocation());
+  const app = await createApp(builder, [Failed, Other]);
+  try {
+    for (const type of ['broken', 'other'])
+      await app.get(nest.ZLINK_SPOT_MANAGER).create(type).inMesh(meshName).submit();
+    const shutdown = app.get(nest.ZLINK_FRAMEWORK_RUNTIME).shutdown({ deadlineMs: 5000 });
+    await Promise.all([held.entered, draining.promise]);
+    assert.equal(failed, true);
+    held.release();
+    assert.equal(await result, true);
+    assert.equal((await shutdown).reason, framework.ZLinkFrameworkTerminationReason.TeardownFailed);
+  } finally {
+    held.release();
+    await app.close();
+  }
+});

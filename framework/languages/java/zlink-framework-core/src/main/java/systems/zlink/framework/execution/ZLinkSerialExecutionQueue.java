@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
@@ -52,6 +53,27 @@ public final class ZLinkSerialExecutionQueue {
     static {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
+                    @Override
+                    public CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+                        return pool.awaitWorkers();
+                    }
+
+                    @Override
+                    public void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+                        pool.collectRunning(items);
+                    }
+
+                    @Override
+                    public void collectRunning(
+                            ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+                        var active = queue.active;
+                        var lifecycle = queue.suspendedLifecycle;
+                        if (active != null) active.turnOrigin().describe(items, owner);
+                        if (lifecycle != null
+                                && (active == null || active.turnOrigin() != lifecycle))
+                            lifecycle.describe(items, owner);
+                    }
+
                     public CompletionStage<Void> enqueueMessage(
                             ZLinkSerialExecutionQueue queue,
                             Object message,
@@ -2658,6 +2680,7 @@ public final class ZLinkSerialExecutionQueue {
         if (entry == null) {
             return null;
         }
+        if (!entry.continuation) entry.started = System.nanoTime();
         active = entry;
         if (turnClaimedAtNanos == 0) {
             turnClaimedAtNanos = System.nanoTime();
@@ -3689,8 +3712,32 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class SerialTurnCarrier
             implements systems.zlink.framework.runtime.internal.handlers
-                    .ZLinkSuspendInvocationContext.YieldAdmission {
+                            .ZLinkSuspendInvocationContext.YieldAdmission,
+                    ZLinkSuspendInvocationContext.ShutdownSource {
         private volatile SerialTurn turn;
+
+        private ZLinkSuspendInvocationContext.ShutdownSource shutdownSource() {
+            var current = turn;
+            return current != null
+                            && current.queue.executor
+                                    instanceof ZLinkSuspendInvocationContext.ShutdownSource source
+                    ? source
+                    : null;
+        }
+
+        @Override
+        public boolean shutdownStarted() {
+            var source = shutdownSource();
+            return source != null && source.shutdownStarted();
+        }
+
+        @Override
+        public ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
+            var source = shutdownSource();
+            return source == null ? () -> {} : source.onShutdown(cancel, signal);
+        }
 
         @Override
         public void requireYieldAllowed(String operation) {
@@ -3964,6 +4011,30 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     static final class Entry implements ZLinkHandlerTurn {
+        private long started;
+
+        private void describe(List<String> items, String owner) {
+            if (result.isDone() || started == 0) return;
+            var payload = message;
+            var callback = operation;
+            String name =
+                    payload != null
+                            ? payload.getClass().getSimpleName()
+                            : callback != null
+                                    ? callback.getClass().getName()
+                                    : Long.toString(sequence);
+            items.add(
+                    owner
+                            + " "
+                            + lane
+                            + " "
+                            + name
+                            + " "
+                            + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                    System.nanoTime() - started)
+                            + "ms");
+        }
+
         private final long sequence;
         private volatile boolean yieldAdmitted;
         private WireRecord record;

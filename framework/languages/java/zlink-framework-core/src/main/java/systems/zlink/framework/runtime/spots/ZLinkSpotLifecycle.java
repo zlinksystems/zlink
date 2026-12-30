@@ -464,6 +464,11 @@ final class ZLinkSpotLifecycle {
         }
     }
 
+    void collectRunning(List<String> items) {
+        entrySpots.forEach(entry -> entry.context.collectRunning(items));
+        spots.values().forEach(spot -> spot.context.collectRunning(items));
+    }
+
     CompletionStage<Void> awaitApplicationTurns() {
         List<CompletableFuture<Void>> barriers = new ArrayList<>();
         for (EntrySpotActivation activation : entrySpots) {

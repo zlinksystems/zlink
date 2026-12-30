@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/shutdown_mesh_observation.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -815,6 +816,21 @@ class scenario_client_t final : public zf::hosted_service_t
             return;
         }
         if (act == "shutdownEntryClosing") {
+            auto &locations = services.get_required<zf::location_repository_t> ();
+            zf::test::stop_mesh_observation (*_app);
+            const bool hold = given.value ("pendingStore", false);
+            store.hold_read_once = hold;
+            auto held = store.read_held.get_future ();
+            auto read = locations.read_authority (zf::runtime::spot_authority_key (spot_id));
+            const std::shared_ptr<void> release_read (nullptr, [&] (void *) {
+                if (hold)
+                    store.release_held_read ();
+            });
+            if (hold) {
+                if (held.wait_for (3s) != std::future_status::ready || read.await_ready ())
+                    throw std::runtime_error ("Store call did not reach the fixture barrier");
+            } else if (!read.result ())
+                throw std::runtime_error ("Store call did not settle before shutdown");
             current ().observe_entry_closing = true;
             current ().entry_closing_blocks = given.value ("entryBlocks", false);
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
@@ -838,6 +854,9 @@ class scenario_client_t final : public zf::hosted_service_t
                 actual["entrySawCancellation"] = current ().entry_saw_cancellation.load ();
             }
             current ().entry_closing_released.complete (zf::result_t<void>::success ());
+            actual["teardownFailed"] =
+              terminal && terminal->value ().reason == zf::termination_reason_t::teardown_failed;
+            actual["storeWaitEnded"] = read.await_ready () && !read.result ();
             actual["terminalObserved"] = terminal.has_value ();
             actual["deadlineExceeded"] =
               terminal && terminal->value ().reason == zf::termination_reason_t::deadline_exceeded;
@@ -846,6 +865,11 @@ class scenario_client_t final : public zf::hosted_service_t
         if (act == "shutdownOnClosing") {
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
             const bool blocks = current ().on_closing_blocks;
+            if (blocks)
+                zf::test::stop_mesh_observation (*_app);
+            std::future<std::coroutine_handle<>> suspended;
+            if (blocks)
+                suspended = current ().closing_gate.emplace ().suspended.get_future ();
             auto shutdown = _app->shutdown (500ms);
             stopping = true;
             // A blocked callback must hold shutdown open after the deadline cancels it.
@@ -866,7 +890,11 @@ class scenario_client_t final : public zf::hosted_service_t
                 actual["callbackSawCancellation"] = current ().cleanup_seen_in_callback.load ();
                 actual["contextAliveAtCancellation"] = current ().cleanup_context_preserved.load ();
             }
-            current ().closing_released.complete (zf::result_t<void>::success ());
+            if (blocks) {
+                if (suspended.wait_for (5s) != std::future_status::ready)
+                    throw std::runtime_error ("OnClosing did not suspend");
+                suspended.get ().resume ();
+            }
             terminal = shutdown.result ();
             actual["terminalObserved"] = terminal.has_value ();
             actual["deadlineExceeded"] =
@@ -883,9 +911,25 @@ class scenario_client_t final : public zf::hosted_service_t
             (void) create_room (services, other_id);
             (void) create_room (services, annex_id, "annex", annex_mesh_name);
             const auto closed_before_owner_cleanup = std::make_shared<std::atomic_int> (0);
+            const bool submit_worker = given.value ("closingWorker", false);
+            auto release = std::make_shared<zf::task_completion_source_t<void>> ();
+            auto entered = std::make_shared<std::promise<void>> ();
+            auto finished = std::make_shared<std::promise<bool>> ();
             current ().lifecycle_close_probe =
-              [&store, closed_before_owner_cleanup] (zf::spot_context_t &,
-                                                     std::string_view phase) -> zf::task_t<void> {
+              [&store, closed_before_owner_cleanup, submit_worker, other_id, release, entered,
+               finished] (zf::spot_context_t &context, std::string_view phase) -> zf::task_t<void> {
+                if (submit_worker && phase == "closing" && context.spot_id () == other_id) {
+                    auto worker = context
+                                    .run_io_worker ([entered, release] {
+                                        entered->set_value ();
+                                        return release->task ();
+                                    })
+                                    .async ();
+                    zf::detail::observe_task_terminal (
+                      worker, [finished] (const zf::result_t<void> &r) {
+                          finished->set_value (static_cast<bool> (r));
+                      });
+                }
                 if (phase == "closing" && !store.owner_lease_released.load ())
                     ++*closed_before_owner_cleanup;
                 co_return;
@@ -906,6 +950,20 @@ class scenario_client_t final : public zf::hosted_service_t
             if (close_fails) {
                 wait_for_shutdown_to_join_close (room_state);
                 store.release_held_commit (true);
+            }
+            if (submit_worker) {
+                auto started = entered->get_future ();
+                auto result = finished->get_future ();
+                const bool running = started.wait_for (3s) == std::future_status::ready;
+                const bool failed = wait_until ([] {
+                    std::lock_guard lock (current ().mutex);
+                    return !current ().diagnostics.empty ();
+                });
+                const bool pending = result.wait_for (300ms) == std::future_status::timeout;
+                release->complete (zf::result_t<void>::success ());
+                actual["workerCompleted"] = running && failed && pending
+                                            && result.wait_for (3s) == std::future_status::ready
+                                            && result.get ();
             }
             const auto terminal = shutdown.result ();
             if (!terminal)
@@ -1624,7 +1682,17 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
         options.configure_dispatch ().message_flow (zf::message_flow_log_mode_t::detailed);
         zf::detail::dispatch_options_access_t::set_observer_for_tests (
           options.configure_dispatch (), observe_diagnostics);
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+        auto &locations = options.configure_locations ();
+        if (scenario.at ("act") == "shutdownEntryClosing"
+            || scenario.at ("act") == "shutdownOnClosing") {
+            // The only pending Store operation in these cases is the fixture's
+            // explicit read. Keep periodic work outside the fixture's time limit.
+            locations.owner_lease_renew_interval = 30s;
+            locations.owner_lease_ttl = 60s;
+            locations.owner_isolation_timeout = 180s;
+            locations.polling_interval = 30s;
+        } else
+            locations.owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);

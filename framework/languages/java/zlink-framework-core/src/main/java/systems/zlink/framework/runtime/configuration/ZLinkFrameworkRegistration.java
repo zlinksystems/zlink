@@ -59,7 +59,9 @@ public final class ZLinkFrameworkRegistration {
     private String maintenanceWave;
 
     public ZLinkFrameworkRegistration() {
-        this(Executors.newVirtualThreadPerTaskExecutor());
+        this(
+                new systems.zlink.framework.runtime.internal.handlers.ZLinkSerialTaskExecutor(
+                        Executors.newVirtualThreadPerTaskExecutor()));
     }
 
     ZLinkFrameworkRegistration(ExecutorService serialExecutor) {

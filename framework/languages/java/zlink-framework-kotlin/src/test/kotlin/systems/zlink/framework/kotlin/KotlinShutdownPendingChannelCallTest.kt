@@ -7,10 +7,11 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -106,7 +107,9 @@ class KotlinShutdownPendingChannelCallTest {
                 val escape = CompletableDeferred<Unit>()
                 val client = host.client().kotlin()
                 waitForCall = {
-                    coroutineScope {
+                    // Observe the sent request's own terminal even if the actor Job is
+                    // cancelled first at the deadline (Host relocation §14).
+                    withContext(NonCancellable) {
                         val pending =
                             async(start = CoroutineStart.UNDISPATCHED) {
                                 runCatching { call(client) }.exceptionOrNull()

@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceive
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.execution.ZLinkWorkerShutdown;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -41,6 +42,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
     private final ZLinkSpotContextHost host;
+    final ZLinkWorkerShutdown.Owner workers;
     private final ZLinkWorkerPool workerPool;
     private final ZLinkSpotHandlerLoader handlerLoader;
     private final String meshName;
@@ -82,6 +84,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             ZLinkBackendSpot backendSpot,
             ZLinkSerialExecutionQueue ownerQueue) {
         this.host = Objects.requireNonNull(host, "host");
+        this.workers = new ZLinkWorkerShutdown.Owner(backendSpot.spotId());
         this.workerPool = Objects.requireNonNull(workerPool, "workerPool");
         this.handlerLoader = Objects.requireNonNull(handlerLoader, "handlerLoader");
         this.meshName = Objects.requireNonNull(meshName, "meshName");
@@ -397,12 +400,14 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     @Override
     public <T> ZLinkWorkerCall<T> runCpuWorker(ZLinkWorkerTask<T> work) {
-        return new DefaultZLinkWorkerCall<>(workerPool, Objects.requireNonNull(work, "work"));
+        return new DefaultZLinkWorkerCall<>(
+                workerPool, Objects.requireNonNull(work, "work"), workers);
     }
 
     @Override
     public <T> ZLinkWorkerCall<T> runIoWorker(ZLinkIoWorkerTask<T> work) {
-        return new DefaultZLinkIoWorkerCall<>(workerPool, Objects.requireNonNull(work, "work"));
+        return new DefaultZLinkIoWorkerCall<>(
+                workerPool, Objects.requireNonNull(work, "work"), workers);
     }
 
     @Override

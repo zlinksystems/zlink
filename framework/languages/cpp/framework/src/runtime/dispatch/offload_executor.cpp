@@ -234,15 +234,18 @@ void offload_executor_t::drop_exhausted_batches_locked () noexcept
     }
 }
 
-offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor) noexcept :
+offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor,
+                                                      const std::string *name) noexcept :
     _executor (&executor)
 {
     std::lock_guard lock (executor._mutex);
     ++executor._active;
+    if (name)
+        _ticket = executor._running.start (name);
 }
 
 offload_executor_t::retained_work_t::retained_work_t (retained_work_t &&other) noexcept :
-    _executor (std::exchange (other._executor, nullptr))
+    _ticket (other._ticket), _executor (std::exchange (other._executor, nullptr))
 {
 }
 
@@ -251,6 +254,7 @@ offload_executor_t::retained_work_t::operator= (retained_work_t &&other) noexcep
 {
     if (this != &other) {
         reset ();
+        _ticket = other._ticket;
         _executor = std::exchange (other._executor, nullptr);
     }
     return *this;
@@ -265,21 +269,68 @@ void offload_executor_t::retained_work_t::reset () noexcept
 {
     if (auto *executor = std::exchange (_executor, nullptr)) {
         std::lock_guard lock (executor->_mutex);
+        executor->_running.finish (_ticket);
         executor->complete_work_locked ();
     }
 }
 
-offload_executor_t::retained_work_t offload_executor_t::retain_internal_work () noexcept
+offload_executor_t::retained_work_t
+offload_executor_t::retain_internal_work (const std::string *name) noexcept
 {
-    return retained_work_t (*this);
+    return retained_work_t (*this, name);
 }
 
-bool offload_executor_t::try_submit_cancellable (std::function<void (std::stop_token)> work)
+offload_executor_t::io_work_t::io_work_t (offload_executor_t &executor,
+                                          std::shared_ptr<const std::string> id) :
+    spot (std::move (id)), owner (executor)
 {
-    return try_submit_application (std::move (work));
+    std::lock_guard lock (owner._mutex);
+    ++owner._active;
+    next = std::exchange (owner._running_io, this);
+    if (next)
+        next->previous = this;
 }
 
-bool offload_executor_t::try_submit_application (work_t work)
+offload_executor_t::io_work_t::~io_work_t ()
+{
+    std::lock_guard lock (owner._mutex);
+    (previous ? previous->next : owner._running_io) = next;
+    if (next)
+        next->previous = previous;
+    owner.complete_work_locked ();
+}
+
+std::shared_ptr<void> offload_executor_t::retain_io (std::shared_ptr<const std::string> spot)
+{
+    return std::make_shared<io_work_t> (*this, std::move (spot));
+}
+
+std::string offload_executor_t::running_application (const std::string &kind)
+{
+    std::lock_guard lock (_mutex);
+    std::string record = _running.collect (kind);
+    auto append = [&] (const std::string &name, auto started, const auto &spot) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - started);
+        record += " [" + (spot ? "spot=" + *spot : std::string ("host")) + " " + name + " "
+                  + _thread_name + " " + std::to_string (elapsed.count ()) + "ms]";
+    };
+    for (const auto &worker : _workers)
+        if (worker && worker->started != std::chrono::steady_clock::time_point{})
+            append (kind, worker->started, worker->assignment->spot);
+    for (auto *work = _running_io; work; work = work->next)
+        append ("io-worker", work->started, work->spot);
+    return record;
+}
+
+bool offload_executor_t::try_submit_cancellable (std::function<void (std::stop_token)> work,
+                                                 std::shared_ptr<const std::string> spot)
+{
+    return try_submit_application (std::move (work), std::move (spot));
+}
+
+bool offload_executor_t::try_submit_application (work_t work,
+                                                 std::shared_ptr<const std::string> spot)
 {
     {
         retired_worker_joiner_t retired;
@@ -288,7 +339,8 @@ bool offload_executor_t::try_submit_application (work_t work)
             return false;
         }
         maybe_start_non_role_worker_locked (retired.workers);
-        _queue.push_back (work_item_t{std::move (work), std::stop_source{}});
+        _queue.push_back (
+          work_item_t{std::move (work), std::stop_source{}, false, std::move (spot)});
     }
     dispatch_pending ();
     return true;
@@ -743,6 +795,8 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 continue;
             }
             begin_batch_locked (worker);
+            if (!std::holds_alternative<std::shared_ptr<role_t>> (worker.assignment->work))
+                worker.started = std::chrono::steady_clock::now ();
             // The next worker is on its way before this one can block.
             const auto following =
               std::holds_alternative<std::shared_ptr<native_batch_t>> (worker.assignment->work)
@@ -820,6 +874,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 if (active != _active_cancellations.end ())
                     _active_cancellations.erase (active);
             }
+            worker.started = {};
             worker.assignment.reset ();
             if (was_role)
                 --_role_active;

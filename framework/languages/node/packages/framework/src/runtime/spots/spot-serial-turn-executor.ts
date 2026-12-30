@@ -1,3 +1,5 @@
+import { SpotWorkers } from '../workers/spot-workers';
+import type { RunningApplication } from '../host/shutdown-observation';
 import { awaitWithAbort } from '../abort';
 import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
 import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
@@ -42,8 +44,22 @@ export class ZLinkSpotSerialTurnExecutor {
       'SPOT is closing.'
     );
   }
+  readonly workers: SpotWorkers;
   private readonly scheduler: ZLinkSerialExecutionQueue;
   private depth = 0;
+  private running?: ZLinkSpotSerialTurn;
+
+  collectRunning(items: RunningApplication[], owner: string, kind: string, name: string): void {
+    for (let turn = this.running; turn !== undefined; turn = turn.nextRunning) {
+      const lifecycle = turn.work?.lane === 'lifecycle';
+      items.push({
+        owner,
+        kind: lifecycle ? 'lifecycle' : kind,
+        name: lifecycle ? 'onClosing' : name,
+        started: turn.started
+      });
+    }
+  }
   private executionBarrier: ZLinkExecutionBarrier | undefined;
   /** This queue belongs to one member Actor rather than to the Spot. */
   private member = false;
@@ -57,6 +73,7 @@ export class ZLinkSpotSerialTurnExecutor {
     readonly sourceSpotId?: SpotId,
     schedulerOptions?: ZLinkSerialSchedulerOptions
   ) {
+    this.workers = new SpotWorkers(sourceSpotId);
     this.scheduler = new ZLinkSerialExecutionQueue(
       (record) => this.runQueuedRecord(record),
       schedulerOptions,
@@ -514,9 +531,17 @@ export class ZLinkSpotSerialTurnExecutor {
     );
     this.depth += 1;
     this.lastActivityAtMs = performance.now();
+    turn.started = this.lastActivityAtMs;
+    turn.nextRunning = this.running;
+    if (this.running !== undefined) this.running.previousRunning = turn;
+    this.running = turn;
     const owner = this.runSegment(turn, () => runZLinkSpotSerialTurn(this, turn, operation));
     turn.bindOwner(owner);
     const releaseOwner = () => {
+      if (turn.previousRunning !== undefined) turn.previousRunning.nextRunning = turn.nextRunning;
+      else this.running = turn.nextRunning;
+      if (turn.nextRunning !== undefined) turn.nextRunning.previousRunning = turn.previousRunning;
+      turn.previousRunning = turn.nextRunning = undefined;
       this.depth -= 1;
       turn.releaseBoundExecutionClaim();
       release?.();

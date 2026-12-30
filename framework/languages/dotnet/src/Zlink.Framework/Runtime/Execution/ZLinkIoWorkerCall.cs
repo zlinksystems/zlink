@@ -6,10 +6,14 @@ namespace Zlink.Framework.Runtime.Execution;
 ///     turn is retained or released.
 /// </summary>
 internal sealed class ZLinkIoWorkerCall<TResult>(
-    CancellationToken runtimeStopToken,
-    Func<CancellationToken, ValueTask<TResult>> work
-) : IZLinkWorkerCall<TResult>
+    ZLinkWorkerPool pool,
+    Func<CancellationToken, ValueTask<TResult>> work,
+    ZLinkSpotWorkers? owner = null
+) : ZLinkIoWork, IZLinkWorkerCall<TResult>
 {
+    internal override ZLinkSpotWorkers? Owner => owner;
+    internal override string Name => work.Method.Name;
+    private readonly CancellationToken runtimeStopToken = pool.ShutdownToken;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private int _terminated;
     private TimeSpan? _timeout;
@@ -52,9 +56,24 @@ internal sealed class ZLinkIoWorkerCall<TResult>(
         );
         try
         {
-            stopSource.Token.ThrowIfCancellationRequested();
-            var operation = work(stopSource.Token).AsTask();
-            return await operation.WaitAsync(stopSource.Token).ConfigureAwait(false);
+            var shard = pool.IoShard;
+            shard.Start(this, stopSource.Token);
+            Task<TResult>? operation = null;
+            try
+            {
+                operation = work(stopSource.Token).AsTask();
+                return await operation.WaitAsync(stopSource.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (operation is { IsCompleted: false })
+                    _ = FinishAfterCancellationAsync(operation, shard);
+                else
+                {
+                    _ = operation?.Exception;
+                    shard.Finish(this);
+                }
+            }
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
@@ -85,6 +104,12 @@ internal sealed class ZLinkIoWorkerCall<TResult>(
                 ex
             );
         }
+    }
+
+    private async Task FinishAfterCancellationAsync(Task operation, ZLinkIoWorkerShard shard)
+    {
+        await operation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        shard.Finish(this);
     }
 
     private void EnsureSingleTerminator()

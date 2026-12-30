@@ -17,6 +17,8 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
 {
     Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode RequestOperations { get; }
 
+    void CancelApplicationWork() { }
+
     ValueTask ForceStopAsync(CancellationToken cancellationToken) => DisposeAsync();
 
     ValueTask DisposeAsync(Func<TimeSpan> getRemainingShutdownLinger) => DisposeAsync();

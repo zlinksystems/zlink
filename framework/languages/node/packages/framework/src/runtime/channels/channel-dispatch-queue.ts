@@ -16,6 +16,9 @@ export type ChannelDispatchErrorReporter = (error: unknown) => void;
  * payload, context, and reply token untouched.
  */
 export interface ChannelDispatchItem {
+  started?: number;
+  previousRunning?: ChannelDispatchItem;
+  nextRunning?: ChannelDispatchItem;
   readonly permit: ApplicationJobQueuePermit;
   readonly reportError?: ChannelDispatchErrorReporter;
   run(): boolean | void | Promise<boolean | void>;
@@ -41,6 +44,11 @@ export class ChannelDispatchQueue {
   private tail = 0;
   private queuedCount = 0;
   private activeAsyncCount = 0;
+  private running?: ChannelDispatchItem;
+
+  visitRunning(visit: (started: number) => void): void {
+    for (let item = this.running; item !== undefined; item = item.nextRunning) visit(item.started!);
+  }
   private scheduled = false;
   private draining = false;
   private yieldToMacrotask = false;
@@ -128,6 +136,7 @@ export class ChannelDispatchQueue {
     const previousPermit = enterApplicationJobPermitScope(permit);
     let result: boolean | void | Promise<boolean | void>;
     try {
+      item.started = performance.now();
       result = item.run();
     } catch (error) {
       leaveApplicationJobPermitScope(previousPermit);
@@ -140,20 +149,31 @@ export class ChannelDispatchQueue {
       return;
     }
     this.activeAsyncCount += 1;
+    item.nextRunning = this.running;
+    if (this.running !== undefined) this.running.previousRunning = item;
+    this.running = item;
     const queue = this;
     const entry = item;
     result.then(
       (value) => {
-        queue.activeAsyncCount -= 1;
+        queue.finishAsync(entry);
         queue.completeItem(entry, value === true, undefined);
         queue.resolveIdleIfEmpty();
       },
       (error: unknown) => {
-        queue.activeAsyncCount -= 1;
+        queue.finishAsync(entry);
         queue.completeItem(entry, false, error);
         queue.resolveIdleIfEmpty();
       }
     );
+  }
+
+  private finishAsync(item: ChannelDispatchItem): void {
+    this.activeAsyncCount -= 1;
+    if (item.previousRunning !== undefined) item.previousRunning.nextRunning = item.nextRunning;
+    else this.running = item.nextRunning;
+    if (item.nextRunning !== undefined) item.nextRunning.previousRunning = item.previousRunning;
+    item.previousRunning = item.nextRunning = undefined;
   }
 
   private completeItem(item: ChannelDispatchItem, consumed: boolean, error: unknown): void {

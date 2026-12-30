@@ -114,12 +114,12 @@ export function createEntrySpotContext(
     },
     runCpuWorker<T>(work: (signal: AbortSignal) => T): ZLinkWorkerCall<T> {
       return new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleCpu(work, timeoutMs, signal)
+        options.workerRuntime.scheduleCpu(work, timeoutMs, signal, options.serial.workers)
       );
     },
     runIoWorker<T>(work: (signal: AbortSignal) => Promise<T>): ZLinkWorkerCall<T> {
       return new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleIo(work, timeoutMs, signal)
+        options.workerRuntime.scheduleIo(work, timeoutMs, signal, options.serial.workers)
       );
     }
   });
@@ -190,13 +190,13 @@ export function createSpotContext(options: ZLinkSpotContextOptions): ZLinkSpotCo
     runCpuWorker: <T>(work: (signal: AbortSignal) => T): ZLinkWorkerCall<T> => {
       options.ensureOperationAllowed?.();
       return new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleCpu(work, timeoutMs, signal)
+        options.workerRuntime.scheduleCpu(work, timeoutMs, signal, options.serial.workers)
       );
     },
     runIoWorker: <T>(work: (signal: AbortSignal) => Promise<T>): ZLinkWorkerCall<T> => {
       options.ensureOperationAllowed?.();
       return new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleIo(work, timeoutMs, signal)
+        options.workerRuntime.scheduleIo(work, timeoutMs, signal, options.serial.workers)
       );
     }
   });
@@ -249,11 +249,11 @@ export function createInstanceSpotContext(
     },
     runCpuWorker: <T>(work: (signal: AbortSignal) => T): ZLinkWorkerCall<T> =>
       new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleCpu(work, timeoutMs, signal)
+        options.workerRuntime.scheduleCpu(work, timeoutMs, signal, options.serial.workers)
       ),
     runIoWorker: <T>(work: (signal: AbortSignal) => Promise<T>): ZLinkWorkerCall<T> =>
       new DefaultZLinkWorkerCall(options.serial, (timeoutMs, signal) =>
-        options.workerRuntime.scheduleIo(work, timeoutMs, signal)
+        options.workerRuntime.scheduleIo(work, timeoutMs, signal, options.serial.workers)
       )
   };
   return withImmutableSpotIdentity(common);

@@ -33,7 +33,7 @@ async function until(predicate, description, timeoutMs = READY_TIMEOUT_MS) {
     if (await predicate()) return;
     await wait(10);
   }
-  assert.fail(description);
+  assert.fail(typeof description === 'function' ? description() : description);
 }
 
 function sendIpc(target, message) {
@@ -659,7 +659,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       });
       await until(
         () => events.filter((entry) => entry === 'disconnect:done').length === 2,
-        `expected disconnect for second binding, observed ${JSON.stringify(events)}`
+        () => `expected disconnect for second binding, observed ${JSON.stringify(events)}`
       );
       await flushRemoteActor(92);
       assertChildAlive();

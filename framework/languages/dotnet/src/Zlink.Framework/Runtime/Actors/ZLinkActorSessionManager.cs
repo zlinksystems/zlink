@@ -72,11 +72,11 @@ internal sealed partial class ZLinkActorSessionManager(
             ? ValueTask.CompletedTask
             : DiscardLocationExecutionAsync(state);
 
-    internal ValueTask DiscardLocationExecutionAsync(
-        ZLinkActorRuntimeState state,
-        CancellationToken generationShutdown = default
-    )
+    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
     {
+        // Capture this generation before dispatches drain. Forced stop can terminate
+        // the destroy request while the transport is still open for local cleanup.
+        var outboundStop = runtime.OutboundStopToken;
         state.FenceRuntimeGeneration();
         var bound = state.TryGetBoundSession(out var session);
         var nativeActor = state.NativeActorRef;
@@ -104,7 +104,7 @@ internal sealed partial class ZLinkActorSessionManager(
                     catch (ZLinkFrameworkException error)
                         when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
                                 error,
-                                generationShutdown
+                                outboundStop
                             )
                         ) { }
                 }

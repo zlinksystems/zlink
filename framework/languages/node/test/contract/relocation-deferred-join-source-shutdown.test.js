@@ -45,7 +45,7 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
     true
   ],
   [
-    'remote Deferred Join reports Unavailable to an unsettled source Actor at the stop deadline',
+    'remote Deferred Join records one diagnostic without notifying an unsettled source Actor at the stop deadline',
     false
   ],
   ['public shutdown completes remote Deferred Join while its Preserve write is pending', true],
@@ -515,17 +515,8 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
       }
     ] = relocate.mock.calls;
     assert.equal(completionRequested, true);
-    assert.deepEqual(completionsAtReturn, [
-      { role: 'target', completion: accepted },
-      {
-        role: 'source',
-        completion: {
-          status: 'failed',
-          kind: framework.ZLinkFrameworkErrorKind.Unavailable,
-          operationId
-        }
-      }
-    ]);
+    assert.deepEqual(completionsAtReturn, [{ role: 'target', completion: accepted }]);
+    assert.deepEqual(accepted.operationId, operationId);
     assert.deepEqual(completions, completionsAtReturn);
     if (holdPreserve) {
       assert.notEqual(
@@ -553,6 +544,10 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
     );
     assert.equal(joinErrors.length, 1, 'expected one public JoinSpot stop-deadline diagnostic');
     assert.equal(joinErrors[0].actorId, actorId);
+    assert.equal(
+      joinErrors[0].correlationId,
+      `${operationId.high}:${operationId.low}`
+    );
     assert.equal(
       joinErrors[0].errorMessage,
       'Relocation authority was unsettled at the host stop deadline.'
@@ -593,7 +588,7 @@ for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
       'Spot drain must not be pending at the stop deadline'
     );
     t.diagnostic(
-      'source callbacks=1 (Failed/Unavailable), public JoinSpot deadline diagnostics=1 before lease retirement, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
+      'source callbacks=0, public JoinSpot deadline diagnostics=1 before lease retirement, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
     );
     t.diagnostic('source relocation terminals=1 (shutdown)');
   });

@@ -65,6 +65,10 @@ class hosted_service_lifecycle_t
 
     virtual void cancel_execution_waits () noexcept {}
 
+    // The application barrier excludes replies still waiting for the peer.
+    virtual void wait_for_application_return () noexcept {}
+    virtual std::string running_application () { return {}; }
+
     virtual void force_close_sessions () noexcept {}
 
     virtual bool participates_in_drain_propagation () const noexcept { return false; }

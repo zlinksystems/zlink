@@ -289,37 +289,30 @@ async function connectSession(t) {
   return { host, context, release, finished, disconnected, callbacks, startupCallbacks };
 }
 
-test('STREAM-only host shuts down while onConnected is pending', { timeout: 15000 }, async (t) => {
+test('STREAM Host relocation section 14', { timeout: 15000 }, async (t) => {
   const { host, context, release, finished, disconnected, callbacks, startupCallbacks } =
     await connectSession(t);
-  const deadlineMs = 2000;
-  const startedAt = performance.now();
-  let watchdog;
+  let settled = false;
+  const shutdown = host.shutdown({ deadlineMs: 2000 }).then(result => {
+    settled = true;
+    return result;
+  });
+  const signal = host.shutdownDeadline.controller.signal;
+  await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
   try {
-    const shutdown = host.shutdown({ deadlineMs });
-    const result = await Promise.race([
-      shutdown,
-      new Promise((_, reject) => {
-        watchdog = setTimeout(() => {
-          const elapsedMs = Math.round(performance.now() - startedAt);
-          reject(
-            new Error(`Shutdown still pending after ${elapsedMs}ms with deadlineMs=${deadlineMs}`)
-          );
-        }, deadlineMs + 500);
-      })
-    ]);
-    assert.deepEqual(result, {
-      outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
-      reason: ZLinkFrameworkTerminationReason.DeadlineExceeded
-    });
+    await nextTurn();
+    assert.equal(settled, false);
+    assert.ok(host.runningApplication().some(item => item.kind === "session" && item.name === "onConnected"));
     assert.deepEqual(callbacks, startupCallbacks);
   } finally {
-    clearTimeout(watchdog);
+    release.resolve();
   }
-
-  await disconnected.promise;
-  release.resolve();
   await finished.promise;
+  assert.deepEqual(await shutdown, {
+    outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: ZLinkFrameworkTerminationReason.DeadlineExceeded
+  });
+  await disconnected.promise;
   class AfterShutdown {}
   await assert.rejects(context.client.send(new AfterShutdown()).submit(), {
     kind: ZLinkFrameworkErrorKind.ShuttingDown

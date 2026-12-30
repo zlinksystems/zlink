@@ -1,8 +1,8 @@
 namespace Zlink.Framework.Runtime.Locations;
 
 /// <summary>
-/// Host relocation §14: a source-side Store operation failed at the stop deadline,
-/// so the Join caller gets <c>Unavailable</c> and retries.
+/// Host relocation §14 distinguishes unconfirmed authority from a cleanup failure
+/// after the source has preserved ownership.
 /// </summary>
 internal enum ZLinkAuthorityStopFailureReason
 {

@@ -12,7 +12,7 @@ import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.future.future
+import systems.zlink.framework.kotlin.internal.applicationStage
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter
 
@@ -44,9 +44,9 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         method: Method,
         logicalArguments: Array<Any>,
     ): CompletionStage<Any> {
-        val invocationContext = ZLinkCoroutineInvocationContext.capture(dispatcher)
-        return (scope.future(invocationContext) { invokeSuspend(handler, method, logicalArguments) }
-            as CompletionStage<Any>)
+        return scope.applicationStage(dispatcher, closing = false) {
+            invokeSuspend(handler, method, logicalArguments)
+        } as CompletionStage<Any>
     }
 
     private suspend fun invokeSuspend(

@@ -67,6 +67,11 @@ class session_serial_executor_t
         return execute_lane (std::move (work), std::move (cancelled), std::move (discarded));
     }
 
+    std::string running_application (const std::string &owner) const
+    {
+        return _queue->running_application (owner);
+    }
+
     void drain () const
     {
         if (_queue)

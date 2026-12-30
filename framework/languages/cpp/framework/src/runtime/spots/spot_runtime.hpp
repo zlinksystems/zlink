@@ -725,6 +725,8 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     void replace_actor_queue (std::string actor_id, queue_ptr_t queue);
 
     std::vector<queue_ptr_t> actor_queues () const;
+    void collect_callback_queues (const std::string &owner,
+                                  std::vector<std::pair<std::string, queue_ptr_t>> &queues) const;
 
     queue_ptr_t timer_queue (const std::string &timer_name)
     {
@@ -1062,6 +1064,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     std::map<std::type_index, std::shared_ptr<void>> timer_handler_instances;
     std::shared_ptr<void> spot_instance;
     std::shared_ptr<runtime::offload_executor_t> serial_executor;
+    std::atomic<std::chrono::steady_clock::time_point> closing_started{};
     std::shared_ptr<runtime::serial_execution_queue_t> serial_queue;
     std::shared_ptr<spot_serial_executor_t> spot_serial_executor;
     std::shared_ptr<worker_scheduler_t> worker_scheduler;
@@ -1416,6 +1419,14 @@ class spot_node_runtime_t
                                 std::chrono::system_clock::time_point deadline,
                                 service::spot_close_begin_t begin,
                                 service::spot_close_done_t done);
+    void cancel_application_waits ();
+    std::string running_application ();
+    bool wait_for_workers_until (std::chrono::steady_clock::time_point deadline);
+    std::function<bool ()>
+    begin_close_all_spots (std::chrono::steady_clock::time_point deadline_at,
+                           std::chrono::system_clock::time_point closing_deadline,
+                           std::stop_source &cleanup_cancellation,
+                           const std::function<void ()> &force_shutdown);
     bool close_all_spots (std::chrono::steady_clock::time_point deadline_at,
                           std::chrono::system_clock::time_point closing_deadline,
                           std::stop_source &cleanup_cancellation,

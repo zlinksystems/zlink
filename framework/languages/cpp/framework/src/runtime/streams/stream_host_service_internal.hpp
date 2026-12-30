@@ -176,6 +176,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
 
     void begin_drain_sessions ();
+    void wait_for_application_return ();
+    std::vector<stream_t> callback_streams ();
+    std::string running_application ();
 
     void notify_sessions_closing (stream_close_reason_t reason, std::string_view diagnostic);
 
@@ -551,6 +554,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     {
         std::shared_ptr<const void> owner;
         stream_t stream;
+        std::function<void ()> after_callbacks{};
     };
     std::map<std::string, retiring_session_t> _retiring_sessions;
     std::condition_variable _core_sessions_changed;

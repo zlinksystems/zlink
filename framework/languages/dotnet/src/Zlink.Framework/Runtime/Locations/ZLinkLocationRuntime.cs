@@ -950,6 +950,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                     else
                     {
                         var token = owner.Token.Value;
+                        using var renewalScope = ZLinkStoreLifetime.EnterRenewal();
                         var renewTask = ObserveStoreAsync(
                                 () =>
                                     _store.RenewOwnerLeaseAsync(

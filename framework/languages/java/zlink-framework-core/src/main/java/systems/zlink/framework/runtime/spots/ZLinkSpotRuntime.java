@@ -279,8 +279,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             new ZLinkSpotRelocationReplyRoutes();
     private final ZLinkSpotOutboundScope outboundScope = new ZLinkSpotOutboundScope();
     private volatile boolean closing;
-    private volatile CompletionStage<Void> applicationCleanup =
-            CompletableFuture.completedFuture(null);
     volatile boolean draining;
     private volatile boolean relocating;
     private final ZLinkWorkerPool workerPool;
@@ -2330,76 +2328,29 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     public CompletionStage<Void> closeAsync() {
-        return closeAsync(new CompletableFuture<>());
-    }
-
-    public CompletionStage<Void> applicationCleanup() {
-        return applicationCleanup;
-    }
-
-    public CompletionStage<Void> closeAsync(CompletionStage<? extends Throwable> forceStop) {
         beginClose();
-        // Drain the first handlers before closing their Spots, within the host deadline.
-        CompletionStage<Void> applicationClosing =
-                CompletableFuture.allOf(
-                                nodes.stream()
-                                        .map(
-                                                node ->
-                                                        node.instanceActivationTerminals()
-                                                                .toCompletableFuture())
-                                        .toArray(CompletableFuture[]::new))
-                        .thenCompose(ignored -> spotLifecycle.closeAllAsync())
-                        .handle(
-                                (ignored, failure) -> {
-                                    CompletionStage<Void> closing =
-                                            CompletableFuture.completedFuture(null);
-                                    for (ZLinkInstanceSpotActivation activation :
-                                            instanceSpotActivations.values()) {
-                                        closing =
-                                                closing.handle(
-                                                                (nothing, closeFailure) ->
-                                                                        SpotActivationBase
-                                                                                .finishCleanup(
-                                                                                        closeFailure,
-                                                                                        activation
-                                                                                                .closeAsync(
-                                                                                                        systems
-                                                                                                                .zlink
-                                                                                                                .framework
-                                                                                                                .spots
-                                                                                                                .ZLinkSpotCloseReason
-                                                                                                                .HOST_SHUTDOWN,
-                                                                                                        Instant
-                                                                                                                .now())))
-                                                        .thenCompose(stage -> stage);
-                                    }
-                                    return SpotActivationBase.finishCleanup(failure, closing);
-                                })
-                        .thenCompose(stage -> stage);
-        applicationCleanup =
-                applicationClosing.whenComplete(
+        var closing = new ArrayList<CompletableFuture<Void>>();
+        closing.add(spotLifecycle.closeAllAsync().toCompletableFuture());
+        for (var activation : List.copyOf(instanceSpotActivations.values())) {
+            closing.add(
+                    activation
+                            .closeAsync(ZLinkSpotCloseReason.HOST_SHUTDOWN, Instant.now())
+                            .toCompletableFuture());
+        }
+        for (var node : nodes) {
+            closing.add(node.instanceActivationTerminals().toCompletableFuture());
+        }
+        return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new))
+                .whenComplete(
                         (ignored, failure) -> {
-                            if (!instanceSpotActivations.isEmpty()) {
-                                instanceSpotActivations
-                                        .values()
-                                        .forEach(activation -> recordInstanceCount(activation, -1));
-                                instanceSpotActivations.clear();
-                                signalCountChanged();
-                            }
+                            instanceSpotActivations
+                                    .values()
+                                    .forEach(activation -> recordInstanceCount(activation, -1));
+                            instanceSpotActivations.clear();
+                            signalCountChanged();
                             spotLifecycle.closePopulationMetrics();
-                        });
-        var observed = new CompletableFuture<Void>();
-        applicationCleanup.whenComplete(
-                (ignored, failure) -> {
-                    if (failure == null) {
-                        observed.complete(null);
-                    } else if (!observed.completeExceptionally(failure)) {
-                        reportSpotLifecycleFailure(null, failure);
-                    }
-                });
-        // The host owns the forced outcome. Release the cleanup wait at its deadline.
-        forceStop.thenRun(() -> observed.complete(null));
-        return observed.handle(
+                        })
+                .handle(
                         (ignored, failure) ->
                                 SpotActivationBase.finishCleanup(failure, publishers.closeAsync()))
                 .thenCompose(stage -> stage)
@@ -2600,6 +2551,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return continueDrain(ZLinkSpotCloseReason.HOST_SHUTDOWN, Instant.now());
     }
 
+    public void collectRunning(List<String> items) {
+        systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess.collectWorkers(
+                workerPool, items);
+        spotLifecycle.collectRunning(items);
+        instanceSpotActivations
+                .values()
+                .forEach(
+                        activation ->
+                                systems.zlink.framework.runtime.internal.execution
+                                        .ZLinkSpotCloseCallAccess.collectRunning(
+                                        activation.context.ownerQueue(),
+                                        items,
+                                        "instance " + activation.context.spotId()));
+    }
+
+    public CompletionStage<Void> stopWorkers() {
+        return CompletableFuture.runAsync(workerPool::close, Thread.ofPlatform().daemon()::start);
+    }
+
     public CompletionStage<Void> notifyClosing(Instant deadline) {
         List<CompletableFuture<Void>> closing = new ArrayList<>();
         closing.add(
@@ -2613,7 +2583,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             .closingStage(ZLinkSpotCloseReason.HOST_SHUTDOWN, deadline)
                             .toCompletableFuture());
         }
-        return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new));
+        return finishClosing(workerPool, closing);
+    }
+
+    static CompletionStage<Void> finishClosing(
+            ZLinkWorkerPool pool, List<CompletableFuture<Void>> closing) {
+        var callbacks = CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new));
+        // Preserve the callback outcome until work submitted by its peers has returned.
+        return callbacks
+                .handle(
+                        (ignored, failure) ->
+                                systems.zlink.framework.runtime.internal.execution
+                                        .ZLinkSpotCloseCallAccess.awaitWorkers(pool))
+                .thenCompose(workers -> workers)
+                .thenCompose(ignored -> callbacks);
     }
 
     public CompletionStage<Void> continueDrain(ZLinkSpotCloseReason reason, Instant deadline) {
