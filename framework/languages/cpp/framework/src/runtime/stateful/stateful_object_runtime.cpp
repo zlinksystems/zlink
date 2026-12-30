@@ -1080,35 +1080,57 @@ stateful_error_t stateful_object_runtime_t::destroy_actor (const object_ref_t &a
     return destroy_actor_async (actor).result ().value ();
 }
 
-task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (object_ref_t actor)
+task_t<stateful_error_t> stateful_object_runtime_t::destroy_actor_async (
+  object_ref_t actor, destroy_mode_t mode, std::stop_token closing_stop)
 {
-    return _lane.run_task ([this, actor] () -> stateful_error_t {
-        if (_maintenance_inventory_active)
-            return stateful_error_t::moving;
-        stateful_error_t error = stateful_error_t::none;
-        auto *record = find_record_locked (actor, error);
-        if (record == nullptr) {
-            return error;
-        }
-        if (actor.kind != object_kind_t::actor) {
-            return stateful_error_t::invalid;
-        }
-        if (state_on_lane (*record) == object_state_t::moving
-            || record->state == object_state_t::recovering) {
-            return stateful_error_t::moving;
-        }
-        auto candidate =
-          std::find_if (_candidates.begin (), _candidates.end (), [&] (const auto &value) {
-              return value.mesh_name == record->reference.mesh_name
-                     && value.node_id == record->reference.node_id;
-          });
-        if (candidate == _candidates.end () || candidate->active_count == 0) {
-            return stateful_error_t::conflict;
-        }
-        --candidate->active_count;
-        erase_object_on_lane (key_for (actor));
-        return stateful_error_t::none;
-    });
+    for (;;) {
+        std::shared_ptr<detail::lane_completion_waiter_t> waiter;
+        const auto result = co_await _lane.run_task ([&] () -> stateful_error_t {
+            const auto defer = [&] {
+                if (mode == destroy_mode_t::finish_closing && !closing_stop.stop_requested ()) {
+                    waiter = std::make_shared<detail::lane_completion_waiter_t> ();
+                    _quiescence_waiters.push_back (waiter);
+                }
+                return stateful_error_t::moving;
+            };
+            if (_maintenance_inventory_active)
+                return defer ();
+            stateful_error_t error = stateful_error_t::none;
+            auto *record = find_record_locked (actor, error);
+            if (record == nullptr) {
+                return error;
+            }
+            if (actor.kind != object_kind_t::actor) {
+                return stateful_error_t::invalid;
+            }
+            if (relocation_source_seal_on_lane (*record)
+                && !finalized_relocation_source_on_lane (*record))
+                return defer ();
+            if (state_on_lane (*record) == object_state_t::moving
+                || record->state == object_state_t::recovering) {
+                return stateful_error_t::moving;
+            }
+            auto candidate =
+              std::find_if (_candidates.begin (), _candidates.end (), [&] (const auto &value) {
+                  return value.mesh_name == record->reference.mesh_name
+                         && value.node_id == record->reference.node_id;
+              });
+            if (candidate == _candidates.end () || candidate->active_count == 0) {
+                return stateful_error_t::conflict;
+            }
+            --candidate->active_count;
+            erase_object_on_lane (key_for (actor));
+            return stateful_error_t::none;
+        });
+        if (!waiter)
+            co_return result;
+        // At the stop deadline an unsettled source stays sealed. Wake cleanup
+        // without releasing that seal or changing the accepted Destroy result.
+        std::stop_callback stop (closing_stop, [waiter] { waiter->complete (); });
+        co_await waiter->task ();
+        if (closing_stop.stop_requested ())
+            co_await _lane.run_task ([this, waiter] { std::erase (_quiescence_waiters, waiter); });
+    }
 }
 
 const stateful_object_runtime_t::object_record_t *
@@ -1860,7 +1882,10 @@ stateful_object_runtime_t::try_begin_maintenance_inventory (
 
 task_t<void> stateful_object_runtime_t::end_maintenance_inventory ()
 {
-    co_await _lane.run_task ([this] { _maintenance_inventory_active = false; });
+    co_await _lane.run_task ([this] {
+        _maintenance_inventory_active = false;
+        notify_quiescence ();
+    });
     co_await _actor_transfers->end_maintenance_inventory ();
 }
 

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   DefaultZLinkActorContext,
-  ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME
+  ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY
 } = require('../../packages/framework/dist/runtime/actors/actor-context');
 const {
   ZLinkActorRuntimeState
@@ -164,7 +164,7 @@ for (const stage of ['sourceCleanup', 'finalizeDeferredJoin']) {
         throw failure;
       }
     }));
-    const operation = context[ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME]('entry', undefined);
+    const operation = context[ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY]('entry', undefined, () => {});
     const observed = operation.then(
       () => {
         terminal = true;

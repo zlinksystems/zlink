@@ -12,6 +12,91 @@ public sealed class MeshNodeHelloSubmissionTests
     private static readonly TimeSpan ObservationTimeout = TimeSpan.FromSeconds(2);
 
     [Fact]
+    public async Task RequestResultsFollowRouteObservation()
+    {
+        var time = new ControllableTimeProvider();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var source = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            directRequestSocket: source,
+            deadlineTimeProvider: time
+        );
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        var rid = RoutingId.From("results-peer");
+        peer.SetRoutingId(rid);
+        peer.Bind("tcp://127.0.0.1:0");
+        var endpoint = peer.Options.LastEndpoint;
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        var local = RoutingId.From("results-local");
+        source.SetRoutingId(local);
+        using var routes = Systems.Zlink.Zlink.CreatePoller();
+        routes.Add(source, PollEventFlags.PollRoute | PollEventFlags.PollCompletion, 1);
+        var events = new PollEvent[1];
+        node.SetRoutingId(local);
+        node.SetAdvertisedEndpoint("tcp://127.0.0.1:12345");
+        var intent = node.ConnectPeer(endpoint, rid);
+        source.Connect(endpoint);
+        Assert.Equal(1, routes.Wait(events, ObservationTimeout));
+        Assert.True((events[0].Revents & PollEventFlags.PollRoute) != 0);
+        var route = Assert.Single(source.RoutesSnapshot());
+        node.ApplySelectedRoutes([route]);
+        ManagementTurn(node);
+        await CompleteSubmissions(node);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+        var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
+            WireCommand.Hello,
+            MeshName,
+            endpoint,
+            17,
+            1,
+            new Dictionary<string, uint> { [MeshName] = 100 }
+        );
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeRouteAdmission(bytes, out _, out var descriptor, out _)
+        );
+        node.ProcessAdmission(rid, route.RouteGeneration, WireCommand.Hello, descriptor, null);
+        node.ProcessAdmission(rid, route.RouteGeneration, WireCommand.Admit, descriptor, null);
+        node.RemovePeerConnection(intent);
+        Assert.Equal(1, routes.Wait(events, ObservationTimeout));
+        Assert.True((events[0].Revents & PollEventFlags.PollRoute) != 0);
+        Assert.Equal(route.RouteGeneration, node.ObservePeerRoute(rid).ReadyGeneration);
+        using var first = Message.From("first");
+        var refused = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
+            node.RequestToOwnerNodeAsync(rid, [first], ObservationTimeout, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(ObservationTimeout)
+        );
+        Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, refused.Result);
+
+        node.ApplySelectedRoutes(source.RoutesSnapshot());
+        Assert.Equal(0UL, node.ObservePeerRoute(rid).ReadyGeneration);
+        using var second = Message.From("second");
+        var waiting = node.RequestToOwnerNodeAsync(
+                rid,
+                [second],
+                ObservationTimeout,
+                CancellationToken.None
+            )
+            .AsTask();
+        using var guard = new CancellationTokenSource(ObservationTimeout);
+        while (node.PendingOperationCount == 0)
+        {
+            guard.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+        Assert.False(waiting.IsCompleted);
+        time.AdvanceMonotonic(ObservationTimeout);
+        node.ExpireOperations();
+        var expired = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+            waiting.WaitAsync(ObservationTimeout)
+        );
+        Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, expired.Result);
+    }
+
+    [Fact]
     public async Task IntentRemovalDuringAdmissionWaitEndsRequestBeforeRouteRemoval()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();

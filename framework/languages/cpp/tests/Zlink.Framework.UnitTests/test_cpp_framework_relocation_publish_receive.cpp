@@ -29,6 +29,7 @@
 #include <zlink/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -38,6 +39,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -576,6 +578,62 @@ TEST_F (RelocationPublishReceive, CutoverValidatesEachBoundaryField)
                   return field.key == "reason" && field.value == (count ? "count" : "crc32c");
               }));
     }
+}
+
+TEST_F (RelocationPublishReceive, HostRelocationSectionSevenReceive)
+{
+    ASSERT_TRUE (restore (room_object (), {}));
+    auto started = std::make_shared<std::atomic<bool>> (false);
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    target->objects ().configure_relocation_materialization (
+      [] (const auto &, const auto &, const auto &, auto) -> fw::task_t<bool> { co_return true; },
+      [] (const auto &, const auto &, const auto &) { return false; },
+      [started, release] (const auto &) {
+          started->store (true);
+          return release->task ();
+      });
+    auto control = relay ({});
+    ++control.boundary_record_count;
+    send (control);
+    ASSERT_TRUE (m6c_test::wait_until_bounded (
+      [&] {
+          (void) await_task (target->transport ().pump_one (std::chrono::steady_clock::now ()));
+          return target->transport ().mailbox ().pending_messages (
+                   mesh::service_mailbox_domain_t::infrastructure)
+                 != 0;
+      },
+      wait_budget));
+
+    std::atomic<bool> delivered{false};
+    std::thread receiver ([&] {
+        auto first = target->dispatch_ready (dispatch);
+        const auto worker = std::this_thread::get_id ();
+        const auto receive = [&] (const auto &, const auto &, auto parts, auto) {
+            if (parts.size () == 1 && parts.front ().to_string () == "following")
+                delivered = worker == std::this_thread::get_id () && !first.await_ready ();
+        };
+        (void) m6c_test::wait_until_bounded (
+          [&] {
+              (void) await_task (target->dispatch_ready (receive));
+              return delivered.load () || first.await_ready ();
+          },
+          wait_budget);
+        const auto result = first.result_for (wait_budget);
+        EXPECT_TRUE (result && *result);
+    });
+    const bool discarding =
+      m6c_test::wait_until_bounded ([&] { return started->load (); }, wait_budget);
+    if (discarding)
+        EXPECT_TRUE (await_task (source.send_to_node (
+          to.node_routing_id, wire::application_payload_t::from_parts (
+                                {zlink::message_t::from (std::string ("following"))}))));
+    const bool progressed =
+      discarding && m6c_test::wait_until_bounded ([&] { return delivered.load (); }, wait_budget);
+    release->complete (fw::result_t<void>::success ());
+    receiver.join ();
+    EXPECT_TRUE (discarding);
+    EXPECT_TRUE (progressed);
+    EXPECT_FALSE (target_holds (room_object ()));
 }
 
 TEST_F (RelocationPublishReceive, CutoverOpensLocalMatchingBehindTheBoundary)

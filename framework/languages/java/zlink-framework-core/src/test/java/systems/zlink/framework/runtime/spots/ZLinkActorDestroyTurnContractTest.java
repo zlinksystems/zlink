@@ -146,6 +146,35 @@ final class ZLinkActorDestroyTurnContractTest {
         }
     }
 
+    @Test
+    void entrySpotClosingTurn() throws Exception {
+        try (var host = new Host()) {
+            var returned = new CompletableFuture<Object>();
+            var endTurn = new CompletableFuture<Void>();
+            WORK.set(
+                    () ->
+                            report(host.entry.destroyActor(host.target), returned)
+                                    .thenCompose(value -> endTurn));
+            var closing =
+                    host.spots
+                            .entrySpotActivationFor(host.entry.spotId())
+                            .closingStage(java.time.Instant.now().plusSeconds(30));
+            try {
+                await(returned);
+                assertTrue(host.store.targetRecord().actorClosing());
+                await(
+                        host.targetQueues()
+                                .executeActorLifecycle(
+                                        TARGET, () -> CompletableFuture.completedFuture(null)));
+                assertFalse(host.store.deleteReached.isDone());
+            } finally {
+                endTurn.complete(null);
+            }
+            await(closing);
+            await(host.store.deleteReached);
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("entrySpotTurnsAndCalls")
     void theRestOfTheDestroyStartsAfterTheTurnThatStartedIt(Turn turn, DestroyCall call)
@@ -1032,6 +1061,19 @@ final class ZLinkActorDestroyTurnContractTest {
     }
 
     public record Lobby(ZLinkEntrySpotContext context) implements ZLinkEntrySpot<Player> {
+        @Override
+        public CompletionStage<Void> onInitialize() {
+            assertNotNull(
+                    systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
+                            .currentSerialExecutionTurn());
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing() {
+            return runWork();
+        }
+
         @Override
         public void configure() {
             context.handlers().addSubscribe(RunHandler.class, CHANNEL, TOPIC);

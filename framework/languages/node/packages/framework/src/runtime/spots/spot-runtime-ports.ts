@@ -72,7 +72,6 @@ export interface ZLinkSpotActorTransferRuntime {
   openRoutedActorSession(actor: ZLinkActor): Promise<void>;
   bindRoutedActorRef(actor: ZLinkActor, actorRef: ActorRef): void;
   commitRoutedActor(actor: ZLinkActor, spotId: RoutingId, spot: ZLinkSpot): void;
-  actorEntryNodeRid(actor: ZLinkActor): RoutingId | undefined;
 }
 
 export interface ZLinkSpotBoundSessionRuntime {

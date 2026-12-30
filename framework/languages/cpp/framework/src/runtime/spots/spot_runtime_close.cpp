@@ -72,6 +72,29 @@ framework_exception_t spot_context_state_t::make_relocation_out_close_failure ()
       static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
 }
 
+task_t<void> spot_context_state_t::invoke_spot_closing (
+  std::function<task_t<void> (void *, const spot_closing_context_t &, std::stop_token)> callback,
+  void *instance,
+  spot_closing_context_t context,
+  std::stop_token cleanup_cancellation)
+{
+    if (cleanup_cancellation.stop_requested ()
+        && context.reason != spot_close_reason_t::host_shutdown)
+        std::rethrow_exception (make_cancellation_exception (
+          "The SPOT closing cleanup was cancelled before the lifecycle callback started."));
+    auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
+    // Normal Close already holds the lifecycle turn. Teardown after drain
+    // cannot post a new item or skip HostShutdown when its deadline expires.
+    if (is_entry_spot () && serial_queue && !owns_current_serial_turn ())
+        return serial_queue->run_drained_lifecycle (
+          [callback = std::move (callback), instance, closing_context, cleanup_cancellation] {
+              return callback (instance, *closing_context, cleanup_cancellation);
+          });
+    auto closing = callback (instance, *closing_context, cleanup_cancellation);
+    observe_task_terminal (closing, [closing_context] (const result_t<void> &) {});
+    return closing;
+}
+
 void spot_context_state_t::close_now (
   runtime::host::spot_close_begin_t begin,
   runtime::host::spot_close_done_t done,

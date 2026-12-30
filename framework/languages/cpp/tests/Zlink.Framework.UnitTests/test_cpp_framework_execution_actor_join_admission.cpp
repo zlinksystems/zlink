@@ -679,37 +679,36 @@ bool verify_relocation_abort_does_not_hold_receive_worker ()
       *spot->serial_executor, runtime::serial_execution_queue_options_t{},
       runtime::serial_execution_queue_t::error_handler_t{},
       runtime::serial_lane_policy_t::spot_wide ());
-    std::promise<void> closing_started;
-    auto started = closing_started.get_future ();
-    std::promise<void> release_closing;
-    auto released = release_closing.get_future ().share ();
+    std::atomic<int> closings{0};
     spot->lifecycle.on_closing = [&] (void *, const spot_closing_context_t &, std::stop_token) {
-        closing_started.set_value ();
-        released.wait ();
+        ++closings;
         return task_t<void> (result_t<void>::success ());
     };
     node->spot_contexts_by_id.emplace (spot->spot_id, spot_context_access_t::create (spot));
+    spot->ensure_spot_serial_executor ()->begin_preparation ();
+    spot->enter_callback ();
     spot_node_runtime_t owner (node);
     std::promise<void> following_frame;
     auto following = following_frame.get_future ();
+    std::promise<task_t<void>> submitted;
+    auto pending = submitted.get_future ().share ();
     std::thread receiver ([&] {
-        owner
-          .abort_relocation_materialization_async (
-            {{.kind = runtime::stateful::object_kind_t::user_spot, .key = "abort-target"}})
-          .result ()
-          .value ();
+        submitted.set_value (owner.abort_relocation_materialization_async (
+          {{.kind = runtime::stateful::object_kind_t::user_spot, .key = "abort-target"}}));
         owner.dispatch_wire_actor_join_admission (
           spot_id_t ("following-target"), std::string_view{}, [] () -> task_t<void> { co_return; },
           [&] (result_t<void>) { following_frame.set_value (); });
     });
-    const bool entered = started.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
     const bool progressed =
-      entered && following.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
-    release_closing.set_value ();
+      following.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
+    const bool suspended = progressed && !pending.get ().await_ready ();
+    spot->leave_callback ();
     receiver.join ();
+    const auto terminal = pending.get ().result_for (std::chrono::seconds (5));
+    const bool discarded = node->lane.run_sync ([&] { return node->spot_contexts_by_id.empty (); });
     spot->serial_queue->drain ();
     node->worker_executor->drain ();
-    return progressed;
+    return progressed && suspended && terminal && *terminal && discarded && closings.load () == 0;
 }
 
 bool verify_target_commit_stages_source_prefix_before_live_dispatch ()

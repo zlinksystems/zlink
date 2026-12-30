@@ -439,7 +439,7 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownCloseJoinUsesDrainDeadline)
                                     {"ownerDeletedBeforeRelease", false},
                                     {"closeSucceeded", false},
                                     {"teardownFailed", true},
-                                    {"onClosingCalls", 0},
+                                    {"onClosingCalls", 1},
                                     {"descriptorsAfterShutdown", 1},
                                     {"stopped", false}}}});
 }

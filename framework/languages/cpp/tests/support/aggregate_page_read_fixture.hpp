@@ -336,14 +336,16 @@ void aggregate_read_keeps_source_version_until_commit (
         .compare_exchange_authority (key, before.store_version, authority_put_t{bytes ("preserve")})
         .result ()
         .value ()));
-    auto settlement = adapter.settle_source_relocation (source_fence, {participant}, false);
+    auto settlement =
+      adapter.settle_source_relocation (source_fence, {participant}, false).result ().value ();
     EXPECT_EQ (settlement.outcome, stateful::relocation_authority_t::unsettled)
       << "A prepared authority must remain unsettled before commit";
     release_commit.run ();
     EXPECT_EQ (pending.result ().value (), aggregate_commit_result_t::committed);
     // Source settlement remains eligible to observe the terminal target owner.
     if (settlement.outcome == stateful::relocation_authority_t::unsettled)
-        settlement = adapter.settle_source_relocation (source_fence, {participant}, false);
+        settlement =
+          adapter.settle_source_relocation (source_fence, {participant}, false).result ().value ();
     EXPECT_EQ (settlement.outcome, stateful::relocation_authority_t::target_committed)
       << "Source settlement must remain open to the completed target commit";
     if (!relocation_record.is_null ()) {
