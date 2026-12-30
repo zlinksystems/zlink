@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "manual_deadlines.hpp"
 #include "manual_internal_scheduler.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
@@ -319,3 +320,49 @@ TEST_F (SpotTimerTerminal, CancelledTimerIsTerminalBeforeTheNextSpotTurn)
 }
 
 } // namespace
+
+
+TEST_F (SpotTimerGeneration, SharedSchedulerSection4)
+{
+    auto &deadlines = fw::detail::deadline_scheduler_t::instance ();
+    const auto baseline = fw::detail::deadline_scheduler_test_access_t::queue_size ();
+    const auto before = deadlines.scheduled_count ();
+    auto first = context.add_timer<old_handler_t> ("first", 12h);
+    ASSERT_EQ (deadlines.scheduled_count (), before + 1);
+    for (int round = 0; round < 3; ++round) {
+        std::vector<fw::timer_t> timers;
+        for (int i = 0; i < 10000; ++i)
+            timers.push_back (context.add_timer<old_handler_t> (std::to_string (i), 24h));
+        ASSERT_EQ (deadlines.scheduled_count (), before + 1 + (round + 1) * 10000);
+        const auto weak = std::weak_ptr (state->timers.snapshot ().back ());
+        for (auto &timer : timers)
+            ASSERT_TRUE (timer.cancel ().result ());
+        timers.clear ();
+        EXPECT_TRUE (weak.expired ());
+        EXPECT_LE (fw::detail::deadline_scheduler_test_access_t::queue_size (), baseline + 65u);
+    }
+    ASSERT_TRUE (first.cancel ().result ());
+}
+
+TEST_F (SpotTimerGeneration, SharedSchedulerSection4Delivery)
+{
+    using clock = std::chrono::steady_clock;
+    using access = fw::detail::deadline_scheduler_test_access_t;
+    auto &scheduler = fw::detail::deadline_scheduler_t::instance ();
+    const auto before = scheduler.scheduled_count ();
+    const auto origin = clock::now ();
+    auto timer = context.add_timer<old_handler_t> ("pulse", 24h);
+    const auto first = access::find_pending (origin + 24h, clock::now () + 24h, before);
+    ASSERT_TRUE (first);
+    access::advance_to (first->at);
+    EXPECT_EQ (spot->old_calls, 0);
+    EXPECT_TRUE (access::find_pending (first->at + 24h, first->at + 24h, before + 1));
+    this->scheduler.run_all ();
+    EXPECT_EQ (spot->old_calls, 1);
+    auto ready = access::take_due (first->at + 24h);
+    ASSERT_TRUE (timer.cancel ().result ());
+    for (auto &callback : ready)
+        callback ();
+    this->scheduler.run_all ();
+    EXPECT_EQ (spot->old_calls, 1);
+}

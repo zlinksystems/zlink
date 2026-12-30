@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -19,6 +20,7 @@ namespace zlink::framework::detail
 struct deadline_state_t
 {
     std::atomic_bool cancelled{false};
+    bool retired_periodic = false; // Scheduler mutex.
 };
 
 class deadline_scheduler_t
@@ -44,6 +46,23 @@ class deadline_scheduler_t
     {
         std::lock_guard lock (_mutex);
         return _next_sequence - 1;
+    }
+
+    // Periodic callbacks only capture weak references. Compact cancelled registrations
+    // behind earlier live deadlines without rescanning the heap on every cancellation.
+    void cancel_periodic (const std::shared_ptr<deadline_state_t> &state) noexcept
+    {
+        {
+            std::lock_guard lock (_mutex);
+            if (state->cancelled.exchange (true, std::memory_order_acq_rel))
+                return;
+            state->retired_periodic = true;
+            if (++_retired >= 64 && _retired >= _deadlines.size () / 2) {
+                _deadlines.compact ();
+                _retired = 0;
+            }
+        }
+        _changed.notify_one ();
     }
 
     void wake () noexcept { _changed.notify_one (); }
@@ -113,7 +132,17 @@ class deadline_scheduler_t
 
     std::mutex _mutex;
     std::condition_variable _changed;
-    std::priority_queue<deadline_t, std::vector<deadline_t>, later_deadline_t> _deadlines;
+    struct deadline_queue_t
+        : std::priority_queue<deadline_t, std::vector<deadline_t>, later_deadline_t>
+    {
+        void compact ()
+        {
+            std::erase_if (c, [] (const auto &item) { return item.state->retired_periodic; });
+            std::make_heap (c.begin (), c.end (), comp);
+        }
+    };
+    deadline_queue_t _deadlines;
+    std::size_t _retired = 0;
     std::uint64_t _next_sequence = 1;
     std::jthread _worker;
 };

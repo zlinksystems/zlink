@@ -1,3 +1,4 @@
+import { schedulerFor } from './spot-timer-scheduler';
 import { runSpotHandlerWithDeferredJoins } from '../actors/actor-join-deferred-scope';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import type {
@@ -57,7 +58,7 @@ interface ZLinkTimerFinalization {
 }
 
 interface ZLinkTimerFinalizationStart {
-  readonly timeout: unknown;
+  readonly timeout: (() => void) | undefined;
   readonly running: Promise<void> | undefined;
 }
 
@@ -518,7 +519,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
    * it before it selects another tick.
    */
   private pendingScheduledIndex: bigint | undefined;
-  private timeout: unknown;
+  private timeout?: () => void;
   /** The timer's in-flight work that a caller can drain. */
   running: Promise<void> | undefined;
   private dispatchFailure: { readonly cause: unknown } | undefined;
@@ -627,7 +628,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
           ? this.periodMs
           : Math.max(0, Number(this.lastScheduledIndex + 1n) * this.periodMs - this.elapsedMs());
     this.timeout = startOutsideStateLane(() =>
-      this.clock.setTimeout(() => {
+      schedulerFor(this.clock).schedule(() => {
         this.timeout = undefined;
         let completeRunning!: () => void;
         this.running = new Promise<void>((resolve) => {
@@ -774,7 +775,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
       const { timeout, running } = prepared.value;
       if (timeout !== undefined) {
         try {
-          this.clock.clearTimeout(timeout);
+          timeout();
         } catch (failure) {
           failures.push(failure);
         }
@@ -801,7 +802,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     if (this.disposed) throw new Error(`Timer '${this.name}' is disposed.`);
     this.pausedForRelocation = true;
     if (this.timeout !== undefined) {
-      this.clock.clearTimeout(this.timeout);
+      this.timeout();
       this.timeout = undefined;
     }
     return { running: this.shouldWaitForRunningOnCancel() ? this.running : undefined };

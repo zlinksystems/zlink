@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "timer_runtime.hpp"
+#include <zlink/framework/detail/deadline_scheduler.hpp>
 
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -15,6 +16,110 @@
 
 namespace zlink::framework
 {
+
+namespace detail
+{
+namespace
+{
+using timer_clock_t = std::chrono::steady_clock;
+
+class periodic_deadline_t : public std::enable_shared_from_this<periodic_deadline_t>
+{
+  public:
+    periodic_deadline_t (const std::shared_ptr<timer_state_t> &timer,
+                         std::shared_ptr<runtime::runtime_failure_collector_t> failures) :
+        _timer (timer), _failures (std::move (failures))
+    {
+    }
+
+    void arm (timer_clock_t::time_point at)
+    {
+        auto pending = std::make_shared<deadline_state_t> ();
+        std::lock_guard lock (_mutex);
+        if (_stopped)
+            return;
+        deadline_scheduler_t::instance ().schedule (at, pending, [weak = weak_from_this (), at] {
+            if (const auto self = weak.lock ())
+                self->fire (at);
+        });
+        _pending = std::move (pending);
+    }
+
+    void stop () noexcept
+    {
+        std::shared_ptr<deadline_state_t> pending;
+        {
+            std::lock_guard lock (_mutex);
+            _stopped = true;
+            pending = std::move (_pending);
+        }
+        if (pending)
+            deadline_scheduler_t::instance ().cancel_periodic (pending);
+    }
+
+  private:
+    void fire (timer_clock_t::time_point at) noexcept
+    {
+        try {
+            const auto timer = _timer.lock ();
+            if (!timer || timer->disposed)
+                return;
+            const auto context = timer->spot_context.lock ();
+            if (!context)
+                return;
+            const auto now = std::max (at, timer_clock_t::now ());
+            const auto late = now - at;
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (late);
+            const auto count = 1 + elapsed / timer->period;
+            arm (next (at, timer->period, count));
+            timer_runtime_t::post_fire_count (context, timer, timer->serial_queue, count);
+        }
+        catch (...) {
+            _failures->report (std::current_exception ());
+        }
+    }
+
+  public:
+    static timer_clock_t::time_point
+    next (timer_clock_t::time_point at, std::chrono::milliseconds period, std::int64_t count)
+    {
+        const auto remaining = timer_clock_t::time_point::max () - at;
+        if (std::chrono::duration_cast<std::chrono::milliseconds> (remaining) / period < count)
+            return timer_clock_t::time_point::max ();
+        return at + period * count;
+    }
+
+  private:
+    std::weak_ptr<timer_state_t> _timer;
+    std::shared_ptr<runtime::runtime_failure_collector_t> _failures;
+    std::mutex _mutex;
+    bool _stopped = false;
+    std::shared_ptr<deadline_state_t> _pending;
+};
+
+class spot_timer_resource_t final : public timer_resource_t
+{
+  public:
+    spot_timer_resource_t (const std::shared_ptr<timer_state_t> &timer,
+                           std::shared_ptr<runtime::runtime_failure_collector_t> failures) :
+        _deadline (std::make_shared<periodic_deadline_t> (timer, std::move (failures)))
+    {
+        _deadline->arm (periodic_deadline_t::next (timer_clock_t::now (), timer->period, 1));
+    }
+
+    ~spot_timer_resource_t () override { _deadline->stop (); }
+
+    result_t<void> cancel () noexcept override
+    {
+        _deadline->stop ();
+        return result_t<void>::success ();
+    }
+
+  private:
+    std::shared_ptr<periodic_deadline_t> _deadline;
+};
+} // namespace
+} // namespace detail
 
 timer_t::timer_t () : _state (std::make_shared<detail::timer_state_t> ())
 {
@@ -188,18 +293,9 @@ timer_t spot_context_t::add_timer_erased (
         if (const auto coordinator = _state->ensure_spot_serial_executor ())
             state->serial_queue = coordinator->timer_queue (state->name);
     }
-    auto native_timer =
-      std::make_unique<detail::core_timer_resource_t> (detail::runtime_failures_for (
-        _state->state_lane_owner () ? _state->state_lane_owner ()->monitoring : nullptr));
-    auto *native_timer_loop = &native_timer->loop ();
-    state->native_timer = std::move (native_timer);
-    auto context = _state;
-    const auto timer_queue = state->serial_queue;
-    native_timer_loop->start (period, std::numeric_limits<std::uint64_t>::max (),
-                              [context, state, timer_queue] (std::uint64_t fire_count) {
-                                  detail::timer_runtime_t::post_fire_count (
-                                    context, state, timer_queue, fire_count);
-                              });
+    state->native_timer = std::make_unique<detail::spot_timer_resource_t> (
+      state, detail::runtime_failures_for (
+               _state->state_lane_owner () ? _state->state_lane_owner ()->monitoring : nullptr));
     if (auto previous = _state->timers.push_back (state)) {
         // Retire the previous generation only after the new timer started. Its cancellation
         // may complete only after the callback performing this replacement returns.
@@ -235,46 +331,6 @@ spot_timer_registry_t::snapshot_t spot_timer_registry_t::snapshot () const
 {
     std::lock_guard lock (_mutex);
     return _timers;
-}
-
-result_t<void> core_timer_resource_t::cancel () noexcept
-{
-    std::optional<framework_exception_t> failure;
-    if (_loop.valid ()) {
-        try {
-            _loop.stop ();
-        }
-        catch (const framework_exception_t &error) {
-            failure = error;
-        }
-        catch (const std::exception &error) {
-            failure.emplace (framework_error_kind_t::internal_failure, error.what ());
-        }
-        catch (...) {
-            failure.emplace (framework_error_kind_t::internal_failure,
-                             "unknown SPOT timer stop failure");
-        }
-    }
-    try {
-        _loop.close ();
-    }
-    catch (const framework_exception_t &error) {
-        if (!failure)
-            failure = error;
-    }
-    catch (const std::exception &error) {
-        if (!failure) {
-            failure.emplace (framework_error_kind_t::internal_failure, error.what ());
-        }
-    }
-    catch (...) {
-        if (!failure) {
-            failure.emplace (framework_error_kind_t::internal_failure,
-                             "unknown SPOT timer close failure");
-        }
-    }
-    return failure ? result_access_t::failure<void> (std::move (*failure))
-                   : result_t<void>::success ();
 }
 
 timer_runtime_t::timer_runtime_t (std::shared_ptr<spot_context_state_t> context) :
