@@ -1509,12 +1509,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         if (drain is null)
             return;
-        if (_sharedOwner is not null)
-        {
+        if (ReferenceEquals(drain, StandaloneReservation))
+            ScheduleSharedDrain();
+        else
             _ = drain(CancellationToken.None);
-            return;
-        }
-        ScheduleSharedDrain();
     }
 
     internal void SchedulePendingWork()
