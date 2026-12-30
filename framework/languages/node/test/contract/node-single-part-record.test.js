@@ -65,6 +65,48 @@ test('RouteMesh sends one Core part for an application ServiceRecord', async () 
   }
 });
 
+test('queued channel requests retain their own headers when submitted out of order', () => {
+  const {
+    packedMultipartWriter,
+    decodeMultipartParts
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const pack = (channel) =>
+    encodeChannelEnvelopePartsAtDeadline(
+      1,
+      channel,
+      'Echo',
+      Buffer.from('body'),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true
+    );
+  const first = pack('first');
+  const second = pack('second');
+  const submit = (parts, head) => encodeServiceWireFields([head, packedMultipartWriter(parts)]);
+  const head = Buffer.from([1]);
+  for (const [parts, channel] of [
+    [second, 'second'],
+    [first, 'first']
+  ]) {
+    const sent = submit(parts, head);
+    const { payload } = decodeRecord(sent, 1);
+    const [header, body] = decodeMultipartParts(payload, (bytes) => bytes);
+    assert.equal(header.includes(Buffer.from(channel)), true);
+    assert.equal(body.toString(), 'body');
+    const snapshot = Buffer.from(recordBytes(sent[0]));
+    const next = submit(parts, Buffer.from([2]));
+    assert.deepEqual(decodeRecord(next, 1).head, Buffer.from([2]));
+    assert.deepEqual(recordBytes(sent[0]), snapshot);
+  }
+  const largeHead = Buffer.alloc(512, 3);
+  const oversized = submit(first, largeHead);
+  assert.deepEqual(recordBytes(oversized[0]), record(1, largeHead, first[0]));
+});
+
 test('packed channel multipart writes once into the submitted ServiceRecord', async () => {
   const { packedMultipartWriter } = require(
     '../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec'

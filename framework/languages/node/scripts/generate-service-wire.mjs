@@ -66,6 +66,8 @@ if (args.length === 0) {
       'static-module',
       '-w',
       'commonjs',
+      '--dependency',
+      '../service-wire-runtime',
       '--root',
       'zlink-service-wire',
       '--no-verify',
