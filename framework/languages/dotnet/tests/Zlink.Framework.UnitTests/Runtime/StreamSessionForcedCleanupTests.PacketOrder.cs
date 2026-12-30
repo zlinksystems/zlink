@@ -130,7 +130,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.EmitDisconnected(peer);
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
         await fixture.AdmitAsync(peer, "during-disconnect");
-        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+        // The reader reserves a permit before it reads the unidentified barrier packet.
+        // Check for a leak once that reservation has been returned, still holding disconnect.
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
 
         await hold.ReleaseCallbackAsync();
         var barrier = RoutingId.From("packet-order-disconnected-packet-barrier");
