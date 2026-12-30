@@ -36,14 +36,13 @@ TEST (SpotClosingWorkersSingle, HostShutdownClosingSignal)
 {
     // Start Host shutdown without a scheduled timer so the test controls when
     // the host requests cancellation independently of its steady deadline.
-    auto owner = std::make_shared<fw::detail::spot_node_builder_state_t> ("closing");
-    std::stop_source host;
-    const auto wall = std::chrono::system_clock::now ();
-    ASSERT_TRUE (fw::detail::spot_node_runtime_t (owner).close_all_spots (
-      std::chrono::steady_clock::now (), wall, host));
+    auto check_signal = [] (fw::spot_close_reason_t reason, auto budget) {
+        auto owner = std::make_shared<fw::detail::spot_node_builder_state_t> ("closing");
+        std::stop_source host;
+        const auto wall = std::chrono::system_clock::now () + budget;
+        ASSERT_TRUE (fw::detail::spot_node_runtime_t (owner).close_all_spots (
+          std::chrono::steady_clock::now () + budget, wall, host));
 
-    for (auto reason :
-         {fw::spot_close_reason_t::explicit_close, fw::spot_close_reason_t::host_shutdown}) {
         auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
         spot->lane_owner = owner;
         std::optional<std::stop_token> received;
@@ -54,13 +53,20 @@ TEST (SpotClosingWorkersSingle, HostShutdownClosingSignal)
             received = signal;
             co_return;
         };
-        spot->invoke_spot_closing (on_closing, spot.get (), {reason, wall}, host.get_token ())
+        spot->invoke_spot_closing (on_closing, spot.get (), {reason, {}}, host.get_token ())
           .result ()
           .value ();
         ASSERT_TRUE (received.has_value ());
-        EXPECT_TRUE (received->stop_requested ());
         EXPECT_FALSE (host.stop_requested ());
-    }
+        if (budget == 0s)
+            EXPECT_TRUE (received->stop_requested ());
+        else
+            EXPECT_EQ (host.get_token (), *received);
+    };
+
+    check_signal (fw::spot_close_reason_t::explicit_close, 0s);
+    check_signal (fw::spot_close_reason_t::host_shutdown, 0s);
+    check_signal (fw::spot_close_reason_t::host_shutdown, 1h);
 }
 
 struct closing_record_t

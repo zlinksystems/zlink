@@ -96,6 +96,7 @@ async function startHeldCpuWorker(ctx, key) {
 
   function cleanup() {
     release();
+    Atomics.notify(gate, started);
     setEnvironmentData(key, undefined);
   }
 
@@ -286,10 +287,12 @@ test(
       held = await startHeldWorker(ctx, true, 'e16-abort');
 
       const callerAbort = new AbortController();
+      const committed = createDeferred();
       const closePromise = closeUserSpot(manager, MESH, spot.spotId, {
-        signal: callerAbort.signal
+        signal: callerAbort.signal,
+        committed
       });
-      await new Promise((resolve) => setImmediate(resolve));
+      await committed.promise;
       assert.equal(closingCount, 0);
 
       callerAbort.abort();
