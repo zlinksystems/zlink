@@ -73,6 +73,10 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     actor_manager_t actor_manager ();
     task_t<mesh_node_descriptor_t>
     select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
+    std::shared_ptr<detail::mesh_node_runtime_t>
+    find_mesh_node (std::string_view mesh_name) const noexcept;
+    std::shared_ptr<detail::spot_node_builder_state_t>
+    find_spot_state (std::string_view mesh_name) const noexcept;
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
@@ -158,7 +162,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<std::optional<actor_ref_t>> find_actor (actor_id_t actor_id);
     task_t<std::optional<spot_ref_t>> find_actor_spot (actor_id_t actor_id);
     task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
-    find_local_actor_node_async (node_rid_t actor_node);
+    find_local_actor_node_async (std::string_view mesh_name, node_rid_t actor_node);
     task_t<void> update_actor_destroy_authority (actor_ref_t actor,
                                                  bool closing,
                                                  std::string expected_store_version);
@@ -190,6 +194,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                              offload_executor_t *executor);
 
     std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> _registrations;
+    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> _nodes_by_mesh;
+    std::map<std::string, std::shared_ptr<detail::spot_node_builder_state_t>, std::less<>>
+      _spot_states_by_mesh;
     serializer_registry_t *_serializers;
     handler_registry_t *_filters;
     detail::retained_dispatch_options_t _dispatch_options;

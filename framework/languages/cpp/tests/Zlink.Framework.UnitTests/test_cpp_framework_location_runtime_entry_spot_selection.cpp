@@ -139,7 +139,7 @@ class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
     {
         return host->select_actor_entry_spot (
           detail::actor_ref_access_t::make (node_rid_t::from_string ("local"), "player",
-                                            std::move (id), 1),
+                                            std::move (id), 1, {}),
           deadline);
     }
 

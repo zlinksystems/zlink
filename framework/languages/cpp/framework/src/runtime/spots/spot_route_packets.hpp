@@ -215,12 +215,15 @@ result_t<zlink::message_t> encode_actor_bound_session_frame (stream_codec_t code
                                                              std::string packet_name,
                                                              const zlink::message_t &payload);
 
-actor_ref_t actor_ref_from_spot_route (const spot_actor_admission_route_request_t &request);
-actor_ref_t actor_ref_from_spot_route (const spot_actor_commit_route_request_t &request);
+actor_ref_t actor_ref_from_spot_route (const spot_actor_admission_route_request_t &request,
+                                       std::string mesh_name = {});
+actor_ref_t actor_ref_from_spot_route (const spot_actor_commit_route_request_t &request,
+                                       std::string mesh_name = {});
 
 spot_actor_join_route_reply_t make_spot_actor_join_route_reply (const actor_join_reply_t &reply);
 
-actor_join_reply_t actor_join_reply_from_spot_route (const spot_actor_join_route_reply_t &reply);
+actor_join_reply_t actor_join_reply_from_spot_route (const spot_actor_join_route_reply_t &reply,
+                                                     std::string mesh_name = {});
 
 spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
   const actor_ref_t &actor_ref,
@@ -231,7 +234,8 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
   std::optional<runtime::protocol::actor_route_fence_t> target_fence = std::nullopt,
   const handoff_identity_t *identity = nullptr);
 
-actor_ref_t actor_ref_from_spot_route (const spot_actor_packet_route_request_t &request);
+actor_ref_t actor_ref_from_spot_route (const spot_actor_packet_route_request_t &request,
+                                       std::string mesh_name = {});
 
 actor_bound_session_route_request_t
 make_actor_bound_session_route_request (const actor_ref_t &actor_ref,
@@ -239,9 +243,11 @@ make_actor_bound_session_route_request (const actor_ref_t &actor_ref,
                                         stream_codec_t codec,
                                         const zlink::message_t &payload);
 
-actor_ref_t actor_ref_from_bound_session_route (const actor_bound_session_route_request_t &request);
+actor_ref_t actor_ref_from_bound_session_route (const actor_bound_session_route_request_t &request,
+                                                std::string mesh_name = {});
 actor_ref_t
-actor_ref_from_bound_session_route (const actor_bound_session_bind_route_request_t &request);
+actor_ref_from_bound_session_route (const actor_bound_session_bind_route_request_t &request,
+                                    std::string mesh_name = {});
 
 } // namespace zlink::framework::detail
 

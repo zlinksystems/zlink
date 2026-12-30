@@ -277,7 +277,7 @@ void run_wire_rejection (const json &scenario, wire_transport_t transport)
     actor_gateway.on_create ([&] (const std::string &type, const std::string &id, const auto &) {
         ++actor_creates;
         return fw::result_t<fw::actor_ref_t>::success (detail::actor_ref_access_t::make (
-          fw::node_rid_t::from_string ("login-admission-node"), type, id, 1));
+          fw::node_rid_t::from_string ("login-admission-node"), type, id, 1, {}));
     });
     std::shared_ptr<detail::mesh_node_runtime_t> mesh;
     if (transport == wire_transport_t::core) {

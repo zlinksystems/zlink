@@ -137,7 +137,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ResolvesActorAddress)
         .store_version = "1",
         .payload = zlink::framework::runtime::encode_actor_authority_payload (
           zlink::framework::detail::actor_ref_access_t::make (
-            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-b", 1),
+            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-b", 1, {}),
           "spot-b", 1),
         .object_generation = 1,
         .authority_owner_generation = 1,
@@ -251,9 +251,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SessionBindUsesCallerRefAfterRelocat
     const auto old_owner = claim_test_owner (store, "old-bind-owner");
     const auto new_owner = claim_test_owner (store, "new-bind-owner");
     const auto old_actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7);
+      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7, {});
     const auto new_actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("new-bind-node"), "player", "bind-actor", 7);
+      node_rid_t::from_string ("new-bind-node"), "player", "bind-actor", 7, {});
     authority_snapshot_t authority{
       .store_version = "1",
       .payload = runtime::encode_actor_authority_payload (old_actor, "bind-spot", 1),
@@ -297,7 +297,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SessionBindUsesCallerRefAfterRelocat
     EXPECT_EQ (binding->owner.lease_generation, normal->owner.lease_generation);
     EXPECT_FALSE (resolvers.resolve_actor_session_binding_address (old_actor).result ().value ());
     const auto other_incarnation =
-      detail::actor_ref_access_t::make (new_actor.node_rid (), "player", "bind-actor", 8);
+      detail::actor_ref_access_t::make (new_actor.node_rid (), "player", "bind-actor", 8, {});
     try {
         (void) resolvers.resolve_actor_session_binding_address (other_incarnation)
           .result ()
@@ -314,7 +314,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SessionBindUsesCallerRefAfterRelocat
                                                               "bind-actor", 7, "bind-mesh");
     EXPECT_TRUE (resolvers.resolve_actor_session_binding_address (exact_mesh).result ().value ());
     const auto missing_actor =
-      detail::actor_ref_access_t::make (new_actor.node_rid (), "player", "missing-actor", 7);
+      detail::actor_ref_access_t::make (new_actor.node_rid (), "player", "missing-actor", 7, {});
     const auto missing = resolvers.resolve_actor_session_binding_address (missing_actor).result ();
     ASSERT_FALSE (missing.has_value ());
     EXPECT_EQ (framework_error_kind_t::not_found, missing.error_kind ());
@@ -327,9 +327,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SessionBindRefreshesAuthorityAfterRe
     const auto old_owner = claim_test_owner (store, "old-bind-owner");
     const auto new_owner = old_owner;
     const auto old_actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7);
+      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7, {});
     const auto new_actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7);
+      node_rid_t::from_string ("old-bind-node"), "player", "bind-actor", 7, {});
     authority_snapshot_t authority{
       .store_version = "1",
       .payload = runtime::encode_actor_authority_payload (old_actor, "bind-spot", 1),
@@ -500,7 +500,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RejectsMalformedActorAuthorityPayloa
     EXPECT_EQ (malformed.error_kind (), zlink::framework::framework_error_kind_t::data_lost);
     authority.payload = zlink::framework::runtime::encode_actor_authority_payload (
       zlink::framework::detail::actor_ref_access_t::make (
-        zlink::framework::node_rid_t::from_string ("node"), "player", "actor-observed", 3),
+        zlink::framework::node_rid_t::from_string ("node"), "player", "actor-observed", 3, {}),
       "spot-observed", 2);
     store.set_authority ("zla1:a:14:actor-observed", authority);
     const auto committed = resolvers.resolve_actor_address ("actor-observed").result ().value ();

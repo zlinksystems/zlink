@@ -57,7 +57,7 @@ struct join_claim_fixture_t
     std::shared_ptr<fw::detail::spot_context_state_t> context =
       std::make_shared<fw::detail::spot_context_state_t> ();
     fw::actor_ref_t actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("join-claim-node"), "player", "claim-actor", 1);
+      fw::node_rid_t::from_string ("join-claim-node"), "player", "claim-actor", 1, {});
     fw::detail::spot_node_runtime_t owner{node};
     std::shared_ptr<fw::runtime::serial_execution_queue_t> queue;
 

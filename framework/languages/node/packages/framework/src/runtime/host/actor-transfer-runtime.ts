@@ -1,4 +1,5 @@
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
+import { ZLinkConfigurationException } from '../configuration';
 import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
@@ -199,6 +200,7 @@ export interface ZLinkActorTransferRuntimeOptions {
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
   readonly actorManager: () => ZLinkActorTransferRuntimeActorManager | undefined;
   readonly primaryMeshNode: () => ZLinkBackendMeshNode;
+  readonly meshNode?: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly notifyEntrySpotActorLeft: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
   readonly locationLifecycle: () => ZLinkLocationLifecycle | undefined;
   /** Resolves the authoritative Ready route for a target User/Instance Spot. */
@@ -882,7 +884,7 @@ export class ZLinkActorTransferRuntime {
       encodeAuthorityKey('actor', actor.context.actorId),
       signal
     );
-    const local = this.options.primaryMeshNode().status();
+    const local = this.resolveMeshNode(actor.context.meshName).status();
     if (
       authority.kind !== 'snapshot' ||
       !routingIdsEqual(local.routingId, actorRef.nodeRid) ||
@@ -1052,7 +1054,10 @@ export class ZLinkActorTransferRuntime {
       }
       return { actor, actorRef: actorRef as unknown as ZLinkBackendActorRef };
     }
-    return { actor, actorRef: state.ensureNativeActorRef(this.options.primaryMeshNode()) };
+    return {
+      actor,
+      actorRef: state.ensureNativeActorRef(this.resolveMeshNode(actor.context.meshName))
+    };
   }
 
   commitRoutedActor(actor: ZLinkActor, spotId: RoutingId, spot: ZLinkSpot): void {
@@ -1066,20 +1071,18 @@ export class ZLinkActorTransferRuntime {
       binding.sessionRid !== undefined &&
       binding.bindingGeneration !== undefined
     ) {
-      this.options
-        .primaryMeshNode()
-        .restoreActorSessionBinding?.(
-          actorRef,
-          binding.sessionNodeRid,
-          binding.sessionRid,
-          binding.bindingGeneration,
-          binding
-        );
+      this.resolveMeshNode(actor.context.meshName).restoreActorSessionBinding?.(
+        actorRef,
+        binding.sessionNodeRid,
+        binding.sessionRid,
+        binding.bindingGeneration,
+        binding
+      );
     }
   }
 
   bindRoutedActorRef(actor: ZLinkActor, actorRef: ActorRef): void {
-    const node = this.options.primaryMeshNode();
+    const node = this.resolveMeshNode(actorRef.meshName || actor.context.meshName);
     const localActorRef = node.actorLookup(actor.context.actorId).actor;
     const targetActorRef = {
       actorId: actorRef.actorId,
@@ -1105,7 +1108,7 @@ export class ZLinkActorTransferRuntime {
     if (state === undefined || actorType === undefined || lifecycle === undefined) {
       return;
     }
-    const node = this.options.primaryMeshNode();
+    const node = this.resolveMeshNode(spotMeshName || actor.context.meshName);
     const location = node.actorLookup(actor.context.actorId);
     const spotGeneration = joinedLocation?.spotGeneration ?? location.spotGeneration;
     const membershipEpoch = joinedLocation?.membershipEpoch ?? location.membershipEpoch;
@@ -1313,6 +1316,20 @@ export class ZLinkActorTransferRuntime {
       );
       return;
     }
+  }
+
+  private resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode {
+    const trimmed = meshName?.trim();
+    if (trimmed !== undefined && trimmed.length > 0 && this.options.meshNode !== undefined) {
+      const node = this.options.meshNode(trimmed);
+      if (node === undefined) {
+        throw new ZLinkConfigurationException(
+          `MeshNode '${trimmed}' is not registered on this host.`
+        );
+      }
+      return node;
+    }
+    return this.options.primaryMeshNode();
   }
 }
 

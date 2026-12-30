@@ -30,31 +30,35 @@ internal sealed class ZLinkActorDrainCoordinator(
             return null;
 
         foreach (
-            var actorType in active
-                .Select(static state => state.ActorType)
-                .Where(static actorType => !string.IsNullOrWhiteSpace(actorType))
-                .Distinct(StringComparer.Ordinal)
+            var group in active
+                .Where(static state => !string.IsNullOrWhiteSpace(state.ActorType))
+                .GroupBy(static state => (ActorType: state.ActorType!, MeshName: state.MeshName))
         )
         {
+            var actorType = group.Key.ActorType;
+            var meshName =
+                group.Key.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
+            if (meshName is null)
+                continue;
             var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
-                node.ActorFactories.ContainsKey(actorType!)
+                StringComparer.Ordinal.Equals(
+                    node.SpotMeshChannelName ?? node.SpotNodeName,
+                    meshName
+                )
             );
             if (
-                sourceNode.ActorRelocations[actorType!].PolicyKind
+                sourceNode.ActorRelocations[actorType].PolicyKind
                 == ZLinkObjectRelocationRegistration.DisabledPolicy
             )
                 return ZLinkFrameworkRelocationReason.RelocationDisabled;
             var targets = await ResolveTargetCandidatesAsync(
-                    actorType!,
+                    meshName,
+                    actorType,
                     selection,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            foreach (
-                var state in active.Where(state =>
-                    string.Equals(state.ActorType, actorType, StringComparison.Ordinal)
-                )
-            )
+            foreach (var state in group)
             {
                 if (state.Actor is null || state.NativeActorRef is not { } actorRef)
                     continue;
@@ -97,18 +101,27 @@ internal sealed class ZLinkActorDrainCoordinator(
 
         var states = activeStates.ToArray();
 
-        var targetsByActorType = new Dictionary<string, ZLinkActorDrainCandidate[]>(
-            StringComparer.Ordinal
-        );
+        var targetsByKey = new Dictionary<(string MeshName, string ActorType), ZLinkActorDrainCandidate[]>();
         foreach (
-            var actorType in states
-                .Select(static state => state.ActorType)
-                .Where(static actorType => !string.IsNullOrWhiteSpace(actorType))
-                .Distinct(StringComparer.Ordinal)
+            var key in states
+                .Where(static state => !string.IsNullOrWhiteSpace(state.ActorType))
+                .Select(state => (
+                    MeshName: state.MeshName
+                        ?? ResolveMeshName(runtime.Registration, state.ActorType!)
+                        ?? string.Empty,
+                    ActorType: state.ActorType!
+                ))
+                .Where(static key => key.MeshName.Length > 0)
+                .Distinct()
         )
         {
-            targetsByActorType[actorType!] = (
-                await ResolveTargetCandidatesAsync(actorType!, selection, cancellationToken)
+            targetsByKey[key] = (
+                await ResolveTargetCandidatesAsync(
+                        key.MeshName,
+                        key.ActorType,
+                        selection,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false)
             );
         }
@@ -227,7 +240,12 @@ internal sealed class ZLinkActorDrainCoordinator(
                     ZLinkRelocationCommitKnowledge.NotCommitted,
                     true
                 );
-            if (!targetsByActorType.TryGetValue(actorType, out var targets))
+            var meshName =
+                actorState.MeshName ?? ResolveMeshName(runtime.Registration, actorType);
+            if (
+                meshName is null
+                || !targetsByKey.TryGetValue((meshName, actorType), out var targets)
+            )
                 return ZLinkActorDrainResult.PendingTarget;
             var shellPlan = actorState.LiveActivation?.PerActorShellRelocationPlan;
             var eligible = shellPlan is null
@@ -425,23 +443,30 @@ internal sealed class ZLinkActorDrainCoordinator(
         string actorType
     )
     {
-        var actorNode = registration.SpotNodes.Values.SingleOrDefault(node =>
-            node.ActorFactories.ContainsKey(actorType)
-        );
-        return actorNode is null ? null : actorNode.SpotMeshChannelName ?? actorNode.SpotNodeName;
+        ZLinkSpotNodeRegistration? match = null;
+        foreach (var node in registration.SpotNodes.Values)
+        {
+            if (!node.ActorFactories.ContainsKey(actorType))
+                continue;
+            if (match is not null)
+                return null;
+            match = node;
+        }
+        return match is null ? null : match.SpotMeshChannelName ?? match.SpotNodeName;
     }
 
     private async ValueTask<ZLinkActorDrainCandidate[]> ResolveTargetCandidatesAsync(
+        string meshName,
         string actorType,
         ZLinkRelocationTargetSelection selection,
         CancellationToken cancellationToken
     )
     {
-        var meshName = ResolveMeshName(runtime.Registration, actorType);
-        if (meshName is null)
-            return [];
         var sourceNode = runtime.Registration.SpotNodes.Values.Single(node =>
-            node.ActorFactories.ContainsKey(actorType)
+            StringComparer.Ordinal.Equals(
+                node.SpotMeshChannelName ?? node.SpotNodeName,
+                meshName
+            )
         );
         var sourcePolicy = sourceNode.ActorRelocations[actorType];
         var requiredPolicy = sourcePolicy.PolicyKind switch

@@ -69,7 +69,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
       target.native_node ().transport ().topology ().local_descriptor ();
     const auto target_rid = target.status ().routing_id ();
     const actor_ref_t actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string (target_rid.to_string ()), "bound.actor", "bound-actor", 7);
+      node_rid_t::from_string (target_rid.to_string ()), "bound.actor", "bound-actor", 7, {});
     const runtime::spot_address_t route{"m6b-mesh",
                                         target_rid,
                                         {},
@@ -333,7 +333,7 @@ void verify_local_session_binding_uses_location_authority ()
     using namespace zlink::framework;
 
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("target-node"),
-                                                         "PlayerActor", "reconnected-player", 7);
+                                                         "PlayerActor", "reconnected-player", 7, {});
     const runtime::stateful::object_ref_t materialized{
       runtime::stateful::object_kind_t::actor, "reconnected-player", 7, 3, "mesh", "target-node"};
     const runtime::spot_address_t route{

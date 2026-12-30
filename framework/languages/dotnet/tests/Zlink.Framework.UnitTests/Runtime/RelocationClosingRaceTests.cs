@@ -1209,6 +1209,7 @@ public sealed class RelocationClosingRaceTests
             registration
         );
         var context = await staging.ReadStageContextAsync(
+            MeshName,
             prepare,
             completeEnvelope,
             CancellationToken.None

@@ -572,7 +572,10 @@ export class ZLinkFrameworkRuntimeHost
         };
       },
       confirmRemoteActorSessionBinding: (actor, signal, options) => {
-        const sessionNode = this.spotNodeRuntime?.primaryMeshNode;
+        const sessionNode =
+          actor.meshName.length > 0
+            ? this.spotNodeRuntime?.meshNode(actor.meshName)
+            : this.spotNodeRuntime?.primaryMeshNode;
         return sessionNode === undefined
           ? Promise.resolve()
           : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(actor, signal, options);
@@ -843,6 +846,7 @@ export class ZLinkFrameworkRuntimeHost
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
       primaryMeshNode: () => this.requirePrimaryMeshNode(),
+      meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       notifyEntrySpotActorLeft: (actor, signal) =>
         this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,

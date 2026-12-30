@@ -802,7 +802,7 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     auto actor_manager = actor_gateway.manager ();
     zlink::framework::detail::session_actor_manager_access_t::attach (actor_manager, actor_stream);
     auto actor_ref = zlink::framework::detail::actor_ref_access_t::make (
-      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "slot-actor", 1);
+      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "slot-actor", 1, {});
     const auto first_bind = actor_manager.bind (actor_ref).async ().result ();
     const auto repeated_bind = actor_manager.bind (actor_ref).async ().result ();
     const auto bound_control_deadline =
@@ -884,19 +884,19 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
       });
     auto publish_actor = zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor",
-      "publish-after-bound", 1);
+      "publish-after-bound", 1, {});
     if (!actor_manager.bind (std::move (publish_actor)).async ().result () || !hidden_until_bound
         || !actor_manager.find ("publish-after-bound"))
         return 300;
     for (std::uint32_t slot = 3; slot <= std::numeric_limits<std::uint16_t>::max (); ++slot) {
         auto next_actor = zlink::framework::detail::actor_ref_access_t::make (
           zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor",
-          "slot-actor-" + std::to_string (slot), 1);
+          "slot-actor-" + std::to_string (slot), 1, {});
         if (!actor_manager.bind (std::move (next_actor)).async ().result ())
             return 301;
     }
     auto exhausted_actor = zlink::framework::detail::actor_ref_access_t::make (
-      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "slot-overflow", 1);
+      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "slot-overflow", 1, {});
     const auto exhausted = actor_manager.bind (std::move (exhausted_actor)).async ().result ();
     if (exhausted || exhausted.error_kind () != framework_error_kind_t::invalid_operation)
         return 302;
@@ -1134,7 +1134,7 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
       slot_session, slot_stream, queued_slot_header, zlink::message_t::from ("queued-slot"),
       [slot_packet_source] (const auto &result) { slot_packet_source->set_value (result); });
     auto slot_ref = zlink::framework::detail::actor_ref_access_t::make (
-      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "queued-actor", 1);
+      zlink::framework::node_rid_t::from_string ("actor-node"), "PlayerActor", "queued-actor", 1, {});
     const auto slot_bound = slot_manager.bind (std::move (slot_ref)).async ().result ();
     slot_blocker.resume ();
     const auto blocker_done =

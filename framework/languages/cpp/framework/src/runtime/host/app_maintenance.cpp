@@ -279,13 +279,13 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
         auto &store = provider.get_required<location_repository_t> ();
         auto &live = provider.get_required<runtime::live_location_reader_t> ();
 
-        std::set<std::string> local_rids;
+        std::set<std::pair<std::string, std::string>> local_identities;
         std::optional<std::int64_t> source_application_version;
         for (const auto &node : state.route_mesh_nodes) {
             if (node) {
                 const auto rid = co_await node->routing_id_async ();
                 if (rid)
-                    local_rids.insert (rid->to_hex ());
+                    local_identities.emplace (node->mesh_name (), rid->to_hex ());
             }
         }
 
@@ -381,7 +381,7 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
 
             bool replacement = false;
             for (const auto &candidate : descriptors) {
-                if (local_rids.contains (candidate.rid.to_hex ())
+                if (local_identities.contains ({node_mesh, candidate.rid.to_hex ()})
                     || candidate.lifecycle_generation == 0)
                     continue;
                 const auto candidate_lifetime =

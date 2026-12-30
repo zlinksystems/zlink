@@ -101,7 +101,7 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     ASSERT_TRUE (bound);
     const auto actor =
       fw::detail::actor_ref_access_t::make (fw::node_rid_t::from_string (first_rid), actor_type,
-                                            actor_id, bound->actor.object_generation);
+                                            actor_id, bound->actor.object_generation, {});
     const auto route = services.get_required<fw::detail::actor_gateway_runtime_t> ()
                          .bound_session_route_async (actor)
                          .result ()

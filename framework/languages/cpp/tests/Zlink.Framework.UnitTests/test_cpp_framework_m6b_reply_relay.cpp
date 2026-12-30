@@ -467,7 +467,7 @@ void verify_durable_reply_relay_single_winner ()
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
-                                                         "player", "replay-player", 7);
+                                                         "player", "replay-player", 7, {});
     auto pushes = std::make_shared<std::atomic_uint> (0);
     auto preceding = std::make_shared<task_completion_source_t<void>> ();
     std::promise<void> submitting;
@@ -714,7 +714,7 @@ void verify_durable_reply_relay_single_winner ()
     // A and B are different bindings on the same due scan. Command 46
     // retires A while B runs first in the second case.
     const auto other_actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
-                                                               "player", "other-player", 8);
+                                                               "player", "other-player", 8, {});
     const auto other_client = zlink::routing_id_t::from ("other-client");
     assert (gateway.record_bound_session_route (other_actor,
                                                 zlink::routing_id_t::from ("session-owner"), {},
@@ -1248,7 +1248,7 @@ static void verify_unsent_reply_releases_expired_writer ()
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("owner"),
-                                                         "player", "replay-player", 7);
+                                                         "player", "replay-player", 7, {});
     auto pushes = std::make_shared<std::atomic_uint> (0);
     assert (gateway.bind_session_sink (
       actor, [pushes] (std::string, stream_codec_t, const zlink::message_t &) {

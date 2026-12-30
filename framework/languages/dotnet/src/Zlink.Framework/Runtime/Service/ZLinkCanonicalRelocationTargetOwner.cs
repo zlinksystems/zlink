@@ -19,7 +19,8 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
     Func<bool>? targetOwnerAdmissionOpen = null,
     Func<RoutingId, ulong, Pb.ActorLeft, Task>? submitSourceMembershipLeave = null,
-    Action<RoutingId, ulong>? retireSourceMembershipNotices = null
+    Action<RoutingId, ulong>? retireSourceMembershipNotices = null,
+    string? localMeshName = null
 ) : ICanonicalRelocationTarget
 {
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =
@@ -168,7 +169,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 waiting.Token.ThrowIfCancellationRequested();
                 if (kind != ZLinkPlacementObjectKind.Actor && targetRuntime is not null)
                     context = await targetRuntime
-                        .ReadStageContextAsync(prepare, envelope, waiting.Token)
+                        .ReadStageContextAsync(localMeshName, prepare, envelope, waiting.Token)
                         .ConfigureAwait(false);
                 waiting.Token.ThrowIfCancellationRequested();
                 ZLinkAuthorityKey[] keys = context is null

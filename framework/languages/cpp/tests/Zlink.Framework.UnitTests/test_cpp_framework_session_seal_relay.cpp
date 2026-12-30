@@ -163,7 +163,7 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
     ASSERT_TRUE (native);
 
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("seal-relay-target"),
-                                                 "player", "seal-relay-actor", 7);
+                                                 "player", "seal-relay-actor", 7, {});
     const stateful::object_ref_t actor_object{stateful::object_kind_t::actor,
                                               "seal-relay-actor",
                                               7,
@@ -212,7 +212,7 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
     stateful::stream_barrier_t other_barrier;
     if (!close_owner && !request_timeout) {
         const auto other_actor = actor_ref_access_t::make (
-          node_rid_t::from_string ("seal-relay-target"), "player", "seal-other-actor", 7);
+          node_rid_t::from_string ("seal-relay-target"), "player", "seal-other-actor", 7, {});
         auto other_object = actor_object;
         other_object.key = "seal-other-actor";
         const auto [other_error, other_binding] =
@@ -606,7 +606,7 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {},
                                                std::move (relay_source));
     });
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string (target_rid.to_string ()),
-                                                 "player", object->key, object->object_generation);
+                                                 "player", object->key, object->object_generation, {});
     auto manager = gateway.manager ();
     auto result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (result);
@@ -753,7 +753,7 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
     node->actor_factories.emplace ("player", std::move (factory));
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("seal-dedup-owner"),
-                                                 "player", "seal-dedup-actor", 1);
+                                                 "player", "seal-dedup-actor", 1, {});
     const std::string actor_key = "player:seal-dedup-actor";
     node->actor_instances.emplace (actor_key, std::make_shared<int> (7));
     node->actor_spot_ids.emplace (actor_key, spot->spot_id);
@@ -1121,7 +1121,7 @@ TEST (FrameworkSessionSealRelay, bound_request_to_relocated_local_actor_keeps_bi
     factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
     node->actor_factories.emplace ("player", std::move (factory));
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("relocated-owner"),
-                                                 "player", "relocated-actor", 1);
+                                                 "player", "relocated-actor", 1, {});
     const std::string actor_key = "player:relocated-actor";
     node->actor_instances.emplace (actor_key, std::make_shared<int> (7));
     node->actor_spot_ids.emplace (actor_key, spot->spot_id);

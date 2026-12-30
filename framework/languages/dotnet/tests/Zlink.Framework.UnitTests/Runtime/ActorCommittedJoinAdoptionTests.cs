@@ -419,7 +419,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         );
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
 
         // Keep rule 4 peer confirmation pending while OwnerLeaseRenewed completes, so
@@ -474,7 +474,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(1, Volatile.Read(ref executionOpenedAfterStall));
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
@@ -655,7 +655,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(1, Volatile.Read(ref leaseRenewedCount));
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
@@ -831,7 +831,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(0, Volatile.Read(ref leaseRenewedCount));
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
@@ -1009,7 +1009,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(7, probe);
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(
@@ -1203,7 +1203,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(7, probe);
         Assert.Equal(
             0,
-            target.Runtime.GetSpotNodeRuntime(target.LocalNodeRid).ActivationAdmission.Active
+            target.Runtime.GetSpotNodeRuntime(MeshName, target.LocalNodeRid).ActivationAdmission.Active
         );
         Assert.Equal(0, target.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
         Assert.True(

@@ -77,7 +77,7 @@ void expect_queued_push_unavailable (binding_loss_t loss)
     gateway.bind_serializers (serializers);
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "lost-route-actor", 1);
+                                                         "player", "lost-route-actor", 1, {});
     const auto owner = zlink::routing_id_t::from ("owner-node");
     const auto session_rid = zlink::routing_id_t::from ("lost-route-session");
     auto gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
@@ -195,7 +195,7 @@ void expect_held_stream_push (held_stream_action_t action)
     auto stream = streams.open_session ("fifo-close");
     detail::session_actor_manager_access_t::attach (manager, stream);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "fifo-close-actor", 1);
+                                                         "player", "fifo-close-actor", 1, {});
     std::promise<void> entered;
     std::promise<void> release;
     auto release_writer = release.get_future ();
@@ -514,7 +514,7 @@ TEST (RoutePayloadOwnership, StreamlessSessionBindLeavesNoProvisionalBinding)
     gateway.bind_serializers (serializers);
     auto original = gateway.manager ();
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "streamless-bind-actor", 1);
+                                                         "player", "streamless-bind-actor", 1, {});
 
     // Exercise the no-record and existing-record branches before attaching a STREAM.
     ASSERT_TRUE (original.bind (actor).async ().result ());
@@ -609,7 +609,7 @@ TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "unbound-actor", 1);
+                                                         "player", "unbound-actor", 1, {});
     auto session = gateway.actor_context (actor).bound_session ();
     EXPECT_EQ (session.send (42).async ().result ().error_kind (),
                framework_error_kind_t::invalid_operation);
@@ -630,7 +630,7 @@ TEST (RoutePayloadOwnership, NativeBoundSessionSnapshotCannotEnqueueAfterUnbind)
     auto stream = streams.open_session ("native-fifo");
     detail::session_actor_manager_access_t::attach (manager, stream);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "native-fifo-actor", 1);
+                                                         "player", "native-fifo-actor", 1, {});
     const object_ref_t ref{object_kind_t::actor, "native-fifo-actor", 1, 1, "mesh", "actor-node"};
     auto registry = std::make_shared<stream_session_registry_t> (
       [ref] (const std::string &) { return std::make_optional (ref); });
@@ -679,7 +679,7 @@ TEST (RoutePayloadOwnership, RemoteBoundSessionSnapshotCannotEnqueueAfterReplace
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "remote-fifo-actor", 1);
+                                                         "player", "remote-fifo-actor", 1, {});
     ASSERT_TRUE (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("old-owner"),
                                                      {}, zlink::routing_id_t::from ("old-session"),
                                                      1, 1, 1, 1));
@@ -712,7 +712,7 @@ TEST (RoutePayloadOwnership, InlineBoundSessionCompletionDoesNotReenterFifo)
     auto streams = detail::stream_runtime_t::from (builder);
     auto stream = streams.open_session ("inline-fifo");
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "inline-fifo-actor", 1);
+                                                         "player", "inline-fifo-actor", 1, {});
     std::promise<void> entered;
     std::promise<void> release;
     auto release_writer = release.get_future ();
@@ -765,7 +765,7 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionPushRejectsStoppedExecutorAsShu
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "stopped-executor", 1);
+                                                         "player", "stopped-executor", 1, {});
     gateway.on_bound_session_send ([] (const actor_ref_t &,
                                        const detail::actor_bound_session_route_t &,
                                        const detail::stream_header_t &, const zlink::message_t &,
@@ -867,7 +867,7 @@ void expect_core_close_push (bool expired, framework_error_kind_t kind)
           return task_t<void> (result_t<void>::success ());
       });
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "core-close-actor", 1);
+                                                         "player", "core-close-actor", 1, {});
     ASSERT_TRUE (manager.bind (actor).async ().result ());
     auto session = gateway.actor_context (actor).bound_session ();
     auto held =

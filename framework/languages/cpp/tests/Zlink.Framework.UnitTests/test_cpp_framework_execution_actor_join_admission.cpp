@@ -90,7 +90,7 @@ bool verify_remote_actor_prepare_is_idempotent (bool contend_node_lane)
 
     spot_node_runtime_t owner (node);
     const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-1", 7);
+      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-1", 7, {});
     auto store = std::make_shared<wire_actor_join_authority_store_t> ();
     store->snapshot = authority_snapshot_t{
       .store_version = "actor-prepare-v1",
@@ -245,7 +245,7 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     const auto source_rid = zlink::routing_id_t::from (std::string ("wire-join-source"));
     auto store = std::make_shared<wire_actor_join_authority_store_t> ();
     const auto stored_actor = actor_ref_access_t::make (
-      node_rid_t::from_string ("wire-join-source"), "player", "actor-1", 7);
+      node_rid_t::from_string ("wire-join-source"), "player", "actor-1", 7, {});
     store->snapshot = authority_snapshot_t{
       .store_version = "wire-join-v1",
       .payload = runtime::encode_actor_authority_payload (stored_actor, "source-spot", 1),
@@ -557,7 +557,7 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
     auto second_snapshot = *actor_snapshot;
     second_snapshot.payload = runtime::encode_actor_authority_payload (
       actor_ref_access_t::make (node_rid_t::from_string ("wire-join-source"), "player", "actor-2",
-                                7),
+                                7, {}),
       "source-spot", 1);
     store->snapshot = second_snapshot;
     auto second_promise =
@@ -719,7 +719,7 @@ bool verify_target_commit_stages_source_prefix_before_live_dispatch ()
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
-                                                  "actor-cutover-order", 7);
+                                                  "actor-cutover-order", 7, {});
     pending_actor_admission_t admission{.actor_key = "player:actor-cutover-order",
                                         .source_actor = source,
                                         .source_spot_id = "source-spot",
@@ -759,7 +759,7 @@ bool verify_actor_join_parks_arrivals_before_restore ()
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
-                                                  "actor-prewarm", 7);
+                                                  "actor-prewarm", 7, {});
     pending_actor_admission_t admission{.actor_key = "player:actor-prewarm",
                                         .source_actor = source,
                                         .source_spot_id = "source-spot",
@@ -843,7 +843,7 @@ bool verify_actor_join_newest_attempt_replaces_pending_admission ()
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
-                                                  "actor-evict", 7);
+                                                  "actor-evict", 7, {});
     pending_actor_admission_t first{.actor_key = "player:actor-evict",
                                     .source_actor = source,
                                     .source_spot_id = "source-spot",
@@ -909,7 +909,7 @@ bool verify_actor_join_fail_commit_clears_target_backlog ()
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
     const auto source =
-      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-fail", 7);
+      actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player", "actor-fail", 7, {});
     pending_actor_admission_t admission{.actor_key = "player:actor-fail",
                                         .source_actor = source,
                                         .source_spot_id = "source-spot",
@@ -980,7 +980,7 @@ bool verify_actor_join_newest_attempt_replaces_target_slot ()
     actor_transfer_coordinator_t coordinator;
     std::vector<handoff_packet_t> discarded;
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
-                                                  "actor-evict-live", 7);
+                                                  "actor-evict-live", 7, {});
     const std::string key = "player:actor-evict-live";
     pending_actor_admission_t first{.actor_key = key,
                                     .source_actor = source,
@@ -1049,7 +1049,7 @@ bool verify_actor_join_source_slot_drains_before_target_commit ()
 
     actor_transfer_coordinator_t coordinator;
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("remote-source"),
-                                                  "player", "entry-return", 7);
+                                                  "player", "entry-return", 7, {});
     const pending_actor_admission_t admission{.actor_key = "player:entry-return",
                                               .source_actor = source,
                                               .source_spot_id = "remote-spot",

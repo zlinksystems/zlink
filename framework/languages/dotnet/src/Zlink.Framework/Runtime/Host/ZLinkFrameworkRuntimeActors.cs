@@ -31,7 +31,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         var node = GetMeshNodeRuntime(meshName).Node;
         if (sessionOwnerNode == node.RoutingId)
         {
-            var response = await SealCanonicalSessionActorRouteAsync(seal, cancellationToken)
+            var response = await SealCanonicalSessionActorRouteAsync(
+                    meshName,
+                    seal,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             if (response is { } reply)
                 return reply;
@@ -614,9 +618,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         var descriptors = await resolver
             .ListLiveMeshNodesAsync(meshName, cancellationToken)
             .ConfigureAwait(false);
-        var localNodeRids = Registration
-            .SpotNodes.Values.Select(static node => node.EffectiveRoutingId)
-            .ToHashSet();
         var mesh = GetMeshNodeRuntime(meshName).Node;
         var admitted = ZLinkMeshNodeTargetAvailability.FilterAdmitted(
             mesh.RoutingId,
@@ -626,7 +627,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
         return admitted
             .Where(candidate =>
-                !localNodeRids.Contains(candidate.Rid)
+                candidate.Rid != mesh.RoutingId
                 && candidate.State == ZLinkFrameworkRuntimeState.Serving
                 && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
                 && candidate.PlacementWeight > 0
@@ -944,6 +945,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         if (actorState.Handoff.TryBeginSourceMembershipLeave(request.HandoffId))
             await SubmitCanonicalSourceMembershipLeaveAsync(
+                    actorState.MeshName!,
                     actorRef.NodeRid,
                     request,
                     previousMembership,
@@ -958,6 +960,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     internal async ValueTask SubmitCanonicalSourceMembershipLeaveAsync(
+        string meshName,
         RoutingId targetNodeRid,
         ZLinkRemoteActorJoinRequest request,
         (string SpotId, ulong ObjectGeneration)? previousMembership,
@@ -969,7 +972,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             if (
                 previousMembership is not { } membership
-                || GetSpotNodeRuntime(targetNodeRid).Node
+                || GetSpotNodeRuntime(meshName, targetNodeRid).Node
                     is not IZLinkBackendCanonicalRelocation transport
             )
                 throw new InvalidOperationException(
@@ -1906,7 +1909,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                             target.UserSpot?.ObjectGeneration
                             ?? target.EntrySpot?.ObjectGeneration
                             ?? 0;
-                        var targetNodeGeneration = GetSpotNodeRuntime(target.NodeRid)
+                        var targetNodeGeneration = GetSpotNodeRuntime(
+                                target.MeshName,
+                                target.NodeRid
+                            )
                             .Node.MeshStatus()
                             .LifecycleGeneration;
                         var canonical = request.Canonical;
@@ -2181,9 +2187,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             && string.Equals(entrySpot.SpotId, spotId, StringComparison.Ordinal)
         );
         if (entryNode?.EntrySpotActivation is { } entrySpot)
-            return new ActorHandoffTarget(spotId, entryNode.Node.RoutingId, null, entrySpot);
+            return new ActorHandoffTarget(
+                spotId,
+                ResolveSpotNodeMeshName(entryNode),
+                entryNode.Node.RoutingId,
+                null,
+                entrySpot
+            );
         var userSpot = _spots.GetActivationBySpotId(state, spotId);
-        return new ActorHandoffTarget(spotId, userSpot.NodeRid, userSpot, null);
+        return new ActorHandoffTarget(spotId, userSpot.MeshName, userSpot.NodeRid, userSpot, null);
     }
 
     /// <summary>
@@ -2368,7 +2380,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var nodeGeneration = GetSpotNodeRuntime(target.NodeRid)
+        var nodeGeneration = GetSpotNodeRuntime(target.MeshName, target.NodeRid)
             .Node.MeshStatus()
             .LifecycleGeneration;
         var spotGeneration =
@@ -2900,12 +2912,14 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal readonly record struct ActorHandoffTarget(
         string TargetRid,
+        string MeshName,
         RoutingId NodeRid,
         ZLinkSpotActivation? UserSpot,
         ZLinkEntrySpotActivation? EntrySpot
     );
 
     internal async ValueTask ApplyBoundSessionBindAsync(
+        string meshName,
         RoutingId targetNodeRid,
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
@@ -2915,8 +2929,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var nodeRuntime = GetSpotNodeRuntime(targetNodeRid);
-        var meshName = ResolveSpotNodeMeshName(nodeRuntime);
+        var nodeRuntime = GetSpotNodeRuntime(meshName, targetNodeRid);
         var sessionOwner = await ResolveSessionOwnerAsync(
                 nodeRuntime,
                 meshName,
@@ -3814,20 +3827,22 @@ internal sealed partial class ZLinkFrameworkRuntime
     ) => _actorBoundSessionCoordinator.SealSessionRouteAsync(request, cancellationToken);
 
     internal ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealCanonicalSessionActorRouteAsync(
+        string meshName,
         ZLinkServiceWireCodec.SessionRelocationSealRecord request,
         CancellationToken cancellationToken
     ) =>
         _actorBoundSessionCoordinator.SealCanonicalSessionRouteAsync(
             request,
             cancellationToken,
-            () => RequestSessionRelocationTargetRoute(request)
+            () => RequestSessionRelocationTargetRoute(meshName, request)
         );
 
     private void RequestSessionRelocationTargetRoute(
+        string meshName,
         ZLinkServiceWireCodec.SessionRelocationSealRecord request
     )
     {
-        var node = TryGetSpotNodeRuntime(request.Session.SessionOwnerNodeRid);
+        var node = TryGetSpotNodeRuntime(meshName, request.Session.SessionOwnerNodeRid);
         if (
             _autoConnect is null
             || node is null
@@ -4430,12 +4445,24 @@ internal sealed partial class ZLinkFrameworkRuntime
         ulong requestId,
         uint flags,
         string? replyCapability,
-        IReadOnlyList<Message> parts
+        IReadOnlyList<Message> parts,
+        string? actorMeshName = null
     )
     {
-        var nodeRuntime = actor.NodeRid.IsEmpty
-            ? GetActorClientSpotNodeRuntime()
-            : GetSpotNodeRuntime(actor.NodeRid);
+        var resolvedMesh =
+            actorMeshName
+            ?? (
+                _actorSessionManager._actorSessions.TryGet(
+                    ZLinkActorId.FromBoundary(actor.ActorId, nameof(actor)),
+                    out var actorState
+                )
+                    ? actorState.MeshName
+                    : null
+            );
+        var nodeRuntime =
+            actor.NodeRid.IsEmpty || string.IsNullOrEmpty(resolvedMesh)
+                ? GetActorClientSpotNodeRuntime()
+                : GetSpotNodeRuntime(resolvedMesh, actor.NodeRid);
         var replyDeadlineUnixMs = 0UL;
         var preservedReplyNodeRid = default(RoutingId);
         var capabilityResolved =

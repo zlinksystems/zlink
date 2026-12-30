@@ -141,7 +141,7 @@ task_t<mesh_node_descriptor_t>
 mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
                                                    std::chrono::steady_clock::time_point deadline)
 {
-    const auto source = co_await find_local_actor_node_async (actor.node_rid ());
+    const auto source = co_await find_local_actor_node_async (actor.mesh_name (), actor.node_rid ());
     if (!source)
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");

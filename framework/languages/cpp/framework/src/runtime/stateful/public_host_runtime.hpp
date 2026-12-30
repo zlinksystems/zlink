@@ -1013,10 +1013,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
 
     static actor_ref_t remote_actor_ref (const zlink::routing_id_t &node,
                                          std::string actor_id,
-                                         std::uint64_t generation)
+                                         std::uint64_t generation,
+                                         std::string mesh_name = {})
     {
         return ::zlink::framework::detail::actor_ref_access_t::make (
-          node_rid_t::from_string (node.to_string ()), {}, std::move (actor_id), generation);
+          node_rid_t::from_string (node.to_string ()), {}, std::move (actor_id), generation,
+          std::move (mesh_name));
     }
 
     task_t<std::optional<stateful::object_ref_t>>

@@ -426,7 +426,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
 {
     const auto actor_node = zlink::routing_id_t::from ("seal-actor-owner");
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string (actor_node.to_string ()),
-                                                 "player", "seal-actor", 7);
+                                                 "player", "seal-actor", 7, {});
     constexpr std::uint64_t actor_authority_generation = 11;
     constexpr std::uint64_t actor_node_generation = 1;
     constexpr std::uint64_t session_owner_lease_generation = 17;
@@ -537,7 +537,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
     const auto actor_node = zlink::routing_id_t::from ("publication-actor");
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string (actor_node.to_string ()),
-                                                 "player", "publication-actor", 7);
+                                                 "player", "publication-actor", 7, {});
     const stateful::object_ref_t object{
       stateful::object_kind_t::actor, "publication-actor", 7, 11, "mesh", actor_node.to_string ()};
     const auto old_connection = owner->sessions ().open ("old-publication-session");

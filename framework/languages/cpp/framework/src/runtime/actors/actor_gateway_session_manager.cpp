@@ -155,7 +155,7 @@ result_t<session_actor_t> session_actor_manager_t::create_erased (
     } else {
         ref = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (std::string (detail::local_actor_node_placeholder)), actor_type,
-          actor_id, 1);
+          actor_id, 1, {});
     }
     detail::actor_record_t record{*ref, false, {}};
     record.create_payload = std::move (request);

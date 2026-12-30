@@ -247,13 +247,23 @@ export class ZLinkActorRuntimeOptionsFactory {
       shutdownSignal: this.options.shutdownSignal(),
       metrics: this.options.metrics,
       admission: this.options.admission,
-      nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
+      nativeActorNodeProvider: (meshName?: string) => {
+        const trimmed = meshName?.trim();
+        return trimmed !== undefined && trimmed.length > 0
+          ? this.options.meshNode(trimmed)
+          : this.options.primaryMeshNodeOrUndefined();
+      },
       sessionBindingNode,
       projectBoundSession: (actor, meshName) => {
         const projection = projectBoundSession(actor, meshName);
         return projection === unresolvedSessionRoute ? null : projection;
       },
-      nativeActorCompletionTableProvider: this.options.primaryMeshCompletions,
+      nativeActorCompletionTableProvider: (meshName?: string) => {
+        const trimmed = meshName?.trim();
+        return trimmed !== undefined && trimmed.length > 0
+          ? this.options.meshCompletions(trimmed)
+          : this.options.primaryMeshCompletions();
+      },
       locationLifecycle: this.options.locationLifecycle(),
       boundSessionFactory: (actorId, owner) =>
         new ZLinkNativeFallbackBoundSession({
@@ -326,8 +336,12 @@ export class ZLinkActorRuntimeOptionsFactory {
           reportError: this.options.reportBoundSessionSendError,
           flowCreationEnabled: this.options.flowCreationEnabled
         }),
-      actorCreatedNodeRidProvider: () => {
-        const node = this.options.primaryMeshNodeOrUndefined();
+      actorCreatedNodeRidProvider: (meshName?: string) => {
+        const trimmed = meshName?.trim();
+        const node =
+          trimmed !== undefined && trimmed.length > 0
+            ? this.options.meshNode(trimmed)
+            : this.options.primaryMeshNodeOrUndefined();
         return node === undefined ? undefined : String(node.status().routingId);
       },
       actorRefResolver: {

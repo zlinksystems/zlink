@@ -509,7 +509,7 @@ TEST_P (IsolatedHandler, ObjectCreatedAfterAttemptStartIsSkippedAndAcknowledged)
                 detail::record_actor_generation_unlocked (*node, member, 2);
                 node->set_actor_instance (member,
                                           ::zlink::framework::detail::actor_ref_access_t::make (
-                                            spot->node_rid, "player", "isolated-actor", 2),
+                                            spot->node_rid, "player", "isolated-actor", 2, {}),
                                           std::make_shared<int> (1));
             });
             recreated_queue = queue;
@@ -661,7 +661,7 @@ TEST_P (IsolatedHandler, NewObjectRemainsProtectedAcrossWriteConflictRetry)
                 detail::record_actor_generation_unlocked (*node, member, 2);
                 node->set_actor_instance (member,
                                           ::zlink::framework::detail::actor_ref_access_t::make (
-                                            spot->node_rid, "player", "isolated-actor", 2),
+                                            spot->node_rid, "player", "isolated-actor", 2, {}),
                                           std::make_shared<int> (1));
             });
             recreated_queue = queue;
@@ -1019,7 +1019,7 @@ TEST_P (IsolatedSpotHandler, PostWatermarkMemberActorDefersPreWatermarkSpot)
         detail::record_actor_generation_unlocked (*node, member, 2);
         node->set_actor_instance (member,
                                   ::zlink::framework::detail::actor_ref_access_t::make (
-                                    spot->node_rid, "player", "isolated-actor", 2),
+                                    spot->node_rid, "player", "isolated-actor", 2, {}),
                                   std::make_shared<int> (2));
     });
     const auto spot_key = spot_authority_key ("isolated-spot").value;

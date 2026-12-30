@@ -215,7 +215,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     )
     {
         if (
-            runtime.GetSpotNodeRuntime(reservation.Inventory.SourceNodeRid).Node
+            runtime.GetSpotNodeRuntime(
+                reservation.Inventory.MeshName,
+                reservation.Inventory.SourceNodeRid
+            ).Node
             is IZLinkBackendCanonicalRelocation canonical
         )
         {
@@ -651,13 +654,19 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
-        var context = await ReadStageContextAsync(prepare, envelope, cancellationToken)
+        var context = await ReadStageContextAsync(
+                null,
+                prepare,
+                envelope,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         await StageCanonicalInboundAsync(context, envelope, sourceNodeRid, cancellationToken, null)
             .ConfigureAwait(false);
     }
 
     internal async ValueTask<ZLinkCanonicalSpotStageContext> ReadStageContextAsync(
+        string? targetMeshName,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         CancellationToken cancellationToken
@@ -672,10 +681,23 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var stableType = await ResolveCanonicalSpotStableTypeAsync(prepare, cancellationToken)
             .ConfigureAwait(false);
         var isInstance = prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot;
+        var resolvedMeshName =
+            targetMeshName
+            ?? registration
+                .SpotNodes.Values.Single(node =>
+                    node.EffectiveRoutingId == prepare.Target.NodeRid
+                )
+                .SpotMeshChannelName
+            ?? registration
+                .SpotNodes.Values.Single(node =>
+                    node.EffectiveRoutingId == prepare.Target.NodeRid
+                )
+                .SpotNodeName;
         var isShell =
             isInstance
             || registration.SpotNodes.Values.Any(node =>
-                node.EffectiveRoutingId == prepare.Target.NodeRid
+                (node.SpotMeshChannelName ?? node.SpotNodeName) == resolvedMeshName
+                && node.EffectiveRoutingId == prepare.Target.NodeRid
                 && node.SpotRelocations.TryGetValue(stableType, out var spot)
                 && node.UserSpotFactoryOptions.TryGetValue(spot.InstanceType, out var options)
                 && options.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor
@@ -688,7 +710,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             envelope.AggregateId,
             envelope.AggregateGeneration,
             prepare.TargetAttemptGeneration,
-            runtime.GetSpotNodeRuntime(prepare.Target.NodeRid).Node.MeshStatus().MeshName,
+            runtime
+                .GetSpotNodeRuntime(resolvedMeshName, prepare.Target.NodeRid)
+                .Node.MeshStatus()
+                .MeshName,
             prepare.SourceNodeRid.ToHex(),
             prepare.SourceNodeGeneration,
             prepare.Coordinator.OwnerId,
@@ -1504,7 +1529,10 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         await CleanupExpiredAsync().ConfigureAwait(false);
         if (sourceNodeRid.ToHex() != request.SourceNodeRid)
             return false;
-        var targetNode = runtime.GetSpotNodeRuntime(RoutingId.FromHex(request.TargetNodeRid));
+        var targetNode = runtime.GetSpotNodeRuntime(
+            request.MeshName,
+            RoutingId.FromHex(request.TargetNodeRid)
+        );
         var targetStatus = targetNode.Node.MeshStatus();
         var localOwner = runtime.LocationLifecycle?.OwnerToken;
         if (

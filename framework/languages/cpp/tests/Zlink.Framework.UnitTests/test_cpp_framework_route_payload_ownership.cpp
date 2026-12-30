@@ -1602,7 +1602,7 @@ TEST (RoutePayloadOwnership, ActorSendWithoutTerminalPreservesIngressHeaderAndFr
     runtime::host::ready_record_t owner;
     owner.owner_kind = runtime::host::owner_kind_t::actor;
     owner.actor =
-      detail::actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "actor", 1);
+      detail::actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "actor", 1, {});
     runtime::host::receive_record_t record;
     record.kind = runtime::host::record_kind_t::actor_send;
     runtime::messaging::envelope_header_t header;
@@ -1996,7 +1996,7 @@ void verify_spot_bound_session_send (bool reject_unreliable)
         {});
     detail::actor_gateway_runtime_t gateway;
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "actor", 1);
+                                                         "player", "actor", 1, {});
     const auto user_send =
       client.send_to_node ("mesh", *target_state->routing_id, 42).async ().result ();
     ASSERT_FALSE (user_send);
@@ -2080,7 +2080,7 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionSinkRejectsUnreliablePushAtSubm
     gateway.bind_serializers (serializers);
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "reliable-sink-actor", 1);
+                                                         "player", "reliable-sink-actor", 1, {});
     auto frames = std::make_shared<std::atomic_size_t> (0);
     ASSERT_TRUE (gateway.bind_session_sink (
       actor, [frames] (std::string, stream_codec_t, const zlink::message_t &) {
@@ -2121,7 +2121,7 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteIsUnavailableAtSubmis
     ASSERT_TRUE (state && state->bound_session_sender);
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("native-route-node"), "player", "native-route-actor", 7);
+      node_rid_t::from_string ("native-route-node"), "player", "native-route-actor", 7, {});
     ASSERT_TRUE (
       gateway.record_bound_session_route (actor, node, {}, std::nullopt, 11, 13, 17, 19));
 
@@ -2169,7 +2169,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceAD
     gateway.bind_serializers (serializers);
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "failing-route-actor", 1);
+                                                         "player", "failing-route-actor", 1, {});
     gateway.on_bound_session_send ([] (const actor_ref_t &,
                                        const detail::actor_bound_session_route_t &,
                                        const detail::stream_header_t &, const zlink::message_t &,
@@ -2212,7 +2212,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
     ASSERT_TRUE (app.is_ready ());
     auto &gateway = view->services->get_required<detail::actor_gateway_runtime_t> ();
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                         "player", "shutdown-route-actor", 1);
+                                                         "player", "shutdown-route-actor", 1, {});
     auto entered = std::make_shared<std::promise<void>> ();
     auto entered_future = entered->get_future ();
     auto gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
@@ -2397,7 +2397,7 @@ TEST (RoutePayloadOwnership, MissingActorHandlerRepliesWithStreamError)
     };
     host::ready_record_t owner{.owner_kind = host::owner_kind_t::actor};
     owner.actor =
-      detail::actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "actor", 1);
+      detail::actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "actor", 1, {});
     runtime::messaging::envelope_header_t request;
     request.message_name = "MissingHandler";
     auto parts = detail::encode_actor_packet (request, zlink::message_t::from ("{}")).take_items ();
@@ -2440,7 +2440,7 @@ TEST_P (ActorSendRelayAdmission, CompletesWithoutRemoteReply)
     ASSERT_EQ (1u, source.admitted_peer_count ());
     ASSERT_EQ (1u, target.admitted_peer_count ());
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("wire-target"),
-                                                         "player", "actor", 1);
+                                                         "player", "actor", 1, {});
     runtime::protocol::actor_route_fence_t fence{
       "actor", 1, target_state->routing_id->to_bytes (), target.status ().lifecycle_generation (),
       1,       1};

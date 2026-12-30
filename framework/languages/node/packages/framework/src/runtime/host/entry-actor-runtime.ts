@@ -39,7 +39,11 @@ export class ZLinkEntryActorRuntimeService implements ZLinkEntryActorRuntime {
 
   async commitActorTransaction(actor: ZLinkActor, onJoined: () => Promise<void>): Promise<void> {
     const state = this.options.actorManager()?.getState(actor.context.actorId);
-    const entryNode = this.options.spotNodeRuntime()?.primaryMeshNode;
+    const spotRuntime = this.options.spotNodeRuntime();
+    const entryNode =
+      actor.context.meshName.length > 0
+        ? spotRuntime?.meshNode(actor.context.meshName)
+        : spotRuntime?.primaryMeshNode;
     if (state === undefined) {
       throw new Error(`Entry Spot actor '${actor.context.actorId}' state is not available.`);
     }

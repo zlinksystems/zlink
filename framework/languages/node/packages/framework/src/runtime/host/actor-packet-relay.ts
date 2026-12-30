@@ -79,6 +79,10 @@ export class ZLinkActorPacketRelay {
         const node = options.spotNodeRuntime()?.primaryMeshNode;
         return node === undefined ? undefined : String(node.status().routingId);
       },
+      nodeRidForMesh: (meshName) => {
+        const node = options.spotNodeRuntime()?.meshNode(meshName);
+        return node === undefined ? undefined : String(node.status().routingId);
+      },
       spotRouterChannelIdForMesh:
         spotRouterChannelIdByMesh?.call(options.meshRouters) ?? ((meshName) => meshName)
     });
@@ -452,7 +456,11 @@ export class ZLinkActorPacketRelay {
       return false;
     }
     const actorRef = state.nativeActorRef as ActorRef | undefined;
-    const localNode = this.options.spotNodeRuntime()?.primaryMeshNode;
+    const spotRuntime = this.options.spotNodeRuntime();
+    const localNode =
+      actor.ref.meshName.length > 0
+        ? spotRuntime?.meshNode(actor.ref.meshName)
+        : spotRuntime?.primaryMeshNode;
     const localNodeRid = localNode === undefined ? undefined : String(localNode.status().routingId);
     if (
       actorRef?.nodeRid !== undefined &&

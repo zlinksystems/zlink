@@ -124,6 +124,21 @@ final class ZLinkActorMultiMeshTest {
     }
 
     @Test
+    void unknownMeshNeverFallsBackToPrimaryMeshNode() throws Exception {
+        try (var host = start("first", "second")) {
+            var manager = host.actorManager();
+            assertThrows(
+                    Exception.class,
+                    () -> await(manager.create("missing-a", "first").inMesh("missing").submit()));
+            assertThrows(
+                    Exception.class,
+                    () -> await(manager.create("unspecified-a", "first").submit()));
+            assertTrue(await(manager.find("missing-a")).isEmpty());
+            assertTrue(await(manager.find("unspecified-a")).isEmpty());
+        }
+    }
+
+    @Test
     void sessionOwnerFenceGovernsConnectionClose() throws Exception {
         var store = new ZLinkInMemoryLocationStore();
         var connected = new CompletableFuture<ZLinkSessionContext>();

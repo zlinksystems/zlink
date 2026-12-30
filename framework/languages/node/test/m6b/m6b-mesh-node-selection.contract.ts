@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { ActorRef, RoutingId, ZLinkActor } from '../../packages/framework/src/contracts';
+import { ZLinkConfigurationException } from '../../packages/framework/src/runtime/configuration';
+import { ZLinkRemoteActorPacketTargetStore } from '../../packages/framework/src/runtime/host/remote-actor-packet-target-store';
+import { ZLinkActorTransferRuntime } from '../../packages/framework/src/runtime/host/actor-transfer-runtime';
+import type { ZLinkBackendMeshNode } from '../../packages/framework/src/runtime/backend';
+import type { MeshRouterResolver } from '../../packages/framework/src/runtime/host/mesh-router-resolver';
+
+function makeActorRef(meshName: string, nodeRid: RoutingId): ActorRef {
+  return {
+    actorId: 'actor-1',
+    objectGeneration: 1n,
+    meshName,
+    nodeRid
+  };
+}
+
+test('RemoteActorPacketTargetStore checks locality using the actor MeshName without falling back to primary', () => {
+  const meshNodes = new Map<string, RoutingId>([
+    ['mesh-alpha', 'rid-alpha'],
+    ['mesh-beta', 'rid-beta']
+  ]);
+
+  const store = new ZLinkRemoteActorPacketTargetStore({
+    actorManager: () => undefined,
+    meshRouters: {} as MeshRouterResolver,
+    primaryNodeRid: () => 'rid-alpha',
+    nodeRidForMesh: (meshName) => meshNodes.get(meshName),
+    spotRouterChannelIdForMesh: (meshName) => meshName
+  });
+
+  // Same host's second mesh is local when (meshName, rid) matches.
+  assert.equal(store.isLocalActorRef(makeActorRef('mesh-beta', 'rid-beta')), true);
+  // Different mesh with primary's RID must NOT be treated as local via primaryNodeRid fallback.
+  assert.equal(store.isLocalActorRef(makeActorRef('mesh-beta', 'rid-alpha')), false);
+  // Unknown mesh must NOT fall back to primaryNodeRid even if RID matches primary.
+  assert.equal(store.isLocalActorRef(makeActorRef('mesh-missing', 'rid-alpha')), false);
+  // Explicit primary mesh with matching RID is local.
+  assert.equal(store.isLocalActorRef(makeActorRef('mesh-alpha', 'rid-alpha')), true);
+});
+
+test('ActorTransferRuntime rejects an unregistered MeshName without falling back to primaryMeshNode', () => {
+  const alphaNode = {
+    status: () => ({ routingId: 'rid-alpha', lifecycleGeneration: 1n })
+  } as unknown as ZLinkBackendMeshNode;
+  const betaNode = {
+    status: () => ({ routingId: 'rid-beta', lifecycleGeneration: 1n })
+  } as unknown as ZLinkBackendMeshNode;
+  const nodes = new Map<string, ZLinkBackendMeshNode>([
+    ['mesh-alpha', alphaNode],
+    ['mesh-beta', betaNode]
+  ]);
+
+  const runtime = new ZLinkActorTransferRuntime({
+    routeTransport: {} as never,
+    spotManager: () => undefined,
+    actorManager: () => undefined,
+    primaryMeshNode: () => alphaNode,
+    meshNode: (meshName) => nodes.get(meshName),
+    notifyEntrySpotActorLeft: async (_actor: ZLinkActor) => {},
+    locationLifecycle: () => undefined,
+    actorHandoff: {} as never,
+    authorityStore: () => undefined,
+    currentOwner: () => undefined,
+    clearRemoteActorPacketTarget: () => {}
+  });
+
+  const resolveMeshNode = (
+    runtime as unknown as { resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode }
+  ).resolveMeshNode.bind(runtime);
+
+  assert.equal(resolveMeshNode('mesh-alpha'), alphaNode);
+  assert.equal(resolveMeshNode('mesh-beta'), betaNode);
+  assert.throws(() => resolveMeshNode('mesh-missing'), ZLinkConfigurationException);
+});

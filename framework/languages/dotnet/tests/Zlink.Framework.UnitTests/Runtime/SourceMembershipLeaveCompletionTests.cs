@@ -408,6 +408,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.Registration.Codecs
             );
             await runtime.SubmitCanonicalSourceMembershipLeaveAsync(
+                "entry",
                 notice.TargetNodeRid,
                 request,
                 null,

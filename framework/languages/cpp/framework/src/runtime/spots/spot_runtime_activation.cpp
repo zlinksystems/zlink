@@ -463,6 +463,11 @@ node_rid_t spot_node_runtime_t::node_rid () const
       .get ();
 }
 
+std::string spot_node_runtime_t::mesh_name () const
+{
+    return _state->lane.run ([&] { return _state->snapshot.name; }).get ();
+}
+
 std::optional<std::string> spot_node_runtime_t::spot_name_for (spot_id_t spot_id) const
 {
     return _state->lane.run ([&] { return spot_name_for_unlocked (spot_id); }).get ();

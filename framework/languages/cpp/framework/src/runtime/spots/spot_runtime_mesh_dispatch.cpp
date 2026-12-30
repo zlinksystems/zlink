@@ -674,7 +674,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         }
         const actor_ref_t actor = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (std::string (owner.actor->node_rid ().value ())), actor_type,
-          std::string (owner.actor->actor_id ().value ()), owner.actor->object_generation ());
+          std::string (owner.actor->actor_id ().value ()), owner.actor->object_generation (),
+          std::string (owner.actor->mesh_name ()));
         const auto actor_dispatch_kind = record.kind == runtime::host::record_kind_t::actor_send
                                            ? dispatch_message_kind_t::actor_send
                                            : dispatch_message_kind_t::actor_request;
@@ -1173,7 +1174,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
     const actor_ref_t actor = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (std::string (control.current_actor.node_rid ().value ())),
       actor_type, std::string (control.current_actor.actor_id ().value ()),
-      control.current_actor.object_generation ());
+      control.current_actor.object_generation (),
+      std::string (control.current_actor.mesh_name ()));
     struct join_result_t
     {
         std::optional<result_t<actor_join_reply_t>> joined;

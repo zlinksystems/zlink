@@ -45,7 +45,7 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     using namespace zlink::framework::detail;
 
     auto actor =
-      std::make_unique<actor_ref_t> (actor_ref_access_t::make (node_rid, "player", actor_id, 7));
+      std::make_unique<actor_ref_t> (actor_ref_access_t::make (node_rid, "player", actor_id, 7, {}));
     auto header = std::make_unique<stream_header_t> (
       stream_message_kind_t::send, stream_codec_t::json, stream_header_flags_t::none, std::nullopt,
       std::string (96, 'h'));
@@ -85,7 +85,7 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const std::string actor_id = "bound-session-lifetime-actor-" + std::string (48, 'a');
-    const auto actor = actor_ref_access_t::make (framework_node_rid, "player", actor_id, 7);
+    const auto actor = actor_ref_access_t::make (framework_node_rid, "player", actor_id, 7, {});
 
     const char *const raw_arguments[] = {"actor-gateway-coroutine-lifetime"};
     auto **const arguments = const_cast<char **> (raw_arguments);

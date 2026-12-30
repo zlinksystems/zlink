@@ -90,7 +90,7 @@ class ReceiveManagement : public testing::Test
                   .front ()
                   ->spot_state;
         state->pending_remote_source_cleanups.push_back (
-          cleanup_t{.source_actor = detail::actor_ref_access_t::make (rid, "player", "waiting", 1),
+          cleanup_t{.source_actor = detail::actor_ref_access_t::make (rid, "player", "waiting", 1, {}),
                     .transfer_id = "waiting",
                     .target_spot_id = spot_id_t ("target"),
                     .not_before = old_deadline,
@@ -143,7 +143,7 @@ class ReceiveManagement : public testing::Test
 TEST_F (ReceiveManagement, RecalculatesDeadlineAfterOnLeaveTerminal)
 {
     state->pending_remote_source_cleanups.push_back (
-      cleanup_t{.source_actor = detail::actor_ref_access_t::make (rid, "player", "leaving", 1),
+      cleanup_t{.source_actor = detail::actor_ref_access_t::make (rid, "player", "leaving", 1, {}),
                 .transfer_id = "leaving",
                 .target_spot_id = spot_id_t ("target"),
                 .not_before = not_before,

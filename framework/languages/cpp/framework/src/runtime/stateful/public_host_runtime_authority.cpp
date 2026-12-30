@@ -1402,7 +1402,8 @@ actor_ref_t public_host_runtime_t::framework_actor_ref (const stateful::object_r
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (object.node_id), std::move (actor_type), object.key,
-      object.object_generation);
+      object.object_generation,
+      object.mesh_name.empty () ? _options.mesh.descriptor.mesh_name : object.mesh_name);
 }
 
 } // namespace zlink::framework::runtime::host

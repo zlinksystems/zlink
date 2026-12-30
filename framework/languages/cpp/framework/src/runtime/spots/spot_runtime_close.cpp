@@ -505,7 +505,8 @@ void spot_context_state_t::run_local_close_steps (
                         if (membership != node->actor_spot_ids.end ()
                             && membership->second == context->spot_id) {
                             result.push_back (::zlink::framework::detail::actor_ref_access_t::make (
-                              context->node_rid, type, id, node->actor_generations.at (key)));
+                              context->node_rid, type, id, node->actor_generations.at (key),
+                              context->mesh_name));
                         }
                     }
                     return result;

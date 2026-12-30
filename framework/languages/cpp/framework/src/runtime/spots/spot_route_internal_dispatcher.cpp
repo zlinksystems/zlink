@@ -567,7 +567,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
             if (!session_owner_is_relocation_target) {
                 const auto staged_actor = ::zlink::framework::detail::actor_ref_access_t::make (
                   runtime.node_rid (), request.actor_type, request.actor_id,
-                  request.actor_generation);
+                  request.actor_generation, runtime.mesh_name ());
                 const auto staged = actor_gateway.record_bound_session_route (
                   staged_actor, zlink::routing_id_t::from (route.session_owner_node_routing_id),
                   /*session_registry=*/{}, zlink::routing_id_t::from (route.session_routing_id),

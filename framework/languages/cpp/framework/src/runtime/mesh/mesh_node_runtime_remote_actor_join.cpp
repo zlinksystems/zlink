@@ -993,7 +993,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     const auto target_actor = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (s->target.node_rid.to_string ()),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (s->actor)),
-      std::string (s->actor.actor_id ().value ()), s->actor.object_generation ());
+      std::string (s->actor.actor_id ().value ()), s->actor.object_generation (),
+      s->actor.mesh_name ().empty () ? _state->mesh_name : std::string (s->actor.mesh_name ()));
     if (const auto *failed = std::get_if<runtime::stateful::relocation_result_t> (&preparation)) {
         const auto cleanup = co_await runtime::await_result (
           settle_remote_application_actor_join_source (s, *failed, target_actor));
@@ -1208,7 +1209,8 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
       ::zlink::framework::detail::actor_ref_access_t::make (
         native.node_rid (),
         std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor)),
-        std::string (native.actor_id ().value ()), native.object_generation ()),
+        std::string (native.actor_id ().value ()), native.object_generation (),
+        native.mesh_name ().empty () ? state->mesh_name : std::string (native.mesh_name ())),
       reply});
 }
 } // namespace zlink::framework::detail

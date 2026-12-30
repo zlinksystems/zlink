@@ -1057,7 +1057,10 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   notifyPrimaryEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
-    const activation = this.primaryEntryActivation();
+    const activation =
+      actor.context.meshName.length > 0
+        ? this.entryActivations.get(actor.context.meshName)
+        : this.primaryEntryActivation();
     if (activation === undefined) return Promise.resolve();
     return activation.notifyJoinActor(actor, signal, (error) =>
       reportActorJoinCallbackFailure(
@@ -1096,7 +1099,10 @@ export class ZLinkSpotNodeRuntimeManager {
     actorRef?: ActorRef,
     membershipEpoch?: bigint
   ): Promise<void> {
-    const activation = this.primaryEntryActivation();
+    const activation =
+      actor.context.meshName.length > 0
+        ? this.entryActivations.get(actor.context.meshName)
+        : this.primaryEntryActivation();
     return (
       activation?.notifyLeaveActor(actor, signal, actorRef, membershipEpoch) ?? Promise.resolve()
     );

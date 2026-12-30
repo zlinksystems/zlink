@@ -183,8 +183,33 @@ mesh_node_host_service_t::mesh_node_host_service_t (
     for (const auto &registration : _registrations) {
         auto node = std::make_shared<detail::mesh_node_runtime_t> (registration);
         node->bind_serializers (serializers);
+        if (registration) {
+            _nodes_by_mesh.emplace (registration->mesh_name, node);
+            if (registration->spot_state)
+                _spot_states_by_mesh.emplace (registration->mesh_name, registration->spot_state);
+        }
         _nodes.push_back (std::move (node));
     }
+}
+
+std::shared_ptr<detail::mesh_node_runtime_t>
+mesh_node_host_service_t::find_mesh_node (std::string_view mesh_name) const noexcept
+{
+    if (mesh_name.empty ())
+        return _nodes.size () == 1 ? _nodes.front () : nullptr;
+    const auto found = _nodes_by_mesh.find (mesh_name);
+    return found != _nodes_by_mesh.end () ? found->second : nullptr;
+}
+
+std::shared_ptr<detail::spot_node_builder_state_t>
+mesh_node_host_service_t::find_spot_state (std::string_view mesh_name) const noexcept
+{
+    if (mesh_name.empty ())
+        return _registrations.size () == 1 && _registrations.front ()
+                 ? _registrations.front ()->spot_state
+                 : nullptr;
+    const auto found = _spot_states_by_mesh.find (mesh_name);
+    return found != _spot_states_by_mesh.end () ? found->second : nullptr;
 }
 
 mesh_node_host_service_t::~mesh_node_host_service_t ()
