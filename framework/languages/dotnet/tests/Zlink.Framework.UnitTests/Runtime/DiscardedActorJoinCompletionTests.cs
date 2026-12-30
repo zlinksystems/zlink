@@ -57,11 +57,29 @@ public sealed class DiscardedActorJoinCompletionTests
 
         if (outcome == JoinOutcome.Accepted)
         {
-            // Hold right after the Actor membership authority commit applies in the Store so the
-            // Join itself genuinely returns Accepted right before OnJoinCompletedAsync.
-            host.Store.HoldNextActorAuthorityCommit(
+            // Hold inside OnJoinedActorAsync after the Actor membership authority commit has
+            // already applied so the Join itself genuinely returns Accepted right before
+            // OnJoinCompletedAsync.
+            host.Probe.OnJoinedActor = async () =>
+            {
+                joinReady.TrySetResult();
+                await releaseJoin.Task.WaitAsync(Wait);
+            };
+        }
+        else if (outcome == JoinOutcome.Failed)
+        {
+            // Fail the membership Store write after discard so the Join enters the failure path
+            // without throwing from an application handler.
+            host.Store.InterceptNextActorAuthorityCommit(
                 () => joinReady.TrySetResult(),
-                () => releaseJoin.Task.WaitAsync(Wait)
+                async () =>
+                {
+                    await releaseJoin.Task.WaitAsync(Wait);
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "Controlled Join failure."
+                    );
+                }
             );
         }
         else
@@ -73,9 +91,6 @@ public sealed class DiscardedActorJoinCompletionTests
                 return decided switch
                 {
                     JoinOutcome.Rejected => ZLinkSpotActorJoinResult.Reject(),
-                    JoinOutcome.Failed => throw new InvalidOperationException(
-                        "Controlled Join failure."
-                    ),
                     JoinOutcome.Canceled => throw new OperationCanceledException(
                         "Controlled Join cancellation."
                     ),
@@ -205,12 +220,14 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.DeferJoinAsync();
             await joinEntered.Task.WaitAsync(Wait);
 
-            var stopTask = host.StopHostAsync();
+            var shutdownStarted = host.WhenShutdownRequested();
+            var stopTask = Task.Run(() => host.StopHostAsync());
+            await shutdownStarted.WaitAsync(Wait);
             releaseJoin.TrySetResult();
             var completion = await host.Probe.NextCompletionAsync(Wait);
             var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion);
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failed.Kind);
-            await stopTask;
+            await stopTask.WaitAsync(Wait);
         }
         finally
         {
@@ -388,6 +405,18 @@ public sealed class DiscardedActorJoinCompletionTests
                 .AsTask()
                 .WaitAsync(Wait);
 
+        internal Task WhenShutdownRequested()
+        {
+            var token = _app.Services.GetRequiredService<ZLinkFrameworkRuntime>().ShutdownToken;
+            if (token.IsCancellationRequested)
+                return Task.CompletedTask;
+            var signal = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            token.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), signal);
+            return signal.Task;
+        }
+
         internal async Task StopHostAsync()
         {
             _stopped = true;
@@ -445,12 +474,12 @@ public sealed class DiscardedActorJoinCompletionTests
     private sealed class JoinCommitGateStore(IZLinkLocationStore inner, string actorAuthorityKey)
         : IZLinkLocationStore
     {
-        private sealed record CommitGate(Action OnApplied, Func<Task> WaitRelease);
+        private sealed record CommitGate(Action OnWrite, Func<Task> BeforeApply);
 
         private CommitGate? _gate;
 
-        internal void HoldNextActorAuthorityCommit(Action onApplied, Func<Task> waitRelease) =>
-            Volatile.Write(ref _gate, new CommitGate(onApplied, waitRelease));
+        internal void InterceptNextActorAuthorityCommit(Action onWrite, Func<Task> beforeApply) =>
+            Volatile.Write(ref _gate, new CommitGate(onWrite, beforeApply));
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -462,19 +491,17 @@ public sealed class DiscardedActorJoinCompletionTests
             CancellationToken cancellationToken = default
         )
         {
-            var result = await inner.WriteAsync(request, cancellationToken);
             if (
-                result is ZLinkStoreWriteResult.Applied
-                && request
+                request
                     .Mutations.OfType<ZLinkStoreMutation.Put>()
                     .Any(put => put.Key.Value == actorAuthorityKey)
                 && Interlocked.Exchange(ref _gate, null) is { } gate
             )
             {
-                gate.OnApplied();
-                await gate.WaitRelease();
+                gate.OnWrite();
+                await gate.BeforeApply();
             }
-            return result;
+            return await inner.WriteAsync(request, cancellationToken);
         }
 
         public ValueTask<ZLinkStoreScanResult> ScanAsync(
@@ -491,6 +518,7 @@ public sealed class DiscardedActorJoinCompletionTests
     {
         private readonly SemaphoreSlim _completed = new(0);
         internal Func<CancellationToken, Task<ZLinkSpotActorJoinResult>>? OnActorJoin;
+        internal Func<Task>? OnJoinedActor;
         internal ConcurrentQueue<ZLinkActorJoinCompletion> Completions { get; } = new();
         internal ConcurrentQueue<Exception> UnhandledCallbackExceptions { get; } = new();
         internal ConcurrentQueue<string> JoinErrorFlowEvents { get; } = new();
@@ -596,8 +624,11 @@ public sealed class DiscardedActorJoinCompletionTests
             CancellationToken ct
         ) => probe.OnActorJoin is { } hook ? await hook(ct) : ZLinkSpotActorJoinResult.Accept();
 
-        public ValueTask OnJoinedActorAsync(DiscardedJoinActor actor, CancellationToken ct) =>
-            ValueTask.CompletedTask;
+        public async ValueTask OnJoinedActorAsync(DiscardedJoinActor actor, CancellationToken ct)
+        {
+            if (probe.OnJoinedActor is { } hook)
+                await hook();
+        }
 
         public ValueTask OnLeaveActorAsync(DiscardedJoinActor actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
