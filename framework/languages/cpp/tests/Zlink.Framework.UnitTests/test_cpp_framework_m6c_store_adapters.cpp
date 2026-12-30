@@ -573,9 +573,12 @@ void test_public_authority_store_adapter (test_context_t &test)
             changed_fence.expected_store_version = captured_store.snapshot->store_version;
         if (std::string_view (changed) == "empty-baseline")
             changed_fence.expected_store_version.clear ();
-        test.require (captured_adapter.observe_relocation (changed_fence)
-                        == relocation_authority_t::source_preserved,
-                      "Captured authority must reject a changed coordinator fence");
+        const auto expected =
+          changed_fence.expected_store_version == captured_store.snapshot->store_version
+            ? relocation_authority_t::unsettled
+            : relocation_authority_t::source_preserved;
+        test.require (captured_adapter.observe_relocation (changed_fence) == expected,
+                      "Only a changed StoreVersion can exclude the target CAS");
         const auto rejected = captured_adapter.publish (
           source, target, target_owner, target_placement, "root-public", 42, digest_with (9),
           changed_fence.expected_store_version, changed_fence.relocation,
@@ -645,7 +648,7 @@ void test_public_authority_store_adapter (test_context_t &test)
                     == relocation_authority_t::source_lease_expired,
                   "target commit then authority removal must end the source as expired owner");
     const auto missing_settlement =
-      adapter.settle_source_relocation (captured_fence, {read->source}, true);
+      adapter.settle_source_relocation (captured_fence, {read->source}, true).result ().value ();
     test.require (missing_settlement.outcome == relocation_authority_t::source_lease_expired,
                   "Missing must never attempt source Preserve");
     test.require (missing_settlement.authority_missing,

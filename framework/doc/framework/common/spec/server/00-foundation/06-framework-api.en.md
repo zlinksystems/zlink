@@ -748,7 +748,9 @@ different boundaries, so the same fallback rule doesn't apply to both.
 
 **The MessagePack codec fails instead of encoding or decoding a Protobuf message anywhere in a value, the Stream
 Connector's Protobuf codec does the same for one that isn't the whole value (in a field, list, map, or deeper), and the
-value isn't sent or passed on.** In C++, that code fails to compile. The
+value isn't sent or passed on.** In C++, code that names the codec directly fails to compile. A call that selects the
+codec at run time compiles when the application registered its own conversion for the type; if that codec is selected,
+the call fails before the value is sent or passed on. The application's conversion or JSON isn't used in its place. The
 JSON codec's rule is in [Message Contract §5](05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile).
 
 Codec is responsible only for conversion between business objects and payload bytes. Packet

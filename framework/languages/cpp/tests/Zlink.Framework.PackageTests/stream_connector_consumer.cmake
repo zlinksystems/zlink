@@ -130,10 +130,26 @@ target_link_libraries(consumer PRIVATE zlink::stream_connector)
 file(WRITE "${consumer_source_dir}/main.cpp" [=[
 #include <zlink/stream_connector.hpp>
 
+namespace sc = zlink::stream_connector;
+class application_codec final : public sc::typed_codec_t
+{
+  public:
+    sc::codec_t codec_id () const noexcept override { return sc::codec_t::json; }
+    std::vector<std::uint8_t> encode (const std::vector<std::uint8_t> &bytes) const override
+    {
+        return bytes;
+    }
+    std::vector<std::uint8_t> decode (const std::vector<std::uint8_t> &bytes) const override
+    {
+        return bytes;
+    }
+};
+
 int main ()
 {
-  auto connector = zlink::stream_connector::connector_factory_t::create (
-    zlink::stream_connector::connector_options_t {});
+  sc::connector_options_t options;
+  options.typed_codec = std::make_shared<application_codec> ();
+  auto connector = sc::connector_factory_t::create (options);
   (void) connector;
   return 0;
 }

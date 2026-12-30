@@ -1,0 +1,10 @@
+{
+  "integers": {
+    "hex": "dc0012d3ffffffff7fffffffd280000000d2ffff7fffd18000d1ff7fd080d0dfe0ff007fcc80ccffcd0100cdffffce00010000ceffffffffcf0000000100000000",
+    "expected": [-2147483649, -2147483648, -32769, -32768, -129, -128, -33, -32, -1, 0, 127, 128, 255, 256, 65535, 65536, 4294967295, 4294967296]
+  },
+  "flags": {
+    "hex": "81a3eab08082a26e6fc2a26f6bc3",
+    "expected": {"가": {"no": false, "ok": true}}
+  }
+}

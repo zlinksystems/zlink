@@ -126,7 +126,10 @@ inline task_t<void> invoke_spot_closing (
   spot_closing_context_t context,
   std::stop_token cleanup_cancellation)
 {
-    if (cleanup_cancellation.stop_requested ())
+    // Host relocation §14 delivers HostShutdown even after the deadline.
+    // The callback still observes the original deadline and cancellation.
+    if (cleanup_cancellation.stop_requested ()
+        && context.reason != spot_close_reason_t::host_shutdown)
         std::rethrow_exception (make_cancellation_exception (
           "The SPOT closing cleanup was cancelled before the lifecycle callback started."));
     auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
@@ -1414,7 +1417,8 @@ class spot_node_runtime_t
                                 service::spot_close_done_t done);
     bool close_all_spots (std::chrono::steady_clock::time_point deadline_at,
                           std::chrono::system_clock::time_point closing_deadline,
-                          std::stop_source &cleanup_cancellation);
+                          std::stop_source &cleanup_cancellation,
+                          const std::function<void ()> &force_shutdown = {});
     node_rid_t node_rid () const;
     std::optional<std::string> spot_name_for (spot_id_t spot_id) const;
     std::optional<spot_route_t> resolve_spot (spot_id_t spot_id) const;

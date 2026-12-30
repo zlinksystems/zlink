@@ -36,6 +36,16 @@ struct public_host_runtime_test_access_t
         return count;
     }
 
+    using target_outcome_t = public_host_runtime_t::relocation_target_settlement_t;
+    static target_outcome_t
+    observe_target (public_host_runtime_t &host,
+                    std::shared_ptr<stateful::authority_relocation_port_t> authority,
+                    const stateful::relocation_authority_fence_t &fence)
+    {
+        host._relocation_authority = std::move (authority);
+        return host.observe_relocation_target (fence);
+    }
+
     static bool holds_publication (public_host_runtime_t &host)
     {
         return host.has_finishing_relocation_target ().result ().value ();
