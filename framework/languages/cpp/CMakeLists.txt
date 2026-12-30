@@ -3391,6 +3391,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     # Keep the process boundary even when the default test build links the framework statically.
     add_library(zlink_process_executor_fixture SHARED tests/support/process_executor.cpp)
     target_link_libraries(zlink_process_executor_fixture PRIVATE zlink::framework)
+    zlink_framework_cpp_add_boost_headers(zlink_process_executor_fixture)
     target_include_directories(zlink_process_executor_fixture PRIVATE framework/src)
     add_executable(test_cpp_framework_process_executor
       tests/Zlink.Framework.UnitTests/test_cpp_framework_process_executor.cpp)
