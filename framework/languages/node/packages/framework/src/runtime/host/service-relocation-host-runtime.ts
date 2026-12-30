@@ -6761,6 +6761,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           readonly mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>;
         }
       | undefined;
+    const stagingId =
+      stage.offer.prepare.relocation !== undefined
+        ? relocationStagingId(stage.offer.prepare)
+        : undefined;
+    const trackedInTargetStages =
+      stagingId !== undefined && this.targetStages.get(stagingId) === stage;
     for (;;) {
       if (stage.phase === 'failed') return undefined;
       signal?.throwIfAborted();
@@ -6845,8 +6851,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         conflict = result?.kind === 'stale' || result?.kind === 'conflict';
       }
       const observed = await this.readAggregateForCommitRetry(publication, signal);
-      const stagingId = relocationStagingId(stage.offer.prepare);
-      if ((stage as LocalStage).phase === 'failed' || this.targetStages.get(stagingId) !== stage) {
+      if (
+        (stage as LocalStage).phase === 'failed' ||
+        (trackedInTargetStages &&
+          (stagingId === undefined || this.targetStages.get(stagingId) !== stage))
+      ) {
         return undefined;
       }
       if (observed.kind === 'committed') {
