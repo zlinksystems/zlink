@@ -491,7 +491,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     CompletionStage<Boolean> closeExplicit() {
-        Instant queuedDeadline = host.defaultCloseDeadline(Instant.now());
+        Instant queuedDeadline = host == null ? null : host.defaultCloseDeadline(Instant.now());
         return closeWithReason(ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> queuedDeadline);
     }
 

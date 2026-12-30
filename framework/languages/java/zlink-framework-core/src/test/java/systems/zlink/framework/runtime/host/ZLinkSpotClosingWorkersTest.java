@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
@@ -10,8 +11,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
+import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
@@ -20,11 +23,13 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
+import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkIoWorkerTask;
 import systems.zlink.framework.spots.ZLinkSpot;
+import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -107,6 +112,12 @@ final class ZLinkSpotClosingWorkersTest {
             new AtomicReference<>();
     private static final AtomicReference<Boolean> RUN_WORKER_IN_CLOSING =
             new AtomicReference<>(false);
+    private static final AtomicReference<ProbeActor> LAST_ACTOR = new AtomicReference<>();
+    private static final AtomicReference<HeldWorker> ACTOR_HELD_WORKER = new AtomicReference<>();
+    private static final AtomicReference<CompletableFuture<Void>> ACTOR_LEFT_SIGNAL =
+            new AtomicReference<>();
+    private static final AtomicReference<Boolean> SUBMIT_WORKER_ON_JOIN =
+            new AtomicReference<>(false);
     private static final AtomicInteger CALLBACK_WORKER_RESULT = new AtomicInteger();
 
     record ClosingRecord(ZLinkSpotCloseReason reason, Instant deadline, Instant calledAt) {}
@@ -120,6 +131,10 @@ final class ZLinkSpotClosingWorkersTest {
         var hold = HOLD_CLOSING.getAndSet(null);
         if (hold != null) hold.complete(null);
         CLOSING_ENTERED.set(null);
+        LAST_ACTOR.set(null);
+        ACTOR_HELD_WORKER.set(null);
+        ACTOR_LEFT_SIGNAL.set(null);
+        SUBMIT_WORKER_ON_JOIN.set(false);
         RUN_WORKER_IN_CLOSING.set(false);
         CALLBACK_WORKER_RESULT.set(0);
         CONTEXTS.clear();
@@ -381,24 +396,44 @@ final class ZLinkSpotClosingWorkersTest {
 
     @Test
     void actorSubmittedWorkerIsWaitedBySubmittingSpotBeforeOnClosing() throws Exception {
+        SUBMIT_WORKER_ON_JOIN.set(true);
+        var leftSignal = new CompletableFuture<Void>();
+        ACTOR_LEFT_SIGNAL.set(leftSignal);
         var store = new ZLinkInMemoryLocationStore();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         singleHostOptions(RoutingId.from("actor-worker-host"), store, null))) {
             awaitReady(runtime);
-            var created =
-                    assertInstanceOf(
-                            ZLinkSpotCreateResult.Created.class,
-                            await(runtime.spotManager().getOrCreate("actor-spot", "user").submit()));
-            var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
-            var actor = new ProbeActor("actor-w-1");
-            await(spotRuntime.joinActor("actor-spot", actor));
+            var spots = runtime.spotManager();
+            SpotRef spot =
+                    await(
+                                    spots.getOrCreate("actor-spot", "user")
+                                            .inMesh(MESH)
+                                            .request(ZLinkMessage.empty())
+                                            .timeout(WAIT)
+                                            .submit())
+                            .spot();
+            await(
+                    runtime.actorManager()
+                            .getOrCreate("actor-w-1", "probe-actor")
+                            .inMesh(MESH)
+                            .request(ZLinkMessage.empty())
+                            .timeout(WAIT)
+                            .submit());
+            assertEquals(
+                    "scheduled",
+                    await(
+                            runtime.actorClient()
+                                    .requestToActor("actor-w-1", new JoinSpotCommand())
+                                    .timeout(WAIT)
+                                    .submit(String.class)));
+            await(leftSignal);
 
-            try (var worker = startHeldWorker(CONTEXTS.get("actor-spot"), true)) {
+            try (var worker = ACTOR_HELD_WORKER.get()) {
+                assertNotNull(worker);
                 worker.awaitStarted();
-                await(spotRuntime.leaveActor("actor-spot", actor));
 
-                var closeFuture = runtime.spotManager().close(created.ref()).submit().toCompletableFuture();
+                var closeFuture = spots.close(spot).toCompletableFuture();
                 Thread.sleep(40);
                 assertFalse(closeFuture.isDone());
                 assertEquals(0, closingCount("actor-spot"));
@@ -440,6 +475,11 @@ final class ZLinkSpotClosingWorkersTest {
         if (idleTimeout != null) node.setInstanceSpotIdleTimeout(idleTimeout);
         var server = node.objects().server();
         server.addEntrySpot(ProbeEntrySpot.class);
+        server.addActorFactory(
+                "probe-actor",
+                ProbeActor.class,
+                ProbeActorFactory.class,
+                f -> f.disableRelocation());
         server.addSpotFactory("user", ProbeUserSpot.class, f -> f.disableRelocation());
         server.addInstanceSpotFactory(
                 "instance", ProbeInstanceSpot.class, f -> f.disableRelocation());
@@ -551,11 +591,40 @@ final class ZLinkSpotClosingWorkersTest {
 
     public record ProbeActor(ZLinkActorContext context) implements ZLinkActor {}
 
+    public static final class ProbeActorFactory implements ZLinkActorFactory {
+        @Override
+        public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
+            return CompletableFuture.completedFuture(new ProbeActor(context));
+        }
+    }
+
+    public record JoinSpotCommand() {}
+
+    public static final class JoinSpotHandler
+            implements ZLinkEntrySpotActorRequestHandler<
+                    ProbeEntrySpot, ProbeActor, JoinSpotCommand, String> {
+        @Override
+        public CompletionStage<String> handle(
+                ProbeEntrySpot spot,
+                ProbeActor actor,
+                ZLinkMessageContext context,
+                JoinSpotCommand request) {
+            actor.context().joinSpot("actor-spot").defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
     public record ProbeEntrySpot(ZLinkEntrySpotContext context)
             implements ZLinkEntrySpot<ProbeActor> {
         @Override
+        public void configure() {
+            context.handlers().addHandler(JoinSpotHandler.class);
+        }
+
+        @Override
         public CompletionStage<ZLinkActorCreateResponse> onCreateActor(
                 ProbeActor actor, ZLinkMessage request) {
+            LAST_ACTOR.set(actor);
             return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
         }
 
@@ -577,7 +646,25 @@ final class ZLinkSpotClosingWorkersTest {
         }
 
         @Override
+        public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
+                String actorId, ZLinkMessage request) {
+            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
+        }
+
+        @Override
         public CompletionStage<Void> onJoinedActor(ProbeActor actor) {
+            if (Boolean.TRUE.equals(SUBMIT_WORKER_ON_JOIN.get())) {
+                ACTOR_HELD_WORKER.set(startHeldWorker(WorkerTarget.of(context), true));
+                return context.leaveActor(actor)
+                        .whenComplete(
+                                (ignored, err) -> {
+                                    var signal = ACTOR_LEFT_SIGNAL.get();
+                                    if (signal != null) {
+                                        if (err != null) signal.completeExceptionally(err);
+                                        else signal.complete(null);
+                                    }
+                                });
+            }
             return CompletableFuture.completedFuture(null);
         }
 

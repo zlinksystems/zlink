@@ -156,7 +156,8 @@ struct held_worker_t
     }
 };
 
-std::unique_ptr<held_worker_t> start_held_worker (fw::instance_spot_context_t &ctx, bool io)
+template <typename TContext>
+std::unique_ptr<held_worker_t> start_held_worker (TContext &ctx, bool io)
 {
     auto held = std::make_unique<held_worker_t> ();
     if (io) {
@@ -494,8 +495,8 @@ class probe_member_factory_t final : public fw::actor_factory_t<probe_member_t>
     std::shared_ptr<probe_member_t> last_actor;
     std::mutex mutex;
 
-    fw::task_t<std::shared_ptr<probe_member_t>> create_async (fw::actor_context_t context,
-                                                              const fw::message_t &) override
+    fw::task_t<std::shared_ptr<probe_member_t>> create (fw::actor_context_t context,
+                                                        std::stop_token) override
     {
         auto actor = std::make_shared<probe_member_t> (std::move (context));
         {
@@ -514,7 +515,12 @@ class probe_entry_spot_t final : public fw::entry_spot_t<probe_member_t>
     }
     fw::entry_spot_context_t &context () noexcept override { return _context; }
     const fw::entry_spot_context_t &context () const noexcept override { return _context; }
-    fw::task_t<void> on_actor_joined (probe_member_t &) override { co_return; }
+    void configure () override {}
+    fw::task_t<void> on_actor_joined (probe_member_t &actor) override
+    {
+        actor.context ().join_spot (fw::spot_id_t ("actor-spot")).defer ();
+        co_return;
+    }
     fw::task_t<void> on_leave_actor (probe_member_t &) override { co_return; }
 
   private:
@@ -537,6 +543,7 @@ class actor_worker_user_spot_t final : public fw::spot_t<probe_member_t>
 
     fw::spot_context_t &context () noexcept override { return _context; }
     const fw::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override {}
 
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
                                                             const fw::message_t &) override
@@ -623,16 +630,6 @@ TEST (SpotClosingWorkersSingle, ActorSubmittedWorkerIsWaitedBySubmittingSpotBefo
                                  .result_for (wait_budget);
     ASSERT_TRUE (created_actor && *created_actor);
 
-    std::shared_ptr<probe_member_t> actor;
-    {
-        std::lock_guard lock (actor_factory->mutex);
-        actor = actor_factory->last_actor;
-    }
-    ASSERT_TRUE (actor);
-
-    const auto joined =
-      actor->context ().join_spot (fw::spot_id_t ("actor-spot")).async ().result_for (wait_budget);
-    ASSERT_TRUE (joined && *joined);
     ASSERT_EQ (left_signal->get_future ().wait_for (wait_budget), std::future_status::ready);
     ASSERT_TRUE (held);
     ASSERT_NO_FATAL_FAILURE (held->await_started ());
