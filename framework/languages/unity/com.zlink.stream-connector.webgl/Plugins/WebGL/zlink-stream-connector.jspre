@@ -5231,7 +5231,9 @@ var ZlinkStreamConnectorBundle = (() => {
       try {
         return codec.encode(payload, messageType);
       } catch (cause) {
-        if (codec !== zlinkStreamJsonCodec) throw cause;
+        if (cause instanceof ZlinkStreamException && cause.error.code === "validationFailed" /* ValidationFailed */) {
+          throw cause;
+        }
         throw connectorError(
           "validationFailed" /* ValidationFailed */,
           cause instanceof Error ? cause.message : String(cause),
