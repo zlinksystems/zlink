@@ -2269,6 +2269,7 @@ export class ZLinkFrameworkRuntimeHost
     }
     const activeDeadline = this.shutdownDeadline ?? shutdownDeadline!;
     const closingDeadline = {
+      at: activeDeadline.at,
       wallTime: activeDeadline.wallTime,
       signal: activeDeadline.controller.signal
     };
@@ -2633,6 +2634,7 @@ export class ZLinkFrameworkRuntimeHost
       shutdownDeadline === undefined
         ? undefined
         : {
+            at: shutdownDeadline.at,
             wallTime: shutdownDeadline.wallTime,
             signal: shutdownDeadline.controller.signal
           };

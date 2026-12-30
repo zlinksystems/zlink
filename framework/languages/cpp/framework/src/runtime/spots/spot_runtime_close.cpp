@@ -80,19 +80,26 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
 {
     while (worker_scheduler && worker_scheduler->has_running ())
         co_await worker_scheduler->drain ();
-    bool host_shutdown_active = context.reason == spot_close_reason_t::host_shutdown;
-    if (!host_shutdown_active) {
-        if (auto owner = state_lane_owner ();
-            owner && owner->shutdown_closing_active.load (std::memory_order_acquire)) {
+    std::optional<spot_shutdown_deadline_t> shutdown;
+    if (auto owner = state_lane_owner ()) {
+        if (owner->shutdown_closing_active.load (std::memory_order_acquire)) {
             std::lock_guard lock (owner->shutdown_closing_mutex);
-            context.deadline = owner->shutdown_closing_deadline;
-            cleanup_cancellation = owner->shutdown_closing_cancellation;
-            host_shutdown_active = true;
-        } else if (context.deadline == std::chrono::system_clock::time_point{}) {
-            const auto timeout = channel_runtime ? channel_runtime->default_request_timeout
-                                                 : runtime::configuration::default_request_timeout;
-            context.deadline = std::chrono::system_clock::now () + timeout;
+            shutdown = owner->shutdown_closing_deadline;
+        } else if (context.reason == spot_close_reason_t::host_shutdown && owner->host_lifecycle) {
+            const auto host = owner->host_lifecycle ();
+            if (host.shutdown_deadline && host.shutdown_at)
+                shutdown = spot_shutdown_deadline_t{*host.shutdown_deadline, *host.shutdown_at,
+                                                    host.cleanup_cancellation};
         }
+    }
+    if (shutdown)
+        context.deadline = shutdown->wall_time;
+    const bool host_shutdown_active =
+      shutdown.has_value () || context.reason == spot_close_reason_t::host_shutdown;
+    if (!host_shutdown_active && context.deadline == std::chrono::system_clock::time_point{}) {
+        const auto timeout = channel_runtime ? channel_runtime->default_request_timeout
+                                             : runtime::configuration::default_request_timeout;
+        context.deadline = std::chrono::system_clock::now () + timeout;
     }
     if (!callback || !instance)
         co_return;
@@ -102,10 +109,12 @@ task_t<void> spot_context_state_t::invoke_spot_closing (
     auto closing_context = std::make_shared<const spot_closing_context_t> (std::move (context));
     // Normal Close already holds the lifecycle turn. Teardown after drain
     // cannot post a new item or skip HostShutdown when its deadline expires.
-    auto invoke = [this, callback = std::move (callback), instance, closing_context,
+    auto invoke = [this, callback = std::move (callback), instance, closing_context, shutdown,
                    cleanup_cancellation] {
-        closing_started.store (std::chrono::steady_clock::now ());
-        return callback (instance, *closing_context, cleanup_cancellation);
+        const auto now = std::chrono::steady_clock::now ();
+        closing_started.store (now);
+        return callback (instance, *closing_context,
+                         shutdown ? shutdown->signal_at (now) : cleanup_cancellation);
     };
     try {
         auto closing = is_entry_spot () && serial_queue && !owns_current_serial_turn ()

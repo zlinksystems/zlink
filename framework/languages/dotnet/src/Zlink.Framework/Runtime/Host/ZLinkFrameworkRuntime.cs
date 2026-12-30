@@ -1716,19 +1716,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken? ShutdownDeadlineToken =>
         Registration.Locations.ShutdownDeadline.Token;
 
-    internal bool TryGetShutdownClosingDeadline(
-        out DateTimeOffset wallTime,
-        out CancellationToken token
-    )
-    {
-        if (Registration.Locations.TryGetShutdownDeadlineWallTime(out wallTime))
-        {
-            token = Registration.Locations.ShutdownDeadline.Token;
-            return true;
-        }
-        token = default;
-        return false;
-    }
+    internal ZLinkSpotClosingDeadline? ShutdownClosingDeadline =>
+        Registration.Locations.ShutdownClosingDeadline;
 
     internal CancellationTokenSource CreateSourceStopDeadline() =>
         CancellationTokenSource.CreateLinkedTokenSource(

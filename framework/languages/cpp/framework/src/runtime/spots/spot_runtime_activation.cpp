@@ -376,8 +376,8 @@ spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_poin
 {
     {
         std::lock_guard lock (_state->shutdown_closing_mutex);
-        _state->shutdown_closing_deadline = closing_deadline;
-        _state->shutdown_closing_cancellation = cleanup_cancellation.get_token ();
+        _state->shutdown_closing_deadline = {closing_deadline, deadline_at,
+                                             cleanup_cancellation.get_token ()};
         _state->shutdown_closing_active.store (true, std::memory_order_release);
     }
     const auto remaining = [deadline_at] {

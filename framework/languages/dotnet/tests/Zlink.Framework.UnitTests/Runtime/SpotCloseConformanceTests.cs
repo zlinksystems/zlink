@@ -384,16 +384,13 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         );
         ZLinkSerialExecutionQueue? gate = null;
         host.Store.HoldNextPutFor = spotId;
+        host.Store.BeforeHeldPut = ownerYielded.Task;
         host.State.OnInstanceHandler = _ =>
         {
             gate = ZLinkSerialTurn.Current!.ExecutionGate!;
             gate.GateOperation = operation =>
             {
-                // The owner has yielded at Closing CAS; the second call may not have arrived yet.
-                if (
-                    operation == ZLinkSerialGateOperation.Release
-                    && host.Store.PutHeld.Task.IsCompleted
-                )
+                if (operation == ZLinkSerialGateOperation.Release)
                     ownerYielded.TrySetResult();
             };
             host.State.ContextCloseTask = context.CloseAsync().AsTask();
@@ -404,7 +401,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await host.RequestInstanceAsync(spotId, "close-twice");
-            await ownerYielded.Task.WaitAsync(Wait);
+            await Task.WhenAll(ownerYielded.Task, host.Store.PutHeld.Task).WaitAsync(Wait);
             if (joinAfterOwnerYields)
                 host.State.JoinedContextCloseTask = catalog
                     .CloseFromContextAsync(activation, CancellationToken.None)
@@ -425,6 +422,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
         finally
         {
+            ownerYielded.TrySetResult();
             host.Store.ReleasePut.TrySetResult();
             if (gate is not null)
                 gate.GateOperation = null;
@@ -3843,6 +3841,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal bool OnlyInstanceReadyToClosingPut { get; set; }
     internal Func<Task>? BeforeAggregateWrite { get; set; }
     internal RoutingId? HoldAfterAggregateCommitForOwner { get; set; }
+    internal Task BeforeHeldPut { get; set; } = Task.CompletedTask;
     internal TaskCompletionSource PutHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleasePut { get; } =
@@ -3919,6 +3918,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
         )
         {
             HoldNextPutFor = null;
+            await BeforeHeldPut.WaitAsync(cancellationToken);
             PutHeld.TrySetResult();
             await ReleasePut.Task.WaitAsync(cancellationToken);
         }

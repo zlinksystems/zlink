@@ -32,6 +32,37 @@ using fw::test::spot_host_relocation::wait_budget;
 constexpr auto mesh_name = "closing-workers";
 constexpr auto stable_type = "worker-instance";
 
+TEST (SpotClosingWorkers, HostShutdownClosingSignal)
+{
+    auto owner = std::make_shared<fw::detail::spot_node_builder_state_t> ("closing");
+    auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
+    spot->lane_owner = owner;
+    std::stop_source source;
+    owner->shutdown_closing_active.store (true);
+    const auto now = std::chrono::steady_clock::now ();
+    owner->shutdown_closing_deadline = {std::chrono::system_clock::now (), now,
+                                        source.get_token ()};
+    EXPECT_EQ (source.get_token (), owner->shutdown_closing_deadline.signal_at (now - 1ms));
+    for (auto reason :
+         {fw::spot_close_reason_t::explicit_close, fw::spot_close_reason_t::host_shutdown}) {
+        bool invoked = false;
+        spot
+          ->invoke_spot_closing (
+            [&] (void *, const fw::spot_closing_context_t &context,
+                 std::stop_token signal) -> fw::task_t<void> {
+                invoked = true;
+                EXPECT_EQ (reason, context.reason);
+                EXPECT_TRUE (signal.stop_requested ());
+                EXPECT_FALSE (source.stop_requested ());
+                co_return;
+            },
+            spot.get (), fw::spot_closing_context_t{reason, {}}, source.get_token ())
+          .result ()
+          .value ();
+        EXPECT_TRUE (invoked);
+    }
+}
+
 struct closing_record_t
 {
     fw::spot_close_reason_t reason = fw::spot_close_reason_t::explicit_close;

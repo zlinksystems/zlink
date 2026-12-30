@@ -15,6 +15,23 @@ const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/wo
 
 const MESH = 'spot-closing-workers-mesh';
 
+test('Spot model §3.4 HostShutdown closing signal', async () => {
+  const { invokeSpotClosing } = require('../../packages/framework/dist/runtime/spots/spot-closing');
+  const { signal } = new AbortController();
+  const deadline = { wallTime: new Date(), at: Infinity, signal };
+  const received = [];
+  const observe = async (_, cleanup) => {
+    received.push(cleanup);
+  };
+  await invokeSpotClosing(observe, ZLinkSpotCloseReason.HostShutdown, deadline);
+  deadline.at = performance.now();
+  await invokeSpotClosing(observe, ZLinkSpotCloseReason.HostShutdown, deadline);
+  assert.equal(received.length, 2);
+  assert.equal(received[0], signal);
+  assert.equal(received[1].aborted, true);
+  assert.equal(signal.aborted, false);
+});
+
 function createDeferred() {
   let resolve;
   let reject;
@@ -38,17 +55,13 @@ function closeUserSpot(manager, meshName, spotId, signal) {
 }
 
 function createRunner() {
-  return new ZLinkRuntimeTaskRunner(
-    new ZLinkRuntimeTaskErrorSink(),
-    new AbortController().signal
-  );
+  return new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal);
 }
 
 function createCpuGate(key) {
-  const gate = new Int32Array(new SharedArrayBuffer(12));
+  const gate = new Int32Array(new SharedArrayBuffer(8));
   setEnvironmentData(key, gate);
   return {
-    gate,
     async waitStarted() {
       if (Atomics.load(gate, 0) === 0) {
         await Atomics.waitAsync(gate, 0, 0, 5000).value;
@@ -71,43 +84,42 @@ function makeCpuWork(key) {
     `const gate = process.getBuiltinModule('worker_threads').getEnvironmentData(${JSON.stringify(key)});
      Atomics.store(gate, 0, 1);
      Atomics.notify(gate, 0);
-     Atomics.wait(gate, 1, 0, 8000);
-     Atomics.add(gate, 2, 1);
+     Atomics.wait(gate, 1, 0);
      return 'cpu-done';`
   );
 }
 
 async function startHeldWorker(ctx, io, key) {
-  const cpuGate = io ? undefined : createCpuGate(key);
-  const ioStarted = createDeferred();
-  const ioRelease = createDeferred();
-  const callerAbort = new AbortController();
-  const workerCall = io
-    ? ctx
-        .runIoWorker(async () => {
-          ioStarted.resolve();
-          await ioRelease.promise;
-          return 'io-done';
-        })
-        .submit(callerAbort.signal)
-    : ctx.runCpuWorker(makeCpuWork(key)).submit(callerAbort.signal);
-  const rejected = assert.rejects(workerCall);
+  if (!io) {
+    const gate = createCpuGate(key);
+    try {
+      const call = ctx.runCpuWorker(makeCpuWork(key)).submit();
+      await Promise.race([
+        gate.waitStarted(),
+        call.then(() => assert.fail('CPU worker completed before release'))
+      ]);
+      return gate;
+    } catch (error) {
+      gate.cleanup();
+      throw error;
+    }
+  }
 
-  if (io) await ioStarted.promise;
-  else await cpuGate.waitStarted();
+  const started = createDeferred();
+  const release = createDeferred();
+  const callerAbort = new AbortController();
+  const call = ctx
+    .runIoWorker(async () => {
+      started.resolve();
+      await release.promise;
+      return 'io-done';
+    })
+    .submit(callerAbort.signal);
+  const rejected = assert.rejects(call);
+  await started.promise;
   callerAbort.abort();
   await rejected;
-
-  return {
-    release() {
-      ioRelease.resolve();
-      cpuGate?.release();
-    },
-    cleanup() {
-      ioRelease.resolve();
-      cpuGate?.cleanup();
-    }
-  };
+  return { release: release.resolve, cleanup: release.resolve };
 }
 
 for (const io of [false, true]) {
@@ -585,20 +597,21 @@ test(
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(observed, undefined);
 
-      // Host shutdown starts mid-wait with an already-expired deadline.
       const expiredController = new AbortController();
-      expiredController.abort();
       const expiredWallTime = new Date(Date.now() - 1000);
       const shutdownPromise = manager.drainForShutdown(MESH, undefined, {
         wallTime: expiredWallTime,
+        at: performance.now(),
         signal: expiredController.signal
       });
 
       held.release();
       await closingEntered.promise;
       assert.ok(observed);
+      assert.equal(observed.reason, ZLinkSpotCloseReason.ExplicitClose);
       assert.equal(observed.deadline.getTime(), expiredWallTime.getTime());
       assert.equal(observed.aborted, true);
+      assert.equal(expiredController.signal.aborted, false);
 
       // Under HostShutdown §14, onClosing is still awaited even when deadline expired.
       let shutdownResolved = false;

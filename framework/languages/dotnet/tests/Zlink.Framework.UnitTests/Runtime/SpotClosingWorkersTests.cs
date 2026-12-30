@@ -232,6 +232,46 @@ public sealed class SpotClosingWorkersTests
         }
     }
 
+    private sealed class ClosingClock : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks;
+
+        public void Advance(TimeSpan duration) => _ticks += duration.Ticks;
+    }
+
+    [Fact]
+    public async Task Closing_signal_follows_the_Spot_model()
+    {
+        var clock = new ClosingClock();
+        using var host = new CancellationTokenSource();
+        var deadline = ZLinkSpotClosingDeadline.After(TimeSpan.FromSeconds(1), clock) with
+        {
+            HostSignal = host.Token,
+        };
+        await deadline.RunAsync(
+            clock,
+            token =>
+            {
+                Assert.Equal(host.Token, token);
+                return ValueTask.CompletedTask;
+            }
+        );
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await deadline.RunAsync(
+            clock,
+            token =>
+            {
+                Assert.True(token.IsCancellationRequested);
+                Assert.False(host.IsCancellationRequested);
+                return ValueTask.CompletedTask;
+            }
+        );
+    }
+
     [Fact]
     public async Task HostShutdown_starting_mid_wait_takes_over_deadline_and_cancellation()
     {
@@ -251,18 +291,28 @@ public sealed class SpotClosingWorkersTests
             using var worker = StartHeldWorker(probe.Contexts["mid-wait-spot"], io: true);
             await worker.WaitStartedAsync();
 
+            var framework = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var activation = Assert.Single(framework.GetSpotNodeRuntime(Mesh).Catalog.Spots);
             var closeTask = manager.CloseAsync(spot.Spot).AsTask();
-            await Task.Delay(30);
+            Assert.True(SpinWait.SpinUntil(() => activation.HasCommittedClose, Wait));
             Assert.Equal(0, probe.ClosingCount("mid-wait-spot"));
 
+            var expired = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var registration =
+                framework.Registration.Locations.ShutdownDeadline.Token.Register(() =>
+                    expired.TrySetResult()
+                );
             var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(80)).AsTask();
-            await Task.Delay(160);
+            await expired.Task.WaitAsync(Wait);
             Assert.Equal(0, probe.ClosingCount("mid-wait-spot"));
             Assert.False(shutdownTask.IsCompleted);
 
             worker.Release();
             await probe.ClosingEntered.Task.WaitAsync(Wait);
             var record = probe.ClosingRecords["mid-wait-spot"];
+            Assert.Equal(ZLinkSpotCloseReason.ExplicitClose, record.Reason);
             Assert.True(record.TokenCancelledAtEntry);
             Assert.True(record.Deadline <= record.CalledAt);
             Assert.False(shutdownTask.IsCompleted);

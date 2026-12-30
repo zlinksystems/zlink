@@ -978,9 +978,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var closing = _runtime.ShutdownDeadlineToken is { } signal
-            ? new ZLinkSpotClosingDeadline(deadline, default, signal)
-            : ZLinkSpotClosingDeadline.FromWallTime(deadline, _frameworkRegistration.TimeProvider);
+        var closing =
+            _runtime.ShutdownClosingDeadline
+            ?? ZLinkSpotClosingDeadline.FromWallTime(deadline, _frameworkRegistration.TimeProvider);
         var spots = _spots.TryDrainAsync(true, deadline, cancellationToken).AsTask();
         await Task.WhenAll(CloseEntryAsync(closing), spots).ConfigureAwait(false);
         return await spots.ConfigureAwait(false);

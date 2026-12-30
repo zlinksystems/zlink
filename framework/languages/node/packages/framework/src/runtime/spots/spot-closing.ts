@@ -5,6 +5,7 @@ import { ZLinkSpotCloseReason, type ZLinkSpotClosingContext } from '../../contra
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
 
 export interface SpotClosingDeadline {
+  readonly at?: number;
   readonly wallTime: Date;
   readonly signal: AbortSignal;
 }
@@ -34,11 +35,13 @@ export async function invokeSpotClosing(
   callback:
     ((context: ZLinkSpotClosingContext, cleanupSignal: AbortSignal) => Promise<void>) | undefined,
   reason: ZLinkSpotClosingContext['reason'],
-  { wallTime, signal }: SpotClosingDeadline,
+  { wallTime, signal, at }: SpotClosingDeadline,
   awaitAfterAbort = false
 ): Promise<void> {
   if (reason === ZLinkSpotCloseReason.HostShutdown || awaitAfterAbort) {
-    await callback?.({ reason, deadline: new Date(wallTime.getTime()) }, signal);
+    const closingSignal =
+      !signal.aborted && at !== undefined && performance.now() >= at ? AbortSignal.abort() : signal;
+    await callback?.({ reason, deadline: new Date(wallTime.getTime()) }, closingSignal);
     return;
   }
   const cleanup = new AbortController();

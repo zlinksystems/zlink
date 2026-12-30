@@ -1633,32 +1633,16 @@ internal abstract partial class ZLinkSpotActivation
         try
         {
             await _workers
-                .DrainBeforeClosingAsync(() => _runtime.TryGetShutdownClosingDeadline(out _, out _))
+                .DrainBeforeClosingAsync(() => _runtime.ShutdownClosingDeadline.HasValue)
                 .ConfigureAwait(false);
 
-            var hostShutdownActive = false;
-            ZLinkSpotClosingDeadline effectiveDeadline;
-            if (
-                reason != ZLinkSpotCloseReason.HostShutdown
-                && _runtime.TryGetShutdownClosingDeadline(
-                    out var shutdownWall,
-                    out var shutdownToken
-                )
-            )
-            {
-                hostShutdownActive = true;
-                effectiveDeadline = new ZLinkSpotClosingDeadline(
-                    shutdownWall,
-                    TimeSpan.Zero,
-                    shutdownToken
-                );
-            }
-            else
-            {
-                effectiveDeadline =
-                    deadline
-                    ?? ZLinkSpotClosingDeadline.After(DefaultRequestTimeout, RuntimeTimeProvider);
-            }
+            var shutdown = _runtime.ShutdownClosingDeadline;
+            var hostShutdownActive =
+                shutdown.HasValue && reason != ZLinkSpotCloseReason.HostShutdown;
+            var effectiveDeadline =
+                shutdown
+                ?? deadline
+                ?? ZLinkSpotClosingDeadline.After(DefaultRequestTimeout, RuntimeTimeProvider);
 
             await effectiveDeadline
                 .RunAsync(
