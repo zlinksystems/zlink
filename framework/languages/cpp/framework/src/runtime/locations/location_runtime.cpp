@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/location_runtime.hpp"
+#include "runtime/locations/renewal_gate.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -222,7 +223,7 @@ location_runtime_t::heartbeat_confirm (std::shared_ptr<heartbeat_attempt_t> atte
                  <= std::chrono::milliseconds::zero ())
             co_return std::nullopt;
         auto response = co_await await_heartbeat_store (
-          runtime->_store->read_owner_lease (runtime->owner_id ()), attempt);
+          runtime->_store->confirm_owner_lease (runtime->owner_id ()), attempt);
         if (!response)
             co_return std::nullopt;
         if (response->has_value ())
@@ -1176,13 +1177,17 @@ void location_runtime_t::stop () noexcept
 }
 
 bool location_runtime_t::cleanup_owner (
-  std::optional<std::chrono::steady_clock::time_point> requested_deadline_at) noexcept
+  std::optional<std::chrono::steady_clock::time_point> requested_deadline_at,
+  renewal_gate_t *renewals,
+  std::stop_token cleanup_deadline) noexcept
 {
     const auto deadline_at = requested_deadline_at.value_or (std::chrono::steady_clock::now ()
                                                              + _options.owner_lease_renew_timeout);
     auto started = lifecycle_t::started;
     _lifecycle.compare_exchange_strong (started, lifecycle_t::needs_drain);
     stop_heartbeat ();
+    if (renewals)
+        renewals->close (cleanup_deadline);
     return cleanup_owner_records (deadline_at);
 }
 

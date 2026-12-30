@@ -29,15 +29,10 @@ class renewal_gate_t
             _empty.notify_one ();
     }
 
-    void seal ()
-    {
-        std::lock_guard lock (_mutex);
-        _closed = true;
-    }
-
-    void drain (std::stop_token deadline)
+    void close (std::stop_token deadline)
     {
         std::unique_lock lock (_mutex);
+        _closed = true;
         if (!_empty.wait (lock, deadline, [this] { return _pending == 0; })) {
             lock.unlock ();
             _cutoff.request_stop ();

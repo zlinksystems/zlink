@@ -64,6 +64,8 @@ class owner_lease_claim_rejected_error_t final : public std::runtime_error
     std::chrono::steady_clock::time_point _deadline_at;
 };
 
+class renewal_gate_t;
+
 class location_runtime_t
 {
     friend struct location_runtime_test_access_t;
@@ -530,8 +532,10 @@ class location_runtime_t
      * heartbeat, then removes this owner's lease and rows while the store
      * stays usable for the rest of teardown. Returns false when the store
      * rejects the cleanup (the drain worker maps it to OwnerCleanupFailed). */
-    bool cleanup_owner (std::optional<std::chrono::steady_clock::time_point> requested_deadline_at =
-                          std::nullopt) noexcept;
+    bool cleanup_owner (
+      std::optional<std::chrono::steady_clock::time_point> requested_deadline_at = std::nullopt,
+      renewal_gate_t *renewals = nullptr,
+      std::stop_token cleanup_deadline = {}) noexcept;
 
     owner_lease_renew_result_t renew_owner_lease_once (
       std::optional<std::chrono::steady_clock::time_point> requested_deadline_at = std::nullopt,

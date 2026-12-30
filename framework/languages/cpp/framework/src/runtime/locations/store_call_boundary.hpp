@@ -127,13 +127,15 @@ template <typename Provider> class store_call_boundary_t
                                    Start start,
                                    std::shared_ptr<renewal_gate_t> gate)
     {
+        if (gate && !gate->admit ())
+            return task_t<T> (expired<T> ());
+        auto finish = [gate] (renewal_gate_t *) { gate->finish (); };
+        std::unique_ptr<renewal_gate_t, decltype (finish)> admission (gate.get (), finish);
         auto input = std::make_shared<Start> (std::move (start));
         auto call = std::make_shared<call_t<T>> ();
         auto observer = std::make_shared<observer_t<T>> (call);
         call->result = observer;
         call->expire.emplace (shutdown, typename call_t<T>::expire_t{call, std::move (handed_off)});
-        if (gate && !gate->admit ())
-            return task_t<T> (expired<T> ());
         auto waiting = call_phase_t::waiting;
         if (call->phase.compare_exchange_strong (waiting, call_phase_t::submitted)) {
             const auto ambient = detail::enter_ambient_context ({}, false);
@@ -141,19 +143,18 @@ template <typename Provider> class store_call_boundary_t
             detail::observe_task_terminal (
               pending,
               [provider = std::move (provider), input = std::move (input), call = std::move (call),
-               gate = std::move (gate)] (const result_t<T> &terminal) mutable {
+               admission = std::move (admission)] (const result_t<T> &terminal) mutable {
                   if (call->phase.exchange (call_phase_t::terminal) == call_phase_t::submitted) {
                       if (auto result = call->result.lock ())
                           result->complete (provider_terminal (terminal));
                   }
-                  if (gate) {
+                  if (admission) {
                       input.reset ();
                       provider.reset ();
-                      gate->finish ();
+                      admission.reset ();
                   }
               });
-        } else if (gate)
-            gate->finish ();
+        }
         return detail::task_result_access_t::from_application_state<T> (std::move (observer));
     }
 
