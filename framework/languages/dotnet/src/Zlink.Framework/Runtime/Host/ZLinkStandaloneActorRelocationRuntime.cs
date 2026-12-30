@@ -61,6 +61,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     private static readonly TimeSpan TargetAbortRetention = TimeSpan.FromMinutes(5);
     internal readonly ConcurrentDictionary<AttemptKey, AttemptSlot> _targetAttempts = new();
     private int _targetAttemptAdmissionSealed;
+    private readonly ConcurrentDictionary<TaskCompletionSource, byte> _targetDiscards = new();
 
     internal string[] SnapshotPendingAttemptNames() =>
         _targetAttempts.Keys.Select(static key => key.ToString()).ToArray();
@@ -149,7 +150,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 $"Actor '{actorState.ActorId}' authority changed before maintenance relocation."
             );
 
-        if (found.Snapshot.Relocation is not null)
+        if (
+            !ZLinkStandaloneActorRelocationPrecommitCoordinator.CanBeginPreparing(
+                found.Snapshot,
+                sourceAuthority
+            )
+        )
             throw new ZLinkActorRelocationFailureException(
                 ZLinkFrameworkRelocationReason.OperationInProgress,
                 ZLinkRelocationCommitKnowledge.NotCommitted,
@@ -1392,6 +1398,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         )
             lease.Slot.ObserveRoutedJoinPreparation(routedJoinRecovery.Request);
+        // Keep the last stored fence across local replacement until the slot owns it.
+        TargetStage? unpublished = null;
         try
         {
             await lease
@@ -1402,11 +1410,21 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             envelope,
                             authenticatedSourceNodeRid,
                             stagingCancellation.Token,
+                            stage => unpublished = stage,
                             claim
                         )
                         .ConfigureAwait(false)
                 )
                 .ConfigureAwait(false);
+        }
+        catch
+        {
+            if (unpublished is { } orphan)
+                TryRunTargetDiscard(async stop =>
+                {
+                    await SettleTargetAbortAsync(orphan, stop).ConfigureAwait(false);
+                });
+            throw;
         }
         finally
         {
@@ -1905,7 +1923,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
         CancellationToken cancellationToken,
-        ZLinkTargetPreparation? claim = null
+        Action<TargetStage?> setUnpublished,
+        ZLinkTargetPreparation? claim
     )
     {
         ValidatePrepare(prepare, authenticatedSourceNodeRid);
@@ -2188,6 +2207,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         prepare.RelocationId.Low,
                         previous.AttemptGeneration
                     ),
+                    setUnpublished,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -2338,7 +2358,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 created,
                 admission
             );
-            await precommit
+            stage.PreparedAuthority = await precommit
                 .PrepareTargetAsync(
                     current.Snapshot,
                     envelope,
@@ -2347,6 +2367,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
+            setUnpublished(stage);
             if (actorState.NativeActorRef is { } nativeRef && created)
             {
                 var pending = stage.OriginFor(
@@ -2359,6 +2380,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
                 );
+            setUnpublished(null);
             claim?.Attach(
                 stage.Terminal.Task,
                 () =>
@@ -2996,6 +3018,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     private async ValueTask DiscardSupersededTargetAsync(
         AttemptKey key,
+        Action<TargetStage?> setUnpublished,
         CancellationToken cancellationToken
     )
     {
@@ -3018,7 +3041,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ZLinkFrameworkErrorKind.AlreadyExists,
                         "The previous Actor target attempt has already submitted cutover."
                     );
-                return RegisterTargetAbortLocked(key, lease.Slot, stage, previousPhase).Terminal;
+                var replacement = RegisterTargetAbortLocked(
+                    key,
+                    lease.Slot,
+                    stage,
+                    previousPhase,
+                    replacing: true
+                );
+                setUnpublished(stage);
+                return replacement.Terminal;
             })
             .ConfigureAwait(false);
         if (terminal is not null)
@@ -3161,7 +3192,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         AttemptKey key,
         AttemptSlot slot,
         TargetStage stage,
-        TargetReadySubmissionPhase previousPhase
+        TargetReadySubmissionPhase previousPhase,
+        bool replacing = false
     )
     {
         var abort = new TargetAbort(stage);
@@ -3169,12 +3201,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             throw new InvalidOperationException(
                 "Standalone Actor target abort barrier could not be registered."
             );
-        var forceStopToken = runtime.ForceStopToken;
         if (
-            runtime.TryRunDetached(
-                "standalone-actor-target-abort",
-                _ => CompleteTargetAbortAsync(key, abort, forceStopToken)
-            )
+            TryRunTargetDiscard(stop => CompleteTargetAbortAsync(key, slot, abort, replacing, stop))
         )
             return abort;
 
@@ -3189,15 +3217,121 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         );
     }
 
+    // An attempt releases its participants at local rollback. The host still
+    // owns the Store write until it settles or the stop deadline expires.
+    private bool TryRunTargetDiscard(Func<CancellationToken, ValueTask> discard)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = runtime.ForceStopToken;
+        _targetDiscards.TryAdd(done, 0);
+        // A detached completion enters the attempt lane in its own turn.
+        // Do not carry the submitting lane's AsyncLocal into the callback.
+        if (
+            ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                runtime.TryRunDetached("standalone-actor-target-abort", RunAsync)
+            )
+        )
+            return true;
+        Finish();
+        return false;
+
+        async ValueTask RunAsync(CancellationToken _)
+        {
+            try
+            {
+                await discard(stop).ConfigureAwait(false);
+            }
+            finally
+            {
+                Finish();
+            }
+        }
+
+        void Finish()
+        {
+            _targetDiscards.TryRemove(done, out _);
+            done.TrySetResult();
+        }
+    }
+
+    private async ValueTask<ZLinkAuthoritySnapshot?> SettleTargetAbortAsync(
+        TargetStage stage,
+        CancellationToken cancellationToken
+    )
+    {
+        if (stage.PreparedAuthority is not { } prepared)
+            return null;
+        using var submission = CancellationTokenSource.CreateLinkedTokenSource(
+            registration.Locations.ShutdownDeadline.Token,
+            cancellationToken
+        );
+        var store =
+            registration.Locations.ResolveStore()
+            ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        return await new ZLinkStandaloneActorRelocationPrecommitCoordinator(store)
+            .AbortTargetAsync(
+                prepared,
+                stage.Envelope,
+                stage.Prepare,
+                () => IsTargetOwnerLeaseValid(stage.TargetAuthority),
+                registration.Locations.Options.PollingInterval,
+                submission.Token
+            )
+            .ConfigureAwait(false);
+    }
+
     private async ValueTask CompleteTargetAbortAsync(
         AttemptKey key,
+        AttemptSlot slot,
         TargetAbort abort,
+        bool replacing,
         CancellationToken cancellationToken
     )
     {
         var stage = abort.Stage;
+        var settleBeforeRollback = !replacing && stage.CutoverVerified;
+        Exception? failure = null;
         try
         {
+            ZLinkAuthoritySnapshot? committed = null;
+            if (settleBeforeRollback)
+            {
+                try
+                {
+                    committed = await SettleTargetAbortAsync(stage, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested
+                        || registration.Locations.ShutdownDeadline.IsCancellationRequested
+                    )
+                {
+                    // The deadline ends Store work. Local rollback still owns the admission.
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            }
+            if (committed is not null)
+            {
+                // The abort owns this slot through its terminal, including during drain.
+                await slot.RunAsync(async () =>
+                    {
+                        if (!slot.TryRemoveAbort(abort) || !slot.TrySetStage(stage))
+                            throw DataLost("Committed Actor target lost its stage.");
+                        MarkAuthorityPublished(stage, committed);
+                        await ReconcilePublishedTargetOnLaneAsync(
+                                key,
+                                slot,
+                                stage,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    })
+                    .ConfigureAwait(false);
+                return;
+            }
             try
             {
                 if (
@@ -3230,20 +3364,37 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 stage.Admission.Release();
             }
-            abort.Complete();
-            stage.Terminal.TrySetResult();
+            if (failure is null)
+            {
+                abort.Complete();
+                stage.Terminal.TrySetResult();
+            }
         }
         catch (Exception error)
         {
-            if (TryAcquireTargetAttempt(key, out var lease))
-                using (lease)
-                {
-                    lease.Slot.TryRemoveAbort(abort);
-                    CloseTargetAttemptIfEmpty(key, lease.Slot);
-                }
-            stage.Terminal.TrySetException(error);
-            throw;
+            failure = failure is null ? error : new AggregateException(failure, error);
         }
+        if (failure is not null)
+        {
+            await slot.RunAsync(() => slot.TryRemoveAbort(abort)).ConfigureAwait(false);
+            CloseTargetAttemptIfEmpty(key, slot);
+            stage.Terminal.TrySetException(failure);
+        }
+        // The attempt lane excluded NewOwner. Retire the fixed version even
+        // when participant rollback failed, after reporting its local terminal.
+        if (!replacing && !settleBeforeRollback)
+        {
+            try
+            {
+                await SettleTargetAbortAsync(stage, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (failure is not null)
+            {
+                throw new AggregateException(failure, error);
+            }
+        }
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
     }
 
     private static void DetachTargetMembership(TargetStage stage)
@@ -3377,13 +3528,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         var drainExecution = ZLinkRuntimeTaskRunner.CurrentExecution;
-        await Task.WhenAll(
+        var terminals = await Task.WhenAll(
                 attempts.Select(pair =>
                     pair.Value.RunAsync(() =>
                         {
                             // A queued turn runs in the lane drainer's context.
                             using var scope = ZLinkRuntimeTaskRunner.EnterExecution(drainExecution);
-                            return EndUnverifiedTarget(pair.Key, pair.Value, fenceSettled: false);
+                            EndUnverifiedTarget(pair.Key, pair.Value, fenceSettled: false);
+                            // A failed rollback can remove its barrier on the next turn.
+                            return pair.Value.Abort?.Terminal;
                         })
                         .AsTask()
                 )
@@ -3392,22 +3545,40 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             .ConfigureAwait(false);
         try
         {
-            await Task.WhenAll(
-                    attempts.Select(static pair => pair.Value.Abort?.Terminal).OfType<Task>()
-                )
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            await DrainAsync().ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // A failed rollback cannot reacquire its slot after MarkClosing. The drain
-            // owns that slot once all leases have returned. Keep the original failure.
-            foreach (var (key, slot) in attempts)
-                if (
-                    slot.Abort is { Terminal.IsFaulted: true } failed
-                    && slot.TryRemoveAbort(failed)
-                )
-                    TryRemoveClosedTargetAttempt(key, slot);
+            // A terminal can already be faulted while WhenAll still has a queued
+            // continuation. Preserve that rollback failure across either deadline wait.
+            foreach (var terminal in terminals)
+                if (terminal is { IsFaulted: true })
+                    await terminal.ConfigureAwait(false);
+            throw;
+        }
+
+        async Task DrainAsync()
+        {
+            try
+            {
+                await Task.WhenAll(terminals.OfType<Task>())
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                // Once leases have returned, the drain owns any failed abort left in a slot.
+                foreach (var (key, slot) in attempts)
+                    if (
+                        slot.Abort is { Terminal.IsFaulted: true } failed
+                        && slot.TryRemoveAbort(failed)
+                    )
+                        TryRemoveClosedTargetAttempt(key, slot);
+
+                await Task.WhenAll(_targetDiscards.Keys.Select(static done => done.Task))
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
     }
 
@@ -3737,6 +3908,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkActivationConcurrencyAdmission.Lease Admission { get; } = admission;
         private readonly List<ZLinkActorHandoffFrame> _acceptedFrames = [.. acceptedFrames];
         private TargetReadySubmissionPhase _readySubmissionPhase;
+        internal ZLinkAuthoritySnapshot? PreparedAuthority { get; set; }
+        internal bool CutoverVerified { get; private set; }
         internal ZLinkServiceWireCodec.RelocationPrepareRecord Prepare { get; } = prepare;
         internal RoutingId SourceNodeRid { get; } = sourceNodeRid;
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
@@ -3807,6 +3980,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
             )
                 throw DataLost("Command 34 boundary values do not match the received relay batch.");
+            CutoverVerified = true;
             _relayRecords.Clear();
             return batch;
         }

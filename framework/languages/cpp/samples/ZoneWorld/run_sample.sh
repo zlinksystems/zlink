@@ -340,6 +340,11 @@ if wait_for_log_after client-transition "scenario ZW-B4-C3 armed node=" 1 600; t
     's/.*scenario ZW-B4-C3 armed node=([^ ]+).*/\1/p' \
     "$LOG_DIR/client-transition.log" | tail -1)"
   if [[ "$transition_node" == "zone-node-1" || "$transition_node" == "zone-node-2" ]]; then
+    transition_old_rid="$(routing_id_of "$transition_node")"
+    if [[ -z "$transition_old_rid" ]]; then
+      echo "Ops has no routing ID for $transition_node before replacement." >&2
+      exit 1
+    fi
     stop_role "$transition_node" KILL
     set +e
     wait "$transition_pid"
@@ -357,7 +362,10 @@ if wait_for_log_after client-transition "scenario ZW-B4-C3 armed node=" 1 600; t
     # never an automatic replacement. The node comes back as a crash replacement with no zones,
     # which is what ZW-G4 already does and what java/kotlin do for every restart.
     start_zone_node "$transition_node" "$transition_node-replacement"
-    sleep 2
+    if ! wait_for_new_routing_id "$transition_node" "$transition_old_rid" >/dev/null; then
+      echo "Ops did not register the replacement for $transition_node." >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -423,6 +431,7 @@ fi
 # B4/C3 stop cannot produce, and the sample spec's stop table fixes the two as different signals.
 # Placed after G2 so no earlier scenario depends on this node still being up.
 C2_NODE=zone-node-2
+c2_status=not-armed
 start_role client-c2 "$BIN_DIR/sample_cpp_framework_zoneworld_client" \
   --game-endpoint "$GAME_STREAM" --ops-endpoint "$OPS_STREAM" \
   --scenario C2 --target-node-id "$C2_NODE"
@@ -440,6 +449,10 @@ if wait_for_log_after client-c2 "scenario ZW-C2 armed node=" 1 600; then
 fi
 
 for id in "${EXPECTED_IDS[@]}"; do
+  if [[ "$id" == ZW-C2 && "$c2_status" != 0 ]]; then
+    record_verdict "$id" FAIL "C2 client did not complete successfully (exit=$c2_status)"
+    continue
+  fi
   if grep -hFxq "scenario $id passed" "$LOG_DIR"/client*.log; then
     record_verdict "$id" PASS "typed client assertion"
   fi

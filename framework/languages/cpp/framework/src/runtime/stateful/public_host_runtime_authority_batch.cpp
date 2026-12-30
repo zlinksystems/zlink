@@ -744,8 +744,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (failed)
                     reply_relocation_assembly_failure (
                       *failed, protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
-                if (completed)
-                    complete_relocation_assembly (key, std::move (completed));
+                if (completed) {
+                    auto assembly = complete_relocation_assembly (key, std::move (completed));
+                    detail::observe_task_terminal (
+                      assembly, [self = shared_from_this ()] (const auto &result) {
+                          if (!result)
+                              self->_options.mesh.runtime_failures->report (result.exception ());
+                      });
+                }
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kRelocationCutover) {
