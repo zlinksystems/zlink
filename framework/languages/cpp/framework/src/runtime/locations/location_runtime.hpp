@@ -395,6 +395,7 @@ class location_runtime_t
                                         std::chrono::steady_clock::time_point::max (),
                                       std::stop_token cancellation = {}) const;
     std::size_t local_discard_slot_count () const;
+    std::size_t local_discard_waiter_count (const authority_key_t &key) const;
 
     // What a mesh node tells the execution right. The returned value may outlive this runtime.
     std::shared_ptr<execution_right_t> execution_right () const
@@ -1039,6 +1040,7 @@ class location_runtime_t
         std::unordered_map<std::string,
                            std::vector<std::shared_ptr<task_completion_source_t<void>>>>
           slots;
+        std::unordered_map<std::string, std::size_t> waiters;
     };
     std::shared_ptr<local_discard_registry_t> _local_discards =
       std::make_shared<local_discard_registry_t> ();

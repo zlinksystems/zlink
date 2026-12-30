@@ -152,6 +152,47 @@ internal abstract partial class ZLinkSpotActivation
         return await release.ConfigureAwait(false);
     }
 
+    internal async ValueTask DetachNativeSpotForDiscardAsync()
+    {
+        const int nativeSpotBit = 1 << 3;
+        var release = await _lane
+            .RunAsync(() =>
+            {
+                using (ExecutionContext.SuppressFlow())
+                    return _localResourceRelease = _localResourceRelease
+                        .ContinueWith(
+                            async _ =>
+                            {
+                                if (
+                                    (Volatile.Read(ref _releasedLocalResources) & nativeSpotBit)
+                                    != 0
+                                )
+                                    return null;
+                                try
+                                {
+                                    await NativeSpot.DisposeAsync().ConfigureAwait(false);
+                                    Volatile.Write(
+                                        ref _releasedLocalResources,
+                                        _releasedLocalResources | nativeSpotBit
+                                    );
+                                    return null;
+                                }
+                                catch (Exception exception)
+                                {
+                                    return new AggregateException(exception);
+                                }
+                            },
+                            CancellationToken.None,
+                            TaskContinuationOptions.None,
+                            TaskScheduler.Default
+                        )
+                        .Unwrap();
+            })
+            .ConfigureAwait(false);
+        if (await release.ConfigureAwait(false) is { } failure)
+            throw failure;
+    }
+
     // Releases not yet completed; runs serialized by _localResourceRelease.
     internal int PendingLocalResourceReleases =>
         LocalResourceCount

@@ -72,7 +72,13 @@ internal sealed partial class ZLinkActorSessionManager(
             ? ValueTask.CompletedTask
             : DiscardLocationExecutionAsync(state);
 
-    internal async ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
+    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state) =>
+        DiscardLocationExecutionAsync(state, onDetached: null);
+
+    internal async ValueTask DiscardLocationExecutionAsync(
+        ZLinkActorRuntimeState state,
+        Action? onDetached
+    )
     {
         // Capture this generation before dispatches drain. Forced stop can terminate
         // the destroy request while the transport is still open for local cleanup.
@@ -82,6 +88,8 @@ internal sealed partial class ZLinkActorSessionManager(
         ZLinkBackendActorRef? nativeActor;
         IZLinkActor? instance;
         ZLinkSpotActivation? parent;
+        Task? invalidation = null;
+        Exception? detachError = null;
         try
         {
             state.FenceRuntimeGeneration();
@@ -98,6 +106,11 @@ internal sealed partial class ZLinkActorSessionManager(
                     parent,
                     nativeActor?.NodeRid ?? default
                 );
+            // Start invalidation before native disposal so mailbox and handlers always close even
+            // if native disposal fails unexpectedly.
+            invalidation = state
+                .InvalidateRuntimeGenerationAfterDispatchesAsync(expectedActivation: null)
+                .AsTask();
             if (nativeActor is { } native && getActorSpotNode() is { } node)
             {
                 try
@@ -113,13 +126,39 @@ internal sealed partial class ZLinkActorSessionManager(
                     ) { }
             }
         }
+        catch (Exception error)
+        {
+            detachError = error;
+        }
         finally
         {
-            await runtime.MarkLocalDetachedAsync(state).ConfigureAwait(false);
+            onDetached?.Invoke();
+            try
+            {
+                await runtime.MarkLocalDetachedAsync(state).ConfigureAwait(false);
+            }
+            catch (Exception markError)
+            {
+                detachError = detachError is null
+                    ? markError
+                    : new AggregateException(detachError, markError);
+            }
         }
-        await state
-            .InvalidateRuntimeGenerationAfterDispatchesAsync(expectedActivation: null)
-            .ConfigureAwait(false);
+        if (invalidation is not null)
+        {
+            try
+            {
+                await invalidation.ConfigureAwait(false);
+            }
+            catch (Exception invError)
+            {
+                if (detachError is null)
+                    throw;
+                throw new AggregateException(detachError, invError);
+            }
+        }
+        if (detachError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(detachError).Throw();
     }
 
     internal int CountActiveActors(string meshName) => _actorSessions.CountActive(meshName);

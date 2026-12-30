@@ -444,18 +444,17 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
           std::shared_ptr<const settlements_t> settlements,
           std::shared_ptr<std::vector<discarded_spot_t>> spots,
-          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
+          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues,
+          std::vector<std::shared_ptr<void>> member_discard_slots)
         {
-            if (!native) {
-                for (const auto &item : *spots)
-                    if (auto &membership = item.spot->discarded_membership)
-                        for (auto &member : membership->members)
-                            member.discard_slot.reset ();
+            if (!native)
                 co_return;
-            }
             auto discarded =
               co_await native->objects ().discard_location_execution (std::move (allowed));
             member_queues.clear ();
+            // Local lane registration was erased on state->lane and native object discard just
+            // completed; release all member local discard slots now (RAII also releases on throw).
+            member_discard_slots.clear ();
             for (const auto &item : *spots)
                 if (auto &membership = item.spot->discarded_membership)
                     for (auto &member : membership->members) {
@@ -463,9 +462,6 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           std::string (member.actor.actor_id ().value ()));
                         if (found != discarded.actor_owners.end ())
                             member.owner_generation = found->second;
-                        // Local lane registration was erased on state->lane and native object
-                        // discard just completed; release the member's local discard slot now.
-                        member.discard_slot.reset ();
                     }
             if (cleanup)
                 for (auto &[key, fence] : discarded.authorities) {
@@ -608,6 +604,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       spots->push_back ({spot, std::move (completions), status, ended});
                   }
               }
+              std::vector<std::shared_ptr<void>> member_discard_slots;
               for (const auto &[id, type] : state->actor_types_by_id) {
                   const auto key = actor_key (type, id);
                   const auto member = state->actor_spot_ids.find (key);
@@ -628,16 +625,15 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                                      ended->second);
                       if (spot->discarded_membership) {
                           const auto instance = state->actor_instances.find (key);
-                          std::shared_ptr<void> discard_slot;
                           if (state->location_lifecycle)
-                              discard_slot =
+                              member_discard_slots.push_back (
                                 state->location_lifecycle->execution_runtime ()
-                                  .begin_local_discard (runtime::actor_authority_key (id));
+                                  .begin_local_discard (runtime::actor_authority_key (id)));
                           spot->discarded_membership->members.push_back (
                             {::zlink::framework::detail::actor_ref_access_t::make (
                                spot->node_rid, type, id, state->actor_generations.at (key)),
                              instance == state->actor_instances.end () ? nullptr : instance->second,
-                             executor ? executor->queue () : nullptr, 0, std::move (discard_slot)});
+                             executor ? executor->queue () : nullptr});
                       }
                       continue;
                   }
@@ -694,7 +690,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
               }
               auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
                 state->native_node.lock (), allowed, state->discarded_authority_cleanup,
-                settlements, spots, std::move (member_queues)));
+                settlements, spots, std::move (member_queues), std::move (member_discard_slots)));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {

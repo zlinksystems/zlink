@@ -6633,25 +6633,36 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 context::steady,
                 () -> false,
                 () -> null,
-                // A failed step does not leave the members or the Spot itself behind.
-                // Detach local registration without waiting for running application callbacks
-                // (§5.1).
+                // Detach local and native registration first and signal completion without waiting
+                // for member handlers, lane quiescence, or serials.closeAsync() (§5.1). Discard
+                // local members both before and after awaitAllLanes so a late-committing Join is
+                // not left behind on the discarded Spot.
                 markDetached -> {
                     CompletionStage<Void> detached =
                             ZLinkHandlerStages.completeAll(
                                             List.of(
-                                                    context.serials::discardApplications,
                                                     () ->
                                                             actorAdmissions.discardTargetJoins(
                                                                     context.spot()),
-                                                    () ->
-                                                            actorAdmissions.discardLocalMembers(
-                                                                    context.spot()),
-                                                    () -> spotLifecycle.discardExecution(context)))
-                                    .whenComplete((ignored, failure) -> markDetached.run());
-                    CompletionStage<Void> quiesced =
-                            context.awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence.ALL);
-                    return ZLinkHandlerStages.completeAll(List.of(() -> detached, () -> quiesced));
+                                                    () -> spotLifecycle.detachExecution(context)))
+                                    .whenComplete(
+                                            (ignored, failure) -> markDetached.accept(failure));
+                    CompletionStage<Void> drained =
+                            ZLinkHandlerStages.completeAll(
+                                    List.of(
+                                            context.serials::discardApplications,
+                                            () ->
+                                                    actorAdmissions.discardLocalMembers(
+                                                            context.spot()),
+                                            () ->
+                                                    context.awaitAllLanes(
+                                                            ZLinkSerialExecutionQueue.Quiescence
+                                                                    .ALL),
+                                            () ->
+                                                    actorAdmissions.discardLocalMembers(
+                                                            context.spot()),
+                                            context::closeSerialsAsync));
+                    return ZLinkHandlerStages.completeAll(List.of(() -> detached, () -> drained));
                 });
     }
 
@@ -6681,7 +6692,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 : context.closeResourcesAsync())
                                                         .whenComplete(
                                                                 (done, failure) ->
-                                                                        markDetached.run());
+                                                                        markDetached.accept(
+                                                                                failure));
                                         // The resources close at once. The object has ended only
                                         // when the handler that already runs has ended as well.
                                         return ZLinkHandlerStages.completeAll(

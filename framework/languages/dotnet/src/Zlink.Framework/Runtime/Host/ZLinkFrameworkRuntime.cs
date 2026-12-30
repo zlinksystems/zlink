@@ -1040,23 +1040,49 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var completions = new List<Task>();
         foreach (var spot in discarded.OfType<ZLinkSpotActivation>())
         {
+            var membersDetached = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             async ValueTask DiscardMembers()
             {
-                var members = (
-                    await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
-                )
-                    .Where(actor => ReferenceEquals(actor.Activation, spot))
-                    .ToArray();
-                if (_locationRuntime is { } locations)
-                    await locations
-                        .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
-                        .ConfigureAwait(false);
-                await Task.WhenAll(
-                        members.Select(member =>
-                            _actorSessionManager.DiscardLocationExecutionAsync(member).AsTask()
-                        )
+                try
+                {
+                    var members = (
+                        await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
                     )
-                    .ConfigureAwait(false);
+                        .Where(actor => ReferenceEquals(actor.Activation, spot))
+                        .ToArray();
+                    if (_locationRuntime is { } locations)
+                        await locations
+                            .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
+                            .ConfigureAwait(false);
+                    var memberDetachSignals = new Task[members.Length];
+                    var memberTasks = new Task[members.Length];
+                    for (var i = 0; i < members.Length; i++)
+                    {
+                        var member = members[i];
+                        var detached = new TaskCompletionSource(
+                            TaskCreationOptions.RunContinuationsAsynchronously
+                        );
+                        memberDetachSignals[i] = detached.Task;
+                        memberTasks[i] = _actorSessionManager
+                            .DiscardLocationExecutionAsync(member, () => detached.TrySetResult())
+                            .AsTask();
+                    }
+                    try
+                    {
+                        await Task.WhenAll(memberDetachSignals).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        membersDetached.TrySetResult();
+                    }
+                    await Task.WhenAll(memberTasks).ConfigureAwait(false);
+                }
+                finally
+                {
+                    membersDetached.TrySetResult();
+                }
             }
             var node = _state?.SpotNodes.GetValueOrDefault(
                 ZLinkSpotNodeName.FromBoundary(spot.SpotNodeName, nameof(spot.SpotNodeName))
@@ -1068,7 +1094,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         : node.DiscardLocationExecutionAsync(
                             spot,
                             DiscardMembers,
-                            generationShutdown
+                            generationShutdown,
+                            membersDetached.Task
                         )
                 ).AsTask()
             );

@@ -3226,16 +3226,19 @@ internal sealed class ZLinkSpotNodeCatalog(
     internal async ValueTask DiscardLocationExecutionAsync(
         ZLinkSpotActivation activation,
         Func<ValueTask> discardMembers,
-        CancellationToken generationShutdown
+        CancellationToken generationShutdown,
+        Task? membersDetached = null
     )
     {
-        var completion = activation.DiscardLocationExecutionAsync(
-            discardMembers,
-            generationShutdown
-        );
+        var completion = activation
+            .DiscardLocationExecutionAsync(discardMembers, generationShutdown)
+            .AsTask();
         try
         {
             await _lane.RunAsync(() => RemoveActivationLocked(activation)).ConfigureAwait(false);
+            if (membersDetached is not null)
+                await Task.WhenAny(membersDetached, completion).ConfigureAwait(false);
+            await activation.DetachNativeSpotForDiscardAsync().ConfigureAwait(false);
         }
         finally
         {

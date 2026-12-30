@@ -341,6 +341,93 @@ public sealed class ActorRecreateAfterLeaseLossTests
     }
 
     [Fact]
+    public async Task User_spot_recreates_while_member_actor_handler_blocks()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Factory.JoinedSpot = joined;
+        var firstSpot = await host.GetOrCreateSpotAsync()
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(ZLinkSpotCreateState.Created, firstSpot.State);
+        Assert.Equal(1UL, firstSpot.Spot.ObjectGeneration);
+
+        await host.JoinSpotAsync(RecreateHost.SpotId).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await joined.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var handlerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handlerExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Factory.OnHandle = async actor =>
+        {
+            if (actor.Instance == 1)
+            {
+                handlerEntered.TrySetResult();
+                try
+                {
+                    await releaseHandler.Task;
+                }
+                finally
+                {
+                    handlerExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var blockedRequest = host.RequestAsync().AsTask();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await host.BeginSpotReleaseWaitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await host.PassReleaseWaitAsync(cleanupFirst: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While the discarded User Spot's member Actor handler is still blocked, recreating the
+            // same-ID User Spot succeeds because local and native Spot registration detached
+            // without waiting for app callbacks.
+            var recreatedSpot = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
+            Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
+            Assert.False(handlerExited.Task.IsCompleted);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Releasing the old member Actor's blocked callback must not disturb the new Spot.
+            releaseHandler.TrySetResult();
+            await handlerExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await blockedRequest.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected if lease loss ended the in-flight request.
+            }
+
+            var existing = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Existing, existing.State);
+            Assert.Equal(2UL, existing.Spot.ObjectGeneration);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Actor_created_with_a_lost_store_response_serves_requests()
     {
         await using var host = await RecreateHost.StartAsync(createActor: false);
@@ -474,6 +561,14 @@ internal sealed class RecreateHost : IAsyncDisposable
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
     }
 
+    internal async Task BeginSpotReleaseWaitAsync()
+    {
+        var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await GetOrCreateSpotAsync()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+    }
+
     /// <summary>
     /// Advances past the release wait. With <paramref name="cleanupFirst"/>, the discarded
     /// authority is cleaned up before returning; otherwise authority deletion is deferred for
@@ -532,6 +627,12 @@ internal sealed class RecreateHost : IAsyncDisposable
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(ActorId, new RecreateRequest())
             .Async<RecreateReply>();
+
+    internal ValueTask<RecreateJoinReply> JoinSpotAsync(string spotId) =>
+        _app
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(ActorId, new RecreateJoinRequest(spotId))
+            .Async<RecreateJoinReply>();
 
     // The runtime raises this after the cleanup of that renewal has completed.
     private Task NextRenewalAsync()
@@ -628,6 +729,10 @@ public sealed record RecreateRequest;
 
 public sealed record RecreateReply(int Instance, int Count);
 
+public sealed record RecreateJoinRequest(string SpotId);
+
+public sealed record RecreateJoinReply;
+
 public sealed class RecreateProbe
 {
     public int Created;
@@ -643,11 +748,18 @@ public sealed class RecreateProbe
 
     /// <summary>Optional hook run inside the Actor request handler.</summary>
     internal Func<RecreateActor, Task>? OnHandle;
+
+    /// <summary>Optional signal completed when an Actor joins RecreateSpot.</summary>
+    internal TaskCompletionSource? JoinedSpot;
 }
 
-public sealed class RecreateSpot(IZLinkSpotContext context, RecreateProbe probe) : IZLinkSpot
+public sealed class RecreateSpot(IZLinkSpotContext context, RecreateProbe probe)
+    : IZLinkSpot<RecreateActor>
 {
     public IZLinkSpotContext Context { get; } = context;
+
+    public void Configure() =>
+        Context.Handlers.AddActorPacket<RecreateSpotRequestHandler, RecreateActor>();
 
     public async ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
         ZLinkMessage createRequest,
@@ -658,6 +770,21 @@ public sealed class RecreateSpot(IZLinkSpotContext context, RecreateProbe probe)
             await hook();
         return ZLinkSpotCreateResponse.Accept();
     }
+
+    public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+        string actor,
+        ZLinkMessage request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+    public ValueTask OnJoinedActorAsync(RecreateActor actor, CancellationToken ct)
+    {
+        probe.JoinedSpot?.TrySetResult();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnLeaveActorAsync(RecreateActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
 }
 
 public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZLinkActor
@@ -694,8 +821,11 @@ public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe 
             ? ZLinkActorCreateResponse.Accept()
             : ZLinkActorCreateResponse.Reject();
 
-    public void Configure() =>
+    public void Configure()
+    {
         Context.Handlers.AddActorPacket<RecreateRequestHandler, RecreateActor>();
+        Context.Handlers.AddActorPacket<RecreateJoinHandler, RecreateActor>();
+    }
 
     public ValueTask OnJoinedActorAsync(RecreateActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
@@ -714,6 +844,44 @@ public sealed class RecreateRequestHandler(RecreateProbe probe)
 {
     public async ValueTask<RecreateReply> HandleAsync(
         RecreateEntry spot,
+        RecreateActor actor,
+        IZLinkMessageContext context,
+        RecreateRequest request,
+        CancellationToken ct
+    )
+    {
+        if (probe.OnHandle is { } hook)
+            await hook(actor);
+        return new RecreateReply(actor.Instance, ++actor.Count);
+    }
+}
+
+public sealed class RecreateJoinHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        RecreateEntry,
+        RecreateActor,
+        RecreateJoinRequest,
+        RecreateJoinReply
+    >
+{
+    public ValueTask<RecreateJoinReply> HandleAsync(
+        RecreateEntry spot,
+        RecreateActor actor,
+        IZLinkMessageContext context,
+        RecreateJoinRequest request,
+        CancellationToken ct
+    )
+    {
+        actor.Context.JoinSpot(request.SpotId).Defer();
+        return ValueTask.FromResult(new RecreateJoinReply());
+    }
+}
+
+public sealed class RecreateSpotRequestHandler(RecreateProbe probe)
+    : IZLinkSpotActorRequestHandler<RecreateSpot, RecreateActor, RecreateRequest, RecreateReply>
+{
+    public async ValueTask<RecreateReply> HandleAsync(
+        RecreateSpot spot,
         RecreateActor actor,
         IZLinkMessageContext context,
         RecreateRequest request,

@@ -2731,7 +2731,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     private CompletionStage<Void> discardExecution(
-            DefaultActorContext context, Runnable markDetached) {
+            DefaultActorContext context, java.util.function.Consumer<Throwable> markDetached) {
         context.state.endAuthority(AuthorityEnd.MOVED);
         String actorId = context.actorId();
         ZLinkBackendActorRef actorRef = context.actorRef();
@@ -2768,7 +2768,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                         : spotNode.destroyActor(
                                                                 actorRef, defaultRequestTimeout),
                                         () -> disconnected))
-                        .whenComplete((ignored, failure) -> markDetached.run());
+                        .whenComplete((ignored, failure) -> markDetached.accept(failure));
         return CompletableFuture.allOf(ended.toCompletableFuture(), detached.toCompletableFuture());
     }
 

@@ -981,16 +981,36 @@ location_runtime_t::await_local_discard (const authority_key_t &key,
                                          std::chrono::steady_clock::time_point deadline,
                                          std::stop_token cancellation) const
 {
+    auto registry = _local_discards;
+    auto key_value = key.value;
     std::vector<task_t<void>> pending;
     {
-        std::lock_guard lock (_local_discards->mutex);
-        if (const auto it = _local_discards->slots.find (key.value);
-            it != _local_discards->slots.end ()) {
+        std::lock_guard lock (registry->mutex);
+        if (const auto it = registry->slots.find (key_value); it != registry->slots.end ()) {
             pending.reserve (it->second.size ());
             for (const auto &slot : it->second)
                 pending.push_back (slot->task ());
+            if (!pending.empty ())
+                ++registry->waiters[key_value];
         }
     }
+    if (pending.empty ())
+        co_return;
+    struct waiter_guard_t
+    {
+        std::shared_ptr<local_discard_registry_t> registry;
+        std::string key;
+        ~waiter_guard_t ()
+        {
+            std::lock_guard lock (registry->mutex);
+            if (const auto it = registry->waiters.find (key); it != registry->waiters.end ()) {
+                if (it->second <= 1)
+                    registry->waiters.erase (it);
+                else
+                    --it->second;
+            }
+        }
+    } guard{std::move (registry), std::move (key_value)};
     for (auto &wait : pending) {
         if (deadline == std::chrono::steady_clock::time_point::max ()
             && !cancellation.stop_possible ()) {
@@ -1008,6 +1028,13 @@ std::size_t location_runtime_t::local_discard_slot_count () const
 {
     std::lock_guard lock (_local_discards->mutex);
     return _local_discards->slots.size ();
+}
+
+std::size_t location_runtime_t::local_discard_waiter_count (const authority_key_t &key) const
+{
+    std::lock_guard lock (_local_discards->mutex);
+    const auto it = _local_discards->waiters.find (key.value);
+    return it == _local_discards->waiters.end () ? 0u : it->second;
 }
 
 void location_runtime_t::discard_executions_on_lane ()

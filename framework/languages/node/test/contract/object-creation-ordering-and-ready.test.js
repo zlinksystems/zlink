@@ -3,7 +3,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { ZLinkSpotCreateState } = require('../../packages/framework/dist');
+const {
+  ZLinkSpotCreateState,
+  ZLinkSpotActorRequest
+} = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
   ZLinkInstanceActivationAuthority
@@ -227,6 +230,167 @@ test('Location runtime §5.1: blocked Spot creation detaches on lease loss and l
     assert.ok(await spots.find('mesh', 'spot-1'));
   } finally {
     releaseFirst.resolve();
+  }
+});
+
+test('Location runtime §5.1: same-ID User Spot recreates while discarded member Actor handler blocks', async (t) => {
+  const { Message } = require('@zlink-systems/zlink');
+  const { lifecycle, loseLeaseAndReclaim } = await startLocationRuntime(
+    t,
+    'owner-spot-member-order'
+  );
+  const handlerEntered = deferred();
+  const releaseHandler = deferred();
+  let handlerExited = false;
+  let roomInstances = 0;
+
+  class Player {
+    constructor(context) {
+      this.context = context;
+    }
+  }
+  class PingHandler {
+    async handle(_spot, _actor) {
+      handlerEntered.resolve();
+      try {
+        await releaseHandler.promise;
+        return { ok: true };
+      } finally {
+        handlerExited = true;
+      }
+    }
+  }
+  class Room {
+    constructor(context) {
+      this.context = context;
+      this.instance = ++roomInstances;
+    }
+    configure() {
+      ZLinkSpotActorRequest('Ping')(
+        PingHandler.prototype,
+        'handle',
+        Object.getOwnPropertyDescriptor(PingHandler.prototype, 'handle')
+      );
+      this.context.handlers.addActorPacket(PingHandler, Player);
+    }
+    async onActorJoin() {
+      return { accepted: true };
+    }
+    async onJoinedActor() {}
+    async onLeaveActor() {}
+  }
+
+  const detachedTaskRunner = {
+    runDetached(_name, task) {
+      void Promise.resolve().then(task);
+    }
+  };
+  const actors = new internal.DefaultZLinkActorManager(
+    {
+      actorFactories: new Map([
+        ['Player', { async create(context) { return new Player(context); } }]
+      ]),
+      actorMeshNameProvider: () => 'mesh',
+      actorCreatedNodeRidProvider: () => 'node',
+      locationLifecycle: lifecycle
+    },
+    detachedTaskRunner
+  );
+  const spots = new internal.DefaultZLinkSpotManager({
+    spotFactories: [Room],
+    locationLifecycle: lifecycle,
+    nodeRid: 'node',
+    nodeRidProvider: () => 'node',
+    nodeGenerationProvider: () => 1n,
+    createNativeSpot: (_mesh, spotId) => ({
+      routingId: spotId,
+      lifecycleGeneration: BigInt(Math.max(1, roomInstances)),
+      async dispose() {}
+    }),
+    createTopicMessage: () => ({}),
+    detachedTaskRunner
+  });
+
+  try {
+    const firstSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n
+    });
+    assert.equal(firstSpot.state, ZLinkSpotCreateState.Created);
+
+    const actorResult = await actors.createReservedActorResult(
+      'actor-1',
+      'Player',
+      undefined,
+      undefined,
+      { nodeRid: 'node', actorId: 'actor-1', generation: 1n }
+    );
+    assert.equal(actorResult.status, 'created');
+
+    const joinResult = await spots.admitActorJoin(
+      'spot-1',
+      actorResult.actor,
+      Message.from(Buffer.alloc(0)),
+      () => {}
+    );
+    assert.equal(joinResult.accepted, true);
+
+    const {
+      encodeStreamHeader,
+      ZLinkStreamMessageKind,
+      ZLinkStreamCodec,
+      ZLinkStreamHeaderFlags
+    } = require('../../packages/framework/dist/runtime/streams/protocol');
+    const header = encodeStreamHeader({
+      kind: ZLinkStreamMessageKind.Request,
+      codec: ZLinkStreamCodec.Json,
+      flags: ZLinkStreamHeaderFlags.None,
+      name: 'Ping',
+      requestSeq: 1n,
+      metadata: new Map()
+    });
+    const blockedRequest = spots.dispatchRoutedActorPacket(
+      'local',
+      'spot-1',
+      'actor-1',
+      [Message.from(Buffer.from(header)), Message.from(Buffer.from('{}'))],
+      true
+    );
+    let entered = false;
+    handlerEntered.promise.then(() => {
+      entered = true;
+    });
+    blockedRequest.catch((err) => {
+      if (!entered) handlerEntered.reject(err);
+    });
+    await handlerEntered.promise;
+
+    await loseLeaseAndReclaim();
+
+    // While the discarded member Actor's handler is still blocked, recreating the same-ID User
+    // Spot succeeds because local registration detached without waiting for member callbacks.
+    const secondSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 2n,
+      authorityOwnerGeneration: 2n
+    });
+    assert.equal(secondSpot.state, ZLinkSpotCreateState.Created);
+    assert.equal(roomInstances, 2);
+    assert.equal(handlerExited, false);
+    const activeAfterRecreate = await spots.find('mesh', 'spot-1');
+    assert.ok(activeAfterRecreate);
+    assert.equal(activeAfterRecreate.spotId, 'spot-1');
+
+    releaseHandler.resolve();
+    await Promise.allSettled([blockedRequest]);
+    assert.equal(handlerExited, true);
+    const activeAfterRelease = await spots.find('mesh', 'spot-1');
+    assert.ok(activeAfterRelease);
+    assert.equal(activeAfterRelease.spotId, 'spot-1');
+    assert.equal(roomInstances, 2);
+  } finally {
+    releaseHandler.resolve();
   }
 });
 

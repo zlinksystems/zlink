@@ -81,7 +81,9 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             java.util.function.BooleanSupplier steady,
             java.util.function.BooleanSupplier relocating,
             java.util.function.Supplier<String> parent,
-            java.util.function.Function<Runnable, CompletionStage<Void>> cleanup) {
+            java.util.function.Function<
+                            java.util.function.Consumer<Throwable>, CompletionStage<Void>>
+                    cleanup) {
         return runtime.executionAsyncWithDetach(
                 () -> actors.containsKey(actorId) ? ZLinkAuthorityKeyCodec.actor(actorId) : null,
                 steady,

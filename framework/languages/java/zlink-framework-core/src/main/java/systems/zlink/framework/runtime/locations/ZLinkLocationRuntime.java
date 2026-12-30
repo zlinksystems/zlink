@@ -915,7 +915,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final boolean hostOwned;
         private final BooleanSupplier steady;
         private final BooleanSupplier relocating;
-        private final Function<Runnable, CompletionStage<Void>> cleanup;
+        private final Function<Consumer<Throwable>, CompletionStage<Void>> cleanup;
         // A non-null attempt fences this incarnation permanently, including between failed
         // attempts.
         private volatile CompletableFuture<Void> localCompletion;
@@ -936,7 +936,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 BooleanSupplier steady,
                 BooleanSupplier relocating,
                 Supplier<String> parent,
-                Function<Runnable, CompletionStage<Void>> cleanup) {
+                Function<Consumer<Throwable>, CompletionStage<Void>> cleanup) {
             this.hostOwned = hostOwned;
             this.authorityKey = authorityKey;
             this.steady = steady;
@@ -1145,7 +1145,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         private CompletableFuture<Void> runLocalCleanup(
                 CompletableFuture<Void> attempt, CompletableFuture<Void> detached) {
-            Runnable markDetached = () -> detached.complete(null);
+            Consumer<Throwable> markDetached =
+                    failure -> {
+                        if (failure == null) detached.complete(null);
+                        else detached.completeExceptionally(unwrap(failure));
+                    };
             systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
                             () -> cleanup.apply(markDetached))
                     .whenComplete(
@@ -1192,7 +1196,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 markDetached ->
                         systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromRunnable(
                                         cleanup)
-                                .whenComplete((ignored, failure) -> markDetached.run()));
+                                .whenComplete((ignored, failure) -> markDetached.accept(failure)));
     }
 
     public Execution execution(
@@ -1223,7 +1227,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 markDetached ->
                         systems.zlink.framework.runtime.handlers.ZLinkHandlerStages
                                 .fromStageSupplier(cleanup)
-                                .whenComplete((ignored, failure) -> markDetached.run()));
+                                .whenComplete((ignored, failure) -> markDetached.accept(failure)));
     }
 
     /**
@@ -1235,7 +1239,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             BooleanSupplier steady,
             BooleanSupplier relocating,
             Supplier<String> parent,
-            Function<Runnable, CompletionStage<Void>> cleanup) {
+            Function<Consumer<Throwable>, CompletionStage<Void>> cleanup) {
         return new Execution(
                 false,
                 Objects.requireNonNull(authorityKey),

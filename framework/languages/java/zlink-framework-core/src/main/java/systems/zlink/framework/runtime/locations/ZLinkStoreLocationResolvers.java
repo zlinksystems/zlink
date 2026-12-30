@@ -533,7 +533,7 @@ public final class ZLinkStoreLocationResolvers
             boolean refreshCapacity,
             AtomicBoolean refreshBudget) {
         AtomicBoolean budget = refreshBudget != null ? refreshBudget : new AtomicBoolean(true);
-        return selectPlacement(
+        return selectPlacementCore(
                 meshName,
                 kind,
                 stableType,
@@ -541,11 +541,10 @@ public final class ZLinkStoreLocationResolvers
                 excluded,
                 terminal,
                 refreshCapacity && budget.get(),
-                budget,
-                true);
+                budget);
     }
 
-    private CompletionStage<ZLinkMeshNodeDescriptor> selectPlacement(
+    private CompletionStage<ZLinkMeshNodeDescriptor> selectPlacementCore(
             String meshName,
             ZLinkPlacementObjectKind kind,
             String stableType,
@@ -553,8 +552,7 @@ public final class ZLinkStoreLocationResolvers
             Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal,
             boolean forceRefresh,
-            AtomicBoolean refreshBudget,
-            boolean internal) {
+            AtomicBoolean refreshBudget) {
         if (placementEnded(terminal)) return stoppedPlacement();
         PlacementObservation observation;
         synchronized (placement) {
@@ -576,7 +574,7 @@ public final class ZLinkStoreLocationResolvers
                 changed = closed || observation != placement.get(meshName);
             }
             if (changed)
-                return selectPlacement(
+                return selectPlacementCore(
                         meshName,
                         kind,
                         stableType,
@@ -584,8 +582,7 @@ public final class ZLinkStoreLocationResolvers
                         excluded,
                         terminal,
                         false,
-                        refreshBudget,
-                        internal);
+                        refreshBudget);
             if (!decision.candidates().isEmpty()) {
                 return CompletableFuture.completedFuture(weightedPlacement(decision.candidates()));
             }
@@ -603,7 +600,7 @@ public final class ZLinkStoreLocationResolvers
         return untilPlacementEnds(discovery, terminal)
                 .thenCompose(
                         ignored ->
-                                selectPlacement(
+                                selectPlacementCore(
                                         meshName,
                                         kind,
                                         stableType,
@@ -611,8 +608,7 @@ public final class ZLinkStoreLocationResolvers
                                         excluded,
                                         terminal,
                                         false,
-                                        refreshBudget,
-                                        internal));
+                                        refreshBudget));
     }
 
     private CompletionStage<List<ZLinkMeshNodeDescriptor>> refreshPlacement(

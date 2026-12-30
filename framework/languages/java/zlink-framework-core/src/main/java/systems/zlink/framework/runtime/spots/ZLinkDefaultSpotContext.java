@@ -743,25 +743,39 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         handlerInstances.close();
     }
 
-    CompletionStage<Void> closeResourcesAsync() {
+    CompletionStage<Void> detachResourcesAsync() {
         if (execution != null) execution.close();
-        return closeTimerRegistrationsAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            try {
-                                closeHandlerInstances();
-                            } finally {
-                                backendSpot.close();
-                            }
-                        })
-                .handle(
-                        (ignored, failure) ->
-                                SpotActivationBase.finishCleanup(
-                                        failure, serials.discardActivationPreparation()))
-                .thenCompose(stage -> stage)
+        Throwable backendFailure = null;
+        try {
+            backendSpot.close();
+        } catch (Throwable failure) {
+            backendFailure = failure;
+        }
+        Throwable firstFailure = backendFailure;
+        return SpotActivationBase.finishCleanup(firstFailure, closeTimerRegistrationsAsync());
+    }
+
+    CompletionStage<Void> closeSerialsAsync() {
+        Throwable handlerFailure = null;
+        try {
+            closeHandlerInstances();
+        } catch (Throwable failure) {
+            handlerFailure = failure;
+        }
+        Throwable firstFailure = handlerFailure;
+        return SpotActivationBase.finishCleanup(
+                        firstFailure, serials.discardActivationPreparation())
                 .handle(
                         (ignored, failure) ->
                                 SpotActivationBase.finishCleanup(failure, serials.closeAsync()))
+                .thenCompose(stage -> stage);
+    }
+
+    CompletionStage<Void> closeResourcesAsync() {
+        return detachResourcesAsync()
+                .handle(
+                        (ignored, failure) ->
+                                SpotActivationBase.finishCleanup(failure, closeSerialsAsync()))
                 .thenCompose(stage -> stage);
     }
 
