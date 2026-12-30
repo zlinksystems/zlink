@@ -329,10 +329,11 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         std::uint64_t prior_spot_generation = 0;
         std::exception_ptr source_leave_resolution_failure;
         try {
-            const auto resolved = co_await self.resolve_spot_generation (
+            const auto resolved = co_await self.resolve_spot_version (
               zlink::routing_id_t::from (source.source_node_rid ()),
               spot_id_t (metadata.source_spot_id ()));
-            prior_spot_generation = resolved.value_or (0);
+            if (resolved)
+                prior_spot_generation = resolved->object_generation;
         }
         catch (...) {
             source_leave_resolution_failure = std::current_exception ();

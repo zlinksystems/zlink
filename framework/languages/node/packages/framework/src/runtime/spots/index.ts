@@ -2194,8 +2194,12 @@ export class DefaultZLinkSpotManager {
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
-          if (relocationAdmission === undefined)
+          if (relocationAdmission === undefined) {
             await this.ensureInstanceApplicationActivation(meshName, spotId);
+            // Keep this check and entry to the serial executor in the same synchronous turn.
+            const mailbox = record.statefulMailboxRecord;
+            if (mailbox?.sourcePreparationOwner?.followSelectedSpot(mailbox) === true) return;
+          }
           if (record.kind === ReceiveKind.SpotSend) {
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
             return;
@@ -3686,6 +3690,18 @@ export class DefaultZLinkSpotManager {
   ): Promise<unknown> {
     const activation = this.activations.resolve(meshName, spotId);
     if (activation === undefined) {
+      // A prepared member delivery can outlive its source Spot.
+      const forwarded = this.options.actorHandoffRuntime?.capture(
+        origin,
+        actorId,
+        parts,
+        returnResponse,
+        undefined,
+        fallbackActorRef,
+        undefined,
+        messageFollowOrigin
+      );
+      if (forwarded !== undefined) return forwarded;
       throw new ZLinkConfigurationException(
         `Spot '${String(spotId)}' is not active in mesh '${meshName}'.`
       );

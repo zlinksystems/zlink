@@ -770,12 +770,39 @@ void wait_until_binding_cleared (host_t &actor_host,
             return;
         std::this_thread::sleep_for (2ms);
     }
-    FAIL () << "actor binding route was not cleared by tombstone within deadline";
+    FAIL () << "actor binding route was not cleared within deadline";
 }
 
 bool wait_future (std::future<void> &future, std::chrono::milliseconds timeout)
 {
     return future.wait_for (timeout) == std::future_status::ready;
+}
+
+TEST (SessionShutdownLivePeer, SessionBindingPublicationFollowsTheAcceptedIdentity)
+{
+    fw::completion_owner_t completion;
+    const auto id = unique_id ("binding-publication");
+    auto actor_obs = std::make_shared<actor_observations_t> ();
+    auto session_obs = std::make_shared<session_observations_t> ();
+    actor_obs_scope_t actor_scope (actor_obs);
+    session_obs_scope_t session_scope (session_obs);
+    auto locations = std::make_shared<rt::in_memory_location_store_t> ();
+    host_t actor_host (locations, id + "-a");
+    host_t session_host (locations, id + "-s", actor_host.mesh_endpoint ());
+    const auto actor_ref = create_actor (actor_host, id);
+    connector_client_t client (session_host.stream_endpoint ());
+    auto session = session_obs->pop_session (wait_limit);
+    auto *mesh = fw::detail::app_test_access_t::mesh_host (session_host.state->app);
+    ASSERT_NE (nullptr, mesh);
+    ASSERT_FALSE (mesh->nodes ().empty ());
+    // The reservation and Actor registration can proceed, but publication cannot.
+    auto &registry = mesh->nodes ().front ()->native_node ().sessions ();
+    ASSERT_TRUE (registry.try_seal_all ());
+    const auto bound = session.actors ().bind_or_get (actor_ref).async ().result_for (wait_limit);
+    ASSERT_TRUE (bound && !*bound);
+    ASSERT_TRUE (wait_future (actor_obs->session_bound_future, wait_limit));
+    wait_until_binding_cleared (actor_host, actor_ref, wait_limit);
+    EXPECT_EQ (0, actor_obs->disconnect_count.load ());
 }
 
 TEST (SessionShutdownLivePeer, GracefulShutdownAppliesBoundedLingerAndAllowsRebind)
@@ -874,10 +901,14 @@ TEST (SessionShutdownLivePeer,
     EXPECT_EQ (1, actor_obs->disconnect_count.load (std::memory_order_acquire));
     EXPECT_FALSE (actor_obs->disconnect_completed_signalled.load (std::memory_order_acquire));
 
+    auto &gateway =
+      actor_host.state->observer->services->get_required<fw::detail::actor_gateway_runtime_t> ();
+    EXPECT_TRUE (gateway.bound_session_route_async (actor_ref).result ().value ());
     actor_obs->release ();
     ASSERT_TRUE (wait_future (actor_obs->disconnect_completed_future, wait_limit));
     EXPECT_EQ (1, actor_obs->disconnect_count.load (std::memory_order_acquire));
 
+    wait_until_binding_cleared (actor_host, actor_ref, wait_limit);
     const auto found =
       await_task (actor_host.state->observer->actors->find (fw::actor_id_t (id)), wait_limit);
     EXPECT_TRUE (found.has_value ());

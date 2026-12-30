@@ -1095,6 +1095,23 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
+    public CompletionStage<Void> releaseDisconnectedActor(
+            RoutingId sessionRid, String actorId, long generation, Duration timeout) {
+        var key = new BindingKey(sessionRid, actorId);
+        var binding = bindings.get(key);
+        if (binding == null
+                || binding.generation() != generation
+                || !bindings.remove(key, binding)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (boundSessionLifecycle != null) {
+            return boundSessionLifecycle.unbind(sessionRid, binding.actor(), generation, timeout);
+        }
+        return binding.spotNode()
+                .removeStreamBinding(sessionRid, binding.actor(), generation, this);
+    }
+
+    @Override
     public ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId) {
         return unbindActor(sessionRid, actorId, 0);
     }

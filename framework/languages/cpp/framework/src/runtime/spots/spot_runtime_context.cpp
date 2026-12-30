@@ -39,7 +39,7 @@ using detail::is_blank;
 using detail::report_actor_dispatch_stage_trace;
 using detail::report_actor_dispatch_stage_trace_lazy;
 using detail::report_spot_dispatch_error;
-using detail::resolve_target_spot_generation;
+using detail::resolve_target_spot_version;
 
 std::string spot_mesh_channel_name (const std::shared_ptr<detail::spot_context_state_t> &state)
 {
@@ -142,7 +142,7 @@ request_task_t<runtime::messaging::message_parts_t>
 request_spot_parts_async (runtime::host::spot_handle_t egress,
                           const zlink::routing_id_t &target_node_rid,
                           const spot_id_t &target_spot_id,
-                          std::uint64_t target_generation,
+                          detail::spot_route_version_t target_generation,
                           runtime::messaging::message_parts_t parts,
                           std::chrono::milliseconds timeout)
 {
@@ -230,7 +230,7 @@ request_spot_mesh_parts (std::shared_ptr<detail::spot_context_state_t> state,
     try {
         const auto target_node_rid = zlink::routing_id_t::from (std::string (node_rid.value ()));
         const auto target_generation =
-          co_await resolve_target_spot_generation (state->node, target_node_rid, spot_id);
+          co_await resolve_target_spot_version (state->node, target_node_rid, spot_id);
         if (!target_generation) {
             co_return result_t<runtime::messaging::message_parts_t>::failure (
               framework_error_kind_t::not_found,
@@ -619,8 +619,8 @@ send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
               const auto target_node_rid =
                 zlink::routing_id_t::from (std::string (node_rid.value ()));
               const auto target_spot_id = spot_id;
-              const auto target_generation = co_await resolve_target_spot_generation (
-                state->node, target_node_rid, target_spot_id);
+              const auto target_generation =
+                co_await resolve_target_spot_version (state->node, target_node_rid, target_spot_id);
               if (!target_generation) {
                   throw framework_exception_t (framework_error_kind_t::not_found,
                                                "SPOT mesh send target generation is unavailable");

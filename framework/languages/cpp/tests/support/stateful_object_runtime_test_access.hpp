@@ -12,6 +12,27 @@ struct stateful_object_runtime_test_access_t
 {
     static state_lane_t &lane (stateful_object_runtime_t &objects) { return objects._lane; }
 
+    static bool hold_after_source_commit (stateful_object_runtime_t &objects,
+                                          std::shared_ptr<task_completion_source_t<void>> committed,
+                                          std::shared_ptr<task_completion_source_t<void>> release)
+    {
+        return objects._lane.run_sync ([&] {
+            if (objects._relocation_seals.size () != 1)
+                return false;
+            auto &finish = objects._relocation_seals.begin ()->second.binding->finish;
+            if (!finish)
+                return false;
+            finish = [original = finish, committed, release] (bool restored) -> task_t<void> {
+                co_await original (restored);
+                if (!restored) {
+                    (void) committed->complete (result_t<void>::success ());
+                    co_await release->task ();
+                }
+            };
+            return true;
+        });
+    }
+
     static bool clear_restore_identity (stateful_object_runtime_t &objects,
                                         const object_ref_t &actor)
     {

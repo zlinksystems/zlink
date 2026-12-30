@@ -184,13 +184,13 @@ class channel_runtime_state_t
     using spot_mesh_send_t =
       std::function<task_t<result_t<void>> (const zlink::routing_id_t &,
                                             const std::string &,
-                                            std::uint64_t,
+                                            spot_route_version_t,
                                             runtime::messaging::message_parts_t)>;
     using spot_mesh_request_t =
       std::function<request_task_t<result_t<runtime::messaging::message_parts_t>> (
         const zlink::routing_id_t &,
         const std::string &,
-        std::uint64_t,
+        spot_route_version_t,
         runtime::messaging::message_parts_t,
         std::chrono::milliseconds)>;
 

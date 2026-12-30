@@ -6,6 +6,7 @@ import type { RawServiceIngressRecord } from './raw-service-mesh-runtime';
 export type ServiceMailboxDomain = 'application' | 'infrastructure';
 
 export interface ServiceMailboxDispatchOwner {
+  followSelectedSpot(record: ServiceMailboxRecord): boolean;
   prepareDispatch(record: ServiceMailboxRecord, signal: AbortSignal): boolean | Promise<boolean>;
 }
 

@@ -70,14 +70,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             authenticationBindGuard;
     private final ZLinkBackendStreamSocket stream;
 
-    private ZLinkSessionDisconnected disconnectIdentity(long generation) {
+    private static ZLinkSessionDisconnected disconnectIdentity(
+            ZLinkInternalSpotNode spotNode, long generation) {
         return new ZLinkSessionDisconnected(
-                spotNode == null ? null : spotNode.routingId(),
-                spotNode == null ? 0 : spotNode.localNodeGeneration(),
-                generation);
+                spotNode.routingId(), spotNode.localNodeGeneration(), generation);
     }
 
-    final ZLinkInternalSpotNode spotNode;
     private final Map<String, ZLinkInternalSpotNode> actorSpotNodes;
     private final RoutingId sessionRid;
     private final ZLinkActorRuntime actors;
@@ -450,7 +448,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         : configuredActorSpotNodes;
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
         this.bindingGenerations = Objects.requireNonNull(bindingGenerations, "bindingGenerations");
-        this.spotNode = spotNode;
         this.stream = stream;
         this.sessionRid = sessionRid;
         this.actors = actors;
@@ -813,6 +810,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                     serializer,
                                                                     0,
                                                                     disconnectIdentity(
+                                                                            targetSpotNode,
                                                                             bindingGeneration),
                                                                     allocatedActorSlot,
                                                                     null,
@@ -994,6 +992,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                     serializer,
                                                                     bindingToken,
                                                                     disconnectIdentity(
+                                                                            actorSpotNode,
                                                                             bindingGeneration),
                                                                     actorSlot,
                                                                     localActorDispatcher,

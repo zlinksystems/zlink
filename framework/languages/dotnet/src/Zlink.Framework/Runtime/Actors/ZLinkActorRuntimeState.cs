@@ -2286,22 +2286,27 @@ internal sealed class ZLinkActorRuntimeState(
         await operation(cancellationToken).ConfigureAwait(false);
     }
 
+    // Only an admission boundary can mark a refusal. Handler and reply errors with the
+    // same public kind must never make an executed frame eligible for capture again.
+    internal sealed class RelocationAdmissionRefusal : Exception;
+
     private void EnsureDispatchAvailable(bool allowRelocationReplay = false)
     {
         EnsureDispatchNotBlocked();
         // The gate already started this turn. A pause that begins afterwards holds the
         // work it posts next; only a lost or stopped execution ends the turn here.
-        if (
+        var available =
             ExecutionStatus
-                is ZLinkObjectExecutionStatus.Allowed
-                    or ZLinkObjectExecutionStatus.Paused
-            && (allowRelocationReplay || !Handoff.BlocksLocalDispatch)
-        )
+            is ZLinkObjectExecutionStatus.Allowed
+                or ZLinkObjectExecutionStatus.Paused;
+        var held = !allowRelocationReplay && Handoff.BlocksLocalDispatch;
+        if (available && !held)
             return;
 
         throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.NotFound,
-            $"Actor '{ActorId}' is not available while its lifecycle transition is active."
+            $"Actor '{ActorId}' is not available while its lifecycle transition is active.",
+            innerException: held ? new RelocationAdmissionRefusal() : null
         );
     }
 

@@ -39,8 +39,14 @@ function child(file, argv, options = {}) {
   return task;
 }
 async function command(argv, label, allowFailure = false) {
+  // Cluster provisioning precedes readiness and the timed conformance cases.
+  let setup = 0;
+  if (label === "cluster-up") {
+    const { LIMITS } = await import("./constants.mjs");
+    setup = 2 * LIMITS.members * require("../test-container.cjs").seconds * 1000;
+  }
   const task = child(process.execPath, argv);
-  const timer = setTimeout(() => task.running.kill(), 180000);
+  const timer = setTimeout(() => task.running.kill(), 180000 + setup);
   try {
     const result = await task.exited;
     fs.writeFileSync(

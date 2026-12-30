@@ -7,6 +7,7 @@ target_link_libraries(zlink_axmol_stream_connector_test_app PRIVATE
   zlink_axmol_stream_connector
   zlink::cpp
   nlohmann_json::nlohmann_json)
+math(EXPR lobby_timeout "180 + ${_container_setup_budget}")
 zlink_framework_cpp_add_test(
   NAME test_axmol_stream_connector
   COMMAND bash
@@ -15,6 +16,6 @@ zlink_framework_cpp_add_test(
     ${CMAKE_CURRENT_LIST_DIR}/../../../../../engines/Server
   LABELS "connector-axmol-contract;connector-axmol-e2e"
   TIER integration
-  TIMEOUT 180
+  TIMEOUT ${lobby_timeout}
   PROPERTIES
     RESOURCE_LOCK zlink_engine_lobby)

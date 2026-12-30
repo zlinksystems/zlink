@@ -316,12 +316,35 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         TState state,
         bool transferred,
         CancellationToken cancellationToken
+    ) =>
+        TryExecuteActorAsync(actorId, operation, state, transferred, cancellationToken)
+        ?? throw ActorAdmissionSealed(new ZLinkActorRuntimeState.RelocationAdmissionRefusal());
+
+    // Only an unclaimed relocation returns null. Never retry a returned operation on failure.
+    internal ValueTask? TryExecuteActorAsync<TState>(
+        string actorId,
+        Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
+        TState state,
+        bool transferred,
+        CancellationToken cancellationToken
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
         if (_isDisposed())
-            return ValueTask.CompletedTask;
-        var (lane, claim) = AcquireActorApplicationAdmission(actorId);
+            return _queue.IsRelocated ? null : ValueTask.CompletedTask;
+        (ZLinkSerialExecutionQueue lane, ZLinkExecutionClaim claim) accepted;
+        try
+        {
+            if (TryAcquireActorApplicationAdmission(actorId) is not { } admission)
+                return null;
+            accepted = admission;
+        }
+        catch (ObjectDisposedException) when (_queue.IsRelocated)
+        {
+            // The state lane closed between the disposal check and the claim.
+            return null;
+        }
+        var (lane, claim) = accepted;
         // The turn runs in the lane's own execution context, and the handler's first
         // instruction returns the permit of the record that this call dispatches.
         var invocation = ZLinkApplicationJobQueueInvocation.CurrentScope;
@@ -2202,23 +2225,38 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             "SPOT application admission is sealed."
         );
 
+    private static ZLinkFrameworkException ActorAdmissionSealed(Exception? cause = null) =>
+        new(
+            ZLinkFrameworkErrorKind.Rejected,
+            "SPOT Actor application admission is sealed.",
+            innerException: cause
+        );
+
+    // The host still owns accepted ingress after the old Spot runner has stopped.
+    internal bool TryRunActorIngress(
+        ZLinkFrameworkRuntime runtime,
+        Func<CancellationToken, ValueTask> dispatch
+    ) =>
+        TryRunDetached("user-spot-actor-frames", dispatch)
+        || (_queue.IsRelocated && runtime.TryRunDetached("relocated-actor-frames", dispatch));
+
     private (
         ZLinkSerialExecutionQueue Lane,
         ZLinkExecutionClaim Claim
-    ) AcquireActorApplicationAdmission(string actorId)
+    )? TryAcquireActorApplicationAdmission(string actorId)
     {
         var actorKey = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
         return RunBarrierState(
             static state =>
             {
-                if (
-                    state.Owner._completedChildLanes is not null
-                    || state.Owner._relocationBarrier is { AllowActorClaims: false }
-                )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Rejected,
-                        "SPOT Actor application admission is sealed."
-                    );
+                if (state.Owner._completedChildLanes is not null)
+                    return state.Owner._queue.IsRelocated
+                        ? ((ZLinkSerialExecutionQueue, ZLinkExecutionClaim)?)null
+                        : throw ActorAdmissionSealed();
+                if (state.Owner._relocationBarrier is { AllowActorClaims: false } barrier)
+                    return barrier.Kind == ZLinkExecutionSealKind.Relocation
+                        ? null
+                        : throw ActorAdmissionSealed();
 
                 var lane = state.Owner.GetLaneOnStateLane(
                     state.Owner._actorLanes,

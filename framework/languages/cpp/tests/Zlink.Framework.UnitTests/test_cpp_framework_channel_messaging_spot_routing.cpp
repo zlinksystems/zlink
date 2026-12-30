@@ -96,27 +96,26 @@ int verify_spot_routing (zlink::framework::service_provider_t &provider,
     spot_only_runtime.bind_spot_address_resolver (spot_only_resolver_owner);
     spot_only_runtime.bind_spot_mesh_transport (
       "spot-only",
-      [&spot_only_send_count] (
-        const zlink::routing_id_t &target_node_rid, const std::string &target_spot_id,
-        std::uint64_t target_spot_generation, zlink::framework::runtime::messaging::message_parts_t)
+      [&spot_only_send_count] (const zlink::routing_id_t &target_node_rid,
+                               const std::string &target_spot_id, auto version,
+                               zlink::framework::runtime::messaging::message_parts_t)
         -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           if (target_node_rid.to_string () == "spot-node" && target_spot_id == "spot-rid"
-              && target_spot_generation == spot_only_generation) {
+              && version.object_generation == spot_only_generation) {
               ++spot_only_send_count;
           }
           co_return zlink::framework::result_t<void>::success ();
       },
       [&spot_only_request_called, &envelope_codec,
        &serializers] (const zlink::routing_id_t &target_node_rid, const std::string &target_spot_id,
-                      std::uint64_t target_spot_generation,
-                      zlink::framework::runtime::messaging::message_parts_t parts,
+                      auto version, zlink::framework::runtime::messaging::message_parts_t parts,
                       std::chrono::milliseconds timeout)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>> {
           const auto header = envelope_codec.decode_header (parts);
           const auto body = envelope_codec.decode_body (parts);
           if (!header || !body || target_node_rid.to_string () != "spot-node"
-              || target_spot_id != "spot-rid" || target_spot_generation != spot_only_generation
+              || target_spot_id != "spot-rid" || version.object_generation != spot_only_generation
               || timeout != std::chrono::milliseconds (75)
               || serializers.get<request_t> ()
                      .deserialize (
@@ -227,16 +226,16 @@ int verify_spot_routing (zlink::framework::service_provider_t &provider,
     std::atomic_int activation_request_count{0};
     activation_runtime.bind_spot_mesh_transport (
       "commerce",
-      [&] (const zlink::routing_id_t &target_node, const std::string &target_spot,
-           std::uint64_t generation, zlink::framework::runtime::messaging::message_parts_t)
+      [&] (const zlink::routing_id_t &target_node, const std::string &target_spot, auto version,
+           zlink::framework::runtime::messaging::message_parts_t)
         -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           if (target_node.to_string () == "cart-node" && target_spot == "cart-17"
-              && generation == 1) {
+              && version.object_generation == 1) {
               ++activation_send_count;
           }
           co_return zlink::framework::result_t<void>::success ();
       },
-      [&] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+      [&] (const zlink::routing_id_t &, const std::string &, auto,
            zlink::framework::runtime::messaging::message_parts_t parts, std::chrono::milliseconds)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>> {
@@ -284,13 +283,13 @@ int verify_spot_routing (zlink::framework::service_provider_t &provider,
     std::atomic_int retry_fresh_attempts{0};
     retry_runtime.bind_spot_mesh_transport (
       "retry-mesh",
-      [] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+      [] (const zlink::routing_id_t &, const std::string &, auto,
           zlink::framework::runtime::messaging::message_parts_t)
         -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           co_return zlink::framework::result_t<void>::success ();
       },
       [&retry_stale_attempts, &retry_fresh_attempts, &envelope_codec, &serializers] (
-        const zlink::routing_id_t &, const std::string &target_spot_id, std::uint64_t,
+        const zlink::routing_id_t &, const std::string &target_spot_id, auto,
         zlink::framework::runtime::messaging::message_parts_t parts, std::chrono::milliseconds)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>> {

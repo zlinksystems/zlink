@@ -287,6 +287,7 @@ class stream_session_registry_t
         std::function<void ()> close_connection;
         std::function<task_t<void> ()> physical_close;
         std::shared_ptr<const std::string> diagnostic_id;
+        bool closing = false;
     };
 
     struct actor_binding_locator_t

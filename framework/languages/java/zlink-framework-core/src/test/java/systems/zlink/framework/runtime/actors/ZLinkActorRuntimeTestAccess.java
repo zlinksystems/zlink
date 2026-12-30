@@ -10,12 +10,62 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollo
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Test-only access to package-owned actor runtime state. */
 public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
+
+    /** Hold the real snapshot between the registry lookup and the Actor queue claim. */
+    public static void holdClaim(
+            ZLinkActorRuntime runtime,
+            CompletableFuture<Void> start,
+            CompletableFuture<Void> resume,
+            Duration timeout)
+            throws Exception {
+        var resolver = runtime.actorDispatchTargetResolver;
+        var selected = new CompletableFuture<Void>();
+        Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>> gate =
+                id ->
+                        resolver.apply(id)
+                                .thenCompose(
+                                        snapshot ->
+                                                selected.complete(null)
+                                                        ? resume.thenApply(ignored -> snapshot)
+                                                        : CompletableFuture.completedFuture(
+                                                                snapshot));
+        runtime.setActorDispatchTargetResolver(gate);
+        try {
+            start.complete(null);
+            selected.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } finally {
+            runtime.setActorDispatchTargetResolver(resolver);
+        }
+    }
+
+    /** Keeps the first lookup pending until a real delivery has joined the same arrival line. */
+    public static void holdArrival(
+            ZLinkActorRuntime runtime,
+            String id,
+            CompletableFuture<Void> resume,
+            CompletableFuture<Void> release,
+            Duration timeout)
+            throws Exception {
+        var line = runtime.actorRegistry.currentContext(id).arrivals;
+        var head = new CompletableFuture<ZLinkActorDispatchTarget.QueuedTurn>();
+        line.add(() -> head, ignored -> CompletableFuture.completedFuture(null));
+        release.thenRun(() -> head.complete(null));
+        resume.complete(null);
+        long start = System.nanoTime();
+        while (!line.hasFollower()) {
+            if (System.nanoTime() - start > timeout.toNanos())
+                throw new AssertionError("No Actor arrival");
+            Thread.sleep(1);
+        }
+    }
 
     /** Observe the creation result before delivery checks the discarded caller's turn. */
     public static CompletionStage<?> createBeforeTurnDelivery(
