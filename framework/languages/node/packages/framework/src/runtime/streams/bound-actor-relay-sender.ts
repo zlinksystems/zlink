@@ -316,7 +316,7 @@ export class ZLinkBoundActorRelaySender {
     const capture = async () => {
       if (physical === undefined) await this.routes.requireCurrentToken(actorId, bindingToken);
       const route =
-        physical !== undefined && typeof this.routes.currentRoute === 'function'
+        physical !== undefined
           ? await this.routes.currentRoute(actorId)
           : await this.routes.route(actorId);
       if (
