@@ -175,9 +175,11 @@ export class ZLinkSpotActorMembership {
       }
       const inline = activation.serial.ownsLifecycleTurn;
       const actorId = actor.context.actorId;
+      const checkJoiningActor = (activation as { isJoiningActor?: (id: string) => boolean })
+        .isJoiningActor;
       const insideJoin =
-        inline && activation.isJoiningActor(actorId)
-          ? () => activation.isJoiningActor(actorId)
+        inline && checkJoiningActor !== undefined && checkJoiningActor.call(activation, actorId)
+          ? () => checkJoiningActor.call(activation, actorId)
           : undefined;
       const ensureSource = () => {
         const source = actor.context.spotId;
