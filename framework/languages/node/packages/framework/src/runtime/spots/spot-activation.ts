@@ -92,6 +92,7 @@ import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contrac
 import {
   invokeSpotClosing,
   withLocalSpotClosingDeadline,
+  type ExplicitCloseDeadlineSpec,
   type SpotClosingDeadline
 } from './spot-closing';
 
@@ -915,8 +916,7 @@ export class ZLinkSpotActivationLifecycle {
     activation: ZLinkSpotActivation,
     reason = ZLinkSpotCloseReason.ExplicitClose,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number,
-    queuedExplicitDeadline?: Date
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<unknown> {
     return await this.cleanupActivation(
       activation,
@@ -926,8 +926,7 @@ export class ZLinkSpotActivationLifecycle {
       reason,
       deadline,
       true,
-      explicitTimeoutMs,
-      queuedExplicitDeadline
+      explicitCloseDeadline
     );
   }
 
@@ -1105,8 +1104,7 @@ export class ZLinkSpotActivationLifecycle {
     reason = ZLinkSpotCloseReason.ExplicitClose,
     deadline?: SpotClosingDeadline,
     owningLifecycle = false,
-    explicitTimeoutMs?: number,
-    queuedExplicitDeadline?: Date
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<unknown> {
     throwIfAborted(signal);
     const state = this.cleanupStates.get(activation) ?? {
@@ -1131,8 +1129,7 @@ export class ZLinkSpotActivationLifecycle {
           state,
           deadline,
           ownsLifecycle,
-          explicitTimeoutMs,
-          queuedExplicitDeadline
+          explicitCloseDeadline
         );
         if (
           !state.locationReleased &&
@@ -1192,8 +1189,7 @@ export class ZLinkSpotActivationLifecycle {
     locationMeshName: string,
     reason: ZLinkSpotCloseReason,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number,
-    queuedExplicitDeadline?: Date
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<void> {
     // Wait outside postBarrierTurn so the Spot's serial turn/gate is not held
     // while workers finish. Re-check inside the turn in case a late submission
@@ -1222,8 +1218,8 @@ export class ZLinkSpotActivationLifecycle {
         } else {
           await withLocalSpotClosingDeadline(
             (closingDeadline) => invokeSpotClosing(onClosing, reason, closingDeadline),
-            explicitTimeoutMs ?? this.options.defaultRequestTimeoutMs,
-            waitedForWorkers ? undefined : queuedExplicitDeadline
+            explicitCloseDeadline?.timeoutMs ?? this.options.defaultRequestTimeoutMs,
+            waitedForWorkers ? undefined : explicitCloseDeadline?.queuedWallTime
           );
         }
         return true;
@@ -1247,8 +1243,7 @@ export class ZLinkSpotActivationLifecycle {
     },
     deadline?: SpotClosingDeadline,
     owningLifecycle = false,
-    explicitTimeoutMs?: number,
-    queuedExplicitDeadline?: Date
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<unknown> {
     const errors: unknown[] = [];
     let closingFailure: unknown;
@@ -1270,8 +1265,7 @@ export class ZLinkSpotActivationLifecycle {
           locationMeshName,
           reason,
           deadline,
-          explicitTimeoutMs,
-          queuedExplicitDeadline
+          explicitCloseDeadline
         );
       } catch (error) {
         // An OnClosing failure is diagnostic and cleanup continues. It is

@@ -613,3 +613,57 @@ test(
     }
   }
 );
+
+test(
+  'Spot model §3.4 actor-submitted worker is waited by submitting Spot before onClosing',
+  { timeout: 10000 },
+  async () => {
+    const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    let closingCount = 0;
+    let ctx;
+
+    class ActorWorkerSpot {
+      constructor(context) {
+        ctx = context;
+      }
+
+      async onClosing() {
+        closingCount++;
+      }
+    }
+
+    const manager = new framework.DefaultZLinkSpotManager({
+      defaultRequestTimeoutMs: 5000,
+      detachedTaskRunner: createRunner(),
+      spotFactories: [ActorWorkerSpot],
+      workerRuntime: pool
+    });
+
+    let held;
+    try {
+      const spot = await manager.create(MESH, ActorWorkerSpot);
+      const actor = { actorId: 'actor-worker-1' };
+      await manager.joinActor(spot.spotId, actor, undefined, MESH);
+
+      // Submit worker while Actor is a member of this Spot, then leave before closing.
+      held = await startHeldWorker(ctx, true, 'e16-actor-worker');
+      await manager.leaveActor(spot.spotId, actor, undefined, MESH);
+
+      let closed = false;
+      const closePromise = closeUserSpot(manager, MESH, spot.spotId).then((r) => {
+        closed = true;
+        return r;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(closed, false);
+      assert.equal(closingCount, 0);
+
+      held.release();
+      assert.equal(await closePromise, true);
+      assert.equal(closingCount, 1);
+    } finally {
+      held?.cleanup();
+      await pool.stop();
+    }
+  }
+);

@@ -539,8 +539,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
 
     CompletionStage<Void> closeAsync() {
         return closeAsync(
-                ZLinkSpotCloseReason.EXPLICIT_CLOSE,
-                host.defaultCloseDeadline(Instant.ofEpochMilli(System.currentTimeMillis())));
+                ZLinkSpotCloseReason.EXPLICIT_CLOSE, host.defaultCloseDeadline(Instant.now()));
     }
 
     CompletionStage<Void> closeAsync(ZLinkSpotCloseReason reason, Instant deadline) {
@@ -558,19 +557,9 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                         () ->
                                 context.workers.beforeClosing(
                                         waited -> {
-                                            Instant hostShutdown =
-                                                    reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                                                            ? null
-                                                            : host.shutdownDeadline();
                                             Instant effectiveDeadline =
-                                                    hostShutdown != null
-                                                            ? hostShutdown
-                                                            : (waited || deadline == null
-                                                                    ? host.defaultCloseDeadline(
-                                                                            Instant.ofEpochMilli(
-                                                                                    System
-                                                                                            .currentTimeMillis()))
-                                                                    : deadline);
+                                                    host.resolveClosingDeadline(
+                                                            reason, deadline, waited);
                                             return closingCallback(
                                                     () ->
                                                             host.runWithOutbound(

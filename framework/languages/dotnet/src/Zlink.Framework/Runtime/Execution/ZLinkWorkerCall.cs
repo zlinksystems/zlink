@@ -52,6 +52,36 @@ internal sealed class ZLinkSpotWorkers(string spotId, Action? onFinish = null)
             return _drained.Task;
         }
     }
+
+    internal async ValueTask DrainBeforeClosingAsync(Func<bool>? isHostShutdownActive = null)
+    {
+        while (HasRunning)
+        {
+            if (ZLinkSerialTurn.Current is { } turn)
+            {
+                try
+                {
+                    await turn.YieldFrameworkCallAsync(
+                            _ => new ValueTask(DrainAsync()),
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                    when (ex is OperationCanceledException or ObjectDisposedException
+                        && isHostShutdownActive?.Invoke() == true
+                    )
+                {
+                    // HostShutdown cancelled or completed the serial queue while draining;
+                    // continue draining outside the turn and proceed with the shutdown deadline.
+                }
+            }
+            else
+            {
+                await DrainAsync().ConfigureAwait(false);
+            }
+        }
+    }
 }
 
 internal interface IZLinkWorkerOperation

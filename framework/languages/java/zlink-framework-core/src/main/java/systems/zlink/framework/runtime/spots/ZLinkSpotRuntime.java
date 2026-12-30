@@ -2501,6 +2501,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return shutdownDeadline;
     }
 
+    Instant resolveClosingDeadline(ZLinkSpotCloseReason reason, Instant deadline, boolean waited) {
+        Instant hostShutdown =
+                reason == ZLinkSpotCloseReason.HOST_SHUTDOWN ? null : shutdownDeadline;
+        if (hostShutdown != null) {
+            return hostShutdown;
+        }
+        if (waited || deadline == null) {
+            return defaultCloseDeadline(Instant.now());
+        }
+        return deadline;
+    }
+
     void trackDetachedRelocationCleanup(Supplier<CompletionStage<Void>> cleanup) {
         CompletableFuture<Void> tracker = new CompletableFuture<>();
         detachedRelocationCleanups.add(tracker);
@@ -7521,13 +7533,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
     }
 
-    CompletionStage<Void> detachRelocatedInstanceSpotActivation(
-            ZLinkInstanceSpotActivation activation) {
+    private void removeInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
         if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
             recordInstanceCount(activation, -1);
             signalCountChanged();
         }
         activation.discardCloseCoordinator();
+    }
+
+    private void forgetInstanceIntentIfExpected(ZLinkInstanceSpotActivation activation) {
+        ZLinkInternalMeshNode routeNode = routeMeshNodesByName.get(activation.context.meshName());
+        if (routeNode != null && activation.hasExpectedNodeGeneration()) {
+            routeNode.forgetInstanceIntent(activation.authorityRouteFence());
+        }
+    }
+
+    CompletionStage<Void> detachRelocatedInstanceSpotActivation(
+            ZLinkInstanceSpotActivation activation) {
+        removeInstanceSpotActivation(activation);
         return activation
                 .context
                 .closeTimersAsync()
@@ -7540,41 +7563,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 ZLinkSpotCloseReason.RELOCATION_OUT,
                                                                 null)
                                                         .whenComplete(
-                                                                (ignored2, failure2) -> {
-                                                                    ZLinkInternalMeshNode
-                                                                            routeNode =
-                                                                                    routeMeshNodesByName
-                                                                                            .get(
-                                                                                                    activation
-                                                                                                            .context
-                                                                                                            .meshName());
-                                                                    if (routeNode != null
-                                                                            && activation
-                                                                                    .hasExpectedNodeGeneration()) {
-                                                                        routeNode
-                                                                                .forgetInstanceIntent(
-                                                                                        activation
-                                                                                                .authorityRouteFence());
-                                                                    }
-                                                                })));
+                                                                (ignored2, failure2) ->
+                                                                        forgetInstanceIntentIfExpected(
+                                                                                activation))));
     }
 
     CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
-        if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
-            recordInstanceCount(activation, -1);
-            signalCountChanged();
-        }
-        activation.discardCloseCoordinator();
+        removeInstanceSpotActivation(activation);
         return activation
                 .closeResourcesAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            ZLinkInternalMeshNode routeNode =
-                                    routeMeshNodesByName.get(activation.context.meshName());
-                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
-                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
-                            }
-                        });
+                .whenComplete((ignored, failure) -> forgetInstanceIntentIfExpected(activation));
     }
 
     private CompletionStage<Void> discardInstanceSpotActivation(

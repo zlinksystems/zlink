@@ -10,8 +10,7 @@ internal sealed record ZLinkPerActorShellRelocationPlan(
     RoutingId TargetNodeRid,
     ulong TargetNodeLifecycleGeneration,
     ZLinkLocationOwnerToken TargetOwner,
-    ulong TargetAuthorityOwnerGeneration,
-    DateTimeOffset ClosingDeadline
+    ulong TargetAuthorityOwnerGeneration
 );
 
 internal abstract partial class ZLinkSpotActivation

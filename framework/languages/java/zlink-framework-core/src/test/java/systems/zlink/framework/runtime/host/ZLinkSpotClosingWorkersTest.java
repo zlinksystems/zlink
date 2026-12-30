@@ -379,6 +379,37 @@ final class ZLinkSpotClosingWorkersTest {
         }
     }
 
+    @Test
+    void actorSubmittedWorkerIsWaitedBySubmittingSpotBeforeOnClosing() throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        singleHostOptions(RoutingId.from("actor-worker-host"), store, null))) {
+            awaitReady(runtime);
+            var created =
+                    assertInstanceOf(
+                            ZLinkSpotCreateResult.Created.class,
+                            await(runtime.spotManager().getOrCreate("actor-spot", "user").submit()));
+            var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var actor = new ProbeActor("actor-w-1");
+            await(spotRuntime.joinActor("actor-spot", actor));
+
+            try (var worker = startHeldWorker(CONTEXTS.get("actor-spot"), true)) {
+                worker.awaitStarted();
+                await(spotRuntime.leaveActor("actor-spot", actor));
+
+                var closeFuture = runtime.spotManager().close(created.ref()).submit().toCompletableFuture();
+                Thread.sleep(40);
+                assertFalse(closeFuture.isDone());
+                assertEquals(0, closingCount("actor-spot"));
+
+                worker.release();
+                assertTrue(await(closeFuture));
+                assertEquals(1, closingCount("actor-spot"));
+            }
+        }
+    }
+
     private static int closingCount(String spotId) {
         var counter = CLOSING_COUNTS.get(spotId);
         return counter == null ? 0 : counter.get();

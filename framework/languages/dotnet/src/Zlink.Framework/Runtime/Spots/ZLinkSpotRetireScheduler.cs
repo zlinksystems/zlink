@@ -1056,8 +1056,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                                                     reservation.TargetDescriptor.Rid,
                                                     reservation.TargetDescriptorLifecycleGeneration,
                                                     reservation.TargetOwner,
-                                                    targetAuthorityOwnerGeneration,
-                                                    deadline
+                                                    targetAuthorityOwnerGeneration
                                                 ),
                                                 CancellationToken.None
                                             )

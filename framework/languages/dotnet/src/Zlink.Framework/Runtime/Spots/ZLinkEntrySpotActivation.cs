@@ -392,17 +392,11 @@ internal sealed partial class ZLinkEntrySpotActivation
                         activation._runtime.Flow.CaptureEnabled,
                         ZLinkFlowOrigin.Lifecycle
                     );
-                    while (activation._workers.HasRunning)
-                    {
-                        if (ZLinkSerialTurn.Current is { } turn)
-                            await turn.YieldFrameworkCallAsync(
-                                    _ => new ValueTask(activation._workers.DrainAsync()),
-                                    CancellationToken.None
-                                )
-                                .ConfigureAwait(false);
-                        else
-                            await activation._workers.DrainAsync().ConfigureAwait(false);
-                    }
+                    await activation
+                        ._workers.DrainBeforeClosingAsync(() =>
+                            activation._runtime.TryGetShutdownClosingDeadline(out _, out _)
+                        )
+                        .ConfigureAwait(false);
                     await deadline
                         .RunAsync(
                             activation._runtime.Registration.TimeProvider,

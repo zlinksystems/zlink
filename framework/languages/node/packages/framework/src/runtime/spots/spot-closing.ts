@@ -9,6 +9,11 @@ export interface SpotClosingDeadline {
   readonly signal: AbortSignal;
 }
 
+export interface ExplicitCloseDeadlineSpec {
+  readonly timeoutMs: number;
+  readonly queuedWallTime: Date;
+}
+
 export async function withLocalSpotClosingDeadline<T>(
   operation: (deadline: SpotClosingDeadline) => Promise<T>,
   timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS,

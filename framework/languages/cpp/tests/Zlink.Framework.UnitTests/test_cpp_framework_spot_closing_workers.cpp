@@ -456,9 +456,10 @@ TEST (SpotClosingWorkersSingle, ExplicitCloseMidWaitHostShutdownWaitsAndCallsOnC
     std::this_thread::sleep_for (40ms);
     EXPECT_EQ (probe->closing_count ("mid-spot"), 0);
 
+    const auto shutdown_started = std::chrono::system_clock::now ();
     auto shutdown_done = std::make_shared<std::atomic_bool> (false);
     std::thread shutdown_thread ([&host, shutdown_done] {
-        (void) host.app.shutdown (5s).result ();
+        (void) host.app.shutdown (600ms).result ();
         shutdown_done->store (true);
     });
     std::this_thread::sleep_for (80ms);
@@ -471,6 +472,187 @@ TEST (SpotClosingWorkersSingle, ExplicitCloseMidWaitHostShutdownWaitsAndCallsOnC
     const auto closed = close_task.result_for (wait_budget);
     ASSERT_TRUE (closed);
     EXPECT_EQ (probe->closing_count ("mid-spot"), 1);
+    const auto record = probe->closing_record ("mid-spot");
+    ASSERT_TRUE (record.has_value ());
+    EXPECT_LE (record->deadline, shutdown_started + 2s);
+}
+
+class probe_member_t final : public fw::actor_t
+{
+  public:
+    explicit probe_member_t (fw::actor_context_t context) : _context (std::move (context)) {}
+    fw::actor_context_t &context () noexcept override { return _context; }
+    const fw::actor_context_t &context () const noexcept override { return _context; }
+
+  private:
+    fw::actor_context_t _context;
+};
+
+class probe_member_factory_t final : public fw::actor_factory_t<probe_member_t>
+{
+  public:
+    std::shared_ptr<probe_member_t> last_actor;
+    std::mutex mutex;
+
+    fw::task_t<std::shared_ptr<probe_member_t>> create_async (fw::actor_context_t context,
+                                                              const fw::message_t &) override
+    {
+        auto actor = std::make_shared<probe_member_t> (std::move (context));
+        {
+            std::lock_guard lock (mutex);
+            last_actor = actor;
+        }
+        co_return actor;
+    }
+};
+
+class probe_entry_spot_t final : public fw::entry_spot_t<probe_member_t>
+{
+  public:
+    explicit probe_entry_spot_t (fw::entry_spot_context_t context) : _context (std::move (context))
+    {
+    }
+    fw::entry_spot_context_t &context () noexcept override { return _context; }
+    const fw::entry_spot_context_t &context () const noexcept override { return _context; }
+    fw::task_t<void> on_actor_joined (probe_member_t &) override { co_return; }
+    fw::task_t<void> on_leave_actor (probe_member_t &) override { co_return; }
+
+  private:
+    fw::entry_spot_context_t _context;
+};
+
+class actor_worker_user_spot_t final : public fw::spot_t<probe_member_t>
+{
+  public:
+    actor_worker_user_spot_t (fw::spot_context_t context,
+                              std::shared_ptr<probe_state_t> probe,
+                              std::shared_ptr<held_worker_t> *held_out,
+                              std::shared_ptr<std::promise<void>> left_signal) :
+        _context (std::move (context)),
+        _probe (std::move (probe)),
+        _held_out (held_out),
+        _left_signal (std::move (left_signal))
+    {
+    }
+
+    fw::spot_context_t &context () noexcept override { return _context; }
+    const fw::spot_context_t &context () const noexcept override { return _context; }
+
+    fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
+                                                            const fw::message_t &) override
+    {
+        co_return fw::spot_actor_join_result_t::accept ();
+    }
+
+    fw::task_t<void> on_actor_joined (probe_member_t &actor) override
+    {
+        *_held_out = start_held_worker (_context, true);
+        co_await _context.leave_actor (actor);
+        _left_signal->set_value ();
+        co_return;
+    }
+
+    fw::task_t<void> on_leave_actor (probe_member_t &) override { co_return; }
+
+    fw::task_t<void> on_closing (const fw::spot_closing_context_t &closing,
+                                 std::stop_token) override
+    {
+        const auto id = std::string (_context.spot_id ());
+        std::lock_guard lock (_probe->mutex);
+        ++_probe->closing_counts[id];
+        _probe->closing_records[id] = closing_record_t{closing.reason, closing.deadline};
+        co_return;
+    }
+
+  private:
+    fw::spot_context_t _context;
+    std::shared_ptr<probe_state_t> _probe;
+    std::shared_ptr<held_worker_t> *_held_out;
+    std::shared_ptr<std::promise<void>> _left_signal;
+};
+
+TEST (SpotClosingWorkersSingle, ActorSubmittedWorkerIsWaitedBySubmittingSpotBeforeOnClosing)
+{
+    auto probe = std::make_shared<probe_state_t> ();
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto actor_factory = std::make_shared<probe_member_factory_t> ();
+    std::shared_ptr<held_worker_t> held;
+    auto left_signal = std::make_shared<std::promise<void>> ();
+    std::shared_ptr<actor_worker_user_spot_t> user_spot;
+    std::mutex spot_mutex;
+
+    host_t host;
+    auto &options = host.app.add_zlink_framework ();
+    options.add_location_store (locations);
+    options.set_default_request_timeout (5s);
+    options.configure_locations ().owner_lease_renew_interval = 10ms;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
+    auto &mesh = options.add_route_mesh (mesh_name)
+                   .set_object_role (fw::object_role_t::server)
+                   .set_routing_id (zlink::routing_id_t::from ("actor-worker-host"))
+                   .listen ("tcp://127.0.0.1:0");
+    mesh.add_entry_spot<probe_entry_spot_t> ([] (fw::entry_spot_context_t ctx) {
+        return std::make_shared<probe_entry_spot_t> (std::move (ctx));
+    });
+    mesh.add_spot_factory<actor_worker_user_spot_t> (
+      "actor-user-spot",
+      [probe, &held, left_signal, &user_spot, &spot_mutex] (fw::spot_context_t ctx) {
+          auto spot =
+            std::make_shared<actor_worker_user_spot_t> (std::move (ctx), probe, &held, left_signal);
+          std::lock_guard lock (spot_mutex);
+          user_spot = spot;
+          return spot;
+      },
+      [] (auto &factory) { factory.disable_relocation (); });
+    mesh.add_actor_factory<probe_member_t, probe_member_factory_t> (
+      "probe-member", actor_factory, [] (auto &factory) { factory.disable_relocation (); });
+
+    ASSERT_TRUE (host.start ());
+
+    auto services = host.app.advanced ().services ().build_provider ();
+    const auto created_spot = services.get_required<fw::spot_manager_t> ()
+                                .get_or_create (fw::spot_id_t ("actor-spot"), "actor-user-spot")
+                                .async ()
+                                .result_for (wait_budget);
+    ASSERT_TRUE (created_spot && *created_spot);
+
+    const auto created_actor = services.get_required<fw::actor_manager_t> ()
+                                 .get_or_create (fw::actor_id_t ("actor-w-1"), "probe-member")
+                                 .async ()
+                                 .result_for (wait_budget);
+    ASSERT_TRUE (created_actor && *created_actor);
+
+    std::shared_ptr<probe_member_t> actor;
+    {
+        std::lock_guard lock (actor_factory->mutex);
+        actor = actor_factory->last_actor;
+    }
+    ASSERT_TRUE (actor);
+
+    const auto joined =
+      actor->context ().join_spot (fw::spot_id_t ("actor-spot")).async ().result_for (wait_budget);
+    ASSERT_TRUE (joined && *joined);
+    ASSERT_EQ (left_signal->get_future ().wait_for (wait_budget), std::future_status::ready);
+    ASSERT_TRUE (held);
+    ASSERT_NO_FATAL_FAILURE (held->await_started ());
+
+    std::shared_ptr<actor_worker_user_spot_t> spot;
+    {
+        std::lock_guard lock (spot_mutex);
+        spot = user_spot;
+    }
+    ASSERT_TRUE (spot);
+
+    auto close_task = spot->context ().close ();
+    std::this_thread::sleep_for (40ms);
+    EXPECT_EQ (probe->closing_count ("actor-spot"), 0);
+
+    held->release ();
+    const auto closed = close_task.result_for (wait_budget);
+    ASSERT_TRUE (closed);
+    ASSERT_TRUE (closed->value ());
+    EXPECT_EQ (probe->closing_count ("actor-spot"), 1);
 }
 
 } // namespace

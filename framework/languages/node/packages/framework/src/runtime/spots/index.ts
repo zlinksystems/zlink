@@ -1,4 +1,4 @@
-import { type SpotClosingDeadline } from './spot-closing';
+import { type ExplicitCloseDeadlineSpec, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { actorRelayFailure } from '../actors/actor-client';
@@ -1550,16 +1550,18 @@ export class DefaultZLinkSpotManager {
     }
     if (operation.ready === undefined) {
       const active = operation;
-      const explicitTimeoutMs =
+      const explicitCloseDeadline: ExplicitCloseDeadlineSpec | undefined =
         reason === ZLinkSpotCloseReason.ExplicitClose
-          ? explicitDeadline !== undefined
-            ? Math.max(0, explicitDeadline.getTime() - Date.now())
-            : (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)
-          : undefined;
-      const queuedExplicitDeadline =
-        reason === ZLinkSpotCloseReason.ExplicitClose
-          ? (explicitDeadline ??
-            new Date(Date.now() + (explicitTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)))
+          ? (() => {
+              const timeoutMs =
+                explicitDeadline !== undefined
+                  ? Math.max(0, explicitDeadline.getTime() - Date.now())
+                  : (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+              return {
+                timeoutMs,
+                queuedWallTime: explicitDeadline ?? new Date(Date.now() + timeoutMs)
+              };
+            })()
           : undefined;
       const run = active.activation.serial.executeControlLifecycleOperation(
         () =>
@@ -1569,8 +1571,7 @@ export class DefaultZLinkSpotManager {
             active,
             signal,
             deadline,
-            explicitTimeoutMs,
-            queuedExplicitDeadline
+            explicitCloseDeadline
           ),
         active.canExecuteApplication === undefined
           ? undefined
@@ -1591,8 +1592,7 @@ export class DefaultZLinkSpotManager {
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number,
-    queuedExplicitDeadline?: Date
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(spotId, operation);
@@ -1606,8 +1606,7 @@ export class DefaultZLinkSpotManager {
       operation.activation,
       operation.reason,
       deadline,
-      explicitTimeoutMs,
-      queuedExplicitDeadline
+      explicitCloseDeadline
     );
     this.activations.finishClose(meshName, spotId);
     const intentRecords: unknown[] = [];

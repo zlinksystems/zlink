@@ -381,6 +381,79 @@ public sealed class SpotClosingWorkersTests
         }
     }
 
+    [Fact]
+    public async Task CloseAsync_CanceledBeforeEnteringRunClosing_StillCompletesClosingWaiter()
+    {
+        var probe = new SpotProbe();
+        using var host = BuildHost(probe);
+        await host.StartAsync();
+        try
+        {
+            var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+            var created = Assert.IsType<ZLinkSpotCreateResult.Created>(
+                await spots.GetOrCreate("cancel-before-run", UserType).Async()
+            );
+
+            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var activation = runtime.SpotCatalog.TryGetActivation("cancel-before-run");
+            Assert.NotNull(activation);
+
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+
+            // First CloseAsync wins TryBeginClosing then cancels before entering RunClosingAsync.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                activation.CloseAsync(canceled.Token).AsTask()
+            );
+
+            // A subsequent CloseAsync must not hang waiting on _closingCompleted.
+            await activation.CloseAsync(CancellationToken.None).AsTask().WaitAsync(Wait);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ActorSubmittedWorker_IsWaitedBySubmittingSpot_BeforeOnClosing()
+    {
+        var probe = new SpotProbe();
+        using var host = BuildHost(probe);
+        await host.StartAsync();
+        try
+        {
+            var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
+            var created = Assert.IsType<ZLinkSpotCreateResult.Created>(
+                await spots.GetOrCreate("actor-worker-spot", UserType).Async()
+            );
+            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var activation = runtime.SpotCatalog.TryGetActivation("actor-worker-spot");
+            Assert.NotNull(activation);
+
+            var actor = new ProbeActor("actor-w-1");
+            await activation.JoinActorAsync(actor, CancellationToken.None);
+
+            // Submit worker while Actor is a member of this Spot, then leave before closing.
+            using var worker = StartHeldWorker(probe.ContextOf("actor-worker-spot"), io: true);
+            await worker.WaitStartedAsync();
+            await activation.LeaveActorAsync(actor, CancellationToken.None);
+
+            var closeTask = spots.Close(created.Ref).Async().AsTask();
+            await Task.Delay(40);
+            Assert.False(closeTask.IsCompleted);
+            Assert.Equal(0, probe.ClosingCount("actor-worker-spot"));
+
+            worker.Release();
+            Assert.True(await closeTask.WaitAsync(Wait));
+            Assert.Equal(1, probe.ClosingCount("actor-worker-spot"));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
     private static IHost BuildRelocationHost(
         string nodeName,
         string meshName,

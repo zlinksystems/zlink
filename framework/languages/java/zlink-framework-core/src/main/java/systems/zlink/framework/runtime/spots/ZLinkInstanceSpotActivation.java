@@ -480,19 +480,8 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 () ->
                         context.workers.beforeClosing(
                                 waited -> {
-                                    Instant hostShutdown =
-                                            reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                                                    ? null
-                                                    : host.shutdownDeadline();
                                     Instant effectiveDeadline =
-                                            hostShutdown != null
-                                                    ? hostShutdown
-                                                    : (waited || deadline == null
-                                                            ? host.defaultCloseDeadline(
-                                                                    Instant.ofEpochMilli(
-                                                                            System
-                                                                                    .currentTimeMillis()))
-                                                            : deadline);
+                                            host.resolveClosingDeadline(reason, deadline, waited);
                                     return closingCallback(
                                             () ->
                                                     spot.onClosing(
