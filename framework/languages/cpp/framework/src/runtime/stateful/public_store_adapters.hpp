@@ -1285,10 +1285,13 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
         if (!created && !existing)
             return {aggregate_publish_status_t::conflict, {}, {}};
         auto public_fence = created ? created->fence : existing->fence;
+        auto target_generations = created ? created->target_authority_owner_generations
+                                          : existing->target_authority_owner_generations;
         public_fence.relocation_replies.assign (replies.begin (), replies.end ());
         return {aggregate_publish_status_t::prepared,
                 aggregate_relocation_fence_t{public_fence.aggregate_generation, public_fence},
-                {}};
+                {},
+                std::move (target_generations)};
     }
 
     /* Check the committed participant against the projection of its sealed bytes. */

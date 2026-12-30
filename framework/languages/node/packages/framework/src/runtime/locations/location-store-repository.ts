@@ -1296,6 +1296,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
 
       let sourceCapacity: ZLinkCapacityVector = { actors: 0, spots: 0 };
+      const targetAuthorityOwnerGenerations = new Map<string, bigint>();
       for (let index = 0; index < request.participants.length; index++) {
         const participant = request.participants[index]!;
         const entry = entries[index]!;
@@ -1313,6 +1314,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         }
         const record = await this.decodeAuthorityRecord(authorityRowKey, current.value, signal);
         if (sameAggregateMarkerEntry(record.aggregate, fence, index, entry)) {
+          targetAuthorityOwnerGenerations.set(
+            participant.authorityKey.value,
+            record.aggregate!.targetAuthorityOwnerGeneration
+          );
           if (participant.ownerTransition === 'newOwner') {
             sourceCapacity = addCapacityVector(sourceCapacity, record.snapshot.allocation.capacity);
           }
@@ -1397,16 +1402,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         );
         if (stored.kind === 'conflict') {
           const raced = await this.provider.read(authorityRowKey, signal);
-          if (
-            raced.kind === 'found' &&
-            sameAggregateMarkerEntry(
-              (await this.decodeAuthorityRecord(authorityRowKey, raced.value, signal)).aggregate,
-              fence,
-              index,
-              entry
-            )
-          ) {
-            continue;
+          if (raced.kind === 'found') {
+            const racedRecord = await this.decodeAuthorityRecord(
+              authorityRowKey,
+              raced.value,
+              signal
+            );
+            if (sameAggregateMarkerEntry(racedRecord.aggregate, fence, index, entry)) {
+              targetAuthorityOwnerGenerations.set(
+                participant.authorityKey.value,
+                racedRecord.aggregate!.targetAuthorityOwnerGeneration
+              );
+              continue;
+            }
           }
           // A peer can be in the middle of publishing this same aggregate.
           // Do not abort its shared aggregate row merely because this attempt
@@ -1425,6 +1433,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           await this.abortAggregateStaging(fence, signal);
           return { kind: 'conflict' };
         }
+        targetAuthorityOwnerGenerations.set(
+          participant.authorityKey.value,
+          targetAuthorityOwnerGeneration
+        );
       }
       if (!sameCapacity(sourceCapacity, request.capacity)) {
         await this.abortAggregateStaging(fence, signal);
@@ -1485,7 +1497,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           },
           signal
         );
-        if (reserved.kind === 'applied') return { kind: 'prepared', fence };
+        if (reserved.kind === 'applied') {
+          recordPreparedTargetAuthorityOwnerGenerations(fence, targetAuthorityOwnerGenerations);
+          return { kind: 'prepared', fence };
+        }
 
         capacityConflict = true;
       }
@@ -1524,25 +1539,17 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkAggregatePrepareResult | undefined> {
     if (!sameAggregatePrepare(record, preparingBytes)) return { kind: 'conflict' };
     if (record.state === 'prepared') {
-      let entries: readonly StoredAggregateInventoryEntry[];
-      try {
-        entries = await this.aggregateInventory.read(
-          fence,
-          Buffer.from(record.inventoryDigestSha256, 'hex'),
-          signal
-        );
-      } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
-        const latest = await this.provider.read(aggregateKey(fence), signal);
-        if (latest.kind === 'missing') return { kind: 'conflict' };
-        if (latest.value.version.value !== expectedVersion.value) {
-          const latestRecord = decodeAggregateRecord(latest.value.bytes, fence);
-          if (latestRecord.state === 'committed') return { kind: 'stale' };
-          return { kind: 'conflict' };
-        }
-        throw error;
+      const inventory = await this.readAggregateInventoryOrConcurrentChange(
+        fence,
+        aggregateKey(fence),
+        expectedVersion,
+        record,
+        signal
+      );
+      if (inventory.kind === 'changed') {
+        return inventory.latest?.state === 'committed' ? { kind: 'stale' } : { kind: 'conflict' };
       }
-      if (!(await this.replaceRepresentativeAttempt(request, fence, entries, signal))) {
+      if (!(await this.replaceRepresentativeAttempt(request, fence, inventory.entries, signal))) {
         return { kind: 'conflict' };
       }
       return { kind: 'alreadyPrepared', fence };
@@ -1700,29 +1707,23 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: 'alreadyCommitted' };
       }
       if (aggregate.state !== 'prepared') return { kind: 'stale' };
-      let entries: readonly StoredAggregateInventoryEntry[];
-      try {
-        entries = await this.aggregateInventory.read(
-          fence,
-          Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
-          signal
-        );
-      } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
-        const latest = await this.provider.read(rowKey, signal);
-        if (latest.kind === 'missing') return { kind: 'stale' };
-        if (latest.value.version.value !== aggregateRead.value.version.value) {
-          const latestAggregate = decodeAggregateRecord(latest.value.bytes, fence);
-          if (latestAggregate.state === 'committed') {
-            if (deferMarkerNormalization !== true) {
-              await this.normalizeCommittedAggregate(fence, latestAggregate, signal);
-            }
-            return { kind: 'alreadyCommitted' };
+      const inventory = await this.readAggregateInventoryOrConcurrentChange(
+        fence,
+        rowKey,
+        aggregateRead.value.version,
+        aggregate,
+        signal
+      );
+      if (inventory.kind === 'changed') {
+        if (inventory.latest?.state === 'committed') {
+          if (deferMarkerNormalization !== true) {
+            await this.normalizeCommittedAggregate(fence, inventory.latest, signal);
           }
-          return { kind: 'stale' };
+          return { kind: 'alreadyCommitted' };
         }
-        throw error;
+        return { kind: 'stale' };
       }
+      const entries = inventory.entries;
       if (entries.length !== aggregate.participantCount) {
         throw new Error('Aggregate inventory count differs from its authority record.');
       }
@@ -2012,21 +2013,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     aggregate: AggregateRecord,
     signal?: AbortSignal
   ): Promise<ZLinkStoreWriteRequest | undefined> {
-    let entries: readonly StoredAggregateInventoryEntry[];
-    try {
-      entries = await this.aggregateInventory.read(
-        fence,
-        Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
-        signal
-      );
-    } catch (error) {
-      if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
-      const latest = await this.provider.read(key, signal);
-      if (latest.kind === 'missing' || latest.value.version.value !== version.value) {
-        return undefined;
-      }
-      throw error;
-    }
+    const inventory = await this.readAggregateInventoryOrConcurrentChange(
+      fence,
+      key,
+      version,
+      aggregate,
+      signal
+    );
+    if (inventory.kind === 'changed') return undefined;
+    const entries = inventory.entries;
     if (entries.length !== aggregate.participantCount) return undefined;
     const isolation = await this.isolation.groupCondition(entries, signal);
     if (isolation === undefined) return undefined;
@@ -4376,6 +4371,34 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return committedParticipantSnapshot(record, marker, aggregate, payload);
   }
 
+  private async readAggregateInventoryOrConcurrentChange(
+    fence: ZLinkAggregateFence,
+    rowKey: ZLinkStoreKey,
+    expectedVersion: ZLinkStoreVersion,
+    aggregate: AggregateRecord,
+    signal?: AbortSignal
+  ): Promise<
+    | { readonly kind: 'entries'; readonly entries: readonly StoredAggregateInventoryEntry[] }
+    | { readonly kind: 'changed'; readonly latest?: AggregateRecord }
+  > {
+    try {
+      const entries = await this.aggregateInventory.read(
+        fence,
+        Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
+        signal
+      );
+      return { kind: 'entries', entries };
+    } catch (error) {
+      if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
+      const latest = await this.provider.read(rowKey, signal);
+      if (latest.kind === 'missing') return { kind: 'changed' };
+      if (latest.value.version.value !== expectedVersion.value) {
+        return { kind: 'changed', latest: decodeAggregateRecord(latest.value.bytes, fence) };
+      }
+      throw error;
+    }
+  }
+
   private async normalizeCommittedAggregate(
     fence: ZLinkAggregateFence,
     aggregate: AggregateRecord,
@@ -4898,6 +4921,36 @@ function decodeAggregateRecord(bytes: Uint8Array, fence: ZLinkAggregateFence): A
     throw new TypeError('Location Store aggregate record is not canonical.');
   }
   return record;
+}
+
+const MAX_PREPARED_TARGET_GENERATIONS = 4096;
+const preparedTargetAuthorityOwnerGenerationsByFence = new Map<
+  string,
+  ReadonlyMap<string, bigint>
+>();
+
+function aggregateFenceLookupKey(fence: ZLinkAggregateFence): string {
+  return `${fence.aggregateId.value}:${fence.aggregateGeneration.toString()}`;
+}
+
+function recordPreparedTargetAuthorityOwnerGenerations(
+  fence: ZLinkAggregateFence,
+  generations: ReadonlyMap<string, bigint>
+): void {
+  const key = aggregateFenceLookupKey(fence);
+  preparedTargetAuthorityOwnerGenerationsByFence.delete(key);
+  preparedTargetAuthorityOwnerGenerationsByFence.set(key, generations);
+  while (preparedTargetAuthorityOwnerGenerationsByFence.size > MAX_PREPARED_TARGET_GENERATIONS) {
+    const oldest = preparedTargetAuthorityOwnerGenerationsByFence.keys().next().value;
+    if (oldest === undefined) break;
+    preparedTargetAuthorityOwnerGenerationsByFence.delete(oldest);
+  }
+}
+
+export function preparedTargetAuthorityOwnerGenerations(
+  fence: ZLinkAggregateFence
+): ReadonlyMap<string, bigint> | undefined {
+  return preparedTargetAuthorityOwnerGenerationsByFence.get(aggregateFenceLookupKey(fence));
 }
 
 function sameAggregateMarkerEntry(

@@ -830,6 +830,8 @@ stateful_error_t stateful_object_runtime_t::commit_restored_objects (
             if (!record)
                 return error;
             if (record->state == object_state_t::ready && !record->restore_identity) {
+                if (record->committed_restore_identity != identity)
+                    return stateful_error_t::conflict;
                 ++already_ready;
                 continue;
             }

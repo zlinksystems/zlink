@@ -723,4 +723,46 @@ TEST (ActorMaintenanceJoin, UnsettledSourceAtStopDeadlineRetainsBacklog)
 {
     settlement_after_target_destroy (true);
 }
+
+TEST (ActorMaintenanceJoin, AbortedRelocationDoesNotAdoptLaterNormalizedTarget)
+{
+    using namespace zlink::framework::runtime::stateful;
+
+    // 1. A ready object restored by relocation B must not satisfy relocation A's commit.
+    stateful_object_runtime_t target_objects;
+    const object_ref_t source{object_kind_t::actor, "aba-actor", 1, 10, "mesh-a", "node-s"};
+    const object_ref_t target_b{object_kind_t::actor, "aba-actor", 1, 11, "mesh-a", "node-t"};
+    const relocation_restore_identity_t identity_a{"relocation:1:1:1", 0x1111u};
+    const relocation_restore_identity_t identity_b{"relocation:2:2:1", 0x2222u};
+    frozen_object_state_t frozen;
+    frozen.owner = source;
+    frozen.stable_type = "AbaActor";
+    ASSERT_EQ (target_objects.restore_relocation (frozen, target_b, identity_b).result ().value (),
+               stateful_error_t::none);
+    ASSERT_EQ (target_objects.commit_relocation_restore (target_b, identity_b),
+               stateful_error_t::none);
+    // Relocation A's lingering restore commit must fail with conflict, not already_exists,
+    // while B's committed object remains active on the target.
+    EXPECT_EQ (target_objects.commit_relocation_restore (target_b, identity_a),
+               stateful_error_t::conflict);
+    EXPECT_EQ (target_objects.commit_relocation_restore (target_b, identity_b),
+               stateful_error_t::already_exists);
+
+    // 2. Normalized target authority with generation != planned targetAuthorityOwnerGeneration
+    // must not match, while an exact planned generation matches.
+    const zlink::framework::location_owner_token_t target_owner{"target-owner", 9};
+    authority_relocation_reference_t normalized;
+    normalized.source = source;
+    normalized.target = target_b;
+    normalized.target.authority_owner_generation = source.authority_owner_generation + 2;
+    normalized.target_owner = target_owner;
+    normalized.ready = zlink::framework::authority_snapshot_t{};
+    normalized.ready->allocation.target.node_lifecycle_generation = 4;
+    EXPECT_FALSE (authority_relocation_payload_codec_t::matches_restore_identity (
+      normalized, source, target_b, 4, target_owner, identity_a.reference,
+      identity_a.checksum_crc32c, source.authority_owner_generation + 1));
+    EXPECT_TRUE (authority_relocation_payload_codec_t::matches_restore_identity (
+      normalized, source, target_b, 4, target_owner, identity_b.reference,
+      identity_b.checksum_crc32c, source.authority_owner_generation + 2));
+}
 } // namespace zlink::framework::test::actor_maintenance_join

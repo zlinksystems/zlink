@@ -1506,6 +1506,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                          .count ())
            <= replay_expiry_unix_ms)
         std::this_thread::sleep_for (1ms);
+    // create.deadline_unix_ms sets the persisted terminal expires_at checked by
+    // read_creation_terminal_for_new_work, and the expiry check below waits for it.
     create.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 2000ms)

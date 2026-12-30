@@ -46,24 +46,36 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         ZLinkAggregateFence Fence,
         ZLinkRelocationEnvelope Envelope,
         ZLinkAggregateRelocationRequest Request,
-        ZLinkAuthorityRelocation AuthorityRelocation
+        ZLinkAuthorityRelocation AuthorityRelocation,
+        IReadOnlyDictionary<ZLinkAuthorityKey, ulong> TargetAuthorityOwnerGenerations
     );
 
     private const int MaxPublicationProbeConcurrency = 64;
 
     internal async ValueTask<ZLinkAggregateRelocationPublished> PublishAsync(
         ZLinkAggregateRelocationRequest request,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Func<bool>? canAdoptNormalizedTarget = null
     )
     {
-        var publication = await PreparePublicationAsync(request, cancellationToken)
+        var publication = await PreparePublicationAsync(
+                request,
+                cancellationToken,
+                canAdoptNormalizedTarget
+            )
             .ConfigureAwait(false);
-        return await CommitPublicationAsync(publication, cancellationToken).ConfigureAwait(false);
+        return await CommitPublicationAsync(
+                publication,
+                cancellationToken,
+                canAdoptNormalizedTarget
+            )
+            .ConfigureAwait(false);
     }
 
     private async ValueTask<PublicationState> PreparePublicationAsync(
         ZLinkAggregateRelocationRequest request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<bool>? canAdoptNormalizedTarget = null
     )
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -131,13 +143,16 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            IReadOnlyDictionary<ZLinkAuthorityKey, ulong> targetAuthorityOwnerGenerations;
             switch (prepare)
             {
                 case ZLinkAggregatePrepareResult.Prepared value:
                     fence = value.Fence;
+                    targetAuthorityOwnerGenerations = value.TargetAuthorityOwnerGenerations;
                     break;
                 case ZLinkAggregatePrepareResult.AlreadyPrepared value:
                     fence = value.Fence;
+                    targetAuthorityOwnerGenerations = value.TargetAuthorityOwnerGenerations;
                     break;
                 case ZLinkAggregatePrepareResult.GenerationExhausted:
                     throw new ZLinkAuthorityGenerationExhaustedException(
@@ -149,14 +164,32 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     );
             }
 
-            return new PublicationState(fence, envelope, request, relocation);
+            return new PublicationState(
+                fence,
+                envelope,
+                request,
+                relocation,
+                targetAuthorityOwnerGenerations
+            );
         }
         catch
         {
-            var publication = await ProbePublicationAsync(request, relocation, cancellationToken)
+            var publication = await ProbePublicationAsync(
+                    request,
+                    relocation,
+                    cancellationToken,
+                    null,
+                    canAdoptNormalizedTarget
+                )
                 .ConfigureAwait(false);
             if (publication.State == AggregatePublicationProbe.Published)
-                return new PublicationState(fence, envelope, request, relocation);
+                return new PublicationState(
+                    fence,
+                    envelope,
+                    request,
+                    relocation,
+                    new Dictionary<ZLinkAuthorityKey, ulong>()
+                );
             if (publication.State == AggregatePublicationProbe.Unknown)
                 throw;
 
@@ -183,7 +216,8 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
 
     private async ValueTask<ZLinkAggregateRelocationPublished> CommitPublicationAsync(
         PublicationState publication,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Func<bool>? canAdoptNormalizedTarget = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -222,7 +256,9 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                     await ProbePublicationAsync(
                             publication.Request,
                             publication.AuthorityRelocation,
-                            cancellationToken
+                            cancellationToken,
+                            publication.TargetAuthorityOwnerGenerations,
+                            canAdoptNormalizedTarget
                         )
                         .ConfigureAwait(false)
                 ).State != AggregatePublicationProbe.Published
@@ -239,7 +275,8 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         ZLinkMeshNodeDescriptorKey targetDescriptor,
         ulong targetDescriptorLifecycleGeneration,
         ZLinkLocationOwnerToken targetOwner,
-        bool allowCurrentAuthorityGeneration = false
+        bool allowCurrentAuthorityGeneration = false,
+        ulong? expectedAuthorityOwnerGeneration = null
     )
     {
         if (
@@ -254,9 +291,15 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             || snapshot.ObjectGeneration != participant.ObjectGeneration
             || participant.AuthorityOwnerGeneration is 0 or > long.MaxValue
             || (
-                allowCurrentAuthorityGeneration
-                    ? snapshot.AuthorityOwnerGeneration < participant.AuthorityOwnerGeneration
-                    : snapshot.AuthorityOwnerGeneration <= participant.AuthorityOwnerGeneration
+                expectedAuthorityOwnerGeneration is { } expectedGeneration
+                    ? snapshot.AuthorityOwnerGeneration != expectedGeneration
+                    : (
+                        allowCurrentAuthorityGeneration
+                            ? snapshot.AuthorityOwnerGeneration
+                                < participant.AuthorityOwnerGeneration
+                            : snapshot.AuthorityOwnerGeneration
+                                <= participant.AuthorityOwnerGeneration
+                    )
             )
         )
             return false;
@@ -311,12 +354,15 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
     private async ValueTask<AggregatePublicationProbeResult> ProbePublicationAsync(
         ZLinkAggregateRelocationRequest request,
         ZLinkAuthorityRelocation relocation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<ZLinkAuthorityKey, ulong>? targetAuthorityOwnerGenerations = null,
+        Func<bool>? canAdoptNormalizedTarget = null
     )
     {
         var participants = request.Participants;
         var representative = RepresentativeKey(request);
         var results = new AggregatePublicationProbe[participants.Count];
+        var usedNormalized = 0;
         try
         {
             await Parallel
@@ -334,47 +380,60 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                             .ReadAuthorityAsync(participant.Envelope.AuthorityKey, token)
                             .ConfigureAwait(false);
                         var isRepresentative = participant.Envelope.AuthorityKey == representative;
-                        if (
-                            read is ZLinkAuthorityReadResult.Found found
-                            && (
-                                (
-                                    ZLinkAuthorityRelocation.MatchesCommittedTarget(
-                                        found.Snapshot,
-                                        relocation.RelocationId,
-                                        isRepresentative
-                                            ? relocation.Target!.AttemptGeneration
-                                            : null
-                                    )
-                                    && found.Snapshot.Relocation!.Target?.Identity
-                                        == relocation.Target!.Identity
-                                    && found.Snapshot.Relocation.SourceInventorySha256
-                                        == relocation.SourceInventorySha256
-                                    && found.Snapshot.Payload.Span.SequenceEqual(
-                                        ZLinkAggregateParticipantPayload.Commit(
-                                            participant.Envelope.ObjectKind,
-                                            participant.OwnerTransition,
-                                            participant.ApplicationAuthorityPayload.Span,
-                                            request.TargetOwner,
-                                            request.TargetDescriptor,
-                                            request.TargetDescriptorLifecycleGeneration
-                                        )
-                                    )
+                        if (read is ZLinkAuthorityReadResult.Found found)
+                        {
+                            var matchedCommitted =
+                                ZLinkAuthorityRelocation.MatchesCommittedTarget(
+                                    found.Snapshot,
+                                    relocation.RelocationId,
+                                    isRepresentative ? relocation.Target!.AttemptGeneration : null
                                 )
-                                || IsExactNormalizedTargetAuthority(
+                                && found.Snapshot.Relocation!.Target?.Identity
+                                    == relocation.Target!.Identity
+                                && found.Snapshot.Relocation.SourceInventorySha256
+                                    == relocation.SourceInventorySha256
+                                && found.Snapshot.Payload.Span.SequenceEqual(
+                                    ZLinkAggregateParticipantPayload.Commit(
+                                        participant.Envelope.ObjectKind,
+                                        participant.OwnerTransition,
+                                        participant.ApplicationAuthorityPayload.Span,
+                                        request.TargetOwner,
+                                        request.TargetDescriptor,
+                                        request.TargetDescriptorLifecycleGeneration
+                                    )
+                                );
+                            if (matchedCommitted)
+                            {
+                                results[index] = AggregatePublicationProbe.Published;
+                                return;
+                            }
+                            ulong? expectedOwnerGeneration =
+                                targetAuthorityOwnerGenerations is not null
+                                && targetAuthorityOwnerGenerations.TryGetValue(
+                                    participant.Envelope.AuthorityKey,
+                                    out var plannedGeneration
+                                )
+                                    ? plannedGeneration
+                                    : null;
+                            if (
+                                IsExactNormalizedTargetAuthority(
                                     found.Snapshot,
                                     participant.Envelope,
                                     request.TargetDescriptor,
                                     request.TargetDescriptorLifecycleGeneration,
                                     request.TargetOwner,
                                     allowCurrentAuthorityGeneration: participant.OwnerTransition
-                                        == ZLinkAuthorityGenerationTransition.Preserve
+                                        == ZLinkAuthorityGenerationTransition.Preserve,
+                                    expectedAuthorityOwnerGeneration: expectedOwnerGeneration
                                 )
                             )
-                        )
-                        {
-                            results[index] = AggregatePublicationProbe.Published;
+                            {
+                                Interlocked.Exchange(ref usedNormalized, 1);
+                                results[index] = AggregatePublicationProbe.Published;
+                                return;
+                            }
                         }
-                        else if (
+                        if (
                             isRepresentative
                             && read
                                 is ZLinkAuthorityReadResult.Found
@@ -404,7 +463,15 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
         }
 
         if (results.All(static result => result == AggregatePublicationProbe.Published))
+        {
+            if (
+                Volatile.Read(ref usedNormalized) != 0
+                && canAdoptNormalizedTarget is not null
+                && !canAdoptNormalizedTarget()
+            )
+                return AggregatePublicationProbeResult.NotPublished;
             return AggregatePublicationProbeResult.Published;
+        }
         if (results.All(static result => result == AggregatePublicationProbe.NotPublished))
             return AggregatePublicationProbeResult.NotPublished;
         return AggregatePublicationProbeResult.Unknown;

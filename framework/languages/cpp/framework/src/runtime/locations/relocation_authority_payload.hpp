@@ -66,13 +66,15 @@ class authority_relocation_payload_codec_t
         return values;
     }
 
-    static bool matches_restore_identity (const authority_relocation_reference_t &current,
-                                          const object_ref_t &source,
-                                          const object_ref_t &target,
-                                          std::uint64_t target_node_generation,
-                                          const location_owner_token_t &target_owner,
-                                          std::string_view reference,
-                                          std::uint32_t checksum)
+    static bool matches_restore_identity (
+      const authority_relocation_reference_t &current,
+      const object_ref_t &source,
+      const object_ref_t &target,
+      std::uint64_t target_node_generation,
+      const location_owner_token_t &target_owner,
+      std::string_view reference,
+      std::uint32_t checksum,
+      std::optional<std::uint64_t> expected_authority_owner_generation = std::nullopt)
     {
         if (current.target.kind != target.kind || current.target.key != target.key
             || current.target.object_generation != target.object_generation
@@ -84,9 +86,16 @@ class authority_relocation_payload_codec_t
             return false;
         if (current.committed_relocation_id.empty ()) {
             if (current.relocation_reference.empty () && current.ready
-                && (!current.ready->aggregate || !current.ready->aggregate->relocation))
-                return current.ready->allocation.target.node_lifecycle_generation
-                       == target_node_generation;
+                && (!current.ready->aggregate || !current.ready->aggregate->relocation)) {
+                const bool owner_generation_matches =
+                  expected_authority_owner_generation
+                    ? current.target.authority_owner_generation
+                        == *expected_authority_owner_generation
+                    : current.target.authority_owner_generation > source.authority_owner_generation;
+                return owner_generation_matches
+                       && current.ready->allocation.target.node_lifecycle_generation
+                            == target_node_generation;
+            }
             return current.source == source && current.relocation_reference == reference
                    && current.checksum_crc32c == checksum;
         }

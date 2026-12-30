@@ -1759,22 +1759,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                 return ZLinkAggregateCommitResult.Stale;
             if (aggregate.Record.State == "preparing")
             {
-                try
-                {
-                    await ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (ZLinkRelocationDataLostException)
-                {
-                    var latest = await ReadAggregateAsync(key, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (
-                        latest is not null
-                        && latest.Version == aggregate.Version
-                        && latest.Record.State == aggregate.Record.State
+                _ = await TryReadAggregateInventoryAsync(
+                        key,
+                        aggregate,
+                        () => ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken),
+                        cancellationToken
                     )
-                        throw;
-                }
+                    .ConfigureAwait(false);
                 return ZLinkAggregateCommitResult.Stale;
             }
             if (aggregate.Record.State == "committed")
@@ -1787,27 +1778,16 @@ internal sealed partial class ZLinkProviderLocationRepository
                     )
                     .ConfigureAwait(false);
             }
-            IReadOnlyList<AggregateParticipant> participants;
-            try
-            {
-                participants = await ReadAggregateParticipantsAsync(
-                        fence,
-                        aggregate.Record,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (ZLinkRelocationDataLostException)
-            {
-                var latest = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
-                if (
-                    latest is null
-                    || latest.Version != aggregate.Version
-                    || latest.Record.State != aggregate.Record.State
+            var (inventoryFound, participants) = await TryReadAggregateInventoryAsync(
+                    key,
+                    aggregate,
+                    () =>
+                        ReadAggregateParticipantsAsync(fence, aggregate.Record, cancellationToken),
+                    cancellationToken
                 )
-                    return ZLinkAggregateCommitResult.Stale;
-                throw;
-            }
+                .ConfigureAwait(false);
+            if (!inventoryFound)
+                return ZLinkAggregateCommitResult.Stale;
             var request = ZLinkAggregateInventory.ToRequest(
                 aggregate.Record,
                 participants.Select(ToParticipant).ToArray()
@@ -3115,6 +3095,45 @@ internal sealed partial class ZLinkProviderLocationRepository
             : null;
     }
 
+    private async ValueTask<(bool Found, T Result)> TryReadAggregateInventoryAsync<T>(
+        ZLinkStoreKey aggregateKey,
+        StoredRecord<Aggregate> expectedAggregate,
+        Func<ValueTask<T>> readInventory,
+        CancellationToken cancellationToken,
+        ZLinkAuthorityKey? expectedAuthorityKey = null,
+        ZLinkStoreVersion? expectedAuthorityVersion = null
+    )
+    {
+        try
+        {
+            return (true, await readInventory().ConfigureAwait(false));
+        }
+        catch (ZLinkRelocationDataLostException)
+        {
+            var latestAggregate = await ReadAggregateAsync(aggregateKey, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                latestAggregate is null
+                || latestAggregate.Version != expectedAggregate.Version
+                || latestAggregate.Record.State != expectedAggregate.Record.State
+            )
+                return (false, default!);
+            if (expectedAuthorityKey is { } authorityKey)
+            {
+                var latestRow = await ReadAuthorityRecordAsync(
+                        authorityKey,
+                        null,
+                        false,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (latestRow is null || latestRow.Version != expectedAuthorityVersion)
+                    return (false, default!);
+            }
+            throw;
+        }
+    }
+
     private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>> ReadInventoryEntriesAsync(
         ZLinkAggregateFence fence,
         Aggregate? aggregate,
@@ -3364,26 +3383,15 @@ internal sealed partial class ZLinkProviderLocationRepository
             return new ZLinkAggregatePrepareResult.Conflict();
         if (aggregate.State == "prepared")
         {
-            try
-            {
-                await ReadAggregateParticipantsAsync(fence, aggregate, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (ZLinkRelocationDataLostException)
-            {
-                var latest = await ReadAggregateAsync(
-                        AggregateKey(Prefix, fence),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                if (
-                    latest is null
-                    || latest.Version != stored.Version
-                    || latest.Record.State != aggregate.State
+            var (inventoryFound, _) = await TryReadAggregateInventoryAsync(
+                    AggregateKey(Prefix, fence),
+                    stored,
+                    () => ReadAggregateParticipantsAsync(fence, aggregate, cancellationToken),
+                    cancellationToken
                 )
-                    return new ZLinkAggregatePrepareResult.Conflict();
-                throw;
-            }
+                .ConfigureAwait(false);
+            if (!inventoryFound)
+                return new ZLinkAggregatePrepareResult.Conflict();
         }
         if (request.Participants.Count > 0)
         {
@@ -3451,36 +3459,17 @@ internal sealed partial class ZLinkProviderLocationRepository
             .ConfigureAwait(false);
         if (aggregate?.Record.State != "prepared")
             return false;
-        IReadOnlyList<ZLinkAggregateInventory.Entry> entries;
-        try
-        {
-            entries = await ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (ZLinkRelocationDataLostException)
-        {
-            var latestAggregate = await ReadAggregateAsync(
-                    AggregateKey(Prefix, fence),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            var latestRow = await ReadAuthorityRecordAsync(
-                    representative,
-                    null,
-                    false,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (
-                latestAggregate is null
-                || latestAggregate.Version != aggregate.Version
-                || latestAggregate.Record.State != "prepared"
-                || latestRow is null
-                || latestRow.Version != current.Version
+        var (inventoryFound, entries) = await TryReadAggregateInventoryAsync(
+                AggregateKey(Prefix, fence),
+                aggregate,
+                () => ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken),
+                cancellationToken,
+                representative,
+                current.Version
             )
-                return false;
-            throw;
-        }
+            .ConfigureAwait(false);
+        if (!inventoryFound)
+            return false;
         var index = ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
             entries,
             static entry => new ZLinkAuthorityKey(entry.AuthorityKey)

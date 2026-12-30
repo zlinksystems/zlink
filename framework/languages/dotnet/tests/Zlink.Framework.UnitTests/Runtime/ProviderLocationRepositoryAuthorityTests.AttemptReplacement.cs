@@ -512,6 +512,240 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Null(after.Relocation);
     }
 
+    [Fact]
+    public async Task AbortedRelocationRetryDoesNotAdoptHigherGenerationNormalizedTarget()
+    {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(backing);
+        var sourceOwner = await ClaimAsync(repository, "aba-source");
+        var targetOwner = await ClaimAsync(repository, "aba-target");
+        var source = Descriptor("aba-source", sourceOwner);
+        var target = Descriptor("aba-target", targetOwner);
+        _ = await repository.UpdateMeshNodeAsync(source, ZLinkLocationWriteIntent.NewClaim);
+        _ = await repository.UpdateMeshNodeAsync(target, ZLinkLocationWriteIntent.NewClaim);
+        var create = Reservation("aba-actor", source, sourceOwner);
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var payload = ActorPayload(
+            "aba-actor",
+            source,
+            sourceOwner,
+            ZLinkActorAuthorityState.Ready
+        );
+        var created = Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, payload)
+        );
+        var envelope = new ZLinkRelocationParticipantEnvelope(
+            create.Key,
+            ZLinkPlacementObjectKind.Actor,
+            created.Snapshot.ObjectGeneration,
+            created.Snapshot.AuthorityOwnerGeneration,
+            ReadOnlyMemory<byte>.Empty,
+            [],
+            [],
+            RecoveryPayload: ZLinkCanonicalParticipantRecoveryCodec.Encode(
+                new ZLinkCanonicalParticipantRecovery(
+                    create.Key,
+                    ZLinkPlacementObjectKind.Actor,
+                    created.Snapshot.ObjectGeneration,
+                    created.Snapshot.AuthorityOwnerGeneration,
+                    created.Snapshot.StoreVersion,
+                    created.Snapshot.Allocation.StableType,
+                    payload,
+                    ReadOnlyMemory<byte>.Empty
+                )
+            )
+        );
+        var targetKey = new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid);
+        var committedPayload = ZLinkAggregateParticipantPayload.Commit(
+            ZLinkPlacementObjectKind.Actor,
+            ZLinkAuthorityGenerationTransition.NewOwner,
+            payload,
+            targetOwner,
+            targetKey,
+            target.LifecycleGeneration
+        );
+        var steadyPayload = ZLinkSpotRetireTargetRuntime.BuildSteadyAuthorityPayload(
+            ZLinkPlacementObjectKind.Actor,
+            committedPayload
+        );
+        // Simulate a normalized target authority whose owner generation is source + 2 (e.g. a later round-trip).
+        var higherGenSnapshot = created.Snapshot with
+        {
+            OwnerId = targetOwner.OwnerId,
+            OwnerLeaseGeneration = targetOwner.LeaseGeneration,
+            AuthorityOwnerGeneration = created.Snapshot.AuthorityOwnerGeneration + 2,
+            Allocation = created.Snapshot.Allocation with
+            {
+                Descriptor = targetKey,
+                DescriptorLifecycleGeneration = target.LifecycleGeneration,
+            },
+            Payload = steadyPayload,
+            Relocation = null,
+        };
+        Assert.False(
+            ZLinkAggregateRelocationCoordinator.IsExactNormalizedTargetAuthority(
+                higherGenSnapshot,
+                envelope,
+                targetKey,
+                target.LifecycleGeneration,
+                targetOwner,
+                expectedAuthorityOwnerGeneration: created.Snapshot.AuthorityOwnerGeneration + 1
+            )
+        );
+
+        // Signal-gated ABA: A's commit retry is paused while A is aborted & its stage retires,
+        // and relocation B commits + normalizes on the same target. Releasing A must NOT adopt B.
+        var holdRead = false;
+        var reachedRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var inspect = new InspectAuthorityBatchLocationStore(backing)
+        {
+            BeforeRead = async (key, _) =>
+            {
+                if (holdRead && key == ZLinkProviderLocationRepository.AuthorityMetaKey(create.Key))
+                {
+                    holdRead = false;
+                    reachedRead.TrySetResult();
+                    await releaseRead.Task.ConfigureAwait(false);
+                }
+            },
+        };
+        var gatedRepository = new ZLinkProviderLocationRepository(inspect);
+        var relocationIdA = Guid.NewGuid();
+        var requestA = new ZLinkAggregateRelocationRequest(
+            relocationIdA,
+            1,
+            1,
+            [
+                new ZLinkAggregateRelocationParticipant(
+                    envelope,
+                    created.Snapshot.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.NewOwner,
+                    payload,
+                    ReadOnlyMemory<byte>.Empty
+                ),
+            ],
+            targetKey,
+            target.LifecycleGeneration,
+            created.Snapshot.Allocation.Capacity,
+            targetOwner,
+            new ZLinkAuthorityRelocation.CoordinatorFence(
+                source.Rid.ToHex(),
+                source.LifecycleGeneration,
+                sourceOwner.OwnerId,
+                checked((ulong)sourceOwner.LeaseGeneration),
+                created.Snapshot.StoreVersion
+            )
+        );
+        var stageActiveA = true;
+        var coordinatorA = new ZLinkAggregateRelocationCoordinator(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            gatedRepository
+        );
+        var coordinatorB = new ZLinkAggregateRelocationCoordinator(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            repository
+        );
+
+        // Prepare A, then abort A in Store so A's commit receives Stale and probes authority.
+        var participantsA = new[]
+        {
+            new ZLinkAggregateParticipant(
+                create.Key,
+                created.Snapshot.StoreVersion,
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                payload,
+                ReadOnlyMemory<byte>.Empty
+            ),
+        };
+        var prepareA = await repository.PrepareAggregateAsync(
+            new ZLinkAggregatePrepareRequest(
+                relocationIdA,
+                1,
+                participantsA,
+                new byte[32],
+                targetKey,
+                target.LifecycleGeneration,
+                created.Snapshot.Allocation.Capacity,
+                targetOwner
+            )
+        );
+        var preparedFenceA = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(prepareA).Fence;
+        _ = await repository.AbortAggregateAsync(preparedFenceA);
+
+        holdRead = true;
+        var pendingA = coordinatorA
+            .PublishAsync(requestA, canAdoptNormalizedTarget: () => Volatile.Read(ref stageActiveA))
+            .AsTask();
+        await reachedRead.Task;
+
+        // While A is held: A's target stage retires, and B commits + normalizes on the same target.
+        Volatile.Write(ref stageActiveA, false);
+        var sourceAfterAbort = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(create.Key))
+            .Snapshot;
+        var requestB = requestA with
+        {
+            AggregateId = Guid.NewGuid(),
+            Participants =
+            [
+                requestA.Participants[0] with
+                {
+                    ExpectedStoreVersion = sourceAfterAbort.StoreVersion,
+                },
+            ],
+            Source = requestA.Source with { ExpectedStoreVersion = sourceAfterAbort.StoreVersion },
+        };
+        var publishedB = await coordinatorB.PublishAsync(requestB);
+        var committedB = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(create.Key))
+            .Snapshot;
+        var (readyB, normalizedB) = await repository.NormalizeParticipantAsync(
+            create.Key,
+            publishedB.Fence,
+            committedB,
+            static () => true,
+            default
+        );
+        Assert.True(readyB);
+        var currentB = Assert.IsType<ZLinkAuthoritySnapshot>(normalizedB);
+        _ = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+            await repository.CompareExchangeAuthorityAsync(
+                create.Key,
+                currentB.StoreVersion,
+                new ZLinkAuthorityMutation.Put(
+                    steadyPayload,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    null,
+                    null
+                )
+                {
+                    ClearRelocation = true,
+                }
+            )
+        );
+        await repository.CleanupCommittedInventoryAsync(publishedB.Fence, default);
+
+        // Release A: must fail (not adopt B), and B remains active and untouched on target.
+        releaseRead.TrySetResult();
+        await Assert.ThrowsAsync<ZLinkRelocationTargetSettledException>(async () => await pendingA);
+        var afterB = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(create.Key))
+            .Snapshot;
+        Assert.Equal(targetOwner.OwnerId, afterB.OwnerId);
+        Assert.Equal(
+            created.Snapshot.AuthorityOwnerGeneration + 2,
+            afterB.AuthorityOwnerGeneration
+        );
+        Assert.Null(afterB.Relocation);
+    }
+
     private static async Task<(
         ZLinkAuthorityKey CreateKey,
         ZLinkAuthorityKey MemberKey,

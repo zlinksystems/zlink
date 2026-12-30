@@ -989,6 +989,175 @@ final class ZLinkAggregateRelocationAttemptTest {
         assertEquals(published.targetOwnerGenerations(), retried.targetOwnerGenerations());
     }
 
+    @Test
+    void abortedRelocationRetryDoesNotAdoptLaterNormalizedRelocationOnSameTarget()
+            throws Exception {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var repo = new ZLinkProviderLocationRepository(backing);
+        var holdRead = new AtomicBoolean();
+        var reachedRead = new CompletableFuture<Void>();
+        var releaseRead = new CompletableFuture<Void>();
+        var gatedRowKey = new java.util.concurrent.atomic.AtomicReference<ZLinkStoreKey>();
+        ZLinkLocationStore gatedProvider =
+                new ZLinkLocationStore() {
+                    @Override
+                    public CompletionStage<ZLinkStoreReadResult> read(
+                            ZLinkStoreKey key,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        if (key.equals(gatedRowKey.get()) && holdRead.compareAndSet(true, false)) {
+                            reachedRead.complete(null);
+                            return releaseRead.thenCompose(ignored -> backing.read(key, c));
+                        }
+                        return backing.read(key, c);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkStoreWriteResult> write(
+                            ZLinkStoreWriteRequest request,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        return backing.write(request, c);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkStoreScanResult> scan(
+                            ZLinkStoreScanRequest request,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        return backing.scan(request, c);
+                    }
+                };
+        var fixture = new Fixture(repo);
+        var preparedA = fixture.prepare(1, fixture.captured, fixture.target).join();
+        gatedRowKey.set(
+                ZLinkProviderAuthorityRepository.authorityKey(
+                        preparedA.request().participants().getFirst().authorityKey()));
+        // Abort A so A's commitAggregate receives STALE and probes normalized authority.
+        repo.abortAggregate(FENCE, OPEN).toCompletableFuture().join();
+
+        var stageActiveA = new AtomicBoolean(true);
+        var gatedCoordinator =
+                new ZLinkAggregateRelocationCoordinator(
+                        new ZLinkProviderLocationRepository(gatedProvider), ignored -> true);
+        holdRead.set(true);
+        var pendingA =
+                gatedCoordinator
+                        .commit(preparedA, List.of(), OPEN, stageActiveA::get)
+                        .toCompletableFuture();
+        CompletableFuture.anyOf(reachedRead, pendingA)
+                .get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(
+                reachedRead.isDone(),
+                () ->
+                        "expected read gate to be reached; pendingA="
+                                + pendingA.handle(
+                                                (v, e) ->
+                                                        e != null
+                                                                ? e.toString()
+                                                                : String.valueOf(v))
+                                        .getNow("running"));
+
+        // While A's retry is held: A's target stage retires, and relocation B commits & normalizes
+        // on the exact same target.
+        stageActiveA.set(false);
+        var fenceB = new ZLinkAggregateFence(FENCE.aggregateId(), 2);
+        var expectedB =
+                preparedA.request().participants().stream()
+                        .map(
+                                p -> {
+                                    var cur = fixture.read(p.authorityKey());
+                                    return new ZLinkAggregateRelocationCoordinator
+                                            .ExpectedParticipant(
+                                            p.authorityKey(),
+                                            cur.objectGeneration(),
+                                            cur.authorityOwnerGeneration());
+                                })
+                        .toList();
+        fixture.coordinator
+                .prepareSource(
+                        expectedB,
+                        fixture.primary,
+                        fenceB,
+                        1,
+                        ZLinkAuthoritySnapshot::payload,
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        var capturedB =
+                fixture.coordinator
+                        .captureSource(expectedB, fixture.primary, fenceB, 1, OPEN)
+                        .toCompletableFuture()
+                        .join();
+        var inventoryB =
+                fixture.coordinator
+                        .readSealedInventory(
+                                fenceB, new ZLinkAuthorityEntry(fixture.primary, capturedB), OPEN)
+                        .toCompletableFuture()
+                        .join();
+        var participantsB =
+                inventoryB.stream()
+                        .map(
+                                inventoryEntry -> {
+                                    var entry = inventoryEntry.authority();
+                                    var row = entry.snapshot();
+                                    return new ZLinkAggregateRelocationCoordinator.Participant(
+                                            entry.key(),
+                                            row.allocation().objectKind(),
+                                            row.objectGeneration(),
+                                            row.authorityOwnerGeneration(),
+                                            inventoryEntry.expectedStoreVersion(),
+                                            inventoryEntry.ownerTransition(),
+                                            inventoryEntry.authorityPayload(),
+                                            inventoryEntry.membershipMutation(),
+                                            entry.key().equals(fixture.primary)
+                                                    ? capturedB.storeVersion()
+                                                    : inventoryEntry.expectedStoreVersion());
+                                })
+                        .toList();
+        var requestB =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        fenceB.aggregateId(),
+                        fenceB.aggregateGeneration(),
+                        1L,
+                        participantsB,
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkProviderAuthorityRepositoryTest.goldenRoot()),
+                        preparedA.request().targetDescriptor(),
+                        preparedA.request().targetDescriptorLifecycleGeneration(),
+                        preparedA.request().capacityBundle(),
+                        preparedA.request().targetOwner(),
+                        capturedB.relocation().coordinatorExpectedStoreVersion());
+        var preparedB =
+                fixture.coordinator.prepare(requestB, capturedB, OPEN).toCompletableFuture().join();
+        fixture.coordinator.commit(preparedB, List.of(), OPEN).toCompletableFuture().join();
+        fixture.coordinator.normalizePublished(preparedB, OPEN).toCompletableFuture().join();
+        fixture.coordinator.removeProgress(fenceB, OPEN).toCompletableFuture().join();
+
+        // Release A: must NOT adopt B's normalized row, and B stays active on target.
+        releaseRead.complete(null);
+        var failure = assertThrows(CompletionException.class, pendingA::join);
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                failure.getCause());
+        var afterB = fixture.read(fixture.primary);
+        assertEquals(fixture.targetOwner.ownerId(), afterB.ownerId());
+        assertEquals(
+                fixture.captured.authorityOwnerGeneration() + 2, afterB.authorityOwnerGeneration());
+        assertEquals(null, afterB.relocation());
+
+        // Even with an active stage predicate, A's planned targetOwnerGeneration (+1) must not
+        // adopt B's higher generation (+2).
+        var higherGenFailure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.coordinator
+                                        .commit(preparedA, List.of(), OPEN, () -> true)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                higherGenFailure.getCause());
+    }
+
     @RepeatedTest(20)
     void standaloneSourceProgressRemovalFailurePropagates() {
         var provider = new PausedCommitProvider();

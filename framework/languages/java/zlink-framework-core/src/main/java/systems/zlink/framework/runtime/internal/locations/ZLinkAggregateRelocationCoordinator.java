@@ -136,10 +136,20 @@ public final class ZLinkAggregateRelocationCoordinator {
             Prepared prepared,
             List<ZLinkRelocationReplyRow> acceptedReplies,
             ZLinkStoreCancellation cancellation) {
+        return commit(prepared, acceptedReplies, cancellation, () -> true);
+    }
+
+    public CompletionStage<Published> commit(
+            Prepared prepared,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier canAdoptNormalizedTarget) {
         Objects.requireNonNull(prepared, "prepared");
         Objects.requireNonNull(cancellation, "cancellation");
+        Objects.requireNonNull(canAdoptNormalizedTarget, "canAdoptNormalizedTarget");
         if (!prepared.markerless()) {
-            return commitAuthority(prepared, acceptedReplies, cancellation);
+            return commitAuthority(
+                    prepared, acceptedReplies, cancellation, canAdoptNormalizedTarget);
         }
         return commitStandaloneActor(prepared, acceptedReplies, cancellation);
     }
@@ -332,7 +342,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                     && (snapshot.aggregateGeneration() == 0
                             || snapshot.aggregateGeneration() == fence.aggregateGeneration())
                     && snapshot.objectGeneration() == participant.objectGeneration()
-                    && ownerGenerationMatches(participant, snapshot.authorityOwnerGeneration())
+                    && ownerGenerationMatches(
+                            participant,
+                            generation == 0 ? null : generation,
+                            snapshot.authorityOwnerGeneration())
                     && (generation == 0 || generation == snapshot.authorityOwnerGeneration())
                     && snapshot.ownerId().equals(owner.ownerId())
                     && snapshot.ownerLeaseGeneration() == owner.leaseGeneration();
@@ -1390,21 +1403,26 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     attempt -> {
                                         if (attempt.failure() == null) {
                                             ZLinkAggregateFence fence;
+                                            Map<String, Long> plannedGenerations;
                                             if (attempt.result()
                                                     instanceof ZLinkAggregatePrepared value) {
                                                 fence = value.fence();
+                                                plannedGenerations = value.targetOwnerGenerations();
                                             } else if (attempt.result()
                                                     instanceof
                                                     ZLinkAggregateAlreadyPrepared value) {
                                                 fence = value.fence();
+                                                plannedGenerations = value.targetOwnerGenerations();
                                             } else {
                                                 return failed(
                                                         new AuthorityConflictException(
                                                                 attempt.result()));
                                             }
                                             if (!alreadyPrepared) {
-                                                return CompletableFuture.completedFuture(
-                                                        new Prepared(fence, request, digest));
+                                                var prepared = new Prepared(fence, request, digest);
+                                                prepared.targetGenerations()
+                                                        .putAll(plannedGenerations);
+                                                return CompletableFuture.completedFuture(prepared);
                                             }
                                             if (!(attempt.result()
                                                             instanceof
@@ -1419,9 +1437,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                         primary)));
                                             }
                                             if (preparedPrimary.equals(previous)) {
-                                                return CompletableFuture.completedFuture(
+                                                var prepared =
                                                         new Prepared(
-                                                                fence, request, digest, primary));
+                                                                fence, request, digest, primary);
+                                                prepared.targetGenerations()
+                                                        .putAll(plannedGenerations);
+                                                return CompletableFuture.completedFuture(prepared);
                                             }
                                             return writePhase(
                                                             representative.authorityKey(),
@@ -1429,10 +1450,15 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                             preparedPrimary,
                                                             cancellation)
                                                     .thenApply(
-                                                            snapshot ->
-                                                                    new Prepared(
-                                                                            fence, request, digest,
-                                                                            snapshot));
+                                                            snapshot -> {
+                                                                var prepared =
+                                                                        new Prepared(
+                                                                                fence, request,
+                                                                                digest, snapshot);
+                                                                prepared.targetGenerations()
+                                                                        .putAll(plannedGenerations);
+                                                                return prepared;
+                                                            });
                                         }
                                         Throwable original = unwrap(attempt.failure());
                                         if (alreadyPrepared) return failed(original);
@@ -1561,7 +1587,8 @@ public final class ZLinkAggregateRelocationCoordinator {
     private CompletionStage<Published> commitAuthority(
             Prepared prepared,
             List<ZLinkRelocationReplyRow> acceptedReplies,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier canAdoptNormalizedTarget) {
         String representativeKey = prepared.request().representative().authorityKey();
         CompletionStage<ZLinkAggregateCommitResult> operation;
         try {
@@ -1589,7 +1616,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                             }
                             if (attempt.failure() == null) {
                                 if (attempt.result() == ZLinkAggregateCommitResult.STALE) {
-                                    return readNormalizedTargetPublication(prepared, cancellation)
+                                    return readNormalizedTargetPublication(
+                                                    prepared,
+                                                    cancellation,
+                                                    canAdoptNormalizedTarget)
                                             .thenCompose(
                                                     adopted ->
                                                             adopted.isPresent()
@@ -1611,7 +1641,9 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                             ? publishedFromAggregateMarker(
                                                                     prepared, cancellation)
                                                             : readNormalizedTargetPublication(
-                                                                            prepared, cancellation)
+                                                                            prepared,
+                                                                            cancellation,
+                                                                            canAdoptNormalizedTarget)
                                                                     .thenCompose(
                                                                             adopted ->
                                                                                     adopted
@@ -1645,7 +1677,9 @@ public final class ZLinkAggregateRelocationCoordinator {
     }
 
     private CompletionStage<Optional<Published>> readNormalizedTargetPublication(
-            Prepared prepared, ZLinkStoreCancellation cancellation) {
+            Prepared prepared,
+            ZLinkStoreCancellation cancellation,
+            java.util.function.BooleanSupplier canAdoptNormalizedTarget) {
         var targetOwner = prepared.request().targetOwner();
         var targetRid = prepared.request().targetDescriptor().rid();
         long targetLifecycle = prepared.request().targetDescriptorLifecycleGeneration();
@@ -1671,6 +1705,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                             .objectGeneration()
                                                             || !ownerGenerationMatches(
                                                                     participant,
+                                                                    prepared.targetGenerations()
+                                                                            .get(
+                                                                                    participant
+                                                                                            .authorityKey()),
                                                                     snapshot
                                                                             .authorityOwnerGeneration())
                                                             || !snapshot.ownerId()
@@ -1696,7 +1734,7 @@ public final class ZLinkAggregateRelocationCoordinator {
         }
         return reads.thenApply(
                         matched ->
-                                matched
+                                matched && canAdoptNormalizedTarget.getAsBoolean()
                                         ? Optional.of(
                                                 new Published(
                                                         prepared.fence(),
@@ -2246,6 +2284,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                                 .objectGeneration()
                                                                 || !ownerGenerationMatches(
                                                                         participant,
+                                                                        prepared.targetGenerations()
+                                                                                .get(
+                                                                                        participant
+                                                                                                .authorityKey()),
                                                                         snapshot
                                                                                 .authorityOwnerGeneration())
                                                                 || !snapshot.ownerId()
@@ -2306,14 +2348,20 @@ public final class ZLinkAggregateRelocationCoordinator {
         return reads.thenApply(ignored -> Map.copyOf(generations));
     }
 
-    private static boolean ownerGenerationMatches(Participant participant, long actualGeneration) {
-        return participant.ownerTransition() == ZLinkAuthorityGenerationTransition.PRESERVE
-                ? actualGeneration == participant.authorityOwnerGeneration()
-                : ownerGenerationAdvanced(participant.authorityOwnerGeneration(), actualGeneration);
+    private static boolean ownerGenerationAdvanced(long sourceGeneration, long actualGeneration) {
+        return actualGeneration > sourceGeneration;
     }
 
-    private static boolean ownerGenerationAdvanced(long sourceGeneration, long targetGeneration) {
-        return sourceGeneration != Long.MAX_VALUE && targetGeneration > sourceGeneration;
+    private static boolean ownerGenerationMatches(
+            Participant participant, Long plannedGeneration, long actualGeneration) {
+        long sourceGeneration = participant.authorityOwnerGeneration();
+        if (participant.ownerTransition() == ZLinkAuthorityGenerationTransition.PRESERVE) {
+            return actualGeneration == sourceGeneration;
+        }
+        if (plannedGeneration != null && plannedGeneration > 0) {
+            return actualGeneration == plannedGeneration;
+        }
+        return actualGeneration > sourceGeneration;
     }
 
     private CompletionStage<ZLinkAggregateProgressSnapshot> requireAggregateProgress(

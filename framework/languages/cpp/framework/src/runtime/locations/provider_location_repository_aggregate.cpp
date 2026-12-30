@@ -125,6 +125,7 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
     }
 
     placement_capacity_bundle_t total;
+    std::vector<std::uint64_t> target_owner_generations (request.participants.size (), 0);
     for (std::size_t index = 0; index != request.participants.size (); ++index) {
         if (cancellation.stop_requested ())
             co_return co_await cancelled<aggregate_prepare_result_t> ();
@@ -144,6 +145,10 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
             if (observed->participation) {
                 if (!matches_aggregate_marker (snapshot.aggregate->encoded, fence, marker))
                     break;
+                target_owner_generations[index] =
+                  std::stoull (snapshot.aggregate->encoded
+                                 .at (location_record_fields::targetAuthorityOwnerGeneration)
+                                 .get_ref<const std::string &> ());
             } else {
                 if (snapshot.store_version != participant.qualification_store_version ()
                     || snapshot.allocation.state != placement_allocation_state_t::active)
@@ -181,11 +186,13 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                     const auto *updated = std::get_if<store_found_t> (&aggregate_after);
                     if (!updated || updated->value.version.value != found->value.version.value) {
                         if (updated && updated->value.bytes == to_bytes (prepared.dump ()))
-                            co_return aggregate_already_prepared_t{fence};
+                            co_return aggregate_already_prepared_t{
+                              fence, std::move (target_owner_generations)};
                         co_return aggregate_prepare_conflict_t{};
                     }
                     continue;
                 }
+                target_owner_generations[index] = *generation;
             }
             if (moves_owner) {
                 const auto &capacity = snapshot.allocation.capacity_bundle;
@@ -228,7 +235,7 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
         capacity.append_to (publish);
         if (std::holds_alternative<store_write_applied_t> (
               co_await write_async (std::move (publish))))
-            co_return aggregate_prepared_t{fence};
+            co_return aggregate_prepared_t{fence, std::move (target_owner_generations)};
         const auto after = co_await _store.read (key);
         if (!matches_store_version (after, found->value.version)) {
             if (const auto *applied = std::get_if<store_found_t> (&after)) {
@@ -238,7 +245,8 @@ provider_location_repository_t::prepare_aggregate_core (aggregate_prepare_reques
                 if (durable == prepared
                     && (durable_state == aggregate_status::prepared
                         || durable_state == aggregate_status::committed))
-                    co_return aggregate_already_prepared_t{fence};
+                    co_return aggregate_already_prepared_t{fence,
+                                                           std::move (target_owner_generations)};
             }
             co_return aggregate_prepare_conflict_t{};
         }
