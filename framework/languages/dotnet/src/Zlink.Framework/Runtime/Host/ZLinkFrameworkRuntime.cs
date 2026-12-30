@@ -998,9 +998,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             ? locations.AwaitLocalDiscardAsync(key, cancellationToken)
             : ValueTask.CompletedTask;
 
-    internal ValueTask MarkLocalDetachedAsync(object execution) =>
+    internal ValueTask MarkLocalDetachedAsync(object execution, Exception? failure = null) =>
         _locationRuntime is { } locations
-            ? locations.MarkLocalDetachedAsync(execution)
+            ? locations.MarkLocalDetachedAsync(execution, failure)
             : ValueTask.CompletedTask;
 
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
@@ -1045,6 +1045,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
             async ValueTask DiscardMembers()
             {
+                Task[]? memberTasks = null;
+                Exception? detachFailure = null;
                 try
                 {
                     var members = (
@@ -1057,7 +1059,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                             .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
                             .ConfigureAwait(false);
                     var memberDetachSignals = new Task[members.Length];
-                    var memberTasks = new Task[members.Length];
+                    memberTasks = new Task[members.Length];
                     for (var i = 0; i < members.Length; i++)
                     {
                         var member = members[i];
@@ -1066,23 +1068,45 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         );
                         memberDetachSignals[i] = detached.Task;
                         memberTasks[i] = _actorSessionManager
-                            .DiscardLocationExecutionAsync(member, () => detached.TrySetResult())
+                            .DiscardLocationExecutionAsync(
+                                member,
+                                error =>
+                                {
+                                    if (error is null)
+                                        detached.TrySetResult();
+                                    else
+                                        detached.TrySetException(error);
+                                }
+                            )
                             .AsTask();
                     }
+                    await Task.WhenAll(memberDetachSignals).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    detachFailure = error;
+                }
+                if (detachFailure is null)
+                    membersDetached.TrySetResult();
+                else if (membersDetached.TrySetException(detachFailure))
+                    _ = membersDetached.Task.Exception;
+                if (memberTasks is not null)
+                {
                     try
                     {
-                        await Task.WhenAll(memberDetachSignals).ConfigureAwait(false);
+                        await Task.WhenAll(memberTasks).ConfigureAwait(false);
                     }
-                    finally
+                    catch (Exception memberError)
                     {
-                        membersDetached.TrySetResult();
+                        if (detachFailure is null || ReferenceEquals(detachFailure, memberError))
+                            throw;
+                        throw new AggregateException(detachFailure, memberError);
                     }
-                    await Task.WhenAll(memberTasks).ConfigureAwait(false);
                 }
-                finally
-                {
-                    membersDetached.TrySetResult();
-                }
+                if (detachFailure is not null)
+                    System
+                        .Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(detachFailure)
+                        .Throw();
             }
             var node = _state?.SpotNodes.GetValueOrDefault(
                 ZLinkSpotNodeName.FromBoundary(spot.SpotNodeName, nameof(spot.SpotNodeName))

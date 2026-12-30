@@ -155,8 +155,8 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable, IDisposable
         CancellationToken cancellationToken = default
     ) => _runtime.AwaitLocalDiscardAsync(key, cancellationToken);
 
-    internal ValueTask MarkLocalDetachedAsync(object execution) =>
-        _runtime.MarkLocalDetachedAsync(execution);
+    internal ValueTask MarkLocalDetachedAsync(object execution, Exception? failure = null) =>
+        _runtime.MarkLocalDetachedAsync(execution, failure);
 
     internal long CurrentIsolationRenewalSequence() => _runtime.CurrentIsolationRenewalSequence();
 

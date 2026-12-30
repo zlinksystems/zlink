@@ -3233,19 +3233,52 @@ internal sealed class ZLinkSpotNodeCatalog(
         var completion = activation
             .DiscardLocationExecutionAsync(discardMembers, generationShutdown)
             .AsTask();
+        Exception? detachError = null;
         try
         {
             await _lane.RunAsync(() => RemoveActivationLocked(activation)).ConfigureAwait(false);
             if (membersDetached is not null)
-                await Task.WhenAny(membersDetached, completion).ConfigureAwait(false);
+            {
+                var finished = await Task.WhenAny(membersDetached, completion)
+                    .ConfigureAwait(false);
+                await finished.ConfigureAwait(false);
+            }
             await activation.DetachNativeSpotForDiscardAsync().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            detachError = error;
         }
         finally
         {
             if (lifecycle is not null)
-                await lifecycle.MarkLocalDetachedAsync(activation).ConfigureAwait(false);
+            {
+                try
+                {
+                    await lifecycle
+                        .MarkLocalDetachedAsync(activation, detachError)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception markError)
+                {
+                    detachError = detachError is null
+                        ? markError
+                        : new AggregateException(detachError, markError);
+                }
+            }
         }
-        await completion.ConfigureAwait(false);
+        try
+        {
+            await completion.ConfigureAwait(false);
+        }
+        catch (Exception completionError)
+        {
+            if (detachError is null || ReferenceEquals(detachError, completionError))
+                throw;
+            throw new AggregateException(detachError, completionError);
+        }
+        if (detachError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(detachError).Throw();
     }
 
     private async ValueTask RemoveActivationAsync(ZLinkSpotActivation? activation)

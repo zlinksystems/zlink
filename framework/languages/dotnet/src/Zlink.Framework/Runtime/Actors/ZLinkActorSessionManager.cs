@@ -77,7 +77,7 @@ internal sealed partial class ZLinkActorSessionManager(
 
     internal async ValueTask DiscardLocationExecutionAsync(
         ZLinkActorRuntimeState state,
-        Action? onDetached
+        Action<Exception?>? onDetached
     )
     {
         // Capture this generation before dispatches drain. Forced stop can terminate
@@ -132,10 +132,10 @@ internal sealed partial class ZLinkActorSessionManager(
         }
         finally
         {
-            onDetached?.Invoke();
+            onDetached?.Invoke(detachError);
             try
             {
-                await runtime.MarkLocalDetachedAsync(state).ConfigureAwait(false);
+                await runtime.MarkLocalDetachedAsync(state, detachError).ConfigureAwait(false);
             }
             catch (Exception markError)
             {

@@ -187,13 +187,13 @@ internal sealed partial class ZLinkLocationRuntime
             await pending[i].WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal ValueTask MarkLocalDetachedAsync(object execution) =>
+    internal ValueTask MarkLocalDetachedAsync(object execution, Exception? failure = null) =>
         Volatile.Read(ref _activeDiscardedDetaches) == 0
             ? ValueTask.CompletedTask
             : _lane.RunAsync(() =>
             {
                 if (_discardedExecutions.TryGetValue(execution, out var entry))
-                    CompleteLocalDetach(entry.LocalDetached);
+                    CompleteLocalDetach(entry.LocalDetached, failure);
             });
 
     private TaskCompletionSource CreateLocalDetachSlot()
@@ -202,16 +202,21 @@ internal sealed partial class ZLinkLocationRuntime
         return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private void CompleteLocalDetach(TaskCompletionSource slot)
+    private void CompleteLocalDetach(TaskCompletionSource slot, Exception? failure = null)
     {
-        if (slot.TrySetResult())
+        var completed = failure is null ? slot.TrySetResult() : slot.TrySetException(failure);
+        if (completed)
+        {
             Interlocked.Decrement(ref _activeDiscardedDetaches);
+            if (failure is not null)
+                _ = slot.Task.Exception;
+        }
     }
 
-    private void CompleteLocalDetaches(TaskCompletionSource[] slots)
+    private void CompleteLocalDetaches(TaskCompletionSource[] slots, Exception? failure = null)
     {
         for (var i = 0; i < slots.Length; i++)
-            CompleteLocalDetach(slots[i]);
+            CompleteLocalDetach(slots[i], failure);
     }
 
     private sealed class LocalDiscardHandle(
@@ -425,12 +430,12 @@ internal sealed partial class ZLinkLocationRuntime
             return slot;
         }
 
-        internal void CompleteAll()
+        internal void CompleteAll(Exception? failure = null)
         {
             TaskCompletionSource[] slots;
             lock (_gate)
                 slots = _slots.ToArray();
-            owner.CompleteLocalDetaches(slots);
+            owner.CompleteLocalDetaches(slots, failure);
         }
     }
 
@@ -583,15 +588,21 @@ internal sealed partial class ZLinkLocationRuntime
 
         async Task DiscardLocalAsync()
         {
+            Exception? failure = null;
             try
             {
                 await Task.WhenAll(snapshots.Select(item => item.Snapshot)).ConfigureAwait(false);
                 if (DiscardExecutionsAsync is { } dispose)
                     await dispose(discarded).ConfigureAwait(false);
             }
+            catch (Exception error)
+            {
+                failure = error;
+                throw;
+            }
             finally
             {
-                detachGroup.CompleteAll();
+                detachGroup.CompleteAll(failure);
             }
         }
     }

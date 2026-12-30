@@ -119,7 +119,9 @@ public sealed class ObjectCreationOrderingContractTests
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 discardTask.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            await waitTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                waitTask.WaitAsync(TimeSpan.FromSeconds(5))
+            );
             Assert.Equal(0, runtime.LocalDiscardSlotCount);
         }
         finally
