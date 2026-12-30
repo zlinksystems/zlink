@@ -263,9 +263,9 @@ update_actor_location_after_move (const std::shared_ptr<detail::spot_node_builde
                                   const detail::spot_context_state_t &context,
                                   bool entry);
 
-task_t<std::optional<std::uint64_t>>
-resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_t> state,
-                                zlink::routing_id_t target_node_rid,
-                                spot_id_t target_spot_id);
+task_t<std::optional<spot_route_version_t>>
+resolve_target_spot_version (std::shared_ptr<detail::spot_node_builder_state_t> state,
+                             zlink::routing_id_t target_node_rid,
+                             spot_id_t target_spot_id);
 
 } // namespace zlink::framework::detail

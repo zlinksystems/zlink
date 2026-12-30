@@ -298,11 +298,11 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
         // The no-intent branch uses the ordinary direct request transport.
         runtime.bind_spot_mesh_transport (
           "gamequest",
-          [] (const auto &, const auto &, std::uint64_t, auto) -> fw::task_t<fw::result_t<void>> {
+          [] (const auto &, const auto &, auto, auto) -> fw::task_t<fw::result_t<void>> {
               co_return fw::result_t<void>::failure (fw::framework_error_kind_t::internal_failure,
                                                      "unused send");
           },
-          [&] (const auto &, const auto &, std::uint64_t, messaging::message_parts_t,
+          [&] (const auto &, const auto &, auto, messaging::message_parts_t,
                std::chrono::milliseconds)
             -> fw::request_task_t<fw::result_t<messaging::message_parts_t>> {
               ++attempts;

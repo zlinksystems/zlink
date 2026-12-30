@@ -256,6 +256,7 @@ case "$1" in
     printf '%s %s\n' "$3" "${last}" >>"${state}/created"
     mkdir "${state}/${id}"
     printf '%s\n' "$5" >"${state}/${id}/publish"
+    [[ "$FAKE_DOCKER_MODE" != create-timeout ]] || exit 124
     echo "${id}"
     ;;
   cp) cp "$2" "${state}/${3%%:*}/location.json" ;;
@@ -300,7 +301,7 @@ location_run() {
     printf '%s\n' "${runner}" >"${FAKE_DOCKER_STATE}/runner"
     # As the samples do.
     trap 'cleanup 2>/dev/null' EXIT
-    zlink_sample_start_location zlink-location-java-sample-test 2>/dev/null || exit 1
+    zlink_sample_start_location zlink-location-java-sample-test 2>"$FAKE_DOCKER_STATE/setup.log" || exit $?
     printf '%s\n' "${location_endpoint}" "${location_namespace}" >"${FAKE_DOCKER_STATE}/result"
     cat "${FAKE_DOCKER_STATE}/${location_container_id}/location.json" \
       >"${FAKE_DOCKER_STATE}/config"
@@ -327,6 +328,13 @@ check 'the container name shows language and sample' 'zlink-location-java-sample
 check 'the image comes from the shared file' \
   "$(cat "${SAMPLES_DIR}/../location-server-image.txt")" "${image}"
 check 'cleanup removes the container of a failed run' '0' "$(location_left ready-server)"
+
+location_run create-timeout
+check 'the container timeout keeps its exit code' '124' "$?"
+check 'the timeout identifies container setup and its budget' '1' \
+  "$(grep -Ec 'Container create did not finish within [0-9]+ seconds \(exit=124\)' \
+    "$TEST_ROOT/location-create-timeout/setup.log")"
+check 'the timed-out container is removed by its exact ID' '0' "$(location_left create-timeout)"
 
 location_run conflict
 check 'a taken port is retried on another port' '0 2' \

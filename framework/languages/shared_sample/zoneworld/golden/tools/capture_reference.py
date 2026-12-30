@@ -167,7 +167,8 @@ def main() -> int:
     injection_error: Exception | None = None
     injection_thread: threading.Thread | None = None
     try:
-        container = discover_container(existing, time.monotonic() + 30)
+        setup = int((Path(__file__).resolve().parents[6] / "scripts/container-setup-seconds").read_text())
+        container = discover_container(existing, time.monotonic() + 30 + 2 * setup)
         (output / "redis-container.txt").write_text(container + "\n", encoding="utf-8")
         monitor_sink = (output / "redis-monitor.log").open("wb")
         monitor = subprocess.Popen(

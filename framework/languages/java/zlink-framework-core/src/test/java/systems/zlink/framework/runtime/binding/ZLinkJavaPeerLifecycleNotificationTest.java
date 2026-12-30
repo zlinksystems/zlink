@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -25,10 +27,39 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkJavaPeerLifecycleNotificationTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void submitAndCompletionSectionFive(boolean localCloseFirst) throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "request")) {
+            start(source);
+            var target = RoutingId.from("peer");
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareRequestOperation(
+                            UUID.randomUUID());
+            var ended = new AtomicInteger();
+            var delivered = new CountDownLatch(2);
+            // Observers run in registration order. Close during the first notification
+            // so that the request sees the peer removal only after local close starts.
+            try (var first = source.onPeerStateChanged(target, () -> {}, source::close);
+                    var wait =
+                            source.waitForPeer(target, caller, () -> {}, ended::incrementAndGet);
+                    var last = source.onPeerStateChanged(target, () -> {}, delivered::countDown)) {
+                assertTrue(caller.tryMarkSubmissionStarted());
+                caller.markSubmissionAccepted();
+                if (localCloseFirst) source.close();
+                source.signalLifecycleEnded(target).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertTrue(delivered.await(5, TimeUnit.SECONDS));
+                assertEquals(localCloseFirst ? 0 : 1, ended.get());
+            }
+        }
+    }
+
     @Test
     void lateActorRequestObserverCompletesOnceAfterLifecycleEnds() throws Exception {
         assertLateRequestObserverCompletesOnce("late-actor-request");

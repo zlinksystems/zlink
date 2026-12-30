@@ -263,17 +263,19 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
     (void) source_state;
     (void) new_state;
     old_target->configure_spot_route_fence_resolver (
-      [runtime = new_target.get ()] (zlink::routing_id_t, std::string, std::uint64_t)
-        -> zlink::framework::task_t<std::optional<host::route_fence_t>> {
-          co_return host::route_fence_t{1, 1, runtime->status ().lifecycle_generation ()};
+      [] (zlink::routing_id_t, std::string,
+          std::uint64_t) -> zlink::framework::task_t<std::optional<host::route_fence_t>> {
+          assert (false && "Message Follow must use the resolved Spot fence");
+          co_return std::nullopt;
       });
     new_target->configure_stateful_dispatch (
-      [] (stateful::accepted_record_authority_query_t query)
+      [lease = static_cast<std::uint64_t> (new_owner.lease_generation)] (
+        stateful::accepted_record_authority_query_t query)
         -> zlink::framework::task_t<std::optional<stateful::accepted_record_authority_t>> {
           co_return stateful::accepted_record_authority_t{{"actor-send-source-owner", 1,
                                                            query.source_node_routing_id,
                                                            query.source_node_generation},
-                                                          1};
+                                                          lease};
       });
     old_target->start ().result ().value ();
     new_target->start ().result ().value ();
@@ -344,6 +346,9 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
     spot_resolver.address =
       runtime::spot_address_t{"actor-send-route-mesh", new_status.routing_id (), "actor-send-spot",
                               target_spot.status ().lifecycle_generation ()};
+    spot_resolver.address.authority_owner_generation = 1;
+    spot_resolver.address.owner = new_owner;
+    spot_resolver.address.node_generation = new_status.lifecycle_generation ();
 
     const auto discard = [] (const host::ready_record_t &, const host::receive_record_t &,
                              std::vector<zlink::message_t>, auto) {};

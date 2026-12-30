@@ -268,7 +268,12 @@ public sealed class PostgresqlFailoverTests
             var stderr = process.StandardError.ReadToEndAsync();
             try
             {
-                await process.WaitForExitAsync().WaitAsync(ControlTimeout);
+                // Reset provisions two stores before the failover scenario starts.
+                const int containerSetupSeconds = 60;
+                var timeout = ControlTimeout;
+                if (command == "reset")
+                    timeout += TimeSpan.FromSeconds(2 * containerSetupSeconds);
+                await process.WaitForExitAsync().WaitAsync(timeout);
                 Assert.True(
                     process.ExitCode == 0,
                     $"Failover control {command} exited {process.ExitCode}: {await stderr}"

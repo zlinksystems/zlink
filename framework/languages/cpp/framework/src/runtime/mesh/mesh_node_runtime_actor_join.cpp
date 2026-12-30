@@ -215,7 +215,7 @@ mesh_node_runtime_t::request_actor_join_spot_route (const runtime::spot_address_
     const auto origin_spot_id = "__zlink-route-origin-" + origin_rid->to_hex ();
     host::pending_operation_t operation;
     const auto submitted = co_await _node->request_to_spot_from (
-      origin_spot_id, target.node_rid, target.spot_id, target.object_generation, encoded.items (),
+      origin_spot_id, target.node_rid, target.spot_id, target.route_version (), encoded.items (),
       operation, zlink::send_flags_t::none, timeout);
     if (submitted != zlink::submit_result_t::ok) {
         co_return result_t<runtime::messaging::message_parts_t>::failure (

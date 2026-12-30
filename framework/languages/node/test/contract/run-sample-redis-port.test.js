@@ -17,6 +17,58 @@ function declaration(start, end) {
   return source.slice(begin, finish);
 }
 
+test('container provisioning reports its own timeout and leaves readiness unchanged', () => {
+  const seconds = Number(readSourceText(path.join(__dirname, '../../../../../scripts/container-setup-seconds')));
+  const scope = vm.createContext({
+    platformCommand: (executable, args) => ({ executable, args }),
+    spawnSync(executable, args, options) {
+      if (args[0] === 'inspect') {
+        assert.equal(options.timeout, 10_000);
+        return { status: 0, stdout: 'ready' };
+      }
+      assert.equal(options.timeout, seconds * 1000);
+      return { error: { code: 'ETIMEDOUT' } };
+    }
+  });
+  vm.runInContext(
+    declaration('const containerSetupSeconds', 'const processExitPollIntervalMs') +
+      declaration('function command(', 'function platformCommand('),
+    scope
+  );
+  for (const operation of ['create', 'start']) {
+    assert.throws(() => scope.command('docker', [operation]), {
+      message: `Container ${operation} did not finish within ${seconds} seconds (exit=124)`
+    });
+  }
+  assert.equal(scope.command('docker', ['inspect']), 'ready');
+});
+
+test('a timed out create removes the Redis ID published after the first inspection', async () => {
+  const calls = [];
+  const id = 'a'.repeat(64);
+  const scope = vm.createContext({
+    process: { pid: 1 }, runnerOptions: {}, redisPortRange: {}, redisContainer: undefined,
+    reserveLeasedPort: async () => 28000, releasePortLease() {}, sleep: async () => {},
+    platformCommand: (executable, args) => ({ executable, args }),
+    spawnSync(executable, args) {
+      calls.push(args);
+      if (args[0] === 'create') return { error: { code: 'ETIMEDOUT' } };
+      if (calls.length === 2) return { status: 1 };
+      return { status: 0, stdout: id };
+    }
+  });
+  vm.runInContext(
+    declaration('const containerSetupSeconds', 'const processExitPollIntervalMs') +
+      declaration('async function startRedis(', 'async function waitRedisReady(') +
+      declaration('function removeRedisAttempt(', 'function parseRunnerOptions(') +
+      declaration('function command(', 'function platformCommand('),
+    scope
+  );
+  await assert.rejects(scope.startRedis(), /Container create did not finish/);
+  assert.deepEqual(calls.map(args => args[0]), ['create', 'inspect', 'inspect', 'rm']);
+  assert.equal(calls[3].at(-1), id);
+});
+
 /** Runs the runner's own readiness check for a Redis whose log already reports readiness. */
 function waitRedisReady(port, dockerCommandTimeoutMs = 10_000) {
   const scope = vm.createContext({

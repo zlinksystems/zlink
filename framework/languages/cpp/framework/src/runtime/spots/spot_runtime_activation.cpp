@@ -103,10 +103,10 @@ std::uint64_t spot_generation (const detail::spot_context_state_t &context)
     return 0;
 }
 
-task_t<std::optional<std::uint64_t>>
-resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_t> state,
-                                zlink::routing_id_t target_node_rid,
-                                spot_id_t target_spot_id)
+task_t<std::optional<spot_route_version_t>>
+resolve_target_spot_version (std::shared_ptr<detail::spot_node_builder_state_t> state,
+                             zlink::routing_id_t target_node_rid,
+                             spot_id_t target_spot_id)
 {
     if (!state) {
         co_return std::nullopt;
@@ -126,7 +126,7 @@ resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_
     if (local_spot) {
         const auto generation = local_spot->status ().lifecycle_generation ();
         if (generation != 0) {
-            co_return generation;
+            co_return spot_route_version_t{generation};
         }
     }
     if (!resolver) {
@@ -137,7 +137,7 @@ resolve_target_spot_generation (std::shared_ptr<detail::spot_node_builder_state_
     if (!address || address->node_rid != target_node_rid || address->spot_generation == 0) {
         co_return std::nullopt;
     }
-    co_return address->spot_generation;
+    co_return address->route_version ();
 }
 
 spot_node_runtime_t::spot_node_runtime_t (std::shared_ptr<spot_node_builder_state_t> state) :
@@ -795,7 +795,7 @@ spot_node_runtime_t::send_spot_mesh_parts (const zlink::routing_id_t &target_nod
         }
         auto egress = node->entry_spot ();
         const auto target_generation =
-          co_await resolve_target_spot_generation (state, target_node_rid, target_spot_id);
+          co_await resolve_target_spot_version (state, target_node_rid, target_spot_id);
         if (!target_generation) {
             throw framework_exception_t (framework_error_kind_t::not_found,
                                          "SPOT mesh send target generation is unavailable");
@@ -848,11 +848,11 @@ spot_node_runtime_t::send_spot_mesh_parts_exact (const spot_id_t &source_spot_id
     }
 }
 
-task_t<std::optional<std::uint64_t>>
-spot_node_runtime_t::resolve_spot_generation (const zlink::routing_id_t &target_node_rid,
-                                              const spot_id_t &target_spot_id) const
+task_t<std::optional<spot_route_version_t>>
+spot_node_runtime_t::resolve_spot_version (const zlink::routing_id_t &target_node_rid,
+                                           const spot_id_t &target_spot_id) const
 {
-    return resolve_target_spot_generation (_state, target_node_rid, target_spot_id);
+    return resolve_target_spot_version (_state, target_node_rid, target_spot_id);
 }
 
 void spot_node_runtime_t::set_route_client (route_client_t route_client)

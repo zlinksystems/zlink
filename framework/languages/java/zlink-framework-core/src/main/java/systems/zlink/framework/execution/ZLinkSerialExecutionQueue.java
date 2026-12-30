@@ -181,6 +181,25 @@ public final class ZLinkSerialExecutionQueue {
                         return queue.enqueueClosing(operation);
                     }
 
+                    public void closeInfrastructure(
+                            ZLinkSerialExecutionQueue infrastructure,
+                            ZLinkSerialExecutionQueue owner) {
+                        // An arrival may still be waiting to publish to the Spot's application
+                        // queue.
+                        if (relocated(owner)) {
+                            synchronized (infrastructure) {
+                                infrastructure.relocated = true;
+                            }
+                        }
+                        infrastructure.close();
+                    }
+
+                    public boolean relocated(ZLinkSerialExecutionQueue queue) {
+                        synchronized (queue) {
+                            return queue.relocated;
+                        }
+                    }
+
                     public boolean relocating(ZLinkSerialExecutionQueue queue) {
                         return queue.relocating();
                     }
@@ -772,6 +791,9 @@ public final class ZLinkSerialExecutionQueue {
             Predicate<Object> retains,
             ZLinkFrameworkErrorKind sealedKind,
             boolean rejectRelocated) {
+        // RelocationOut cleanup can also seal the queue. The old owner still owes Message Follow.
+        if (rejectRelocated && relocated)
+            return CompletableFuture.failedFuture(new RelocatedOwnerException());
         LifecycleTransition transition = lifecycleTransitionLocked();
         boolean closing = transition != null && transition.committed.getAsBoolean();
         boolean retainedMessage =
@@ -798,9 +820,7 @@ public final class ZLinkSerialExecutionQueue {
                                             ? ZLinkFrameworkErrorKind.UNAVAILABLE
                                             : sealedKind));
         }
-        return rejectRelocated && relocated
-                ? CompletableFuture.failedFuture(new RelocatedOwnerException())
-                : null;
+        return null;
     }
 
     private LifecycleTransition lifecycleTransitionLocked() {

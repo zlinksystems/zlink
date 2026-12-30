@@ -43,6 +43,7 @@ class channel_runtime_t;
 class channel_outbound_exchange_t;
 class channel_runtime_manager_t;
 class route_client_state_t;
+struct spot_route_version_t;
 class route_channel_builder_state_t;
 void connect_route_channel_peer (route_channel_builder_t &builder,
                                  zlink::routing_id_t peer_rid,
@@ -1015,7 +1016,7 @@ class route_client_t
                              const std::string &router_channel_id,
                              const zlink::routing_id_t &target_node_rid,
                              const spot_id_t &spot_target,
-                             std::uint64_t target_spot_generation,
+                             detail::spot_route_version_t target_version,
                              const std::string &packet_name,
                              std::type_index message_type,
                              payload_encoder_t encode_payload,
@@ -1050,7 +1051,7 @@ class route_client_t
       std::string router_channel_id,
       zlink::routing_id_t target_node_rid,
       spot_id_t spot_target,
-      std::uint64_t target_spot_generation,
+      detail::spot_route_version_t target_version,
       std::string packet_name,
       std::type_index request_type,
       payload_encoder_t encode_payload,
