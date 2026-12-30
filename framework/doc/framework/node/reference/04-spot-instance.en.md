@@ -331,6 +331,10 @@ wait, so read the state of the Spot and of other Actors again after you get the 
 waiting, it can overlap the next handler
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
 
+`leaveActor` succeeds when the membership change to the Entry Spot commits.
+It does not wait for the Entry Spot's `onJoinedActor` or the source Spot's `onLeaveActor`
+([Spot and Actor membership §4.1](../../common/spec/server/03-spot-actor/05-spot-actor-membership.en.md#leave-actor-completion)).
+
 **Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
 started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other
 forever, so request the close and let the handler end

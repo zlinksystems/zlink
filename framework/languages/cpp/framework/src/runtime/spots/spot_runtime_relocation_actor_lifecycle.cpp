@@ -675,15 +675,16 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
         leave = co_await owner.commit_accepted_actor_join (
           key, entry_context, committed, actor_type, actor_instance.get (), plan.admission, false,
           no_request, {}, authority_committed, deadline, source_spot_id,
-          plan.source_membership_epoch);
+          plan.source_membership_epoch, {}, [&] {
+              if (update_actor_ref)
+                  update_actor_ref (actor_instance.get (), committed);
+          });
     }
     catch (...) {
         if (claimed_location && !authority_committed)
             release_actor_location (state, committed);
         throw;
     }
-    if (update_actor_ref)
-        update_actor_ref (actor_instance.get (), committed);
     if (leave)
         leave ([leave_scope = std::move (leave_scope)] (result_t<void>) {});
     co_return result_t<actor_ref_t>::success (committed);
@@ -747,7 +748,6 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
     const auto key =
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)) + ":"
       + std::string (actor_ref.actor_id ().value ());
-    const auto turn = detail::capture_current_serial_turn ();
     enum class leave_acceptance_t
     {
         accepted,
@@ -760,7 +760,6 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
     {
         // Keeps the Actor until the leave ends, whatever its Entry Spot does with it.
         std::shared_ptr<void> instance;
-        bool follows_turn = false;
         leave_acceptance_t acceptance = leave_acceptance_t::already_left;
         std::optional<framework_error_kind_t> rejected;
         std::uint64_t source_membership_epoch = 0;
@@ -768,24 +767,16 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
     const auto admission =
       node->lane
         .run ([&] {
-            using queue_ref_t = std::weak_ptr<runtime::serial_execution_queue_t>;
             admission_t result;
             const auto instance = node->actor_instances.find (key);
             if (instance != node->actor_instances.end ())
                 result.instance = instance->second;
-            queue_ref_t actor_queue;
-            if (state->spot_serial_executor) {
-                if (const auto mailbox = state->spot_serial_executor->find_actor_executor (key))
-                    actor_queue = mailbox->queue ();
-            }
             const auto entry = detail::entry_spot_state_on_lane (*node);
-            result.follows_turn = detail::turn_holds_any (
-              turn, {queue_ref_t (state->serial_queue), actor_queue,
-                     entry ? queue_ref_t (entry->serial_queue) : queue_ref_t{}});
             const auto member = node->actor_spot_ids.find (key);
-            if (member == node->actor_spot_ids.end ()) {
-                result.acceptance = leave_acceptance_t::already_left;
-            } else if (member->second != state->spot_id) {
+            if (member == node->actor_spot_ids.end ())
+                return result;
+            const bool in_entry = entry && member->second == entry->spot_id;
+            if (!in_entry && member->second != state->spot_id) {
                 result.acceptance = leave_acceptance_t::not_in_source;
             } else if (const auto generation = node->actor_generations.find (key);
                        generation != node->actor_generations.end ()
@@ -793,7 +784,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 result.acceptance = leave_acceptance_t::stale_generation;
             } else if (const auto rejected = node->host_relocation_admission_rejection ()) {
                 result.rejected = rejected;
-            } else {
+            } else if (!in_entry) {
                 if (const auto epoch = node->actor_membership_epochs.find (key);
                     epoch != node->actor_membership_epochs.end ())
                     result.source_membership_epoch = epoch->second;
@@ -832,47 +823,32 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                                     state->spot_id, actor_ref.actor_id ().value ());
         co_return result_t<actor_ref_t>::success (actor_ref);
     }
-    auto admitted_scope = std::make_shared<leave_actor_scope_t> (node);
-    const auto start = [node, actor_ref, actor_type, source_spot_id = state->spot_id,
-                        expected_source_membership_epoch = admission.source_membership_epoch,
-                        instance = admission.instance
-                                     ? admission.instance
-                                     : std::shared_ptr<void> (std::shared_ptr<void>{}, actor),
-                        update_actor_ref = std::move (update_actor_ref), admitted_scope] {
-        return detail::spot_node_runtime_t (node).return_actor_to_entry_spot (
-          actor_ref, actor_type, source_spot_id, instance, update_actor_ref,
+    // The owner keeps the move and its callbacks alive independently of the caller's wait.
+    auto committed = std::make_shared<task_completion_source_t<actor_ref_t>> ();
+    {
+        auto context = detail::capture_ambient_context ();
+        context.wait_owner = {};
+        detail::serial_turn_scope_t owner_turn (nullptr);
+        const auto ambient = detail::enter_ambient_context (context, false);
+        auto instance = admission.instance ? admission.instance
+                                           : std::shared_ptr<void> (std::shared_ptr<void>{}, actor);
+        auto moving = detail::spot_node_runtime_t (node).return_actor_to_entry_spot (
+          actor_ref, actor_type, state->spot_id, std::move (instance),
+          [committed, update = std::move (update_actor_ref)] (void *instance,
+                                                              const actor_ref_t &ref) {
+              if (update)
+                  update (instance, ref);
+              committed->complete (result_t<actor_ref_t>::success (ref));
+          },
           std::chrono::steady_clock::now () + actor_join_call_t::default_timeout,
-          expected_source_membership_epoch, admitted_scope);
-    };
-    if (!admission.follows_turn)
-        co_return co_await start ();
-
-    report_spot_dispatch_trace (node, message_flow_outcome_t::dispatched,
-                                dispatch_error_surface_t::spot_actor,
-                                dispatch_message_kind_t::actor_request, "actor_leave_deferred", {},
-                                state->spot_id, actor_ref.actor_id ().value ());
-    // The node carries the leave after the calling turn and its cancellable waits have ended.
-    auto context = detail::capture_ambient_context ();
-    context.wait_owner = {};
-    runtime::serial_execution_queue_t::run_after_turn (
-      turn, [node, actor_ref, source_spot_id = state->spot_id, context, start,
-             admitted_scope = std::move (admitted_scope)] () mutable {
-          detail::serial_turn_scope_t no_turn (nullptr);
-          const auto ambient = detail::enter_ambient_context (context, false);
-          auto leaving = start ();
-          detail::observe_task_completion (leaving, [node, actor_ref, source_spot_id,
-                                                     admitted_scope = std::move (admitted_scope)] (
-                                                      const result_t<actor_ref_t> &left) {
-              report_spot_dispatch_trace (
-                node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
-                dispatch_message_kind_t::actor_request,
-                left ? "actor_leave_deferred_complete" : "actor_leave_deferred_failed", {},
-                source_spot_id, actor_ref.actor_id ().value (), {},
-                left ? message_flow_result_t::succeeded : message_flow_result_t::failed,
-                std::nullopt, {}, left.exception ());
-          });
-      });
-    co_return result_t<actor_ref_t>::success (actor_ref);
+          admission.source_membership_epoch, std::make_shared<leave_actor_scope_t> (node));
+        detail::observe_task_terminal (moving, [committed] (const result_t<actor_ref_t> &result) {
+            // A no-op or a failed move never visits the commit callback.
+            if (!committed->task ().await_ready ())
+                committed->complete (result);
+        });
+    }
+    co_return co_await committed->task ();
 }
 
 task_t<void> entry_spot_context_t::destroy_actor_instance_erased (const void *instance)
