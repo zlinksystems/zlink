@@ -454,7 +454,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         time.Advance(TimeSpan.FromMilliseconds(4998));
         var live = RoutingId.From("live");
         await fixture.ConnectAsync(live);
-        await fixture.WaitForEmptyMonitorAsync();
+        // The last Connect can consume the entire receive budget. In either
+        // case, wait for the following poll before advancing the expiry clock.
+        await fixture.WaitForMonitorAfterReadAsync();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var counts = new ConcurrentQueue<long>();
@@ -672,8 +674,8 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal Task WaitForEventsAsync(int count) => _monitor.WaitReceivedAsync(count);
 
-        internal Task WaitForEmptyMonitorAsync() =>
-            WaitUntilAsync(() => _monitor.EmptyPollCount > 0);
+        internal Task WaitForMonitorAfterReadAsync() =>
+            _monitor.WaitingAfterRead.Task.WaitAsync(PacketOrderWait);
 
         internal Task WaitForMonitorAsync() => WaitUntilAsync(() => _monitor.WaitCount > 0);
 
