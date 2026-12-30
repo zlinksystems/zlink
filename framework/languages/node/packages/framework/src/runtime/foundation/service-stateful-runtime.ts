@@ -913,6 +913,18 @@ export class ServiceStatefulRuntime {
     return this.registry.binding(actor);
   }
 
+  retireActorSessionBinding(binding: ServiceSessionBinding): void {
+    const current = this.registry.binding(binding.actor);
+    if (current !== undefined && sameSessionBinding(current, binding)) {
+      this.registry.unbindSession(
+        binding.actor,
+        binding.bindingGeneration,
+        binding.sessionRid,
+        binding.sessionOwnerNodeRid
+      );
+    }
+  }
+
   restoreActorSessionBinding(
     actorRef: ServiceActorRef,
     sessionNodeRid: string,
@@ -2467,6 +2479,15 @@ export class ServiceStatefulRuntime {
       (error) => pending.replyFailure(error)
     );
     return pending;
+  }
+
+  releaseSessionDelivery(binding: ServiceStreamSessionBinding): void {
+    const key = actorKey(binding.actor);
+    const delivery = this.sessionDeliveries.get(key);
+    if (delivery !== undefined && sameSessionBinding(delivery.binding, binding)) {
+      this.sessionDeliveries.delete(key);
+    }
+    this.retiredSessionDeliveries.delete(sessionDeliveryKey(binding));
   }
 
   unbindSession(

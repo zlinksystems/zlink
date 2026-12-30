@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/actor_maintenance_join_settlement_access.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -144,6 +145,14 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     ASSERT_TRUE (sealed);
     ASSERT_EQ (sealed->sealed.seal_result, protocol::pb::SESSION_SEAL_RESULT_SEALED);
     ASSERT_TRUE (first.wait_closed (wait_limit));
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (evidence->changed.wait_for (
+          lock, wait_limit, [&] { return evidence->disconnect_callbacks != 0; }));
+    }
+    auto &gateway = services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return !gateway.bound_session_route_async (actor).result ().value (); }, wait_limit));
     EXPECT_FALSE (sessions.current_binding (actor_id));
     // The Actor handles the push before the request, so its push has met the closed binding.
     ASSERT_TRUE (push (push_while_closed));
@@ -165,6 +174,7 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
         std::lock_guard lock (evidence->mutex);
         EXPECT_EQ (evidence->instances, 1);
         EXPECT_EQ (evidence->creation_callbacks, 1);
+        EXPECT_EQ (evidence->disconnect_callbacks, 1);
     }
 
     // 4. The withheld route update arrives for the binding of step 1.

@@ -15317,6 +15317,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     private sealed class DispatchProbe
     {
         public Exception? SecondSendFailure { get; init; }
+        public Func<ValueTask>? OnDisconnect { get; init; }
 
         public ConcurrentQueue<string> Events { get; } = new();
 
