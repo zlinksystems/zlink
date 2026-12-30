@@ -7528,22 +7528,35 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             signalCountChanged();
         }
         activation.discardCloseCoordinator();
-        trackDetachedRelocationCleanup(
-                () ->
-                        activation
-                                .closeAsync(ZLinkSpotCloseReason.RELOCATION_OUT, null)
-                                .whenComplete(
-                                        (ignored, failure) -> {
-                                            ZLinkInternalMeshNode routeNode =
-                                                    routeMeshNodesByName.get(
-                                                            activation.context.meshName());
-                                            if (routeNode != null
-                                                    && activation.hasExpectedNodeGeneration()) {
-                                                routeNode.forgetInstanceIntent(
-                                                        activation.authorityRouteFence());
-                                            }
-                                        }));
-        return CompletableFuture.completedFuture(null);
+        return activation
+                .context
+                .closeTimersAsync()
+                .whenComplete(
+                        (ignored, failure) ->
+                                trackDetachedRelocationCleanup(
+                                        () ->
+                                                activation
+                                                        .closeAsync(
+                                                                ZLinkSpotCloseReason.RELOCATION_OUT,
+                                                                null)
+                                                        .whenComplete(
+                                                                (ignored2, failure2) -> {
+                                                                    ZLinkInternalMeshNode
+                                                                            routeNode =
+                                                                                    routeMeshNodesByName
+                                                                                            .get(
+                                                                                                    activation
+                                                                                                            .context
+                                                                                                            .meshName());
+                                                                    if (routeNode != null
+                                                                            && activation
+                                                                                    .hasExpectedNodeGeneration()) {
+                                                                        routeNode
+                                                                                .forgetInstanceIntent(
+                                                                                        activation
+                                                                                                .authorityRouteFence());
+                                                                    }
+                                                                })));
     }
 
     CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {

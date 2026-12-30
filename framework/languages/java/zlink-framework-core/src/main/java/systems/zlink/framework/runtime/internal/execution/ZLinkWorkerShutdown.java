@@ -48,6 +48,17 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         }
 
         public CompletionStage<Void> beforeClosing(Supplier<CompletionStage<Void>> callback) {
+            return beforeClosing(ignored -> callback.get());
+        }
+
+        public CompletionStage<Void> beforeClosing(
+                java.util.function.Function<Boolean, CompletionStage<Void>> callback) {
+            return beforeClosing(callback, false);
+        }
+
+        private CompletionStage<Void> beforeClosing(
+                java.util.function.Function<Boolean, CompletionStage<Void>> callback,
+                boolean waited) {
             CompletableFuture<Void> waiting = null;
             synchronized (this) {
                 if (running != 0) {
@@ -58,10 +69,10 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
                 }
             }
             if (waiting == null) {
-                return callback.get();
+                return callback.apply(waited);
             }
             return ZLinkSerialExecutionQueue.yieldCurrent(waiting.copy())
-                    .thenCompose(ignored -> beforeClosing(callback));
+                    .thenCompose(ignored -> beforeClosing(callback, true));
         }
     }
 

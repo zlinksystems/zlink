@@ -743,7 +743,7 @@ final class ZLinkUserSpotOperationHandler
                                                                                                     .closingStage(
                                                                                                             ZLinkSpotCloseReason
                                                                                                                     .EXPLICIT_CLOSE,
-                                                                                                            null)),
+                                                                                                            deadline)),
                                                                     ZLinkSpotCloseCoordinator.Step
                                                                             .operation(
                                                                                     () -> {

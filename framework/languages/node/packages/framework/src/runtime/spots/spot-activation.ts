@@ -915,7 +915,8 @@ export class ZLinkSpotActivationLifecycle {
     activation: ZLinkSpotActivation,
     reason = ZLinkSpotCloseReason.ExplicitClose,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number
+    explicitTimeoutMs?: number,
+    queuedExplicitDeadline?: Date
   ): Promise<unknown> {
     return await this.cleanupActivation(
       activation,
@@ -925,7 +926,8 @@ export class ZLinkSpotActivationLifecycle {
       reason,
       deadline,
       true,
-      explicitTimeoutMs
+      explicitTimeoutMs,
+      queuedExplicitDeadline
     );
   }
 
@@ -1103,7 +1105,8 @@ export class ZLinkSpotActivationLifecycle {
     reason = ZLinkSpotCloseReason.ExplicitClose,
     deadline?: SpotClosingDeadline,
     owningLifecycle = false,
-    explicitTimeoutMs?: number
+    explicitTimeoutMs?: number,
+    queuedExplicitDeadline?: Date
   ): Promise<unknown> {
     throwIfAborted(signal);
     const state = this.cleanupStates.get(activation) ?? {
@@ -1128,7 +1131,8 @@ export class ZLinkSpotActivationLifecycle {
           state,
           deadline,
           ownsLifecycle,
-          explicitTimeoutMs
+          explicitTimeoutMs,
+          queuedExplicitDeadline
         );
         if (
           !state.locationReleased &&
@@ -1188,18 +1192,24 @@ export class ZLinkSpotActivationLifecycle {
     locationMeshName: string,
     reason: ZLinkSpotCloseReason,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number
+    explicitTimeoutMs?: number,
+    queuedExplicitDeadline?: Date
   ): Promise<void> {
     // Wait outside postBarrierTurn so the Spot's serial turn/gate is not held
     // while workers finish. Re-check inside the turn in case a late submission
     // arrived between drain completion and entering the closing turn.
+    let waitedForWorkers = false;
     let completed = false;
     while (!completed) {
       while (activation.serial.workers.hasRunning) {
+        waitedForWorkers = true;
         await activation.serial.workers.drain();
       }
       completed = await activation.serial.postBarrierTurn(async () => {
-        if (activation.serial.workers.hasRunning) return false;
+        if (activation.serial.workers.hasRunning) {
+          waitedForWorkers = true;
+          return false;
+        }
         const onClosing = activation.spot.onClosing?.bind(activation.spot);
         const hostShutdownDeadline =
           reason === ZLinkSpotCloseReason.HostShutdown
@@ -1212,7 +1222,8 @@ export class ZLinkSpotActivationLifecycle {
         } else {
           await withLocalSpotClosingDeadline(
             (closingDeadline) => invokeSpotClosing(onClosing, reason, closingDeadline),
-            explicitTimeoutMs ?? this.options.defaultRequestTimeoutMs
+            explicitTimeoutMs ?? this.options.defaultRequestTimeoutMs,
+            waitedForWorkers ? undefined : queuedExplicitDeadline
           );
         }
         return true;
@@ -1236,7 +1247,8 @@ export class ZLinkSpotActivationLifecycle {
     },
     deadline?: SpotClosingDeadline,
     owningLifecycle = false,
-    explicitTimeoutMs?: number
+    explicitTimeoutMs?: number,
+    queuedExplicitDeadline?: Date
   ): Promise<unknown> {
     const errors: unknown[] = [];
     let closingFailure: unknown;
@@ -1258,7 +1270,8 @@ export class ZLinkSpotActivationLifecycle {
           locationMeshName,
           reason,
           deadline,
-          explicitTimeoutMs
+          explicitTimeoutMs,
+          queuedExplicitDeadline
         );
       } catch (error) {
         // An OnClosing failure is diagnostic and cleanup continues. It is

@@ -1556,8 +1556,22 @@ export class DefaultZLinkSpotManager {
             ? Math.max(0, explicitDeadline.getTime() - Date.now())
             : (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)
           : undefined;
+      const queuedExplicitDeadline =
+        reason === ZLinkSpotCloseReason.ExplicitClose
+          ? (explicitDeadline ??
+            new Date(Date.now() + (explicitTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)))
+          : undefined;
       const run = active.activation.serial.executeControlLifecycleOperation(
-        () => this.runCloseOperation(meshName, spotId, active, signal, deadline, explicitTimeoutMs),
+        () =>
+          this.runCloseOperation(
+            meshName,
+            spotId,
+            active,
+            signal,
+            deadline,
+            explicitTimeoutMs,
+            queuedExplicitDeadline
+          ),
         active.canExecuteApplication === undefined
           ? undefined
           : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
@@ -1577,7 +1591,8 @@ export class DefaultZLinkSpotManager {
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
     deadline?: SpotClosingDeadline,
-    explicitTimeoutMs?: number
+    explicitTimeoutMs?: number,
+    queuedExplicitDeadline?: Date
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(spotId, operation);
@@ -1591,7 +1606,8 @@ export class DefaultZLinkSpotManager {
       operation.activation,
       operation.reason,
       deadline,
-      explicitTimeoutMs
+      explicitTimeoutMs,
+      queuedExplicitDeadline
     );
     this.activations.finishClose(meshName, spotId);
     const intentRecords: unknown[] = [];

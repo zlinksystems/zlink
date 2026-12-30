@@ -45,7 +45,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             DefaultInstanceSpotContext context) {
         super(host, handlerInvoker, spot, backendSpot, context);
         this.spot = spot;
-        context.workers.onFinish(() -> lastActivityNanos = System.nanoTime());
+        if (context != null) {
+            context.workers.onFinish(() -> lastActivityNanos = System.nanoTime());
+        }
     }
 
     @Override
@@ -474,29 +476,34 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     CompletionStage<Void> closingStage(ZLinkSpotCloseReason reason, Instant deadline) {
-        Supplier<CompletionStage<Void>> callback =
-                () -> {
-                    Instant hostShutdown =
-                            reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                                    ? null
-                                    : host.shutdownDeadline();
-                    Instant effectiveDeadline =
-                            hostShutdown != null
-                                    ? hostShutdown
-                                    : (deadline != null
-                                            ? deadline
-                                            : host.defaultCloseDeadline(Instant.now()));
-                    return closingCallback(
-                            () ->
-                                    spot.onClosing(
-                                            new ZLinkSpotClosingContext(
-                                                    reason, effectiveDeadline)));
-                };
-        return context.runClosing(() -> context.workers.beforeClosing(callback));
+        return context.runClosing(
+                () ->
+                        context.workers.beforeClosing(
+                                waited -> {
+                                    Instant hostShutdown =
+                                            reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                                                    ? null
+                                                    : host.shutdownDeadline();
+                                    Instant effectiveDeadline =
+                                            hostShutdown != null
+                                                    ? hostShutdown
+                                                    : (waited || deadline == null
+                                                            ? host.defaultCloseDeadline(
+                                                                    Instant.ofEpochMilli(
+                                                                            System
+                                                                                    .currentTimeMillis()))
+                                                            : deadline);
+                                    return closingCallback(
+                                            () ->
+                                                    spot.onClosing(
+                                                            new ZLinkSpotClosingContext(
+                                                                    reason, effectiveDeadline)));
+                                }));
     }
 
     CompletionStage<Boolean> closeExplicit() {
-        return closeWithReason(ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> null);
+        Instant queuedDeadline = host.defaultCloseDeadline(Instant.now());
+        return closeWithReason(ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> queuedDeadline);
     }
 
     private CompletionStage<Boolean> closeWithReason(

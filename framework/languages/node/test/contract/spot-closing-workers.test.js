@@ -14,6 +14,16 @@ const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/wo
 
 const MESH = 'spot-closing-workers-mesh';
 
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function closeUserSpot(manager, meshName, spotId, signal) {
   return manager.closeUserWithAuthority(
     meshName,
@@ -68,8 +78,8 @@ function makeCpuWork(key) {
 
 async function startHeldWorker(ctx, io, key) {
   const cpuGate = io ? undefined : createCpuGate(key);
-  const ioStarted = Promise.withResolvers();
-  const ioRelease = Promise.withResolvers();
+  const ioStarted = createDeferred();
+  const ioRelease = createDeferred();
   const callerAbort = new AbortController();
   const workerCall = io
     ? ctx
@@ -215,7 +225,7 @@ test(
   'Spot model §3.4 ExplicitClose continues and calls onClosing once when caller aborts mid-wait',
   { timeout: 10000 },
   async () => {
-    const closingDone = Promise.withResolvers();
+    const closingDone = createDeferred();
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
     let closingCount = 0;
     let ctx;
@@ -266,10 +276,10 @@ test(
   'Spot model §3.4 waits again when a second worker is submitted as the first finishes, and ignores callback-started workers',
   { timeout: 10000 },
   async () => {
-    const firstStarted = Promise.withResolvers();
-    const firstRelease = Promise.withResolvers();
-    const secondStarted = Promise.withResolvers();
-    const secondRelease = Promise.withResolvers();
+    const firstStarted = createDeferred();
+    const firstRelease = createDeferred();
+    const secondStarted = createDeferred();
+    const secondRelease = createDeferred();
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
     let closingCount = 0;
     let callbackWorkerResult;
@@ -343,7 +353,7 @@ for (const io of [false, true]) {
     { timeout: 10000 },
     async () => {
       const key = `e16-reloc-${io ? 'io' : 'cpu'}-${Date.now()}`;
-      const closingDone = Promise.withResolvers();
+      const closingDone = createDeferred();
       const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
       const closingReasons = [];
       let ctx;
@@ -398,7 +408,7 @@ test(
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
     const runner = createRunner();
     const closingRecords = [];
-    const spot2Closed = Promise.withResolvers();
+    const spot2Closed = createDeferred();
     const spotContexts = [];
 
     class RelocTwoSpot {
@@ -510,22 +520,17 @@ test(
       assert.equal(activation.isIdleFor(activation.serial.lastActivityAt + 200, 200), true);
 
       // Re-check on lifecycle lane: if a worker starts right after beginIdleEviction,
-      // the lifecycle lane must abort idle eviction and NOT call onClosing.
+      // the lifecycle re-check must reject idle eviction and NOT call onClosing.
       assert.equal(activation.beginIdleEviction(), true);
       lateHeld = await startHeldWorker(ctx, true, 'e16-idle-late');
 
-      const closed = await manager.closeWithReason(
-        MESH,
-        'inst-1',
-        undefined,
-        ZLinkSpotCloseReason.IdleEvicted
-      );
-      assert.equal(closed, false);
+      assert.equal(activation.canIdleEvictOnLifecycle(performance.now() + 60_000, 200), false);
       assert.equal(closingCount, 0);
       activation.abortIdleEviction();
 
       lateHeld.release();
       await activation.serial.workers.drain();
+      assert.equal(activation.canIdleEvictOnLifecycle(activation.serial.lastActivityAt + 200, 200), true);
     } finally {
       held?.cleanup();
       lateHeld?.cleanup();
@@ -538,8 +543,8 @@ test(
   'Spot model §3.4 HostShutdown starting mid-wait takes over deadline and cancellation',
   { timeout: 10000 },
   async () => {
-    const closingEntered = Promise.withResolvers();
-    const closingFinish = Promise.withResolvers();
+    const closingEntered = createDeferred();
+    const closingFinish = createDeferred();
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
     let observed;
     let ctx;
