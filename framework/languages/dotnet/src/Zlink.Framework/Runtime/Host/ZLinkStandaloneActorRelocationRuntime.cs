@@ -1398,6 +1398,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             )
         )
             lease.Slot.ObserveRoutedJoinPreparation(routedJoinRecovery.Request);
+        // Keep the last stored fence across local replacement until the slot owns it.
+        TargetStage? unpublished = null;
         try
         {
             await lease
@@ -1408,11 +1410,21 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             envelope,
                             authenticatedSourceNodeRid,
                             stagingCancellation.Token,
+                            stage => unpublished = stage,
                             claim
                         )
                         .ConfigureAwait(false)
                 )
                 .ConfigureAwait(false);
+        }
+        catch
+        {
+            if (unpublished is { } orphan)
+                TryRunTargetDiscard(async stop =>
+                {
+                    await SettleTargetAbortAsync(orphan, stop).ConfigureAwait(false);
+                });
+            throw;
         }
         finally
         {
@@ -1911,7 +1923,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkRelocationEnvelope envelope,
         RoutingId authenticatedSourceNodeRid,
         CancellationToken cancellationToken,
-        ZLinkTargetPreparation? claim = null
+        Action<TargetStage?> setUnpublished,
+        ZLinkTargetPreparation? claim
     )
     {
         ValidatePrepare(prepare, authenticatedSourceNodeRid);
@@ -2194,6 +2207,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         prepare.RelocationId.Low,
                         previous.AttemptGeneration
                     ),
+                    setUnpublished,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -2254,7 +2268,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var actorState = actorSessions.GetOrCreateState(targetAuthority.ActorId);
         var preparedTransfer = false;
         var created = false;
-        TargetStage? unregistered = null;
         var attached = false;
         try
         {
@@ -2354,7 +2367,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
-            unregistered = stage;
+            setUnpublished(stage);
             if (actorState.NativeActorRef is { } nativeRef && created)
             {
                 var pending = stage.OriginFor(
@@ -2367,7 +2380,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 throw new InvalidOperationException(
                     "Standalone Actor target stage owner changed under its attempt gate."
                 );
-            unregistered = null;
+            setUnpublished(null);
             claim?.Attach(
                 stage.Terminal.Task,
                 () =>
@@ -2404,13 +2417,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             finally
             {
                 admission.Release();
-                if (unregistered is { } orphan)
-                {
-                    TryRunTargetDiscard(async stop =>
-                    {
-                        await SettleTargetAbortAsync(orphan, stop).ConfigureAwait(false);
-                    });
-                }
             }
             throw;
         }
@@ -3012,6 +3018,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     private async ValueTask DiscardSupersededTargetAsync(
         AttemptKey key,
+        Action<TargetStage?> setUnpublished,
         CancellationToken cancellationToken
     )
     {
@@ -3034,13 +3041,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ZLinkFrameworkErrorKind.AlreadyExists,
                         "The previous Actor target attempt has already submitted cutover."
                     );
-                return RegisterTargetAbortLocked(
+                var replacement = RegisterTargetAbortLocked(
                     key,
                     lease.Slot,
                     stage,
                     previousPhase,
                     replacing: true
-                ).Terminal;
+                );
+                setUnpublished(stage);
+                return replacement.Terminal;
             })
             .ConfigureAwait(false);
         if (terminal is not null)

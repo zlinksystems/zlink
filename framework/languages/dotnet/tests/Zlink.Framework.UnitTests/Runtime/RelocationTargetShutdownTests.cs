@@ -231,13 +231,18 @@ public sealed partial class RelocationBehaviorConformanceTests
     public async Task Actor_target_follows_location_runtime_section_ten(bool deadline) =>
         await ShutdownTargetAsync(false, 0, holdAbort: deadline, failRollback: true);
 
+    [Fact]
+    public async Task Actor_attempt_follows_location_runtime_section_ten() =>
+        await ShutdownTargetAsync(false, 0, failRollback: true, replace: true);
+
     private async Task ShutdownTargetAsync(
         bool spot,
         int order,
         string? completion = null,
         bool holdAbort = false,
         bool verified = false,
-        bool failRollback = false
+        bool failRollback = false,
+        bool replace = false
     )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -475,9 +480,19 @@ public sealed partial class RelocationBehaviorConformanceTests
                 {
                     actor.ActorState.ClearAfterDestroy();
                     using var deadline = new CancellationTokenSource();
-                    var closing = standalone
-                        .SealAndDrainTargetAttemptsAsync(deadline.Token)
-                        .AsTask();
+                    var closing = replace
+                        ? standalone
+                            .StageTargetAsync(
+                                actor.Prepare with
+                                {
+                                    TargetAttemptGeneration = 2,
+                                },
+                                actor.Envelope,
+                                actor.SourceNodeRid,
+                                deadline.Token
+                            )
+                            .AsTask()
+                        : standalone.SealAndDrainTargetAttemptsAsync(deadline.Token).AsTask();
                     var rollback = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                         actor.Terminal.Task.WaitAsync(TimeSpan.FromSeconds(5))
                     );
@@ -491,6 +506,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                         closing.WaitAsync(TimeSpan.FromSeconds(5))
                     );
                     Assert.Same(rollback, drainFailure);
+                    if (replace)
+                        await standalone.SealAndDrainTargetAttemptsAsync(deadline.Token);
                     Assert.Equal(1, settlement.AbortCount);
                     Assert.Equal(0, admission.Active);
                     if (holdAbort)

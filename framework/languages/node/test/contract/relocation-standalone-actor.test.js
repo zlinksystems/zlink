@@ -552,6 +552,7 @@ async function standaloneActorFixture({
     }
     return {
       envelope: resolved.envelope,
+      reservation,
       drain,
       discard: (deadline) => drain(deadline, true),
       commit: () =>
@@ -660,6 +661,36 @@ test('standalone Actor target follows Location runtime §10', async () => {
   assert.equal(later.relocation.phase, 'captured');
   await attempt.discard();
   assert.equal((await readAuthority()).storeVersion.value, later.storeVersion.value);
+});
+
+test('standalone Actor attempt follows Location runtime §10', async () => {
+  const { fixture } = require('./helpers/relocation-session-target');
+  const { repository, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const first = await prepareAttempt();
+  const f = fixture();
+  f.connect();
+  f.runtime.options.locationStore = () => repository;
+  const assembly = f.runtime.targetAssemblies.get('attempt');
+  f.runtime.reserveTargetForPrepare = async () => first.reservation;
+  await f.prepareTarget();
+  const failure = new Error('Restore failed');
+  f.runtime.reserveTargetForPrepare = async () => {
+    throw failure;
+  };
+  f.runtime.targetAssemblies.set('next', assembly);
+  await assert.rejects(
+    f.runtime.handlePrepareControl(
+      'mesh',
+      'next',
+      { ...f.prepare, targetAttemptGeneration: 2n },
+      'source'
+    ),
+    failure
+  );
+  await f.runtime.drainTargetAttempts();
+  const current = await readAuthority();
+  assert.equal(current.relocation.target.attemptGeneration, 1n);
+  assert.equal(current.relocation.phase, 'aborted');
 });
 
 test('standalone Actor target respects Location runtime §9.1', async () => {

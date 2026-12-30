@@ -1400,6 +1400,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                             "store_prepare"))
                                     .thenAccept(
                                             prepared -> {
+                                                attempt.predecessor = null;
                                                 attempt.prepared().complete(prepared);
                                                 if (stopDeadlineReached()) {
                                                     throw new CompletionException(
@@ -1533,12 +1534,23 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void replaceTarget(
             TargetAttempt attempt, TargetAttempt previous, CompletableFuture<Void> wait) {
-        // The next generation reuses the prepared Store fence. Only release local staging.
-        if (!discardTarget(
-                previous.fence(),
-                previous,
-                new TargetSettlementEnded(TargetAuthority.SUPERSEDED),
-                attempt)) {
+        // Publish the handover before checking cancellation. The successor can fail
+        // while the predecessor still owns its local rollback.
+        var handover = new CompletableFuture<TargetAttempt>();
+        attempt.predecessor = handover;
+        boolean claimed = false;
+        try {
+            if (wait.isDone()) return;
+            claimed =
+                    discardTarget(
+                            previous.fence(),
+                            previous,
+                            new TargetSettlementEnded(TargetAuthority.SUPERSEDED),
+                            attempt);
+        } finally {
+            handover.complete(claimed ? previous : null);
+        }
+        if (!claimed) {
             wait.completeExceptionally(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -2007,12 +2019,14 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<ZLinkAggregateRelocationCoordinator.Published> settleDiscard(
-            TargetAttempt attempt, ZLinkAggregateRelocationCoordinator.Prepared prepared) {
+            TargetAttempt attempt, TargetAttempt owner) {
+        if (owner == null || stopDeadlineReached()) return CompletableFuture.completedFuture(null);
+        var prepared = owner.prepared().getNow(null);
         var result = new CompletableFuture<ZLinkAggregateRelocationCoordinator.Published>();
         attempt.discard = result;
         armDiscardDeadline(result, stopDeadline);
         submitUntilSettled(
-                attempt, prepared, () -> coordinator.abort(prepared, targetStoreSignal), result);
+                owner, prepared, () -> coordinator.abort(prepared, targetStoreSignal), result);
         return result;
     }
 
@@ -2021,16 +2035,16 @@ final class ZLinkCanonicalRelocationStateMachine
             return discardStagedTarget(fence, attempt, cause);
         }
         return attempt.prepared()
-                .handle((prepared, prepareFailure) -> prepared)
-                .thenCompose(
-                        prepared ->
-                                prepared == null
-                                        ? CompletableFuture
-                                                .<ZLinkAggregateRelocationCoordinator.Published>
-                                                        completedFuture(null)
-                                        : stopDeadlineReached()
-                                                ? CompletableFuture.completedFuture(null)
-                                                : settleDiscard(attempt, prepared))
+                .handle(
+                        (prepared, failure) -> {
+                            var previous = attempt.predecessor;
+                            return prepared == null && previous != null
+                                    ? previous
+                                    : CompletableFuture.completedFuture(
+                                            prepared == null ? null : attempt);
+                        })
+                .thenCompose(owner -> owner)
+                .thenCompose(owner -> settleDiscard(attempt, owner))
                 .handle(
                         (published, failure) -> {
                             if (failure == null && published != null) {
@@ -3595,6 +3609,7 @@ final class ZLinkCanonicalRelocationStateMachine
         private final ZLinkRelocationPayloadTransfer.Assembler assembler;
         private Set<String> keys = Set.of();
         private TargetAttempt replacement;
+        private volatile CompletableFuture<TargetAttempt> predecessor;
         private volatile CompletableFuture<Void> waiting;
         private volatile CompletableFuture<ZLinkAggregateRelocationCoordinator.Published> discard;
 

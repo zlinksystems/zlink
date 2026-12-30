@@ -843,6 +843,47 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void actorAttemptFollowsLocationRuntimeSectionTen() {
+        var fixture =
+                fixture(
+                        new CountingEndpoint() {
+                            @Override
+                            public CompletionStage<Void> stage(
+                                    ZLinkSpotRetireControl.StageRequest request) {
+                                if (request.fence().aggregateGeneration() == 2) {
+                                    return CompletableFuture.failedFuture(
+                                            new IllegalStateException("Restore failed"));
+                                }
+                                return super.stage(request);
+                            }
+                        });
+        fixture.source()
+                .stage(
+                        fixture.targetRid(),
+                        fixture.request(new byte[] {1}, 1),
+                        Duration.ofSeconds(2),
+                        STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var first = readActorAuthority(fixture);
+        assertTrue(first.relocation().prepared());
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        fixture.source()
+                                .stage(
+                                        fixture.targetRid(),
+                                        fixture.request(new byte[] {1}, 2),
+                                        Duration.ofSeconds(2),
+                                        STAGE_DEADLINE)
+                                .toCompletableFuture()
+                                .join());
+        var ended = readActorAuthority(fixture).relocation();
+        assertEquals(first.relocation().target(), ended.target());
+        assertTrue(ended.aborted());
+    }
+
+    @Test
     void directJoinRetryAttemptTwoAbortsGenerationOnePreparedFence() {
         Fixture fixture = fixture();
         var firstAttempt = fixture.request(new byte[] {1}, 1);

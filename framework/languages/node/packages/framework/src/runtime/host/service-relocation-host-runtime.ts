@@ -4442,7 +4442,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     previous: LocalStage | TargetPrepareOperation,
     request: ServiceMaintenanceRelocationPrepare,
     signal: AbortSignal,
-    claim: () => void
+    claim: (previous?: TargetRelocationReservation) => void
   ): Promise<void> {
     const { deadlineUnixMs } = request;
     throwIfOperationExpired(signal, deadlineUnixMs);
@@ -4475,7 +4475,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     stage: LocalStage,
     signal: AbortSignal,
     request: ServiceMaintenanceRelocationPrepare,
-    claim: () => void
+    claim: (previous?: TargetRelocationReservation) => void
   ): Promise<void> {
     const before = stage.offer.prepare;
     if (
@@ -4510,7 +4510,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           'Relocation target attempt is closing.'
         );
       }
-      claim();
+      claim(stage.offer.reservation);
       this.targetReadyResponses.delete(stagingId);
       const cleanup = this.discardTargetStage(stagingId, stage, undefined, 'replace');
       this.trackTargetFinalize(stage, cleanup);
@@ -4725,7 +4725,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 participants.some((participant) => participant.key === key)
               )
           );
-        const claim = () => {
+        const claim = (previous?: TargetRelocationReservation) => {
+          // Keep the previous Actor fence until the next Prepare owns a stored version.
+          if (previous !== undefined && 'actor' in previous.prepared) reservation = previous;
           const operation = this.targetPrepareOperations.get(stagingId);
           if (operation !== undefined) operation.participants = participants;
         };
