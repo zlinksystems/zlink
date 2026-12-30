@@ -400,6 +400,9 @@ export interface ZLinkBackendMeshNode {
   actorSessionBinding?(
     actor: ZLinkBackendActorRef
   ): import('../../foundation/service-stateful-registry').ServiceSessionBinding | undefined;
+  retireActorSessionBinding?(
+    binding: import('../../foundation/service-stateful-registry').ServiceSessionBinding
+  ): void;
   restoreActorSessionBinding?(
     actor: ZLinkBackendActorRef,
     sessionNodeRid: unknown,

@@ -113,11 +113,7 @@ void app_state_t::framework_assembly_t::register_route_mesh_services (
         auto mesh_runtime = std::make_shared<runtime::route_mesh_runtime_service_t> (
           mesh_nodes, location_runtime ? &location_runtime->get () : nullptr,
           location_store ? &location_store->get () : nullptr, _state->monitoring,
-          [access = _state->status_access] {
-              std::shared_lock lock (access->mutex);
-              return access->state ? access->state->runtime_state.load (std::memory_order_acquire)
-                                   : framework_runtime_state_t::stopped;
-          },
+          [access = _state->status_access] { return access->runtime_state (); },
           reader && locations ? &reader->get () : nullptr,
           locations ? locations->get ().options ().polling_interval
                     : location_options_t{}.polling_interval);

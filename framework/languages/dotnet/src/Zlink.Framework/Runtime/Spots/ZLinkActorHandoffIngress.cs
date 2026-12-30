@@ -90,7 +90,7 @@ internal static class ZLinkActorHandoffIngress
         var frameTransferred = false;
         try
         {
-            if (!AcceptBoundSessionFrame(runtime, state, frame))
+            if (!AcceptBoundSessionFrame(runtime, state, frame, stage is not null))
                 return true;
             frame.AcceptedState = state;
             if (stage is not null)
@@ -305,7 +305,8 @@ internal static class ZLinkActorHandoffIngress
     private static bool AcceptBoundSessionFrame(
         ZLinkFrameworkRuntime runtime,
         ZLinkActorRuntimeState state,
-        ZLinkSpotActorFrame frame
+        ZLinkSpotActorFrame frame,
+        bool staged = false
     )
     {
         if (frame.RouteContext.BoundSession is not { } tail)
@@ -340,6 +341,14 @@ internal static class ZLinkActorHandoffIngress
             disconnectGeneration,
             tail.SourceBindingGeneration
         );
+        if (disconnect && followed && staged)
+        {
+            // The previous Actor owner forwarded this control request before the
+            // target published its Session binding. Preserve that sender for
+            // admission. The Actor turn checks the original identity in the body.
+            frame.PreserveFollowedDisconnect();
+            return true;
+        }
         if (
             disconnect
             || matchesBinding

@@ -110,6 +110,11 @@ public final class ZLinkSpotCloseCallAccess {
 
         boolean relocating(ZLinkSerialExecutionQueue queue);
 
+        boolean relocated(ZLinkSerialExecutionQueue queue);
+
+        void closeInfrastructure(
+                ZLinkSerialExecutionQueue infrastructure, ZLinkSerialExecutionQueue owner);
+
         boolean sealActorDestroyAdmission(
                 ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt);
 
@@ -177,6 +182,16 @@ public final class ZLinkSpotCloseCallAccess {
     public static CompletionStage<Void> enqueueClosing(
             ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation) {
         return selectedAccess().enqueueClosing(queue, operation);
+    }
+
+    public static void closeInfrastructure(
+            ZLinkSerialExecutionQueue infrastructure, ZLinkSerialExecutionQueue owner) {
+        selectedAccess().closeInfrastructure(infrastructure, owner);
+    }
+
+    /** Whether this source has handed off its entries. */
+    public static boolean relocated(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().relocated(Objects.requireNonNull(queue, "queue"));
     }
 
     /** Whether a relocation holds the queue or took its entries; an abort returns both. */

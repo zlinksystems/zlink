@@ -324,13 +324,13 @@ class mesh_node_runtime_t
     task_t<zlink::submit_result_t> send_to_spot (const std::string &source_spot_id,
                                                  const zlink::routing_id_t &target_node_rid,
                                                  const std::string &target_spot_id,
-                                                 std::uint64_t target_spot_generation,
+                                                 detail::spot_route_version_t target_version,
                                                  const std::vector<zlink::message_t> &parts,
                                                  std::vector<std::uint8_t> metadata = {});
     task_t<zlink::submit_result_t> request_to_spot (const std::string &source_spot_id,
                                                     const zlink::routing_id_t &target_node_rid,
                                                     const std::string &target_spot_id,
-                                                    std::uint64_t target_spot_generation,
+                                                    detail::spot_route_version_t target_version,
                                                     const std::vector<zlink::message_t> &parts,
                                                     host::pending_operation_t &operation_id,
                                                     std::chrono::milliseconds timeout,
@@ -445,8 +445,7 @@ class mesh_node_runtime_t
      * unwind before the first resume (arguments must survive suspension). */
     task_t<void> retire_application_actor_session (runtime::stateful::stream_binding_t binding,
                                                    zlink::routing_id_t session_rid,
-                                                   std::chrono::milliseconds timeout,
-                                                   bool accept_only = false);
+                                                   std::chrono::milliseconds timeout);
 
     task_t<void> notify_application_actor_disconnected (const actor_ref_t &actor,
                                                         runtime::stateful::stream_binding_t binding,

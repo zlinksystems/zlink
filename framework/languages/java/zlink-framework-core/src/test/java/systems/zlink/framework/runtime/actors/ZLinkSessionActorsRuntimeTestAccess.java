@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
-
 import java.time.Duration;
 import java.util.Collection;
 
@@ -11,10 +9,6 @@ public final class ZLinkSessionActorsRuntimeTestAccess {
 
     public static Duration sessionRelocationSealTimeout(ZLinkSessionActorsRuntime runtime) {
         return runtime.sessionRelocationSealTimeout;
-    }
-
-    public static ZLinkInternalSpotNode spotNode(ZLinkSessionActorsRuntime runtime) {
-        return runtime.spotNode;
     }
 
     public static Collection<?> sealTerminals(ZLinkSessionActorsRuntime runtime) {

@@ -15,6 +15,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -26,6 +27,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -373,7 +375,53 @@ final class ZLinkTargetEarlyAdmissionTest {
         assertEquals(7, fixture.current(SOURCE_FENCE, true, ACTOR, 4, 7), "the follow ended");
     }
 
+    static void replayFollowedDisconnect(
+            byte[] identity, Runnable beforePublication, java.util.function.Consumer<byte[]> replay)
+            throws Exception {
+        var fixture = new Fixture(true);
+        var reply = new CompletableFuture<Void>();
+        var packet = ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME;
+        var header = new ZLinkStreamHeader(packet, Map.of(), Optional.of(17L));
+        fixture.onReplay =
+                record -> {
+                    assertEquals(packet, record.header().name());
+                    replay.accept(record.payload());
+                };
+        assertTrue(
+                fixture.endpoint.handleActor(
+                        SOURCE_FENCE,
+                        new ActorMessage(
+                                true,
+                                17L,
+                                1,
+                                17,
+                                1,
+                                null,
+                                new ActorRouteFence(
+                                        new ZLinkBackendActorRef(TARGET, ACTOR, 4), 17, 7, 23)),
+                        () ->
+                                ZLinkAcceptedJournalTestRecords.actorMultipart(
+                                        ACTOR, header, identity),
+                        List.of(),
+                        null,
+                        parts -> {
+                            try (var part = parts.getFirst()) {
+                                assertTrue(
+                                        ZLinkStreamFrameCodec.tryDecode(part.toByteArray())
+                                                .isPresent());
+                                assertTrue(reply.complete(null));
+                            }
+                        },
+                        reply::completeExceptionally));
+        assertFalse(reply.isDone());
+        beforePublication.run();
+        fixture.open();
+        reply.get(5, TimeUnit.SECONDS);
+        assertEquals(1, fixture.executed.size());
+    }
+
     private static final class Fixture {
+        java.util.function.Consumer<ZLinkActorAcceptedJournal.Record> onReplay;
         final AuthorityState authority = new AuthorityState();
         final List<String> executed = new ArrayList<>();
         final AtomicReference<String> blockedKey = new AtomicReference<>();
@@ -515,6 +563,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                                 PreparedSpot spot,
                                 Object actor,
                                 ZLinkActorAcceptedJournal.Record record) {
+                            if (onReplay != null) onReplay.accept(record);
                             byte[] payload = record.payload();
                             executed.add("actor-" + payload[0]);
                             return CompletableFuture.completedFuture(Optional.of(payload));

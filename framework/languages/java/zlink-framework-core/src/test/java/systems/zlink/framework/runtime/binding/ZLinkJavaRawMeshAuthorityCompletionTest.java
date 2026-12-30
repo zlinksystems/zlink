@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -45,10 +46,19 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
             var target = RoutingId.from("fence-owner");
             spots.rememberSpotAuthority(target, "spot", 1, 2, 3);
             spots.forgetSpotAuthority(target, "spot", 1, 1);
-            assertEquals(2, spots.spotAuthorityOwnerGeneration(target, "spot", 1));
+            var first = spots.spotAuthority(target, "spot", 1);
+            spots.rememberSpotAuthority(target, "spot", 1, 4, 5);
+            spots.rememberSpotAuthority(target, "spot", 2, 6, 7);
+            assertEquals(new ZLinkJavaRawSpotNode.AuthorityFence(2, 3), first);
             spots.forgetSpotAuthority(target, "spot", 1, 2);
-            assertEquals(0, spots.spotAuthorityOwnerGeneration(target, "spot", 1));
-            assertEquals(0, spots.spotAuthorityOwnerLeaseGeneration(target, "spot", 1));
+            assertEquals(
+                    new ZLinkJavaRawSpotNode.AuthorityFence(4, 5),
+                    spots.spotAuthority(target, "spot", 1));
+            spots.forgetSpotAuthority(target, "spot", 1, 4);
+            assertNull(spots.spotAuthority(target, "spot", 1));
+            assertEquals(
+                    new ZLinkJavaRawSpotNode.AuthorityFence(6, 7),
+                    spots.spotAuthority(target, "spot", 2));
         }
     }
 

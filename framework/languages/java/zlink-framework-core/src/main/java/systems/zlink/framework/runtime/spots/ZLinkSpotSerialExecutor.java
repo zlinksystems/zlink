@@ -138,7 +138,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     @Override
     public CompletionStage<ZLinkActorSerialExecutor> claimActorQueue(String actorId) {
-        return actorQueueAsync(actorId);
+        try {
+            return actorQueueAsync(actorId);
+        } catch (IllegalStateException failure) {
+            // A claim after lane closure never reaches actorQueueOnLane.
+            if (closeStage.get() != null && ZLinkSpotCloseCallAccess.relocated(spotQueue))
+                throw new ZLinkSerialExecutionQueue.RelocatedOwnerException();
+            throw failure;
+        }
     }
 
     @Override
@@ -858,7 +865,10 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                                                     ZLinkActorSerialExecutor
                                                                             ::close);
                                                             spotQueue.close();
-                                                            infrastructureQueue.close();
+                                                            ZLinkSpotCloseCallAccess
+                                                                    .closeInfrastructure(
+                                                                            infrastructureQueue,
+                                                                            spotQueue);
                                                         };
                                             });
                             CompletionStage<Void> laneClosed = stateLane.closeAsync();
@@ -957,6 +967,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     private ZLinkActorSerialExecutor actorQueueOnLane(String actorId) {
+        if (childQueuesCompleted && ZLinkSpotCloseCallAccess.relocated(spotQueue))
+            throw new ZLinkSerialExecutionQueue.RelocatedOwnerException();
         requireChildQueuesOpen();
         return actorQueues.computeIfAbsent(
                 actorId,

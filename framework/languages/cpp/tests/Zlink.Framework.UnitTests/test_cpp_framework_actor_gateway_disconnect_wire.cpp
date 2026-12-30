@@ -96,15 +96,18 @@ int common_session_disconnect_uses_actor_packet_route ()
         return result && result.value () && result.value ()->is_empty ();
     };
     if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
-                                             zlink::routing_id_t::from ("session-a"), 2, 1, 1, 7)
-        || !empty_success (deliver (bytes)) || callbacks != 2)
+                                             zlink::routing_id_t::from ("session-a"), 2, 1, 1, 7))
         return 2;
     for (const auto offset : {1u, 14u, 22u}) {
         auto stale = bytes;
         ++stale[offset];
-        if (!empty_success (deliver (stale)) || callbacks != 2)
+        if (!empty_success (deliver (stale)) || callbacks != 1
+            || !gateway.bound_session_route_async (actor).result ().value ())
             return 3;
     }
+    if (!empty_success (deliver (bytes)) || callbacks != 2
+        || gateway.bound_session_route_async (actor).result ().value ())
+        return 3;
     auto errors_owner =
       std::make_shared<test::telemetry_observations_t<message_dispatch_error_event_t>> ();
     node->dispatch.message_flow (message_flow_log_mode_t::normal);
@@ -274,6 +277,10 @@ int common_session_disconnect_uses_actor_packet_route ()
             callback_entered->set_value (true);
         co_await callback_terminal->task ();
     };
+    current_body[22] = 9;
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+                                             zlink::routing_id_t::from ("session-c"), 2, 1, 1, 9))
+        return 12;
     auto awaiting_callback = spots.relay_actor_packet (
       actor, gateway.actor_context (actor), stream_message_kind_t::request,
       runtime::protocol::session_disconnected_packet_name, zlink::message_t::from (current_body),
@@ -285,18 +292,26 @@ int common_session_disconnect_uses_actor_packet_route ()
                                      });
     const bool began = callback_started.get ();
     const bool acknowledged_before_callback = awaiting_callback.await_ready ();
+    const auto rebound =
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+                                          zlink::routing_id_t::from ("session-d"), 2, 1, 1, 10);
     callback_terminal->complete (result_t<void>::success ());
     const auto callback_reply = awaiting_callback.result ();
-    if (!began || acknowledged_before_callback || !callback_reply || !callback_reply.value ()
+    const auto successor = gateway.bound_session_route_async (actor).result ().value ();
+    if (!rebound || !successor || successor->binding_generation != 10 || !began
+        || acknowledged_before_callback || !callback_reply || !callback_reply.value ()
         || !callback_reply.value ()->is_empty ())
         return 12;
     spot->actor_admissions.at (std::type_index (typeid (int))).on_disconnect_actor =
-      [] (void *, void *) -> task_t<void> {
+      [callbacks_counter] (void *, void *) -> task_t<void> {
+        ++*callbacks_counter;
         return task_t<void> (result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                                       "disconnect callback failed"));
     };
+    current_body[22] = 10;
     const auto failed_callback = deliver (current_body);
-    if (failed_callback
+    if (failed_callback || callbacks != 5
+        || gateway.bound_session_route_async (actor).result ().value ()
         || failed_callback.error_kind () != framework_error_kind_t::invalid_operation)
         return 13;
     node->worker_executor->drain ();

@@ -3,8 +3,7 @@
 # Starts and removes the Location server container of one sample run. runner-common.sh sources
 # this file. It keeps to bash 3.2, which macOS ships.
 
-# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
-# docker create/cp/start/rm of a Location server container waits at most this many seconds.
+# Bound configuration and cleanup separately from container provisioning.
 readonly ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS=10
 # The image is downloaded once per machine, before the first container is created.
 readonly ZLINK_RUNNER_LOCATION_PULL_TIMEOUT_SECONDS=300
@@ -131,11 +130,16 @@ zlink_location_start_scoped() {
     attempt_id=""
     attempt_name="${scope}-$$-${shell_pid}-${RANDOM}-${host_port}"
     create_status=0
-    create_output="$(timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
+    create_output="$(timeout -k 2s "${ZLINK_CONTAINER_SETUP_SECONDS}s" \
       docker create --name "${attempt_name}" -p "127.0.0.1:${host_port}:2379" \
       "${image}" 2>&1)" || create_status=$?
     # Not awk: mawk, the default of Ubuntu and Debian, has no {n,m} intervals.
-    attempt_id="$(printf '%s\n' "${create_output}" | grep -Ex '[0-9a-f]{12,64}' | head -n 1)"
+    attempt_id="$(printf '%s\n' "${create_output}" | grep -Ex '[0-9a-f]{12,64}' | head -n 1 || true)"
+    if [[ "$create_status" == 124 || "$create_status" == 137 ]]; then
+      printf 'Container create did not finish within %s seconds (exit=%s)\n' \
+        "$ZLINK_CONTAINER_SETUP_SECONDS" "$create_status" >&2
+      return "$create_status"
+    fi
     if [[ "${create_status}" != "0" || -z "${attempt_id}" ]]; then
       if zlink_location_is_bind_conflict "${create_output}"; then
         zlink_location_remove_attempt "${attempt_id}" "${attempt_name}"
@@ -154,8 +158,13 @@ zlink_location_start_scoped() {
     fi
 
     start_status=0
-    start_output="$(timeout -k 2s "${ZLINK_RUNNER_LOCATION_DOCKER_TIMEOUT_SECONDS}s" \
+    start_output="$(timeout -k 2s "${ZLINK_CONTAINER_SETUP_SECONDS}s" \
       docker start "${attempt_id}" 2>&1)" || start_status=$?
+    if [[ "$start_status" == 124 || "$start_status" == 137 ]]; then
+      printf 'Container start did not finish within %s seconds (exit=%s)\n' \
+        "$ZLINK_CONTAINER_SETUP_SECONDS" "$start_status" >&2
+      return "$start_status"
+    fi
     if [[ "${start_status}" != "0" ]]; then
       if zlink_location_is_bind_conflict "${start_output}"; then
         zlink_location_remove_attempt "${attempt_id}" "${attempt_name}"
@@ -199,7 +208,7 @@ zlink_sample_start_location() {
   location_namespace="${scope#zlink-location-}-$$-${RANDOM}"
   # One assignment, so that cleanup knows the container as soon as this shell does.
   location_container_id="$(zlink_location_start_scoped "${scope}" "${location_namespace}")" \
-    || return 1
+    || return $?
   location_endpoint="http://127.0.0.1:${location_container_id#* }"
   location_container_id="${location_container_id% *}"
   printf 'location_started container=%s endpoint=%s namespace=%s\n' \

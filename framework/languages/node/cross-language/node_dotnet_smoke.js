@@ -14,6 +14,7 @@ const zlink = require('@zlink-systems/zlink');
 const framework = require('../packages/framework/dist');
 const nestjs = require('../packages/nestjs/dist');
 const { ZLinkRedisLocationStore } = require('../packages/framework-locations-redis/dist');
+const { setupContainer } = require('../../../../scripts/test-container.cjs');
 const repoRoot = path.resolve(__dirname, '../../../..');
 const dotnetTestHostProject = path.join(
   repoRoot,
@@ -1191,37 +1192,19 @@ async function runInTempDir(callback) {
 
 async function startRedisContainer() {
   const name = `zlink-node-dotnet-location-${process.pid}-${Date.now()}`;
-  await runProcess(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--rm',
-      '--tmpfs',
-      '/data',
-      '--name',
-      name,
-      '-p',
-      '127.0.0.1::6379',
-      'redis:7.2-alpine'
-    ],
-    { cwd: repoRoot }
-  );
-  // Address the container by the name we chose. `docker run` writes the pull
-  // progress to stderr when the image is not cached, so its combined output is
-  // not a container id.
-  const portLine = (
-    await runProcess('docker', ['port', name, '6379/tcp'], { cwd: repoRoot, stdoutOnly: true })
-  ).trim();
-  const port = portLine.split(':').at(-1);
-  const endpoint = `127.0.0.1:${port}`;
-  await waitTcp(endpoint, 10000);
-  return {
-    endpoint,
-    async stop() {
-      await runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
-    }
-  };
+  const stop = () => runProcess('docker', ['rm', '-f', '-v', name], { cwd: repoRoot, allowFailure: true });
+  try {
+    await setupContainer([
+      'run', '-d', '--rm', '--tmpfs', '/data', '--name', name, '-p', '127.0.0.1::6379', 'redis:7.2-alpine'
+    ]);
+    const portLine = await runProcess('docker', ['port', name, '6379/tcp'], { cwd: repoRoot, stdoutOnly: true });
+    const endpoint = `127.0.0.1:${portLine.trim().split(':').at(-1)}`;
+    await waitTcp(endpoint, 10000);
+    return { endpoint, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }
 
 async function removeRedisPrefix(endpoint, prefix) {
