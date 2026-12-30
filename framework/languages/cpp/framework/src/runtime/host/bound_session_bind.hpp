@@ -31,7 +31,7 @@ task_t<runtime::host::bound_session_bind_operation_result_t> apply_bound_session
     submit_terminal_reply,
   delay_owner_t &delays,
   std::chrono::milliseconds callback_timeout,
-  std::string mesh_name = {},
-  std::weak_ptr<mesh_node_runtime_t> mesh_node = {});
+  std::string mesh_name,
+  std::weak_ptr<mesh_node_runtime_t> mesh_node);
 
 } // namespace zlink::framework::detail

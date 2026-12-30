@@ -117,8 +117,9 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
                                  5, actor, 11);
     const auto rid = zlink::routing_id_t::from ("session");
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, zlink::routing_id_t::from ("session-owner"), rid, 1, 3, 4, 5, 0, 0, false, {}, 0,
-      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ())));
+      actor, zlink::routing_id_t::from ("session-owner"),
+      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()), rid, 1, 3,
+      4, 5, 0, 0, false, {}, 0));
     const auto connection = owner->sessions ().open (rid.to_hex ());
     const auto [binding_error, binding] = owner->sessions ().bind_remote (
       connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "node"}, 2, 4, {},

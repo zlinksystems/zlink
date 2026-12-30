@@ -585,6 +585,7 @@ class actor_gateway_runtime_t
     result_t<void> record_bound_session_route (
       const actor_ref_t &actor_ref,
       zlink::routing_id_t node_rid,
+      std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry,
       std::optional<zlink::routing_id_t> session_rid = std::nullopt,
       std::uint64_t node_generation = 0,
       std::uint64_t authority_owner_generation = 0,
@@ -594,8 +595,7 @@ class actor_gateway_runtime_t
       std::uint64_t session_sequence = 0,
       bool session_sequence_baseline_unknown = false,
       std::string session_owner_id = {},
-      std::uint64_t session_owner_lease_generation = 0,
-      std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry = {});
+      std::uint64_t session_owner_lease_generation = 0);
     result_t<actor_bound_session_transition_t>
     record_bound_session_route_transition (const actor_ref_t &actor_ref,
                                            actor_bound_session_route_t route,
@@ -639,8 +639,8 @@ class actor_gateway_runtime_t
     bool prepare_session_relocation_target_route (
       const runtime::protocol::session_relocation_route_t &route,
       std::uint64_t target_owner_lease_generation,
-      std::string mesh_name = {},
-      std::weak_ptr<mesh_node_runtime_t> mesh_node = {});
+      std::string mesh_name,
+      std::weak_ptr<mesh_node_runtime_t> mesh_node);
     void stop_bound_session_sends ();
     void unbind_session_stream (
       std::string actor_id,
@@ -672,7 +672,7 @@ class actor_gateway_runtime_t
       const std::shared_ptr<bound_session_replacement_handler_t> &handler);
     bool
     dispatch_bound_session_replaced (const runtime::protocol::bound_session_replaced_t &replacement,
-                                     std::string_view receiving_mesh_name = {}) const;
+                                     std::string_view receiving_mesh_name) const;
     void on_join_spot (actor_gateway_state_t::join_spot_dispatcher_t dispatcher);
     void on_create (actor_gateway_state_t::create_dispatcher_t dispatcher);
     void on_join_entry_spot (actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher);

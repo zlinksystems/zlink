@@ -189,7 +189,7 @@ int server_cases (bool debug,
       std::make_shared<fw::runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"test",
         [&] (fw::service_provider_t &) -> fw::packet_stream_session_t & { return session; }}},
-      std::chrono::milliseconds (30000), mesh, {}, listeners, jobs);
+      std::chrono::milliseconds (30000), {mesh}, {}, listeners, jobs);
     host.bind_monitoring (fw::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
     const auto endpoint =

@@ -174,7 +174,7 @@ int descriptor_unavailable_replacement_records_drop ()
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"drop-session",
         [session] (service_provider_t &) -> packet_stream_session_t & { return *session; }}},
-      std::chrono::seconds (30), mesh, {}, listeners);
+      std::chrono::seconds (30), {mesh}, {}, listeners);
     host.start (provider);
     auto client = connect_loopback (
       endpoint_port (listener_endpoint (*listeners, listener_kind_t::stream, "drop-stream")));
@@ -252,7 +252,7 @@ int transport_bound_close (bool tls, bool remote)
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"close-session",
         [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      30s, mesh, {}, listeners);
+      30s, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;

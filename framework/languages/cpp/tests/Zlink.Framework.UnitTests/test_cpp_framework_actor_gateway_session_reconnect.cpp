@@ -352,7 +352,7 @@ int command_38_rebind_is_owned_only_by_new_connection ()
           protocol::encode_bound_session_bind (outbound));
         const auto session_rid = zlink::routing_id_t::from (received.session_routing_id);
         return gateway.record_bound_session_route (
-          actor, session_owner, session_rid, 11, received.actor.authority_owner_generation,
+          actor, session_owner, {}, session_rid, 11, received.actor.authority_owner_generation,
           received.actor.owner_lease_generation, received.binding.generation, 0, 0);
     };
     const auto bind_through_native_and_38 =

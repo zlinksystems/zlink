@@ -242,8 +242,8 @@ relocation_session_operations (zlink::framework::detail::actor_gateway_runtime_t
       .prepare_relocation_target_route =
         [target_gateway] (const protocol::session_relocation_route_t &route,
                           std::uint64_t owner_lease_generation) mutable {
-            return target_gateway.prepare_session_relocation_target_route (route,
-                                                                           owner_lease_generation);
+            return target_gateway.prepare_session_relocation_target_route (
+              route, owner_lease_generation, {}, {});
         }};
 }
 

@@ -857,6 +857,7 @@ result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_sess
 result_t<void> actor_gateway_runtime_t::record_bound_session_route (
   const actor_ref_t &actor_ref,
   zlink::routing_id_t node_rid,
+  std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry,
   std::optional<zlink::routing_id_t> session_rid,
   std::uint64_t node_generation,
   std::uint64_t authority_owner_generation,
@@ -866,8 +867,7 @@ result_t<void> actor_gateway_runtime_t::record_bound_session_route (
   std::uint64_t session_sequence,
   bool session_sequence_baseline_unknown,
   std::string session_owner_id,
-  std::uint64_t session_owner_lease_generation,
-  std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry)
+  std::uint64_t session_owner_lease_generation)
 {
     actor_bound_session_route_t route{std::move (node_rid),
                                       std::move (session_rid),

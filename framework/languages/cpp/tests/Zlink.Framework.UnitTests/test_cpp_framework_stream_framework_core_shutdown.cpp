@@ -397,7 +397,7 @@ int stream_seal_before_start_prevents_accept ()
       stream_runtime.snapshots (),
       {{"session",
         [&session] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      std::chrono::seconds (30), nullptr, {}, statuses);
+      std::chrono::seconds (30), {}, {}, statuses);
     bool accept_started = false;
     const stream_startup_probe_scope_t probe (
       [&] (stream_startup_event_t event, std::weak_ptr<void>) {
@@ -589,7 +589,7 @@ int stream_core_shutdown_cases (metric_test::provider_t &metric_provider)
           -> zlink::framework::packet_stream_session_t & {
             return provider.get_required<shutdown_failure_session_t> ();
         }}},
-      std::chrono::milliseconds{30'000}, core_mesh, {}, core_listeners);
+      std::chrono::milliseconds{30'000}, {core_mesh}, {}, core_listeners);
     core_host.start (core_provider);
     const auto core_stream_endpoint =
       core_listeners->find (zlink::framework::listener_kind_t::stream, "core-stream")->endpoint;
@@ -733,7 +733,7 @@ int stream_core_shutdown_cases (metric_test::provider_t &metric_provider)
           -> zlink::framework::packet_stream_session_t & {
             return provider.get_required<core_error_close_session_t> ();
         }}},
-      std::chrono::milliseconds{30'000}, error_close_mesh, {}, error_close_listeners);
+      std::chrono::milliseconds{30'000}, {error_close_mesh}, {}, error_close_listeners);
     error_close_host.start (error_close_provider);
     const auto error_close_stream_port = endpoint_port (listener_endpoint (
       *error_close_listeners, zlink::framework::listener_kind_t::stream, "error-close-stream"));

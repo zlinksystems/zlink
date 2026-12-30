@@ -437,13 +437,8 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
     if (!state->accepting_replacements || state->closing.load (std::memory_order_acquire)) {
         return false;
     }
-    std::shared_ptr<detail::mesh_node_runtime_t> mesh_node;
-    if (!receiving_mesh_name.empty ()) {
-        mesh_node = find_mesh_node (receiving_mesh_name);
-    } else if (const auto found = state->actor_bindings.find (replacement.actor_authority.actor_id);
-               found != state->actor_bindings.end ()) {
-        mesh_node = found->second.mesh_node.lock ();
-    }
+    const auto mesh_node =
+      receiving_mesh_name.empty () ? nullptr : find_mesh_node (receiving_mesh_name);
     if (!mesh_node) {
         trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
                            "reason=mesh-mismatch", &_runtime.dispatch_options_ref ());

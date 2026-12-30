@@ -494,7 +494,7 @@ int direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced ()
       state->sync ([&] { return state->actors_by_id.at ("direct-rebind-actor").binding_token; });
     const auto route_owner = zlink::routing_id_t::from ("session-owner");
     const auto route_session = zlink::routing_id_t::from ("same-session-rid");
-    if (!gateway.record_bound_session_route (actor, route_owner, route_session, 11, 13, 17,
+    if (!gateway.record_bound_session_route (actor, route_owner, {}, route_session, 11, 13, 17,
                                              old_token, 0, 0)) {
         return 3;
     }
@@ -509,8 +509,8 @@ int direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced ()
           issued_generation.store (binding_generation, std::memory_order_release);
           binder_entered_source.set_value ();
           release_binder.wait ();
-          auto recorded = gateway.record_bound_session_route (actor, route_owner, route_session, 11,
-                                                              13, 17, binding_generation, 0, 0);
+          auto recorded = gateway.record_bound_session_route (actor, route_owner, {}, route_session,
+                                                              11, 13, 17, binding_generation, 0, 0);
           if (!recorded) {
               return task_t<void> (result_t<void>::failure (
                 recorded.error_kind (),

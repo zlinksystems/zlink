@@ -365,7 +365,7 @@ int reliable_remote_bound_session_push_waits_for_local_transport ()
     const auto actor = test_actor_ref ("actor-owner", "player", "remote-bound-push", 7);
     const auto owner = zlink::routing_id_t::from ("remote-session-owner");
     const auto rid = zlink::routing_id_t::from ("remote-session");
-    if (!gateway.record_bound_session_route (actor, owner, rid, 11, 13, 17, 19))
+    if (!gateway.record_bound_session_route (actor, owner, {}, rid, 11, 13, 17, 19))
         return 1;
 
     auto entered = std::make_shared<std::promise<void>> ();
@@ -445,7 +445,7 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
         gateway.bind_session_stream (actor.key, stream, stream_codec_t::json, stream.session_id (),
                                      generation, ref, 1);
         return static_cast<bool> (gateway.record_bound_session_route (
-          ref, owner, rid, 11, 13, 17, generation, 0, 0, false, {}, 0, registry));
+          ref, owner, registry, rid, 11, 13, 17, generation, 0, 0, false, {}, 0));
     };
     auto current = zlink::routing_id_t::from ("original-session");
     if (!publish (current, 19))
