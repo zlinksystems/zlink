@@ -860,6 +860,7 @@ final class ZLinkLocalSpotMessageFollowTest {
         REMOTE_SPOT,
         MEMBER,
         PER_ACTOR,
+        ARRIVALS,
         ENTRY
     }
 
@@ -873,6 +874,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         "MEMBER,true",
         "PER_ACTOR,false",
         "PER_ACTOR,true",
+        "ARRIVALS,false",
+        "ARRIVALS,true",
         "ENTRY,false",
         "ENTRY,true"
     })
@@ -906,6 +909,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                             ? sourceNode.spotNode().entrySpot()
                             : ZLinkJavaRawSpotNodeTestAccess.localSpot(sourceNode.spotNode(), SPOT);
             var selected = new CompletableFuture<Void>();
+            var resumeArrivals = new CompletableFuture<Void>();
             var release = new CompletableFuture<Void>();
             try (var other =
                             host(
@@ -954,6 +958,15 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                     .inMesh(MESH)
                                                     .submit();
                     await(selected);
+                    if (destination == Destination.ARRIVALS) {
+                        systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess
+                                .holdArrival(
+                                        ZLinkFrameworkRuntimeTestAccess.actors(source),
+                                        ACTOR,
+                                        release,
+                                        resumeArrivals,
+                                        WAIT);
+                    }
                     assertRelocated(relocate(source));
                     if (destination == Destination.LOCAL_SPOT
                             || destination == Destination.REMOTE_SPOT) {
@@ -968,6 +981,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH),
                                     replies::incrementAndGet)) {
                         release.complete(null);
+                        resumeArrivals.complete(null);
                         var result = await(pending);
                         var expected = new Held(TARGET, "selected");
                         if (request) assertEquals(actor ? TARGET : expected, result);
@@ -984,6 +998,7 @@ final class ZLinkLocalSpotMessageFollowTest {
                     }
                 } finally {
                     release.complete(null);
+                    resumeArrivals.complete(null);
                 }
             }
         }

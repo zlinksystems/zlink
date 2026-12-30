@@ -39,7 +39,9 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     private volatile WireRecord acceptedJournalRecord;
     private final String contentType;
     private final Runnable terminalRelease;
-    private RelocationRedirect relocationRedirect;
+    private final RelocationRedirect relocationRedirect;
+    private ZLinkBackendActorReceived redirectOwner = this;
+    private boolean redirectAttempted;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public ZLinkBackendActorReceived(
@@ -314,31 +316,34 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     }
 
     public ZLinkBackendActorReceived copy() {
-        return new ZLinkBackendActorReceived(
-                actor,
-                sourceNodeRid,
-                sourceSessionRid,
-                requestSeq,
-                requestId,
-                flags,
-                Message.from(message),
-                hasMore,
-                acceptedJournalRecordAvailable ? this::acceptedJournalRecord : null,
-                acceptedJournalRecordAvailable,
-                contentType,
-                () -> {},
-                relocationRedirect,
-                receivedAt);
+        var copy =
+                new ZLinkBackendActorReceived(
+                        actor,
+                        sourceNodeRid,
+                        sourceSessionRid,
+                        requestSeq,
+                        requestId,
+                        flags,
+                        Message.from(message),
+                        hasMore,
+                        acceptedJournalRecordAvailable ? this::acceptedJournalRecord : null,
+                        acceptedJournalRecordAvailable,
+                        contentType,
+                        () -> {},
+                        relocationRedirect,
+                        receivedAt);
+        if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
+        return copy;
     }
 
-    /**
-     * The Actor queue owns the sole redirect attempt once it receives this copy. A refusal
-     * propagates to the Spot as the same stale terminal and must not trigger another attempt.
-     */
-    public ZLinkBackendActorReceived copyForActorDispatch() {
-        var dispatched = copy();
-        relocationRedirect = null;
-        return dispatched;
+    /** All copies share one attempt, including a refusal. Never call the relay under the lock. */
+    public boolean tryRedirect(Message payload) {
+        if (relocationRedirect == null) return false;
+        synchronized (redirectOwner) {
+            if (redirectOwner.redirectAttempted) return false;
+            redirectOwner.redirectAttempted = true;
+        }
+        return relocationRedirect.redirect(message, payload);
     }
 
     /** Post-cut re-route hook installed by the mesh ingress, or {@code null}. */

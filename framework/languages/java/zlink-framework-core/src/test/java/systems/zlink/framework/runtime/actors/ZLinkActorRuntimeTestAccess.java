@@ -10,12 +10,43 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollo
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /** Test-only access to package-owned actor runtime state. */
 public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
+
+    /** Keeps the first lookup pending until a real delivery has joined the same arrival line. */
+    public static void holdArrival(
+            ZLinkActorRuntime runtime,
+            String id,
+            CompletableFuture<Void> resume,
+            CompletableFuture<Void> release,
+            Duration timeout)
+            throws Exception {
+        var context = runtime.actorRegistry.currentContext(id);
+        var field = context.getClass().getDeclaredField("arrivals");
+        field.setAccessible(true);
+        var line = (ZLinkActorArrivalLine) field.get(context);
+        var waiting = ZLinkActorArrivalLine.class.getDeclaredField("waiting");
+        waiting.setAccessible(true);
+        var head = new CompletableFuture<ZLinkActorDispatchTarget.QueuedTurn>();
+        line.add(() -> head, ignored -> CompletableFuture.completedFuture(null));
+        release.thenRun(() -> head.complete(null));
+        resume.complete(null);
+        long start = System.nanoTime();
+        for (; ; ) {
+            synchronized (line) {
+                if (((ArrayDeque<?>) waiting.get(line)).size() >= 2) return;
+            }
+            if (System.nanoTime() - start > timeout.toNanos())
+                throw new AssertionError("No Actor arrival");
+            Thread.sleep(1);
+        }
+    }
 
     /** Observe the creation result before delivery checks the discarded caller's turn. */
     public static CompletionStage<?> createBeforeTurnDelivery(

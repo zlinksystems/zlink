@@ -628,10 +628,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             ZLinkBackendActorReceived header,
             ZLinkBackendActorReceived body,
             CompletableFuture<Void> requestAdmission) {
-        var redirect = header.relocationRedirect();
-        if (redirect == null
-                || body == null
-                || !redirect.redirect(header.message(), body.message())) return false;
+        if (body == null || !header.tryRedirect(body.message())) return false;
         if (requestAdmission != null) requestAdmission.complete(null);
         return true;
     }
