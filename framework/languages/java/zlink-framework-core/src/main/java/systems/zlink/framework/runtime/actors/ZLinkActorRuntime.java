@@ -4733,7 +4733,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         DefaultActorContext context = actorRegistry.currentContext(actorId);
         if (context == null) return CompletableFuture.failedFuture(unmanagedActor(actorId));
         try {
-            if (context.arrivals.isEmpty()) {
+            if (context.arrivals.isEmpty() && !context.moving()) {
                 var current =
                         target != null || context.actor() == null
                                 ? target
@@ -5598,6 +5598,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActor actor = entry.actor();
         DefaultActorContext context = entry.context();
         String actorId = actor.context().actorId();
+        if (context.moving()) {
+            context.failMove(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Actor runtime is closing"));
+        }
         var teardown =
                 dispatches.beginTeardown(
                         actorId,
