@@ -570,7 +570,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                   request.actor_generation);
                 const auto staged = actor_gateway.record_bound_session_route (
                   staged_actor, zlink::routing_id_t::from (route.session_owner_node_routing_id),
-                  zlink::routing_id_t::from (route.session_routing_id),
+                  /*session_registry=*/{}, zlink::routing_id_t::from (route.session_routing_id),
                   route.session_owner_node_generation, committed_authority_owner_generation,
                   request.target_owner_lease_generation, route.binding_generation, 0,
                   /*session_sequence=*/0,

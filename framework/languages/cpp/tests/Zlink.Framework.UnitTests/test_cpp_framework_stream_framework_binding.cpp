@@ -174,7 +174,7 @@ int descriptor_unavailable_replacement_records_drop ()
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"drop-session",
         [session] (service_provider_t &) -> packet_stream_session_t & { return *session; }}},
-      std::chrono::seconds (30), mesh, {}, listeners);
+      std::chrono::seconds (30), {mesh}, {}, listeners);
     host.start (provider);
     auto client = connect_loopback (
       endpoint_port (listener_endpoint (*listeners, listener_kind_t::stream, "drop-stream")));
@@ -188,7 +188,7 @@ int descriptor_unavailable_replacement_records_drop ()
           {mesh->status ().routing_id ().to_bytes (), mesh->status ().lifecycle_generation (),
            "owner", 19, connected.get ().to_bytes (), 23}};
         if (provider.get_required<detail::actor_gateway_runtime_t> ()
-              .dispatch_bound_session_replaced (notice))
+              .dispatch_bound_session_replaced (notice, mesh->mesh_name ()))
             result = 2;
         test::acknowledge_delivery ();
         if (*drops != 1)
@@ -252,7 +252,7 @@ int transport_bound_close (bool tls, bool remote)
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"close-session",
         [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      30s, mesh, {}, listeners);
+      30s, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;
@@ -292,8 +292,12 @@ int transport_bound_close (bool tls, bool remote)
     const auto rid = stream.routing_id ().value ();
     auto &sessions = mesh->native_node ().sessions ();
     const auto status = mesh->native_node ().status ();
-    const stateful::stream_connection_t connection{rid.to_hex (), 1, mesh->routing_id (),
-                                                   status.lifecycle_generation ()};
+    const auto opened_connection =
+      runtime::stream_host_service_test_access_t::open_mesh_connection (host, rid,
+                                                                        mesh->mesh_name ());
+    if (!opened_connection)
+        return 343;
+    const auto connection = *opened_connection;
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor,   "close-actor", 7, 11, "player",
       status.routing_id ().to_string ()};

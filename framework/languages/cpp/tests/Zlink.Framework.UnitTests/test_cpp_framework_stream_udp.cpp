@@ -176,7 +176,7 @@ class reliable_session_t final : public session_t
             using namespace zlink::framework::runtime::stateful;
             _registry = std::make_shared<stream_session_registry_t> (
               [] (const std::string &) { return std::optional<object_ref_t>{}; });
-            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {}, _registry);
+            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {});
         }
 #endif
         co_await stream.actors ().bind (actor).async ();
@@ -193,8 +193,8 @@ class reliable_session_t final : public session_t
             const auto [error, binding] = _registry->bind_remote (connection, ref, 1, 1, {}, token);
             require (error == stateful_error_t::none, "register bound STREAM for push");
             require (static_cast<bool> (_gateway.record_bound_session_route (
-                       actor, zlink::routing_id_t::from ("node"), rid, 1, 1, 1,
-                       binding.binding_generation)),
+                       actor, zlink::routing_id_t::from ("node"), _registry, rid, 1, 1, 1,
+                       binding.binding_generation, 0, 0, false, {}, 0)),
                      "publish bound STREAM route");
             using zlink::framework::runtime::stream_host_service_test_access_t;
             const auto arm_probe = [&] {
@@ -328,7 +328,7 @@ void reliable_send (std::string_view scheme,
                 throw std::runtime_error ("factory failure");
             return session;
         }}},
-      1s, nullptr, {}, statuses, jobs);
+      1s, {}, {}, statuses, jobs);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     session.backpressure_host = &host;
 #endif
@@ -934,7 +934,7 @@ void remote_send ()
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
                                                  "remote-actor", 1);
     gateway
-      .record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+      .record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
                                    zlink::routing_id_t::from ("session"), 1, 1, 1, 1)
       .value ();
     std::promise<bool> delivered;

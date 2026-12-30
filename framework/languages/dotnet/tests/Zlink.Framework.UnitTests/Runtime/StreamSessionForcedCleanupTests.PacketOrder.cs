@@ -130,7 +130,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.EmitDisconnected(peer);
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
         await fixture.AdmitAsync(peer, "during-disconnect");
-        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+        // The reader reserves a permit before it reads the unidentified barrier packet.
+        // Check for a leak once that reservation has been returned, still holding disconnect.
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
 
         await hold.ReleaseCallbackAsync();
         var barrier = RoutingId.From("packet-order-disconnected-packet-barrier");
@@ -454,7 +456,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         time.Advance(TimeSpan.FromMilliseconds(4998));
         var live = RoutingId.From("live");
         await fixture.ConnectAsync(live);
-        await fixture.WaitForEmptyMonitorAsync();
+        // The last Connect can consume the entire receive budget. In either
+        // case, wait for the following poll before advancing the expiry clock.
+        await fixture.WaitForMonitorAfterReadAsync();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var counts = new ConcurrentQueue<long>();
@@ -672,8 +676,8 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         internal Task WaitForEventsAsync(int count) => _monitor.WaitReceivedAsync(count);
 
-        internal Task WaitForEmptyMonitorAsync() =>
-            WaitUntilAsync(() => _monitor.EmptyPollCount > 0);
+        internal Task WaitForMonitorAfterReadAsync() =>
+            _monitor.WaitingAfterRead.Task.WaitAsync(PacketOrderWait);
 
         internal Task WaitForMonitorAsync() => WaitUntilAsync(() => _monitor.WaitCount > 0);
 

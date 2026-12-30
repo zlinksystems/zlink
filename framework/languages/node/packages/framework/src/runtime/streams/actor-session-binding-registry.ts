@@ -159,6 +159,7 @@ export class ZLinkActorSessionBindingRegistry<
 > {
   readonly lane = new ZLinkStateLane();
   private readonly routes = new Map<string, ZLinkActorSessionRoute<TContext, TActor>>();
+  private readonly closingAfterSealTimeoutContexts = new WeakSet<TContext>();
   readonly nextActorSlots = new WeakMap<TContext, number>();
   private readonly sealWaiters = new Map<
     string,
@@ -230,6 +231,12 @@ export class ZLinkActorSessionBindingRegistry<
     sessionIdentity?: RoutingId,
     commitActor?: () => void
   ): void {
+    if (this.closingAfterSealTimeoutContexts.has(context)) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Session is closed while installing an Actor binding for '${actor.actorId}'.`
+      );
+    }
     const current = this.routes.get(actor.actorId);
     if (current !== previous) {
       throw createInternalFrameworkException(
@@ -270,7 +277,9 @@ export class ZLinkActorSessionBindingRegistry<
           actor.actorId,
           previous.context,
           previous.bindingToken,
-          ZLinkActorSessionBindingTermination.BindingEnd
+          this.closingAfterSealTimeoutContexts.has(previous.context)
+            ? ZLinkActorSessionBindingTermination.PhysicalDisconnect
+            : ZLinkActorSessionBindingTermination.BindingEnd
         );
         void unbound?.catch((error) =>
           this.errorSink?.()?.reportRuntimeTaskException('retired session actor unbound', error)
@@ -419,11 +428,46 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private findCore(actorId: string): TActor | undefined {
-    return this.routes.get(actorId)?.actor;
+    return this.openRouteCore(actorId)?.actor;
   }
 
   async route(actorId: string): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
     return await this.lane.run(() => this.routeCore(actorId));
+  }
+
+  /** Selects the current route unfiltered, for replacement (§13) and physical cleanup (§8.1). */
+  async currentRoute(
+    actorId: string
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() => this.routes.get(actorId));
+  }
+
+  /** Reports whether this Session stopped admitting binds after a relocation seal timeout (§8.1). */
+  async isSessionClosingAfterSealTimeout(context: TContext): Promise<boolean> {
+    return await this.lane.run(() => this.closingAfterSealTimeoutContexts.has(context));
+  }
+
+  /** Selects the exact physical route even while closing after a seal timeout (§8.1). */
+  async routeForPhysicalDisconnect(
+    actorId: string
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() => this.routes.get(actorId));
+  }
+
+  /** Selects the exact binding for physical Session close after relocation failure (§8.1). */
+  async routeForSessionClose(
+    actorId: string,
+    sessionRid: RoutingId,
+    bindingGeneration?: bigint
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() => {
+      const route = this.routes.get(actorId);
+      const generation = route?.actor.ref.bindingGeneration;
+      return routingIdsEqual(route?.sessionIdentity, sessionRid) &&
+        (bindingGeneration === undefined || generation === bindingGeneration)
+        ? route
+        : undefined;
+    });
   }
 
   async submitReply<T>(
@@ -432,11 +476,15 @@ export class ZLinkActorSessionBindingRegistry<
     submit: (header: ZLinkStreamFrameHeader) => Promise<T>
   ): Promise<T> {
     const { submission } = await this.lane.run(() => {
-      const current =
-        header.actorSlot === undefined ||
-        [...this.routes.values()].some(
-          (route) => route.context === context && route.actorSlot === header.actorSlot
-        );
+      let current = header.actorSlot === undefined;
+      if (!current && !this.closingAfterSealTimeoutContexts.has(context)) {
+        for (const route of this.routes.values()) {
+          if (route.context === context && route.actorSlot === header.actorSlot) {
+            current = true;
+            break;
+          }
+        }
+      }
       return {
         submission: submit(
           current
@@ -484,8 +532,15 @@ export class ZLinkActorSessionBindingRegistry<
     });
   }
 
+  private openRouteCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
+    const route = this.routes.get(actorId);
+    return route !== undefined && !this.closingAfterSealTimeoutContexts.has(route.context)
+      ? route
+      : undefined;
+  }
+
   private routeCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
-    return this.routes.get(actorId);
+    return this.openRouteCore(actorId);
   }
 
   async capturePendingReplyClaim(
@@ -503,7 +558,7 @@ export class ZLinkActorSessionBindingRegistry<
     actor: ZLinkActorSessionBindingActor,
     bindingToken: string
   ): { readonly context: TContext } | undefined {
-    const route = this.routes.get(actorId);
+    const route = this.openRouteCore(actorId);
     if (route === undefined || route.actor !== actor || route.bindingToken !== bindingToken) {
       return undefined;
     }
@@ -606,7 +661,7 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private requireRouteCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> {
-    const route = this.routes.get(actorId);
+    const route = this.openRouteCore(actorId);
     if (route !== undefined) {
       return route;
     }
@@ -899,7 +954,12 @@ export class ZLinkActorSessionBindingRegistry<
     // A closed transport cannot participate in a new relocation while §7
     // retains its binding for a pending disconnect callback.
     const current = this.routes.get(actorId);
-    const route = current?.context.transportClosed === true ? undefined : current;
+    const route =
+      current === undefined ||
+      current.context.transportClosed === true ||
+      this.closingAfterSealTimeoutContexts.has(current.context)
+        ? undefined
+        : current;
     const bindingResult = route?.sessionRelocationResult;
     const recorded =
       this.absentSessionRelocationResults.get(key)?.result ??
@@ -1232,9 +1292,23 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private clearRelocationCore(actorId: string, error: unknown, sealId?: string): void {
-    const result = this.routes.get(actorId)?.sessionRelocationResult;
+    const route = this.routes.get(actorId);
+    const result = route?.sessionRelocationResult;
     if (sealId !== undefined && (result?.key !== sealId || result.seal?.phase === 'terminal'))
       return;
+    const isSealTimeout =
+      sealId !== undefined &&
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded;
+    if (isSealTimeout && route !== undefined) {
+      this.closingAfterSealTimeoutContexts.add(route.context);
+      for (const candidate of this.routes.values()) {
+        if (candidate.context === route.context && candidate.actor.actorId !== actorId) {
+          candidate.sealId = undefined;
+          this.rejectSealWaiters(candidate.actor.actorId, error, 'target_closed');
+        }
+      }
+    }
     const queue = this.relocations.get(actorId);
     if (queue === undefined) return;
     this.rejectSealWaiters(

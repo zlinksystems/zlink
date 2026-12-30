@@ -103,7 +103,7 @@ bool check_bound_session_send_name (serializer_registry_t &serializers)
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("bound-owner"),
                                                          "bound-actor", "bound-id", 1);
-    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"), {},
                                              zlink::routing_id_t::from ("session"), 11, 13, 17, 19))
         return false;
     gateway.on_bound_session_send ([&] (const actor_ref_t &,

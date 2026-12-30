@@ -19,8 +19,7 @@ namespace zlink::framework::detail
 {
 
 void app_state_t::framework_assembly_t::register_location_services (
-  const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer,
-  const std::shared_ptr<std::string> &actor_mesh_name)
+  const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer)
 {
     auto &options = _options;
     const auto &_state = _app_state;
@@ -140,11 +139,11 @@ void app_state_t::framework_assembly_t::register_location_services (
         }
         if (!_state->services.contains (std::type_index (typeid (actor_directory_t)))) {
             _state->services.add_factory<actor_directory_t> (
-              [actor_location_observer, actor_mesh_name] (service_provider_t &provider) {
+              [actor_location_observer] (service_provider_t &provider) {
                   return std::shared_ptr<actor_directory_t> (
                     std::make_shared<detail::store_actor_directory_t> (
                       provider.get_required<runtime::live_location_reader_t> (),
-                      actor_location_observer, actor_mesh_name));
+                      actor_location_observer));
               },
               service_lifetime_t::singleton);
         }

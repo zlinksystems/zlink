@@ -98,8 +98,8 @@ void verify_session_relocation_gateway_commit_is_atomic ()
                                        [] (std::string, stream_codec_t, const zlink::message_t &) {
                                            return task_t<void> (result_t<void>::success ());
                                        }));
-    assert (
-      gateway.record_bound_session_route (source, session_owner, session, 5, 11, 13, 17, 0, 19));
+    assert (gateway.record_bound_session_route (source, session_owner, {}, session, 5, 11, 13, 17,
+                                                0, 19));
 
     const stateful::stream_binding_t previous{
       {session.to_string (), 3},

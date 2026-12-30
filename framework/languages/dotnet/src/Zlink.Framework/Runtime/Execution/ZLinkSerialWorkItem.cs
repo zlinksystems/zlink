@@ -265,6 +265,26 @@ internal sealed class ZLinkSerialWorkItem
         };
     }
 
+    internal void FailBeforeExecution(Exception error)
+    {
+        try
+        {
+            _relocationRelease?.Invoke();
+        }
+        finally
+        {
+            try
+            {
+                ReleaseTerminal(error);
+            }
+            finally
+            {
+                _completion!.TrySetException(error);
+                _ = _completion.Task.Exception;
+            }
+        }
+    }
+
     public void ReleaseForRelocation(Action<Exception> onUnhandledException)
     {
         try
@@ -285,7 +305,8 @@ internal sealed class ZLinkSerialWorkItem
     public async ValueTask<ZLinkSerialWorkItemResult> InvokeAsync(
         Action<Exception> onUnhandledException,
         CancellationToken cancellationToken,
-        ZLinkSerialTurn turn
+        ZLinkSerialTurn turn,
+        Exception? poolFailure = null
     )
     {
         var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
@@ -293,6 +314,23 @@ internal sealed class ZLinkSerialWorkItem
             return ZLinkSerialWorkItemResult.Paused;
         if (executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
             executionStatus = ZLinkObjectExecutionStatus.Stopped;
+        if (
+            executionStatus == ZLinkObjectExecutionStatus.Allowed
+            && poolFailure is not null
+            && Resume is null
+            && Lane == ZLinkSerialWorkLane.Application
+            && ReservationHeld
+        )
+        {
+            FailBeforeExecution(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InternalFailure,
+                    "The execution pool failed.",
+                    innerException: poolFailure
+                )
+            );
+            return ZLinkSerialWorkItemResult.Completed;
+        }
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
             _relocationRelease?.Invoke();

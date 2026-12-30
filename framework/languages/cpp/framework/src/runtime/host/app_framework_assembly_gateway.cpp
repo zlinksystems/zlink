@@ -25,7 +25,6 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
     const auto &_state = _app_state;
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
     const auto location_runtime = assembly.location_runtime;
-    const auto &application_mesh_registration = assembly.application_mesh_registration;
     const auto &application_mesh_name = assembly.application_mesh_name;
     if (location_runtime && !mesh_nodes.empty ()) {
         const auto application_mesh_it =
@@ -56,9 +55,9 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                      "Actor creation was rejected");
           });
-        detail::configure_app_actor_gateway (_state.get (), options, actor_gateway_runtime,
-                                             mesh_node_service, application_mesh, weak_mesh_nodes,
-                                             request_timeout, application_mesh_registration);
+        detail::configure_app_actor_gateway (
+          _state.get (), options, actor_gateway_runtime, mesh_node_service, application_mesh,
+          mesh_nodes, assembly.mesh_node_registrations, weak_mesh_nodes, request_timeout);
     }
 }
 

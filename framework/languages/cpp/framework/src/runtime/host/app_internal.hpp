@@ -267,10 +267,10 @@ void configure_app_actor_gateway (
   actor_gateway_runtime_t &actor_gateway_runtime,
   runtime::mesh_node_host_service_t *mesh_node_service,
   const std::shared_ptr<mesh_node_runtime_t> &application_mesh,
+  const std::vector<std::shared_ptr<mesh_node_runtime_t>> &mesh_nodes,
+  const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
   std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes,
-  const std::chrono::seconds request_timeout,
-  const std::vector<std::shared_ptr<mesh_node_builder_state_t>>::iterator
-    &application_mesh_registration);
+  const std::chrono::seconds request_timeout);
 
 void configure_app_instance_spot (
   app_state_t *_state,

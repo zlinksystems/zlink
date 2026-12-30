@@ -95,7 +95,7 @@ test(
       packetName: 'Ask'
     })(AskHandler);
 
-    async function startNode(role, targetEndpoint) {
+    async function startNode(role) {
       const routingId =
         role === 'owner'
           ? ownerRoutingId
@@ -130,9 +130,6 @@ test(
           .addActorFactory('player', Factory, (factory) => factory.preserveStateWith(Adapter));
       } else {
         mesh.objects().client();
-      }
-      if (role !== 'owner') {
-        mesh.peerConnections().connect(ownerRoutingId, targetEndpoint);
       }
       class App {}
       Module({
@@ -190,11 +187,11 @@ test(
     });
 
     const owner = await startNode('owner');
-    const ownerDescriptor = await waitForOwnerDescriptor(owner);
+    await waitForOwnerDescriptor(owner);
     const actors = owner.get(n.ZLINK_ACTOR_MANAGER);
     await actors.getOrCreate('alice', 'player').inMesh(meshName).submit();
 
-    const requester = await startNode('requester', ownerDescriptor.endpoint);
+    const requester = await startNode('requester');
     await waitForOwnerPeer(requester);
     const actorClient = requester.get(n.ZLINK_ACTOR_CLIENT);
     const routeIsCached = () =>
@@ -215,14 +212,14 @@ test(
     assert.notEqual(second.generation, first.generation);
     assert.equal(sentGeneration, second.generation);
 
-    const followCaller = await startNode('follow', ownerDescriptor.endpoint);
+    const followCaller = await startNode('follow');
     await waitForOwnerPeer(followCaller);
     const followClient = followCaller.get(n.ZLINK_ACTOR_CLIENT);
     assert.equal(
       (await followClient.requestToActor('alice', new Ask('incarnation')).submit()).generation,
       second.generation
     );
-    const target = await startNode('target', ownerDescriptor.endpoint);
+    const target = await startNode('target');
     await waitForOwnerPeer(target);
 
     const open = ServiceRelocationObjectRestoreOwner.prototype.openAdmission;
