@@ -2743,8 +2743,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     .handle(
                             (current, failure) ->
                                     failure == null
-                                            && current instanceof ZLinkAuthoritySnapshot live
-                                            && live.objectGeneration() > old.objectGeneration())
+                                            && (current instanceof ZLinkAuthorityMissing
+                                                    || (current
+                                                                    instanceof
+                                                                    ZLinkAuthoritySnapshot live
+                                                            && live.objectGeneration()
+                                                                    > old.objectGeneration())))
                     .thenCompose(
                             newer ->
                                     newer

@@ -3646,41 +3646,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // A provider may throw cancellation before returning its stage.
         var read =
                 settleEndedSpotCreation(envelope.targetSpotId())
-                        .handle(
-                                (settled, failure) -> {
-                                    if (failure == null) {
-                                        return store.read(
+                        .thenCompose(
+                                ignored ->
+                                        store.read(
                                                 key,
-                                                envelope.request() ? cancellation : () -> false);
-                                    }
-                                    Throwable cause = unwrapCompletion(failure);
-                                    if (!(cause instanceof ZLinkFrameworkException framework)
-                                            || framework.kind()
-                                                    != ZLinkFrameworkErrorKind.UNAVAILABLE) {
-                                        return CompletableFuture
-                                                .<systems.zlink.framework.runtime.internal.locations
-                                                                .ZLinkAuthorityReadResult>
-                                                        failedFuture(cause);
-                                    }
-                                    return store.read(
-                                                    key,
-                                                    envelope.request() ? cancellation : () -> false)
-                                            .thenCompose(
-                                                    current ->
-                                                            current
-                                                                            instanceof
-                                                                            systems.zlink.framework
-                                                                                    .runtime
-                                                                                    .internal
-                                                                                    .locations
-                                                                                    .ZLinkAuthorityMissing
-                                                                    ? CompletableFuture
-                                                                            .completedFuture(
-                                                                                    current)
-                                                                    : CompletableFuture
-                                                                            .failedFuture(cause));
-                                })
-                        .thenCompose(stage -> stage)
+                                                envelope.request() ? cancellation : () -> false))
                         .exceptionallyCompose(
                                 failure ->
                                         CompletableFuture.failedFuture(

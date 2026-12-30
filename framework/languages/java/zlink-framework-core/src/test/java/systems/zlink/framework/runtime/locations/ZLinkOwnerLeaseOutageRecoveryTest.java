@@ -1359,26 +1359,32 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, f.locations.settleEndedCreation(key));
             var prior = f.calls;
             try {
-                for (var unknown :
-                        java.util.List.of(
-                                CompletableFuture.failedFuture(
-                                        new IllegalStateException("read lost")),
-                                CompletableFuture.completedFuture(
-                                        new ZLinkAuthorityMissing(java.time.Instant.now())))) {
-                    var read = new CompletableFuture<Void>();
-                    f.calls =
-                            (host, method, arguments, call) -> {
-                                if (method.equals("read") && key.equals(arguments[0])) {
-                                    read.complete(null);
-                                    return unknown;
-                                }
-                                return call.get();
-                            };
-                    assertFails(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            f.locations.settleEndedCreation(key));
-                    assertTrue(read.isDone());
-                }
+                var readFailed = new CompletableFuture<Void>();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                readFailed.complete(null);
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException("read lost"));
+                            }
+                            return call.get();
+                        };
+                assertFails(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, f.locations.settleEndedCreation(key));
+                assertTrue(readFailed.isDone());
+
+                var readMissing = new CompletableFuture<Void>();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                readMissing.complete(null);
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkAuthorityMissing(java.time.Instant.now()));
+                            }
+                            return call.get();
+                        };
+                get(f.locations.settleEndedCreation(key));
+                assertTrue(readMissing.isDone());
             } finally {
                 f.calls = prior;
                 handling.release().complete(null);
