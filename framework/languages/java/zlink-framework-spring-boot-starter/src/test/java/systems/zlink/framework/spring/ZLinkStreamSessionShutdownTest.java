@@ -49,28 +49,26 @@ final class ZLinkStreamSessionShutdownTest {
     private static final Duration CONNECT_LIMIT = Duration.ofSeconds(10);
 
     @Test
-    void deadlineStopsHostWhileConnectedCallbackIsPending() throws Exception {
+    void shutdownWaitsForConnectedCallbackAfterDeadline() throws Exception {
         var deadline = Duration.ofMillis(500);
         try (var fixture = new Fixture(false)) {
             fixture.pauseConnectorReceive();
             var lateSend = fixture.session.client().send(new ProbePacket("late"));
             var shutdown = fixture.host.shutdown(deadline).toCompletableFuture();
-            ZLinkFrameworkTerminationResult result;
-            try {
-                result = shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException failure) {
-                throw new AssertionError("Shutdown still pending after the host deadline", failure);
-            }
+            assertThrows(
+                    TimeoutException.class,
+                    () -> shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS));
+            assertEquals(List.of(), fixture.probe.callbacks);
+            fixture.probe.release.complete(null);
+            var result = await(shutdown);
             assertEquals(
                     new ZLinkFrameworkTerminationResult(
                             ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
                             ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED),
                     result);
-            assertEquals(List.of(), fixture.probe.callbacks);
             fixture.resumeConnector.complete(null);
             await(fixture.probe.disconnected);
 
-            fixture.probe.release.complete(null);
             await(fixture.probe.finished);
             var send = assertThrows(ExecutionException.class, () -> await(lateSend.submit()));
             assertEquals(
@@ -78,6 +76,15 @@ final class ZLinkStreamSessionShutdownTest {
                     assertInstanceOf(ZLinkFrameworkException.class, send.getCause()).kind());
             await(fixture.session.close());
             assertEquals(List.of("connected"), fixture.probe.callbacks);
+        }
+    }
+
+    @Test
+    void connectedErrorReleasesItsTurn() throws Exception {
+        try (var fixture = new Fixture(false, "ws", true)) {
+            fixture.probe.release.complete(null);
+            await(fixture.probe.finished);
+            await(fixture.host.shutdown(DEADLINE));
         }
     }
 
@@ -128,6 +135,7 @@ final class ZLinkStreamSessionShutdownTest {
     public record ProbePacket(String value) {}
 
     public static final class Probe {
+        boolean failConnected;
         final CompletableFuture<ZLinkSessionContext> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
         final CompletableFuture<Void> finished = new CompletableFuture<>();
@@ -154,6 +162,11 @@ final class ZLinkStreamSessionShutdownTest {
         @Override
         public CompletionStage<Void> onConnected() {
             probe.entered.complete(context);
+            if (probe.failConnected) {
+                probe.release.join();
+                probe.finished.complete(null);
+                throw new AssertionError("connected failed");
+            }
             return probe.release.thenRun(
                     () -> {
                         probe.callbacks.add("connected");
@@ -217,6 +230,11 @@ final class ZLinkStreamSessionShutdownTest {
         }
 
         Fixture(boolean registerSpot, String scheme) throws Exception {
+            this(registerSpot, scheme, false);
+        }
+
+        Fixture(boolean registerSpot, String scheme, boolean failConnected) throws Exception {
+            probe.failConnected = failConnected;
             try {
                 app.registerBean(Probe.class, () -> probe);
                 app.registerBean(

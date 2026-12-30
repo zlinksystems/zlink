@@ -893,6 +893,18 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             wake
         );
 
+    internal void CollectRunning(List<string> items)
+    {
+        _queue.CollectRunning(items, _activation.SpotId, "spot");
+        RunBarrierState(() =>
+        {
+            foreach (var (id, lane) in _actorLanes)
+                lane.CollectRunning(items, id.ToString(), "actor");
+            foreach (var (name, lane) in _timerLanes)
+                lane.CollectRunning(items, _activation.SpotId, $"timer {name}");
+        });
+    }
+
     private void ScheduleAllLanesOnStateLane()
     {
         _queue.SchedulePendingWork();

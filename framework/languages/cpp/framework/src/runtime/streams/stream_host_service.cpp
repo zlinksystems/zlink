@@ -697,6 +697,23 @@ bool stream_host_service_t::wait_for_accepted_callbacks_until (
     });
 }
 
+std::string stream_host_service_t::running_application ()
+{
+    std::string record;
+    for (auto &listener : listener_snapshot ())
+        if (listener)
+            record += listener->running_application ();
+    return record;
+}
+
+void stream_host_service_t::wait_for_application_return () noexcept
+{
+    for (const auto &listener : listener_snapshot ()) {
+        if (listener)
+            _runtime_failures->capture ([&] { listener->wait_for_application_return (); });
+    }
+}
+
 bool stream_host_service_t::drain_sessions_until (
   std::chrono::steady_clock::time_point deadline) noexcept
 {

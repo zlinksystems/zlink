@@ -70,7 +70,7 @@ internal abstract partial class ZLinkSpotActivation
             ValueTask Submit(CancellationToken _)
             {
                 using var suppressed = ZLinkSerialTurn.Suppress();
-                var pending = RunLeaveWithLeaseAsync(actor, Release, _runtime.ShutdownToken);
+                var pending = RunLeaveWithLeaseAsync(actor, Release);
                 return cancellationToken.CanBeCanceled && !pending.IsCompleted
                     ? new ValueTask(pending.AsTask().WaitAsync(cancellationToken))
                     : pending;
@@ -87,14 +87,15 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    private async ValueTask RunLeaveWithLeaseAsync(
-        IZLinkActor actor,
-        Action release,
-        CancellationToken cancellationToken
-    )
+    private async ValueTask RunLeaveWithLeaseAsync(IZLinkActor actor, Action release)
     {
         try
         {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+                _runtime.ShutdownToken,
+                _runtime.ForceStopToken
+            );
+            var cancellationToken = lifetime.Token;
             if (ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this))
                 await LeaveActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
             else

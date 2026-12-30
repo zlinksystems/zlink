@@ -5,6 +5,8 @@ const test = require('node:test');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { Message } = require('@zlink-systems/zlink');
+const telemetry = require('./helpers/telemetry-log-capture');
+test.after(() => telemetry.close());
 const internal = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
@@ -58,7 +60,8 @@ function holdRequest(actorHandoff, { route }) {
 async function destroyedAfterJoin(t) {
   const clock = fixedRidHostClock(t);
   const provider = new internal.ZLinkInMemoryProviderLocationStore();
-  const joined = { source: deferred(), target: deferred() };
+  const targetJoined = deferred();
+  const sourceCompletions = [];
   const releaseReads = deferred();
   const cleanups = [];
   const left = deferred();
@@ -77,7 +80,8 @@ async function destroyedAfterJoin(t) {
     }
 
     onJoinCompleted(completion) {
-      joined[this.role].resolve(completion);
+      if (this.role === 'source') sourceCompletions.push(completion);
+      else targetJoined.resolve(completion);
     }
   }
   class Factory {
@@ -132,6 +136,7 @@ async function destroyedAfterJoin(t) {
     const builder = nest
       .zlinkFramework()
       .addLocationStore(provider);
+    builder.configureDispatch().messageFlow('normal');
     builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);
     route.channel(mesh).server();
@@ -249,7 +254,8 @@ async function destroyedAfterJoin(t) {
     .packetName('Move')
     .submit();
   await settling.promise;
-  assert.equal((await joined.target.promise).status, 'accepted');
+  const accepted = await targetJoined.promise;
+  assert.equal(accepted.status, 'accepted');
   const notice = await noticeArrived.promise;
   await target.app.get(nest.ZLINK_SPOT_OUTBOUND).requestToSpot('room', new Leave()).submit();
   const targetState = target.host.actorManager.getState(actorId);
@@ -281,7 +287,8 @@ async function destroyedAfterJoin(t) {
     request,
     settled: settled.promise,
     left: left.promise,
-    sourceJoined: joined.source.promise,
+    sourceCompletions,
+    operationId: accepted.operationId,
     notice,
     deliver: (value = notice) => accept(...value),
     leaves: () => leaves,
@@ -426,15 +433,22 @@ test('a leave notice of another move does not confirm the Join', timeout, async 
   await assertLost(move);
 });
 
-test('a host stop ends the wait for a leave notice', timeout, async (t) => {
+test('a host stop records an unconfirmed Join without a source completion', timeout, async (t) => {
+  await telemetry.observed();
+  telemetry.reset();
   const move = await destroyedAfterJoin(t);
   await move.waits();
   const stopped = await move.source.host.shutdown({ deadlineMs: 400 });
   assert.equal(stopped.outcome, internal.ZLinkFrameworkTerminationOutcome.ForceStopped);
   assert.equal((await move.settled).name, 'ZLinkFrameworkException');
-  const completion = await move.sourceJoined;
-  assert.equal(completion.status, 'failed');
-  assert.equal(completion.kind, Unavailable);
+  await telemetry.observed();
+  const errors = telemetry.records.filter(
+    (record) => record.eventId === 'zlink.dispatch_error' && record.packetName === 'JoinSpot'
+  );
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].actorId, actorId);
+  assert.equal(errors[0].correlationId, `${move.operationId.high}:${move.operationId.low}`);
+  assert.deepEqual(move.sourceCompletions, []);
   assertEnded(await move.queued);
   assert.equal(move.leaves(), 0);
 });

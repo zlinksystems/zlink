@@ -1038,6 +1038,37 @@ class serial_turn_handle_impl_t final
         return true;
     }
 
+    void begin_observation ()
+    {
+        if (is_resume () || _previous)
+            return;
+        _started = std::chrono::steady_clock::now ();
+        if (!_queue.owns_shared_gate ())
+            return;
+        _previous = &_queue._running;
+        auto *next = _previous->load (std::memory_order_relaxed);
+        _next.store (next, std::memory_order_relaxed);
+        if (next)
+            next->_previous = &_next;
+        _previous->store (this, std::memory_order_release);
+    }
+
+    void end_observation ()
+    {
+        if (!_previous)
+            return;
+        // The execution gate is the sole writer. A reader already holding
+        // this pointer must acquire its strong reference before we return.
+        auto *next = _next.load (std::memory_order_relaxed);
+        if (next)
+            next->_previous = _previous;
+        _previous->store (next);
+        _previous = nullptr;
+        if (_queue._sampling.load ()) {
+            std::lock_guard lock (_queue._mutex);
+        }
+    }
+
     void finish_handler_owned (std::function<void ()> completion, bool succeeded)
     {
         {
@@ -1064,6 +1095,7 @@ class serial_turn_handle_impl_t final
             if (!owner)
                 owner = chain_locked (false);
         }
+        end_observation ();
         if (owner)
             owner->finish ();
         // A barrier retains its executing turn while pending. Its origin
@@ -1136,6 +1168,9 @@ class serial_turn_handle_impl_t final
     // Completion can outlive removal from the Actor executor snapshot.
     std::shared_ptr<serial_execution_queue_t> _queue_owner;
     std::string _name;
+    std::chrono::steady_clock::time_point _started{};
+    std::atomic<serial_turn_handle_impl_t *> _next{nullptr};
+    std::atomic<serial_turn_handle_impl_t *> *_previous = nullptr;
     serial_work_lane_t _lane = serial_work_lane_t::application;
     mutable std::stop_source _wait_stop{std::nostopstate};
     mutable std::mutex _mutex;
@@ -2810,6 +2845,48 @@ void serial_execution_queue_t::close_locked (execution_status_t status)
     }
 }
 
+std::string serial_execution_queue_t::running_application (std::string owner)
+{
+    auto describe = [owner = std::move (owner)] (const auto &turn) -> std::string {
+        if (!turn)
+            return {};
+        auto root = turn->handler ();
+        if (!root || root->_started == std::chrono::steady_clock::time_point{})
+            return {};
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - root->_started);
+        return " [" + owner
+               + (root->_lane == serial_work_lane_t::lifecycle ? " lifecycle " : " handler ")
+               + (root->_name.empty () ? "callback" : root->_name) + " "
+               + std::to_string (elapsed.count ()) + "ms]";
+    };
+    if (owns_shared_gate ()) {
+        std::vector<std::shared_ptr<serial_turn_handle_impl_t>> turns;
+        {
+            std::lock_guard lock (_mutex);
+            _sampling.store (true);
+            struct sampling_guard_t
+            {
+                std::atomic_bool &sampling;
+                ~sampling_guard_t () { sampling.store (false); }
+            } guard{_sampling};
+            for (auto *turn = _running.load (); turn; turn = turn->_next.load ())
+                turns.push_back (turn->shared_from_this ());
+        }
+        std::string record;
+        for (const auto &turn : turns)
+            record += describe (turn);
+        return record;
+    }
+    std::lock_guard lock (_mutex);
+    std::string record;
+    for (const auto &entry : _handler_turns)
+        record += describe (entry.turn);
+    if (_suspended_lifecycle)
+        record += describe (_suspended_lifecycle->turn);
+    return record;
+}
+
 void serial_execution_queue_t::cancel_waits () noexcept
 {
     notify_control ("cancel-waits", [this] { cancel_waits_owned (); });
@@ -3555,6 +3632,9 @@ void serial_execution_queue_t::activate_turn_locked (work_item_t &item) noexcept
         }
     }
     auto &entry = _handler_turns.emplace_back ();
+    if (!owns_shared_gate () && !item.turn->is_resume ()
+        && item.turn->_started == std::chrono::steady_clock::time_point{})
+        item.turn->_started = std::chrono::steady_clock::now ();
     entry.submission_id = item.submission_id;
     entry.turn = item.turn;
     entry.cancel = std::move (item.cancel);
@@ -3699,6 +3779,7 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
             return;
         }
         auto actor_turn = actor_item->turn;
+        actor_turn->begin_observation ();
         if (actor_item->lane == serial_work_lane_t::lifecycle) {
             detail::serial_turn_scope_t scope (actor_turn);
             actor_item->work ([actor_turn] (std::function<void ()> finish) {
@@ -3842,6 +3923,8 @@ void serial_execution_queue_t::execute_item (work_item_t item)
 
     try {
         detail::serial_turn_scope_t scope (turn);
+        if (owns_shared_gate () && !item.actor_mailbox)
+            turn->begin_observation ();
         item.work ([weak_turn = std::weak_ptr<serial_turn_handle_impl_t> (turn)] (
                      std::function<void ()> completion) mutable {
             if (auto active = weak_turn.lock ())

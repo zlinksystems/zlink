@@ -89,6 +89,15 @@ struct observation_t
     std::promise<void> closing_entered;
     std::promise<zf::actor_join_completion_t> closing_join_completed;
     zf::task_completion_source_t<void> closing_released;
+    // An application-owned wait, outside the runtime's cancellation of task waiters (§5.1).
+    struct closing_gate_t
+    {
+        std::promise<std::coroutine_handle<>> suspended;
+        bool await_ready () const noexcept { return false; }
+        void await_suspend (std::coroutine_handle<> handle) { suspended.set_value (handle); }
+        void await_resume () const noexcept {}
+    };
+    std::optional<closing_gate_t> closing_gate;
     std::optional<std::promise<void>> queued_request_admitted;
     bool room_timer = false;
     std::optional<zf::timer_t> timer_resource;
@@ -394,7 +403,10 @@ class close_room_spot_t final : public zf::spot_t<member_actor_t>
         });
         if (blocks) {
             current ().closing_entered.set_value ();
-            co_await current ().closing_released.task ();
+            if (current ().closing_gate)
+                co_await *current ().closing_gate;
+            else
+                co_await current ().closing_released.task ();
         }
         if (fail)
             throw std::runtime_error ("fixture OnClosing failure");

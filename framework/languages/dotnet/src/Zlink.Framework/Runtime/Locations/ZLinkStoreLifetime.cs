@@ -6,7 +6,27 @@ internal sealed class ZLinkStoreLifetime(object provider)
     private readonly object _gate = new();
     private readonly HashSet<Call> _pending = [];
     private CancellationToken _deadline;
+    private static readonly AsyncLocal<bool> Renewal = new();
+    private bool _renewalStopped;
     private bool _expired;
+
+    internal static RenewalScope EnterRenewal() => new(Renewal.Value);
+
+    internal readonly struct RenewalScope : IDisposable
+    {
+        private readonly bool _previous;
+
+        internal RenewalScope(bool previous)
+        {
+            _previous = previous;
+            Renewal.Value = true;
+        }
+
+        public void Dispose() => Renewal.Value = _previous;
+    }
+
+    internal void StopRenewals() => Expire(stopRenewals: true);
+
     private bool _handedOff;
     private TaskCompletionSource? _closing;
 
@@ -52,25 +72,39 @@ internal sealed class ZLinkStoreLifetime(object provider)
         Call<TInput, TResult> call;
         lock (_gate)
         {
-            if (_expired || _closing is not null || _deadline.IsCancellationRequested)
+            if (
+                _closing is not null
+                || (Renewal.Value ? _renewalStopped : _expired || _deadline.IsCancellationRequested)
+            )
                 return ValueTask.FromException<TResult>(new ShutdownCancellation());
-            call = new(this, input);
+            call = new(this, input) { IsRenewal = Renewal.Value };
             _pending.Add(call);
         }
         call.Start((TProvider)provider, submit, cancellationToken);
         return new(call.Result);
     }
 
-    private void Expire()
+    private void Expire(bool stopRenewals = false)
     {
         Call[] pending;
         TaskCompletionSource? closing;
         lock (_gate)
         {
+            if (stopRenewals)
+            {
+                _renewalStopped = true;
+                if (!_expired)
+                    return;
+            }
             _expired = true;
             _deadline = default;
-            _handedOff = _pending.Count != 0;
-            pending = [.. _pending];
+            pending =
+            [
+                .. _pending.Where(call => !call.Detached && (stopRenewals || !call.IsRenewal)),
+            ];
+            _handedOff |= pending.Length != 0;
+            foreach (var call in pending)
+                call.Detached = true;
             closing = _handedOff ? _closing : null;
         }
         foreach (var call in pending)
@@ -105,7 +139,7 @@ internal sealed class ZLinkStoreLifetime(object provider)
         {
             _pending.Remove(call);
             closing = _pending.Count == 0 ? _closing : null;
-            observed = !_expired;
+            observed = !call.Detached;
         }
         if (closing is not null)
             _ = DisposeProviderAsync(closing);
@@ -130,6 +164,8 @@ internal sealed class ZLinkStoreLifetime(object provider)
 
     private abstract class Call
     {
+        internal bool IsRenewal { get; init; }
+        internal bool Detached;
         internal abstract void Detach();
     }
 

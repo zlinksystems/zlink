@@ -1552,6 +1552,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             )
         );
 
+    public void CancelApplicationWork()
+    {
+        _node.CloseOperations();
+        // Local discard may still submit Actor destruction before transport teardown.
+        _completions.FailPending(RequestResult.Terminated);
+        _pump.CancelApplicationWork();
+    }
+
     public void DisableShutdownLinger() => _node.DisableShutdownLinger();
 
     public ValueTask ForceStopAsync(CancellationToken cancellationToken) =>

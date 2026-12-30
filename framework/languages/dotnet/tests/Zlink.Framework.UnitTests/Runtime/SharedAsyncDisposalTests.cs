@@ -629,8 +629,10 @@ public sealed class SharedAsyncDisposalTests
         }
     }
 
-    [Fact]
-    public async Task FrameworkRuntimeState_Joins_Listener_Before_Closing_Server_Socket()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FrameworkRuntimeState_Joins_Listener_Before_Closing_Server_Socket(bool forced)
     {
         await using var services = new ServiceCollection().BuildServiceProvider();
         var context = DispatchProxy.Create<IZLinkBackendRuntimeContext, BlockingContextProxy>();
@@ -675,18 +677,22 @@ public sealed class SharedAsyncDisposalTests
             ZLinkChannelName.FromBoundary("work", "channelName"),
             bundle
         );
-        var disposal = state.DisposeAsync().AsTask();
+        var disposal = forced
+            ? state.ForceStopAsync(new CancellationToken(true), TimeSpan.Zero).AsTask()
+            : state.DisposeAsync().AsTask();
         bool listenerJoinedBeforeClose;
         try
         {
             await socket.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             listenerJoinedBeforeClose = listenerEnded;
+            Assert.False(((BlockingContextProxy)(object)context).Started.Task.IsCompleted);
         }
         finally
         {
             socket.Release.TrySetResult();
         }
         await disposal;
+        Assert.Equal(1, ((BlockingContextProxy)(object)context).DisposeCount);
         Assert.Contains(listenerFailure, reported);
         Assert.True(
             listenerJoinedBeforeClose,

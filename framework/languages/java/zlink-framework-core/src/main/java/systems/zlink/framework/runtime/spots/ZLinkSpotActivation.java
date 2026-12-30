@@ -565,7 +565,11 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                 new ZLinkSpotClosingContext(
                                                                                         reason,
                                                                                         deadline)))));
-        var closing = context.runClosing(callback);
+        var closing =
+                context.runClosing(
+                        reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                                ? () -> context.workers.beforeClosing(callback)
+                                : callback);
         return reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
                 ? closing.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal)
                 : closing;

@@ -4,6 +4,173 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class WorkerPoolTests
 {
+    [Fact]
+    public async Task HostShutdown_ClosingCanUseWorkersBeforeDeadline()
+    {
+        using var pool = CreatePool(1);
+        var owner = new ZLinkSpotWorkers("one");
+        await owner.DrainAsync();
+        Assert.Equal(42, await new ZLinkWorkerCall<int>(pool, _ => 42, owner).Async());
+        Assert.Equal(43, await new ZLinkIoWorkerCall<int>(pool, _ => new(43), owner).Async());
+    }
+
+    [Theory]
+    [InlineData("run")]
+    [InlineData("timeout")]
+    [InlineData("stop")]
+    public async Task HostShutdown_ClosingFollowsQueuedWorker(string terminal)
+    {
+        using var pool = CreatePool(1);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new ZLinkSpotWorkers("one");
+        var ran = 0;
+        var closed = 0;
+        var blocker = new ZLinkWorkerCall<int>(
+            pool,
+            _ =>
+            {
+                entered.SetResult();
+                release.Wait();
+                return 0;
+            }
+        );
+        var blocked = blocker.Async().AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var call = new ZLinkWorkerCall<int>(pool, _ => ++ran, owner);
+            if (terminal == "timeout")
+                call.Timeout(TimeSpan.FromMilliseconds(100));
+            var queued = call.Async().AsTask();
+            async Task Close()
+            {
+                await owner.DrainAsync();
+                closed++;
+            }
+            var closing = Close();
+            if (terminal != "timeout")
+                Assert.False(closing.IsCompleted);
+            if (terminal == "run")
+            {
+                release.Set();
+                Assert.Equal(1, await queued.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+            else
+            {
+                if (terminal == "stop")
+                    pool.RequestStop();
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    queued.WaitAsync(TimeSpan.FromSeconds(5))
+                );
+                Assert.Equal(
+                    terminal == "timeout"
+                        ? ZLinkFrameworkErrorKind.DeadlineExceeded
+                        : ZLinkFrameworkErrorKind.ShuttingDown,
+                    failure.Kind
+                );
+            }
+            await closing.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, closed);
+        }
+        finally
+        {
+            release.Set();
+            await ((Task)blocked).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        await pool.DisposeAsync();
+        Assert.Equal(terminal == "run" ? 1 : 0, ran);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Host_relocation_section_14_spot_workers(bool io)
+    {
+        using var pool = CreatePool(1);
+        using var stop = new CancellationTokenSource();
+        var a = new ZLinkSpotWorkers("a");
+        var b = new ZLinkSpotWorkers("b");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var counts = new int[2];
+        async Task Close(ZLinkSpotWorkers workers, int index)
+        {
+            await workers.DrainAsync();
+            counts[index]++;
+        }
+        Zlink.Framework.Contracts.Workers.IZLinkWorkerCall<int> call = io
+            ? new ZLinkIoWorkerCall<int>(
+                pool,
+                _ =>
+                {
+                    entered.SetResult();
+                    return new(release.Task);
+                },
+                a
+            )
+            : new ZLinkWorkerCall<int>(
+                pool,
+                _ =>
+                {
+                    entered.SetResult();
+                    return release.Task.GetAwaiter().GetResult();
+                },
+                a
+            );
+        var handler = call.Async(stop.Token).AsTask();
+        Task? first = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                handler.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            first = Close(a, 0);
+            await Close(b, 1).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(new[] { 0, 1 }, counts);
+            var items = new List<string>();
+            pool.CollectRunning(items);
+            Assert.Contains("spot=a", Assert.Single(items));
+        }
+        finally
+        {
+            release.TrySetResult(42);
+        }
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { 1, 1 }, counts);
+    }
+
+    [Fact]
+    public async Task Host_relocation_section_14_worker_name()
+    {
+        using var pool = CreatePool(1);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int NamedOperation(CancellationToken token)
+        {
+            entered.SetResult();
+            release.Wait(token);
+            return 42;
+        }
+        var call = new ZLinkWorkerCall<int>(pool, NamedOperation).Async();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var items = new List<string>();
+            pool.CollectRunning(items);
+            Assert.Contains(nameof(NamedOperation), Assert.Single(items));
+        }
+        finally
+        {
+            release.Set();
+            await call;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -305,6 +472,34 @@ public sealed class WorkerPoolTests
         Assert.Equal(1, await call.Async());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostRelocationSection14Io(bool failed)
+    {
+        var pool = CreatePool(1);
+        var operation = new TaskCompletionSource<int>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var call = TerminalCall(pool, true, _ => new ValueTask<int>(operation.Task))
+            .Timeout(TimeSpan.FromMilliseconds(50));
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => call.Async().AsTask());
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        var shutdown = pool.DisposeAsync().AsTask();
+        try
+        {
+            Assert.False(shutdown.IsCompleted);
+        }
+        finally
+        {
+            if (failed)
+                operation.SetException(new InvalidOperationException());
+            else
+                operation.SetResult(42);
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task WorkerTerminal_IoDeadline_IsDeadlineExceeded_AndCancelsWork()
     {
@@ -338,7 +533,7 @@ public sealed class WorkerPoolTests
     )
     {
         return io
-            ? new ZLinkIoWorkerCall<int>(pool.ShutdownToken, work)
+            ? new ZLinkIoWorkerCall<int>(pool, work)
             : new ZLinkWorkerCall<int>(
                 pool,
                 token => work(token).AsTask().GetAwaiter().GetResult()

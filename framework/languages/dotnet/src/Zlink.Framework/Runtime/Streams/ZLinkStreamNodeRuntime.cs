@@ -130,6 +130,12 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     /// <summary>Hands the socket monitor opened during startup to the node that owns it.</summary>
     internal void AttachMonitor(IZLinkBackendSocketMonitor monitor) => Monitor = monitor;
 
+    internal void CollectRunning(List<string> items)
+    {
+        foreach (var session in AwaitStateLane(_sessions.SnapshotSessionsAsync()))
+            session.CollectRunning(items);
+    }
+
     internal int SessionCount => AwaitStateLane(_sessions.GetCountAsync());
 
     internal ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(

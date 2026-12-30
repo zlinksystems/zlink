@@ -323,22 +323,28 @@ internal sealed class ZLinkDeferredActorJoin(
                 catch (Locations.ZLinkAuthorityUnsettledAtStopException exception)
                     when (completion is null)
                 {
-                    //  Host relocation §14: the stop deadline passed with the authority
-                    //  undecided. The stopping node does not settle it, so the waiting
-                    //  Join caller is told to retry.
-                    completion = new ZLinkActorJoinCompletion.Failed(
-                        _operationId,
-                        ZLinkFrameworkErrorKind.Unavailable
-                    );
+                    // Membership §4, §11: the target may have accepted the same operation.
+                    // Only a confirmed Preserve allows the source to deliver a failure.
+                    if (
+                        exception.Reason
+                        == Locations.ZLinkAuthorityStopFailureReason.SourcePreservedCleanupFailed
+                    )
+                        completion = new ZLinkActorJoinCompletion.Failed(
+                            _operationId,
+                            ZLinkFrameworkErrorKind.DeadlineExceeded
+                        );
                     if (runtime.Flow.DispatchErrorsEnabled)
                         runtime.Flow.TraceDispatchError(
                             new ZLinkDispatchFailure(
                                 ZLinkDispatchErrorSurface.ActorRelocation,
                                 ZLinkDispatchMessageKind.Control,
                                 ZLinkDispatchErrorReporter.ReasonFrom(exception),
-                                ZLinkDispatchErrorAction.FailCaller,
+                                completion is null
+                                    ? ZLinkDispatchErrorAction.Drop
+                                    : ZLinkDispatchErrorAction.FailCaller,
                                 "JoinSpot",
                                 ActorId: actor.Context.ActorId,
+                                CorrelationId: $"{_operationId.High}:{_operationId.Low}",
                                 Exception: exception
                             )
                         );

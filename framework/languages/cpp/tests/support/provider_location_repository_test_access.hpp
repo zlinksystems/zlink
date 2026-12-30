@@ -35,7 +35,7 @@ struct provider_location_repository_test_access_t
     static task_t<std::pair<store_condition_t, std::vector<store_scan_item_t>>>
     scan_isolation (provider_location_repository_t &repository)
     {
-        auto scan = co_await repository.scan_isolation ();
+        auto scan = co_await repository.scan_isolation (repository._store);
         co_return std::pair{std::move (scan.revision), std::move (scan.markers)};
     }
 

@@ -39,6 +39,9 @@ internal sealed class ZLinkStreamSessionTable(
 
     public ValueTask<bool> IsStoppingAsync() => _lane.RunAsync(() => _stopping);
 
+    internal ValueTask<ZLinkStreamSessionRuntime[]> SnapshotSessionsAsync() =>
+        _lane.RunAsync(() => _sessions.Values.ToArray());
+
     public ValueTask<int> GetCountAsync() => _lane.RunAsync(() => _sessions.Count);
 
     public ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(

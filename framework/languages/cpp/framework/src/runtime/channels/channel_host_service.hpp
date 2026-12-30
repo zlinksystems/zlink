@@ -46,6 +46,9 @@ class channel_host_service_t final : public hosted_service_t, public hosted_serv
     task_t<void> start (service_provider_t &services) override;
     void seal_application_dispatch () noexcept override;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override;
+    void cancel_execution_waits () noexcept override;
+    void wait_for_application_return () noexcept override;
+    std::string running_application () override;
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override;
     void request_stop () noexcept override;

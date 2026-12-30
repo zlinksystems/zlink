@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "join_settlement_test_probe.hpp"
 
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
@@ -255,9 +256,37 @@ task_t<bool> spot_node_runtime_t::close_spot (spot_id_t spot_id,
     }
     auto completion = std::make_shared<task_completion_source_t<bool>> ();
     auto closed = completion->task ();
-    plan.context->_state->request_close (
-      {}, [completion] (result_t<bool> result) { completion->complete (std::move (result)); },
-      reason, deadline, cleanup_cancellation);
+    auto context = plan.context->_state;
+    auto submit = [context, completion, reason, deadline, cleanup_cancellation] {
+        context->request_close (
+          {}, [completion] (result_t<bool> result) { completion->complete (std::move (result)); },
+          reason, deadline, cleanup_cancellation);
+    };
+    // A deadline can end the host's move wait before the Actor receives
+    // its completion. Keep this Spot open without blocking other Spots.
+    if (reason == spot_close_reason_t::host_shutdown && context->has_active_callback ()) {
+        auto returned = context->admitted_callbacks_terminal ();
+        detail::observe_task_terminal (
+          returned, [submit = std::move (submit), completion] (const result_t<void> &result) {
+              if (!result) {
+                  completion->complete (
+                    detail::propagate_failure<bool> (result, "Spot callback failed"));
+                  return;
+              }
+              try {
+                  submit ();
+              }
+              catch (...) {
+                  completion->complete (detail::current_exception_result<bool> ());
+              }
+          });
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (host_close_waiting_for_callbacks)
+            host_close_waiting_for_callbacks (spot_id);
+#endif
+    } else {
+        submit ();
+    }
     return closed;
 }
 
@@ -286,10 +315,64 @@ void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
     runtime::host::run_authority_close (std::move (begin), std::move (done), {});
 }
 
+std::string spot_node_runtime_t::running_application ()
+{
+    std::string record;
+    std::vector<std::pair<std::string, std::shared_ptr<runtime::serial_execution_queue_t>>> queues;
+    _state->lane
+      .run ([&] {
+          if (_state->worker_executor)
+              record += _state->worker_executor->running_application ("worker");
+          for (auto &[id, context] : _state->spot_contexts_by_id) {
+              auto spot = context._state;
+              if (!spot)
+                  continue;
+              auto owner = "spot=" + id;
+              const auto closing = spot->closing_started.load ();
+              if (closing != std::chrono::steady_clock::time_point{}) {
+                  auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+                    std::chrono::steady_clock::now () - closing);
+                  record += " [" + owner + " lifecycle on_closing "
+                            + std::to_string (elapsed.count ()) + "ms]";
+              } else if (spot->serial_queue)
+                  queues.emplace_back (owner, spot->serial_queue);
+              if (spot->spot_serial_executor)
+                  spot->spot_serial_executor->collect_callback_queues (owner, queues);
+          }
+      })
+      .get ();
+    for (const auto &[owner, queue] : queues)
+        if (queue)
+            record += queue->running_application (owner);
+    return record;
+}
+
+void spot_node_runtime_t::cancel_application_waits ()
+{
+    auto cancellation = _state->lane.run ([&] { return _state->worker_cancellation; }).get ();
+    cancellation.request_stop ();
+}
+
+bool spot_node_runtime_t::wait_for_workers_until (std::chrono::steady_clock::time_point deadline)
+{
+    auto executor = _state->lane.run ([&] { return _state->worker_executor; }).get ();
+    return !executor || executor->wait_for_application_until (deadline);
+}
+
 bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point deadline_at,
                                            std::chrono::system_clock::time_point closing_deadline,
                                            std::stop_source &cleanup_cancellation,
                                            const std::function<void ()> &force_shutdown)
+{
+    return begin_close_all_spots (deadline_at, closing_deadline, cleanup_cancellation,
+                                  force_shutdown) ();
+}
+
+std::function<bool ()>
+spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_point deadline_at,
+                                            std::chrono::system_clock::time_point closing_deadline,
+                                            std::stop_source &cleanup_cancellation,
+                                            const std::function<void ()> &force_shutdown)
 {
     const auto remaining = [deadline_at] {
         return std::max (std::chrono::milliseconds::zero (),
@@ -335,32 +418,40 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
           }
       })
       .get ();
-    const auto wait_for_close = [this, &remaining, &cleanup_cancellation] (const auto &running) {
-        const auto &[spot_id, closing] = running;
-        const auto result = closing.result_for (remaining ());
-        // Host shutdown §14 observes accepted Close completion before local teardown.
-        if (!result) {
-            cleanup_cancellation.request_stop ();
-            static_cast<void> (detail::task_result_access_t::read (closing));
-            return false;
-        }
-        // One failed Close leaves the others to finish before owner cleanup.
-        if (!*result) {
-            report_spot_close_diagnostic (_state, spot_id, "close_failed", result->exception ());
-            return false;
-        }
-        return result->value ();
-    };
     // Every Spot enters its existing Close gate before the host observes the
     // shared deadline. Entry closing must precede owner and transport teardown.
     for (const auto &spot_id : spots)
         running_closes.emplace_back (
           std::string (spot_id), close_spot (spot_id, spot_close_reason_t::host_shutdown,
                                              closing_deadline, cleanup_cancellation.get_token ()));
-    return static_cast<std::size_t> (std::ranges::count_if (running_closes, wait_for_close))
-             == running_closes.size ()
-           && moves_closed && active_user_spot_count () == 0
-           && !cleanup_cancellation.stop_requested ();
+    return [node = *this, remaining, &cleanup_cancellation, force_shutdown,
+            moves_closed = static_cast<bool> (moves_closed),
+            pending =
+              std::make_shared<decltype (running_closes)> (std::move (running_closes))] () mutable {
+        const auto wait_for_close = [&] (const auto &running) {
+            const auto &[spot_id, closing] = running;
+            const auto result = closing.result_for (remaining ());
+            // Host shutdown §14 observes accepted Close completion before local teardown.
+            if (!result) {
+                cleanup_cancellation.request_stop ();
+                if (force_shutdown)
+                    force_shutdown ();
+                static_cast<void> (detail::task_result_access_t::read (closing));
+                return false;
+            }
+            // One failed Close leaves the others to finish before owner cleanup.
+            if (!*result) {
+                report_spot_close_diagnostic (node._state, spot_id, "close_failed",
+                                              result->exception ());
+                return false;
+            }
+            return result->value ();
+        };
+        return static_cast<std::size_t> (std::ranges::count_if (*pending, wait_for_close))
+                 == pending->size ()
+               && moves_closed && node.active_user_spot_count () == 0
+               && !cleanup_cancellation.stop_requested ();
+    };
 }
 
 node_rid_t spot_node_runtime_t::node_rid () const

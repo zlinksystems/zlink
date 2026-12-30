@@ -225,7 +225,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         if (result == "cancelled")
             await cancellation.CancelAsync();
         if (result == "disconnected")
-            await hosts.StopServerAsync();
+            hosts.DisconnectServer();
 
         var failure = await Record.ExceptionAsync(() => request.WaitAsync(Guard));
         output.WriteLine($"{result}: {failure?.GetType().Name} {failure?.Message}");
@@ -292,7 +292,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             shutdownExpiresFirst ? TimeSpan.FromSeconds(2) : LongDeadline
         );
         if (peer == "disconnected")
-            await hosts.StopServerAsync();
+            hosts.DisconnectServer();
         var reason = await shutdown.WaitAsync(Guard);
         Report($"{peer} peer", started, reason);
 
@@ -574,6 +574,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     private sealed class Hosts : IAsyncDisposable
     {
         private readonly ServiceProvider _server;
+        private readonly ZLinkChannelRuntimeBundle _listener;
         private readonly ReceiveLoopHold? _loop;
 
         private Hosts(
@@ -590,11 +591,10 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             Client = client;
             Probe = probe;
             ClientState = clientState;
-            ServerIdentity = serverState
-                .ClientServerServerBundles[
-                    ZLinkChannelName.FromBoundary(ChannelNameText, nameof(ChannelNameText))
-                ]
-                .ClientServerServer!;
+            _listener = serverState.ClientServerServerBundles[
+                ZLinkChannelName.FromBoundary(ChannelNameText, nameof(ChannelNameText))
+            ];
+            ServerIdentity = _listener.ClientServerServer!;
             Transport = client
                 .GetRequiredService<ZLinkFrameworkRuntime>()
                 .GetClientServerClientRuntime(ChannelNameText);
@@ -710,10 +710,12 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
                 .Channel(ChannelNameText)
                 .Weight = weight;
 
-        internal ValueTask StopServerAsync() =>
-            _server
-                .GetRequiredService<ZLinkFrameworkRuntime>()
-                .ForceStopAsync(CancellationToken.None);
+        // Host shutdown waits for the held handler. Disconnect just the transport here.
+        internal void DisconnectServer()
+        {
+            var socket = (Systems.Zlink.IRouterSocket)_listener.Socket;
+            socket.DisconnectRid(Assert.Single(socket.RoutesSnapshot()).RoutingId);
+        }
 
         public async ValueTask DisposeAsync()
         {

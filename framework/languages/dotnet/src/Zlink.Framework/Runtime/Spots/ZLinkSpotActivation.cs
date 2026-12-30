@@ -91,6 +91,7 @@ internal abstract partial class ZLinkSpotActivation
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
         NativeSpot = nativeSpot;
         _spotId = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
+        _workers = new(SpotId);
         NodeRid = nodeRid;
         SpotNodeName = spotNodeName;
         RuntimeChannelName = ZLinkChannelName.FromBoundary(channelName, nameof(channelName));
@@ -288,6 +289,7 @@ internal abstract partial class ZLinkSpotActivation
 
     void IZLinkCurrentSpotActivation.EnsureOperationAllowed() => EnsureContextOperationAllowed();
 
+    private readonly ZLinkSpotWorkers _workers;
     public string SpotId => _spotId.Value;
 
     internal ZLinkSpotId RuntimeSpotId => _spotId;
