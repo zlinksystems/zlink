@@ -45,11 +45,11 @@ public sealed class DiscardedActorJoinCompletionTests
         JoinOutcome outcome
     )
     {
-        // Keep the target Spot on a separate host for Rejected/Failed/Canceled so losing the
-        // Actor host's owner lease does not cancel the target Spot's OnActorJoinAsync turn before
-        // it produces its distinct outcome.
+        // Keep the target Spot on a separate host for Rejected and Failed so losing the Actor
+        // host's owner lease does not cancel the target Spot's OnActorJoinAsync turn before it
+        // produces Rejected or InternalFailure.
         await using var host = await DiscardedJoinHost.StartAsync(
-            remoteSpot: outcome != JoinOutcome.Accepted
+            remoteSpot: outcome is JoinOutcome.Rejected or JoinOutcome.Failed
         );
         await host.CreateSpotAsync();
 
