@@ -2,9 +2,6 @@ package systems.zlink.framework.kotlin
 
 import java.util.Optional
 import java.util.concurrent.CompletionStage
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.actors.ZLinkActor
 import systems.zlink.framework.actors.ZLinkActorCallbackCancellation
@@ -14,6 +11,8 @@ import systems.zlink.framework.actors.ZLinkActorJoinCompletion
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity
 import systems.zlink.framework.channels.ZLinkPublishMessageContext
 import systems.zlink.framework.channels.ZLinkRouteMessageContext
+import systems.zlink.framework.kotlin.internal.bridgeStage
+import systems.zlink.framework.kotlin.internal.bridgeVoidStage
 import systems.zlink.framework.messaging.ZLinkMessage
 import systems.zlink.framework.spots.ZLinkActorCreateResponse
 import systems.zlink.framework.spots.ZLinkEntrySpot
@@ -199,7 +198,7 @@ abstract class ZLinkSuspendingSpot<TActor : ZLinkActor> : ZLinkSpot<TActor> {
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
+        bridgeVoidStage(closing = true) { onClosingSuspending(context) }
 
     final override fun onRelocationReadyCompleted(
         completion: ZLinkSpotRelocationReadyCompletion
@@ -260,7 +259,7 @@ abstract class ZLinkSuspendingEntrySpot<TActor : ZLinkActor> : ZLinkEntrySpot<TA
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
+        bridgeVoidStage(closing = true) { onClosingSuspending(context) }
 
     final override fun onCreateActor(
         actor: TActor,
@@ -309,7 +308,7 @@ abstract class ZLinkSuspendingInstanceSpot : ZLinkInstanceSpot {
     }
 
     final override fun onClosing(context: ZLinkSpotClosingContext): CompletionStage<Void> =
-        coroutineVoidStage(closing = true) { onClosingSuspending(context) }
+        bridgeVoidStage(closing = true) { onClosingSuspending(context) }
 
     protected open suspend fun onInitializeSuspending() {}
 
@@ -356,19 +355,7 @@ abstract class ZLinkSuspendingSession : ZLinkSession {
     protected open suspend fun onActorBindingReplacedSuspending(actorId: String) {}
 }
 
-private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private fun <T> coroutineStage(block: suspend () -> T): CompletionStage<T> = bridgeStage(block)
 
-private fun <T> coroutineStage(block: suspend () -> T): CompletionStage<T> =
-    bridgeScope.applicationStage(Dispatchers.Default, block = block)
-
-// Direct calls outside a runtime turn expose the coroutine future for explicit cancellation.
-// Inside a turn, the host cancels the Job and observes the separate reply stage.
-@Suppress("UNCHECKED_CAST")
-private fun coroutineVoidStage(
-    closing: Boolean = false,
-    block: suspend () -> Unit,
-): CompletionStage<Void> =
-    bridgeScope.applicationStage<Void?>(Dispatchers.Default, closing) {
-        block()
-        null
-    } as CompletionStage<Void>
+private fun coroutineVoidStage(block: suspend () -> Unit): CompletionStage<Void> =
+    bridgeVoidStage(closing = false, block = block)
