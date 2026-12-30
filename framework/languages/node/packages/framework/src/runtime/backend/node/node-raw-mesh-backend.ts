@@ -261,6 +261,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private readonly peerDisconnectedHandlers = new Set<
     (nodeRoutingId: string, endpoint: string | undefined, lifecycleGeneration: bigint) => void
   >();
+  private liveDiscoveryPeers?: ReadonlySet<string>;
+  private readonly manualPeerRids = new Set<string>();
   constructor(
     private readonly meshName: string,
     routingId: string | undefined,
@@ -1028,6 +1030,32 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return stateCode(this.runtime?.topology.localState() ?? 'preparing');
   }
 
+  markManualPeerRoutingId(nodeRoutingId: string): void {
+    this.manualPeerRids.add(nodeRoutingId);
+  }
+
+  updateLiveDiscoveryPeers(liveNodeRids: ReadonlySet<string>): void {
+    if (
+      this.liveDiscoveryPeers !== undefined &&
+      this.liveDiscoveryPeers.size === liveNodeRids.size &&
+      [...liveNodeRids].every((rid) => this.liveDiscoveryPeers!.has(rid))
+    ) {
+      return;
+    }
+    this.liveDiscoveryPeers = new Set(liveNodeRids);
+  }
+
+  private shouldIncludeMonitoredPeer(rid: string, source: RouteMeshPeerSource): boolean {
+    if (
+      source === RouteMeshPeerSource.Admitted ||
+      this.liveDiscoveryPeers === undefined ||
+      this.manualPeerRids.has(rid)
+    ) {
+      return true;
+    }
+    return this.liveDiscoveryPeers.has(rid);
+  }
+
   peers(): MeshPeerEntry[] {
     return this.sortedPeerEntries(false);
   }
@@ -1107,10 +1135,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     let currentIntent = 0n;
     let rank = 0;
     const countEarlierDescriptor = (descriptor: ServiceNodeDescriptor, admitted: boolean) => {
+      const source = admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired;
+      if (!this.shouldIncludeMonitoredPeer(descriptor.nodeRoutingId, source)) return;
       if (
         compareRouteMeshPeerOrder(
           descriptor.nodeRoutingId,
-          admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired,
+          source,
           0n,
           currentRid,
           currentSource,
@@ -1122,12 +1152,19 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const unconnected: { rid: string; source: RouteMeshPeerSource; id: bigint }[] = [];
     this.peerIntents.forEach((intent, id) => {
       const rid = intent.nodeRoutingId;
-      if (rid !== undefined && this.isDisconnectedIntent(rid, id, firstIntent)) {
+      if (
+        rid !== undefined &&
+        this.isDisconnectedIntent(rid, id, firstIntent) &&
+        this.shouldIncludeMonitoredPeer(rid, RouteMeshPeerSource.Disconnected)
+      ) {
         unconnected.push({ rid, source: RouteMeshPeerSource.Disconnected, id });
       }
     });
     this.runtime?.expectedPeers.forEach((_expected, rid) => {
-      if (this.isLocationOnlyPeer(rid)) {
+      if (
+        this.isLocationOnlyPeer(rid) &&
+        this.shouldIncludeMonitoredPeer(rid, RouteMeshPeerSource.LocationOnly)
+      ) {
         unconnected.push({ rid, source: RouteMeshPeerSource.LocationOnly, id: 0n });
       }
     });
@@ -1199,11 +1236,15 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     firstIntent: (rid: string, endpoint: string) => bigint,
     visit: RouteMeshPeerRowVisitor
   ): boolean {
-    let complete = this.visitConnectionRows(firstIntent, visit);
+    const filtered: RouteMeshPeerRowVisitor = (rid, source, descriptor, intentId, endpoint) =>
+      this.shouldIncludeMonitoredPeer(rid, source)
+        ? visit(rid, source, descriptor, intentId, endpoint)
+        : true;
+    let complete = this.visitConnectionRows(firstIntent, filtered);
     this.runtime?.expectedPeers.forEach((expected, rid) => {
       if (complete && this.isLocationOnlyPeer(rid)) {
         const endpoint = expected.endpoint ?? '';
-        complete = visit(rid, RouteMeshPeerSource.LocationOnly, undefined, 0n, endpoint);
+        complete = filtered(rid, RouteMeshPeerSource.LocationOnly, undefined, 0n, endpoint);
       }
     });
     return complete;

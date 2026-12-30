@@ -20,6 +20,13 @@ const {
   spotNodeAutoConnectCapability
 } = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
 const {
+  ZLinkAutoConnectReconciler
+} = require('../../packages/framework/dist/runtime/locations/auto-connect-reconciler');
+const {
+  ZLinkLocationAutoConnectType,
+  ZLinkLocationWriteStatus
+} = require('../../packages/framework/dist/runtime/locations/internal-location-contracts');
+const {
   M6aServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
@@ -720,6 +727,143 @@ test('RouteMesh required peer rows keep not required peers and their order', asy
       [notRequiredRid]: ZLinkPeerState.NotRequired,
       omega: ZLinkPeerState.NotConnected
     });
+  } finally {
+    await node.close();
+  }
+});
+
+test('RouteMesh peer list follows live discovery descriptors independently of §10 recovery grace', async () => {
+  const { node } = fixture('client');
+  try {
+    const { topology } = node.runtime;
+    const capability = spotNodeAutoConnectCapability(
+      'mesh',
+      { objectRole: 'client', router: { bind: 'inproc://connect-intent-local' } },
+      node
+    );
+    let nowMs = 1_000;
+    let failReads = false;
+    let livePeers = [];
+    const reconciler = new ZLinkAutoConnectReconciler({
+      local: capability.local,
+      runtime: {
+        async writePeer() {
+          return { status: ZLinkLocationWriteStatus.Applied, revision: 1n };
+        },
+        async removePeer() {
+          return { status: ZLinkLocationWriteStatus.Applied, revision: 1n };
+        }
+      },
+      peerResolver: {
+        async listLivePeers() {
+          if (failReads) throw new Error('store unavailable');
+          return livePeers;
+        }
+      },
+      executor: capability.executor,
+      options: { ownerLeaseTtlMs: 10_000 },
+      monotonicNowMs: () => nowMs,
+      errorSink: { report() {} }
+    });
+    const peerRow = (rid, objectRole) => ({
+      autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
+      meshName: 'mesh',
+      nodeRid: rid,
+      role: ZLinkLocationRole.Router,
+      endpoint: `inproc://${rid}`,
+      weight: 100,
+      draining: false,
+      value: 1n,
+      ownerId: `owner-${rid}`,
+      generation: 1n,
+      updatedAt: new Date(nowMs),
+      metadata: {
+        objectRole,
+        hasRouteMeshServerChannel: 'false',
+        descriptorRevision: '1',
+        securityIdentity: 'default',
+        hostDraining: 'false'
+      }
+    });
+
+    const runtime = monitoringRuntime(node);
+    runtime.markServing();
+
+    // 1. Live server peer + live not_required client peer both appear in monitoring list.
+    livePeers = [peerRow('server-a', 'server'), peerRow('client-nr', 'client')];
+    await reconciler.tick();
+    assert.equal(
+      topology.admit(
+        {
+          ...topology.localDescriptor(),
+          nodeRoutingId: 'server-a',
+          advertisedEndpoint: 'inproc://server-a',
+          objectRole: 'server'
+        },
+        'route:server-a',
+        undefined,
+        undefined,
+        M6aServiceWireCommand.admit
+      ),
+      'admitted'
+    );
+    const initial = runtime.snapshot('mesh');
+    assert.deepEqual(
+      Object.fromEntries(initial.peers.map((peer) => [peer.nodeRid, peer.state])),
+      { 'client-nr': ZLinkPeerState.NotRequired, 'server-a': ZLinkPeerState.Ready }
+    );
+    assert.equal(initial.isReady, true);
+
+    // 2. Unchanged live peer set does not wake status observers.
+    await reconciler.tick();
+    assert.strictEqual(runtime.snapshot('mesh'), initial);
+
+    // 3. Both descriptors expire: not_required peer leaves immediately; admitted peer stays
+    //    while connected, then leaves immediately on disconnect without another Store read.
+    livePeers = [];
+    await reconciler.tick();
+    const afterExpiry = runtime.snapshot('mesh');
+    assert.deepEqual(
+      Object.fromEntries(afterExpiry.peers.map((peer) => [peer.nodeRid, peer.state])),
+      { 'server-a': ZLinkPeerState.Ready }
+    );
+    failReads = true;
+    assert.equal(topology.disconnect('server-a', 'route:server-a'), true);
+    const afterDisconnect = runtime.snapshot('mesh');
+    assert.deepEqual(afterDisconnect.peers, []);
+    assert.equal(afterDisconnect.isReady, true);
+
+    // 4. Store failure preserves unadmitted peer; first successful read after recovery removes
+    //    an expired unadmitted peer immediately without waiting for §10 recovery grace.
+    failReads = false;
+    livePeers = [peerRow('server-b', 'server')];
+    await reconciler.tick();
+    const connecting = runtime.snapshot('mesh');
+    assert.deepEqual(
+      Object.fromEntries(connecting.peers.map((peer) => [peer.nodeRid, peer.state])),
+      { 'server-b': ZLinkPeerState.Connecting }
+    );
+    assert.equal(connecting.isReady, false);
+
+    failReads = true;
+    await reconciler.tick();
+    assert.equal(reconciler.storeFailed, true);
+    const duringFailure = runtime.snapshot('mesh');
+    assert.deepEqual(
+      Object.fromEntries(duringFailure.peers.map((peer) => [peer.nodeRid, peer.state])),
+      { 'server-b': ZLinkPeerState.Connecting }
+    );
+
+    // Recover Store with server-b expired; nowMs is well within the 10s §10 grace window.
+    failReads = false;
+    livePeers = [];
+    nowMs += 100;
+    await reconciler.tick();
+    assert.equal(reconciler.shouldDeferMissingTarget(), true);
+    const afterRecovery = runtime.snapshot('mesh');
+    assert.deepEqual(afterRecovery.peers, []);
+    assert.equal(afterRecovery.isReady, true);
+    assert.equal(afterRecovery.state, ZLinkTopologyState.Ready);
   } finally {
     await node.close();
   }
