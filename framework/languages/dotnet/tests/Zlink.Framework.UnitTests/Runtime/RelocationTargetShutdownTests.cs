@@ -585,7 +585,13 @@ public sealed partial class RelocationBehaviorConformanceTests
                     releaseInitialize.TrySetResult();
                     var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
                     Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, forced.Outcome);
-                    Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, forced.Reason);
+                    // Discovery can still have a Store call in flight at the deadline (§14).
+                    Assert.Equal(
+                        target.Runtime.Registration.Locations.HandedOffStoreCalls
+                            ? ZLinkFrameworkTerminationReason.TeardownFailed
+                            : ZLinkFrameworkTerminationReason.DeadlineExceeded,
+                        forced.Reason
+                    );
                     await trace.WaitAsync("initialized");
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                         stage.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5))
