@@ -34,7 +34,7 @@ void configure_app_store_repositories (app_state_t *_state)
         _state->services.add_factory<location_repository_t> (
           [monitoring = _state->monitoring,
            shutdown = _state->termination_operation.cleanup_cancellation.get_token (),
-           renewal = _state->termination_operation.renewal_cancellation.get_token (),
+           renewal = _state->termination_operation.renewals,
            handed_off =
              _state->termination_operation.store_calls_handed_off] (service_provider_t &provider) {
               return std::static_pointer_cast<location_repository_t> (

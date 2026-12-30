@@ -140,6 +140,8 @@ class provider_location_repository_t final : public location_repository_t
     read_owner_lease (std::string owner_id,
                       location_store_cancellation_t cancellation = {}) override;
 
+    task_t<owner_lease_read_result_t> confirm_owner_lease (std::string owner_id) override;
+
     task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) override;
 
@@ -215,6 +217,10 @@ class provider_location_repository_t final : public location_repository_t
                                      location_store_cancellation_t cancellation = {}) override;
 
   private:
+    task_t<owner_lease_read_result_t> read_lease_from (provider_boundary_t &store,
+                                                       std::string owner_id,
+                                                       location_store_cancellation_t cancellation);
+
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,

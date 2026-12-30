@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/owner_lease_options.hpp"
+#include "../support/in_memory_location_repository_test_access.hpp"
 #include "../support/mesh_node_vertical_cases.hpp"
 #include "../support/allocation_counter.hpp"
 #include <zlink.hpp>
@@ -101,6 +102,8 @@ void verify_location_polling_interval ()
     namespace fw = zlink::framework;
     auto registration = make_node ("tcp://127.0.0.1:0", "observe-initial-weight");
     registration->placement_weight = 100;
+    registration->object_role = fw::object_role_t::client;
+    registration->channels.clear ();
     auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
     node->start ().result ().value ();
     monitoring_mesh_store_t monitoring_store;
@@ -120,12 +123,22 @@ void verify_location_polling_interval ()
         remote.mesh_name = "vertical-mesh";
         remote.state = fw::framework_runtime_state_t::serving;
         remote.object_role = fw::object_role_t::server;
+        using clock_access = fw::runtime::in_memory_location_repository_test_access_t;
+        const auto started = std::chrono::system_clock::now ();
+        clock_access::set_store_time (monitoring_store, started);
+        const auto owner =
+          std::get<fw::owner_lease_claimed_t> (
+            monitoring_store.claim_owner_lease ("observed-owner", 1h).result ().value ())
+            .token;
+        remote.owner_id = owner.owner_id;
+        remote.lease_generation = owner.lease_generation;
+        remote.channel_weights["events"] = 100;
         auto now = std::chrono::steady_clock::time_point{};
         const auto refresh = [&] {
             if (now.time_since_epoch () == 100ms)
                 monitoring_store.set_remote (remote);
             if (now.time_since_epoch () == 2 * interval) {
-                monitoring_store.set_remote (std::nullopt);
+                clock_access::set_store_time (monitoring_store, started + 1h);
                 monitoring_store.listing_fails = true;
             }
             if (monitor == &runtime && now.time_since_epoch () % interval == 0ms) {
@@ -138,6 +151,8 @@ void verify_location_polling_interval ()
             const auto visible = std::ranges::any_of (
               status->peers, [&] (const auto &peer) { return peer.node_rid == remote.rid; });
             assert (visible == (now.time_since_epoch () >= interval));
+            if (visible)
+                assert (status->state == fw::topology_state_t::degraded);
         };
         refresh ();
         access::pump_management ([&] { return now; }, refresh,
@@ -146,6 +161,27 @@ void verify_location_polling_interval ()
                                      return now.time_since_epoch () <= 2 * interval;
                                  });
         assert (monitoring_store.lists == 3);
+        if (monitor == &runtime) {
+            monitoring_store.listing_fails = false;
+            reader.poll_mesh_sources ("vertical-mesh").result ().value ();
+            access::poll_descriptors (*monitor, "vertical-mesh", now);
+            const auto status = monitor->snapshot ("vertical-mesh");
+            assert (status->peers.empty ());
+            assert (status->state == fw::topology_state_t::ready);
+            assert (monitoring_store.lists == 4);
+
+            auto &topology = node->native_node ().transport ().topology ();
+            auto peer = topology.local_descriptor ();
+            peer.node_routing_id = remote.rid.to_bytes ();
+            peer.advertised_endpoint = "tcp://127.0.0.1:12345";
+            peer.object_role = fw::runtime::mesh::service_object_role_t::server;
+            assert (topology.admit (peer, peer.node_routing_id)
+                    == fw::runtime::mesh::peer_admission_result_t::admitted);
+            assert (monitor->snapshot ("vertical-mesh")->ready_peer_count == 1);
+            assert (topology.disconnect (peer.node_routing_id, peer.node_routing_id));
+            assert (monitor->snapshot ("vertical-mesh")->peers.empty ());
+            assert (monitoring_store.lists == 4);
+        }
     }
     node->stop ();
 }

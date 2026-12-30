@@ -632,7 +632,19 @@ task_t<owner_lease_read_result_t>
 provider_location_repository_t::read_owner_lease (std::string owner_id,
                                                   location_store_cancellation_t cancellation)
 {
-    auto result = co_await _store.read (key_owner (owner_id), cancellation);
+    return read_lease_from (_store, std::move (owner_id), cancellation);
+}
+
+task_t<owner_lease_read_result_t>
+provider_location_repository_t::confirm_owner_lease (std::string owner_id)
+{
+    return read_lease_from (_renewal_store, std::move (owner_id), {});
+}
+
+task_t<owner_lease_read_result_t> provider_location_repository_t::read_lease_from (
+  provider_boundary_t &store, std::string owner_id, location_store_cancellation_t cancellation)
+{
+    auto result = co_await store.read (key_owner (owner_id), cancellation);
     const auto *found = std::get_if<store_found_t> (&result);
     if (!found)
         co_return owner_lease_read_result_t{owner_lease_missing_t{}};

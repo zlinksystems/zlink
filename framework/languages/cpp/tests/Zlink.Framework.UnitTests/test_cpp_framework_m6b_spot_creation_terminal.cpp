@@ -1595,7 +1595,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (distinct_reply->header.failure_code
             == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     assert (materialize_count == 1);
-    std::this_thread::sleep_for (200ms);
     auto expired_create = create;
     expired_create.operation = {99, 4};
     ++expired_create.reservation.object_generation;
@@ -1658,7 +1657,17 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) replay_target->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    const auto ready_replay = send_create_to (replay_source, replay_target, create);
+    assert (ready_peer (replay_source->transport ().topology (),
+                        replay_target->status ().routing_id ().to_bytes ()));
+    assert (ready_peer (replay_target->transport ().topology (),
+                        replay_source->status ().routing_id ().to_bytes ()));
+    // The replay has its own request budget after both nodes are admitted.
+    auto replay = create;
+    replay.deadline_unix_ms =
+      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                    std::chrono::system_clock::now ().time_since_epoch () + 5s)
+                                    .count ());
+    const auto ready_replay = send_create_to (replay_source, replay_target, replay);
     if (ready_replay.header.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK
         || ready_replay.header.failure_code != 0) {
         const auto replay_authority =
