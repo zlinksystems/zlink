@@ -38,7 +38,24 @@ internal sealed class ZLinkLocationRegistration
         }
     }
 
+    private long _shutdownDeadlineUtcTicks;
+
     internal CancellationTokenSource ShutdownDeadline { get; } = new();
+
+    internal void SetShutdownDeadlineWallTime(DateTimeOffset wallTime) =>
+        Volatile.Write(ref _shutdownDeadlineUtcTicks, wallTime.UtcTicks);
+
+    internal bool TryGetShutdownDeadlineWallTime(out DateTimeOffset wallTime)
+    {
+        var ticks = Volatile.Read(ref _shutdownDeadlineUtcTicks);
+        if (ticks == 0)
+        {
+            wallTime = default;
+            return false;
+        }
+        wallTime = new DateTimeOffset(ticks, TimeSpan.Zero);
+        return true;
+    }
 
     internal bool HandedOffStoreCalls
     {

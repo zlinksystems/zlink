@@ -141,6 +141,8 @@ export interface ZLinkSpotActivationLifecycleOptions {
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly statefulExecutionAllowed?: () => boolean;
+  readonly defaultRequestTimeoutMs?: number;
+  readonly getHostShutdownDeadline?: (meshName: string) => SpotClosingDeadline | undefined;
   readonly leaveActor: (
     spotId: RoutingId,
     actor: ZLinkActor,
@@ -544,14 +546,10 @@ export class ZLinkSpotActivationLifecycle {
       errors.push(error);
     }
     try {
-      await activation.serial.execute(() =>
-        withLocalSpotClosingDeadline((deadline) =>
-          invokeSpotClosing(
-            activation.spot.onClosing?.bind(activation.spot),
-            ZLinkSpotCloseReason.ExplicitClose,
-            deadline
-          )
-        )
+      await this.invokeClosingAfterWorkers(
+        activation,
+        activation.meshName,
+        ZLinkSpotCloseReason.ExplicitClose
       );
     } catch (error) {
       errors.push(error);
@@ -916,7 +914,8 @@ export class ZLinkSpotActivationLifecycle {
   async cleanupClosedActivation(
     activation: ZLinkSpotActivation,
     reason = ZLinkSpotCloseReason.ExplicitClose,
-    deadline?: SpotClosingDeadline
+    deadline?: SpotClosingDeadline,
+    explicitTimeoutMs?: number
   ): Promise<unknown> {
     return await this.cleanupActivation(
       activation,
@@ -925,7 +924,8 @@ export class ZLinkSpotActivationLifecycle {
       undefined,
       reason,
       deadline,
-      true
+      true,
+      explicitTimeoutMs
     );
   }
 
@@ -1102,7 +1102,8 @@ export class ZLinkSpotActivationLifecycle {
     signal?: AbortSignal,
     reason = ZLinkSpotCloseReason.ExplicitClose,
     deadline?: SpotClosingDeadline,
-    owningLifecycle = false
+    owningLifecycle = false,
+    explicitTimeoutMs?: number
   ): Promise<unknown> {
     throwIfAborted(signal);
     const state = this.cleanupStates.get(activation) ?? {
@@ -1126,7 +1127,8 @@ export class ZLinkSpotActivationLifecycle {
           reason,
           state,
           deadline,
-          ownsLifecycle
+          ownsLifecycle,
+          explicitTimeoutMs
         );
         if (
           !state.locationReleased &&
@@ -1181,6 +1183,43 @@ export class ZLinkSpotActivationLifecycle {
     await activation.serialExecutor.finishPreparation(() => activation.timers.dispose());
   }
 
+  private async invokeClosingAfterWorkers(
+    activation: ZLinkSpotActivation,
+    locationMeshName: string,
+    reason: ZLinkSpotCloseReason,
+    deadline?: SpotClosingDeadline,
+    explicitTimeoutMs?: number
+  ): Promise<void> {
+    // Wait outside postBarrierTurn so the Spot's serial turn/gate is not held
+    // while workers finish. Re-check inside the turn in case a late submission
+    // arrived between drain completion and entering the closing turn.
+    while (true) {
+      while (activation.serial.workers.hasRunning) {
+        await activation.serial.workers.drain();
+      }
+      const completed = await activation.serial.postBarrierTurn(async () => {
+        if (activation.serial.workers.hasRunning) return false;
+        const onClosing = activation.spot.onClosing?.bind(activation.spot);
+        const hostShutdownDeadline =
+          reason === ZLinkSpotCloseReason.HostShutdown
+            ? deadline
+            : this.options.getHostShutdownDeadline?.(locationMeshName);
+        if (hostShutdownDeadline !== undefined) {
+          await invokeSpotClosing(onClosing, reason, hostShutdownDeadline, true);
+        } else if (deadline !== undefined) {
+          await invokeSpotClosing(onClosing, reason, deadline);
+        } else {
+          await withLocalSpotClosingDeadline(
+            (closingDeadline) => invokeSpotClosing(onClosing, reason, closingDeadline),
+            explicitTimeoutMs ?? this.options.defaultRequestTimeoutMs
+          );
+        }
+        return true;
+      });
+      if (completed) break;
+    }
+  }
+
   private async runCleanup(
     activation: ZLinkSpotActivation,
     locationMeshName: string,
@@ -1196,7 +1235,8 @@ export class ZLinkSpotActivationLifecycle {
       locationReleased: boolean;
     },
     deadline?: SpotClosingDeadline,
-    owningLifecycle = false
+    owningLifecycle = false,
+    explicitTimeoutMs?: number
   ): Promise<unknown> {
     const errors: unknown[] = [];
     let closingFailure: unknown;
@@ -1213,16 +1253,13 @@ export class ZLinkSpotActivationLifecycle {
       try {
         // OnClosing is user code: it runs as a Framework turn through the
         // execution gate while the Close lifecycle item keeps its FIFO slot.
-        await activation.serial.postBarrierTurn(async () => {
-          if (reason === ZLinkSpotCloseReason.HostShutdown) await activation.serial.workers.drain();
-          const close = (closingDeadline: SpotClosingDeadline) =>
-            invokeSpotClosing(
-              activation.spot.onClosing?.bind(activation.spot),
-              reason,
-              closingDeadline
-            );
-          return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
-        });
+        await this.invokeClosingAfterWorkers(
+          activation,
+          locationMeshName,
+          reason,
+          deadline,
+          explicitTimeoutMs
+        );
       } catch (error) {
         // An OnClosing failure is diagnostic and cleanup continues. It is
         // returned so host shutdown can classify its teardown outcome.

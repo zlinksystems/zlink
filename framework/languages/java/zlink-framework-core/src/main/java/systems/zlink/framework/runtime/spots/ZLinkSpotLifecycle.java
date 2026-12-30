@@ -421,7 +421,9 @@ final class ZLinkSpotLifecycle {
         }
         recordSpotCount(current.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
-        return current.closeAsync(ZLinkSpotCloseReason.RELOCATION_OUT, deadline);
+        current.host.trackDetachedRelocationCleanup(
+                () -> current.closeAsync(ZLinkSpotCloseReason.RELOCATION_OUT, null));
+        return CompletableFuture.completedFuture(null);
     }
 
     CloseReadiness closeReadiness(String spotId, long objectGeneration) {

@@ -2482,6 +2482,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_spot_admission_rejection PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 
+  add_zlink_framework_test(test_cpp_framework_spot_closing_workers
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_closing_workers.cpp
+    "framework-unit;framework-contract;spot" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_spot_closing_workers)
+  target_include_directories(test_cpp_framework_spot_closing_workers PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_property(TEST test_cpp_framework_spot_closing_workers APPEND PROPERTY
+    ENVIRONMENT "ZLINK_TEST_CHECK_CORE_CONTEXTS=1")
+
   add_zlink_framework_test(test_cpp_framework_spot_host_relocation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spotwide_host_relocation.cpp
     "framework-unit;framework-contract;spot;relocation" contract)

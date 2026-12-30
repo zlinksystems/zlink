@@ -3,12 +3,21 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 namespace Zlink.Framework.Runtime.Execution;
 
 // One activation owns this barrier. A caller timeout cannot release its worker.
-internal sealed class ZLinkSpotWorkers(string spotId)
+internal sealed class ZLinkSpotWorkers(string spotId, Action? onFinish = null)
 {
     private int _running;
     private TaskCompletionSource? _drained;
 
     internal string SpotId => spotId;
+
+    internal bool HasRunning
+    {
+        get
+        {
+            lock (this)
+                return _running != 0;
+        }
+    }
 
     internal void Start()
     {
@@ -20,9 +29,17 @@ internal sealed class ZLinkSpotWorkers(string spotId)
 
     internal void Finish()
     {
+        TaskCompletionSource? drained = null;
         lock (this)
+        {
             if (--_running == 0)
-                _drained?.TrySetResult();
+            {
+                drained = _drained;
+                _drained = null;
+            }
+        }
+        onFinish?.Invoke();
+        drained?.TrySetResult();
     }
 
     internal Task DrainAsync()

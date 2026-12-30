@@ -353,18 +353,26 @@ export class ZLinkEntrySpotActivation {
 
   notifyClosing(deadline?: SpotClosingDeadline): Promise<void> {
     if (!this.initialized) return Promise.resolve();
-    return (this.closing ??= this.spotSerialExecutor.waitForApplication().then(() =>
-      this.spotSerialExecutor.executeLifecycle(async () => {
-        await this.serial.workers.drain();
-        const close = (closingDeadline: SpotClosingDeadline) =>
-          invokeSpotClosing(
-            this.entrySpot.onClosing?.bind(this.entrySpot),
-            ZLinkSpotCloseReason.HostShutdown,
-            closingDeadline
-          );
-        return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
-      })
-    ));
+    return (this.closing ??= (async () => {
+      await this.spotSerialExecutor.waitForApplication();
+      while (true) {
+        while (this.serial.workers.hasRunning) {
+          await this.serial.workers.drain();
+        }
+        const completed = await this.spotSerialExecutor.executeLifecycle(async () => {
+          if (this.serial.workers.hasRunning) return false;
+          const close = (closingDeadline: SpotClosingDeadline) =>
+            invokeSpotClosing(
+              this.entrySpot.onClosing?.bind(this.entrySpot),
+              ZLinkSpotCloseReason.HostShutdown,
+              closingDeadline
+            );
+          await (deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline));
+          return true;
+        });
+        if (completed) break;
+      }
+    })());
   }
 
   async dispose(deadline?: SpotClosingDeadline): Promise<void> {

@@ -33,7 +33,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     private boolean resourcesClosed;
     private ScheduledFuture<?> idleCheck;
     private long idleTimeoutNanos;
-    private long lastActivityNanos = System.nanoTime();
+    private volatile long lastActivityNanos = System.nanoTime();
     private InstanceRouteFence authorityFence;
     private String sealedStoreVersion;
 
@@ -45,6 +45,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             DefaultInstanceSpotContext context) {
         super(host, handlerInvoker, spot, backendSpot, context);
         this.spot = spot;
+        context.workers.onFinish(() -> lastActivityNanos = System.nanoTime());
     }
 
     @Override
@@ -76,7 +77,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             ZLinkUserSpotRelocationBarrier barrier,
             long generation,
             Instant deadline) {
-        return host.discardInstanceSpotActivation(this);
+        return host.detachRelocatedInstanceSpotActivation(this);
     }
 
     ZLinkInstanceSpot spot() {
@@ -273,7 +274,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                 }
                                                 closeWithReason(
                                                         ZLinkSpotCloseReason.IDLE_EVICTED,
-                                                        Instant::now);
+                                                        () -> null);
                                             });
                         });
     }
@@ -283,6 +284,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return timeout > 0
                 && !host.isClosing()
                 && !host.isRelocating()
+                && !context.workers.hasRunning()
                 && System.nanoTime() - lastActivityNanos >= timeout
                 && !context.hasActiveTimers();
     }
@@ -473,21 +475,28 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
 
     CompletionStage<Void> closingStage(ZLinkSpotCloseReason reason, Instant deadline) {
         Supplier<CompletionStage<Void>> callback =
-                () ->
-                        closingCallback(
-                                () ->
-                                        spot.onClosing(
-                                                new ZLinkSpotClosingContext(reason, deadline)));
-        return context.runClosing(
-                reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                        ? () -> context.workers.beforeClosing(callback)
-                        : callback);
+                () -> {
+                    Instant hostShutdown =
+                            reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                                    ? null
+                                    : host.shutdownDeadline();
+                    Instant effectiveDeadline =
+                            hostShutdown != null
+                                    ? hostShutdown
+                                    : (deadline != null
+                                            ? deadline
+                                            : host.defaultCloseDeadline(Instant.now()));
+                    return closingCallback(
+                            () ->
+                                    spot.onClosing(
+                                            new ZLinkSpotClosingContext(
+                                                    reason, effectiveDeadline)));
+                };
+        return context.runClosing(() -> context.workers.beforeClosing(callback));
     }
 
     CompletionStage<Boolean> closeExplicit() {
-        Instant startedAt = Instant.now();
-        return closeWithReason(
-                ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> host.defaultCloseDeadline(startedAt));
+        return closeWithReason(ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> null);
     }
 
     private CompletionStage<Boolean> closeWithReason(

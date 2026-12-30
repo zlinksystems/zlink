@@ -374,6 +374,12 @@ spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_poin
                                             std::stop_source &cleanup_cancellation,
                                             const std::function<void ()> &force_shutdown)
 {
+    {
+        std::lock_guard lock (_state->shutdown_closing_mutex);
+        _state->shutdown_closing_deadline = closing_deadline;
+        _state->shutdown_closing_cancellation = cleanup_cancellation.get_token ();
+        _state->shutdown_closing_active.store (true, std::memory_order_release);
+    }
     const auto remaining = [deadline_at] {
         return std::max (std::chrono::milliseconds::zero (),
                          std::chrono::ceil<std::chrono::milliseconds> (
@@ -424,6 +430,12 @@ spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_poin
         running_closes.emplace_back (
           std::string (spot_id), close_spot (spot_id, spot_close_reason_t::host_shutdown,
                                              closing_deadline, cleanup_cancellation.get_token ()));
+    {
+        std::lock_guard lock (_state->detached_relocation_mutex);
+        for (auto &detached : _state->detached_relocation_cleanups)
+            running_closes.push_back (std::move (detached));
+        _state->detached_relocation_cleanups.clear ();
+    }
     return [node = *this, remaining, &cleanup_cancellation, force_shutdown,
             moves_closed = static_cast<bool> (moves_closed),
             pending =
@@ -760,7 +772,8 @@ void spot_node_runtime_t::evict_idle_spots () noexcept
         for (const auto &state : initial_candidates) {
             const auto queue = state->serial_queue;
             if (!queue || queue->pending_count (runtime::serial_work_lane_t::application) != 0
-                || queue->pending_count (runtime::serial_work_lane_t::lifecycle) != 0)
+                || queue->pending_count (runtime::serial_work_lane_t::lifecycle) != 0
+                || (state->worker_scheduler && state->worker_scheduler->has_running ()))
                 continue;
             bool timer_busy = false;
             for (const auto &timer : state->timers) {
@@ -797,7 +810,8 @@ void spot_node_runtime_t::evict_idle_spots () noexcept
                         std::string (state->spot_id))
                       && last > 0 && now_ns >= last && now_ns - last >= timeout_ns
                       && state->close_reservation == 0 && !state->admission_sealed
-                      && state->callback_depth == 0;
+                      && state->callback_depth == 0
+                      && !(state->worker_scheduler && state->worker_scheduler->has_running ());
                     if (!accepted)
                         return std::uint64_t{0};
                     /* Seal and reserve in this one node-owner turn. Admitted

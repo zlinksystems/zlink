@@ -149,6 +149,12 @@ class spot_node_builder_state_t
     std::map<std::string, spot_id_t> spot_ids_by_name;
     std::map<std::string, std::string> spot_names_by_id;
     std::map<std::string, spot_context_t> spot_contexts_by_id;
+    std::atomic<bool> shutdown_closing_active{false};
+    std::mutex shutdown_closing_mutex;
+    std::chrono::system_clock::time_point shutdown_closing_deadline{};
+    std::stop_token shutdown_closing_cancellation{};
+    std::mutex detached_relocation_mutex;
+    std::vector<std::pair<std::string, task_t<bool>>> detached_relocation_cleanups;
     struct pending_spot_creation_t
     {
         std::string spot_name;

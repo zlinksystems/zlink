@@ -1405,7 +1405,10 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         if (!TryBeginClosing())
+        {
+            await _closingCompleted.Task.ConfigureAwait(false);
             return;
+        }
         _ = await _serial
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
@@ -1418,6 +1421,10 @@ internal abstract partial class ZLinkSpotActivation
             )
             .ConfigureAwait(false);
     }
+
+    private readonly TaskCompletionSource _closingCompleted = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
     private enum ClosingState
     {
@@ -1447,7 +1454,7 @@ internal abstract partial class ZLinkSpotActivation
         Volatile.Read(ref _perActorShellRelocation)?.ClosingOutcome.Task;
 
     internal async ValueTask InvokeRelocationClosingAfterCommitAsync(
-        DateTimeOffset deadline,
+        DateTimeOffset? deadline = null,
         bool perActorDrained = false
     )
     {
@@ -1460,10 +1467,7 @@ internal abstract partial class ZLinkSpotActivation
         var succeeded = false;
         try
         {
-            await RunClosingAsync(
-                    ZLinkSpotCloseReason.RelocationOut,
-                    ZLinkSpotClosingDeadline.FromWallTime(deadline, RuntimeTimeProvider)
-                )
+            await RunClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline: null)
                 .ConfigureAwait(false);
             succeeded = true;
         }
@@ -1515,7 +1519,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         if (
             reason == ZLinkSpotCloseReason.IdleEvicted
-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
+            && (JoinedActorCount != 0 || HasIdleRelocationParticipation || HasRunningWorkers)
         )
             return false;
 
@@ -1535,7 +1539,10 @@ internal abstract partial class ZLinkSpotActivation
                             return false;
                         if (
                             reason == ZLinkSpotCloseReason.IdleEvicted
-                            && activation._serial.HasPendingApplicationWork
+                            && (
+                                activation._serial.HasPendingApplicationWork
+                                || activation.HasRunningWorkers
+                            )
                         )
                             return false;
 
@@ -1568,7 +1575,7 @@ internal abstract partial class ZLinkSpotActivation
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
     internal async ValueTask InvokeExplicitClosingAsync(
-        ZLinkSpotClosingDeadline deadline,
+        ZLinkSpotClosingDeadline? deadline,
         ZLinkSpotCloseReason reason = ZLinkSpotCloseReason.ExplicitClose
     )
     {
@@ -1611,27 +1618,92 @@ internal abstract partial class ZLinkSpotActivation
 
     internal bool HasClosingSeal => _serial.HasClosingSeal;
 
+    internal bool HasRunningWorkers => _workers.HasRunning;
+
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
     private async ValueTask RunClosingAsync(
         ZLinkSpotCloseReason reason,
-        ZLinkSpotClosingDeadline deadline
+        ZLinkSpotClosingDeadline? deadline
     )
     {
-        if (reason == ZLinkSpotCloseReason.HostShutdown)
-            await _workers.DrainAsync().ConfigureAwait(false);
-        await deadline
-            .RunAsync(
-                RuntimeTimeProvider,
-                signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
+        try
+        {
+            while (_workers.HasRunning)
+            {
+                if (ZLinkSerialTurn.Current is { } turn)
+                {
+                    try
+                    {
+                        await turn.YieldFrameworkCallAsync(
+                                _ => new ValueTask(_workers.DrainAsync()),
+                                CancellationToken.None
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                        when (ex is OperationCanceledException or ObjectDisposedException
+                            && _runtime.TryGetShutdownClosingDeadline(out _, out _)
+                        )
+                    {
+                        // HostShutdown cancelled or completed the serial queue while draining;
+                        // continue draining outside the turn and proceed with the shutdown deadline.
+                    }
+                }
+                else
+                {
+                    await _workers.DrainAsync().ConfigureAwait(false);
+                }
+            }
+
+            var hostShutdownActive = false;
+            ZLinkSpotClosingDeadline effectiveDeadline;
+            if (
+                reason != ZLinkSpotCloseReason.HostShutdown
+                && _runtime.TryGetShutdownClosingDeadline(
+                    out var shutdownWall,
+                    out var shutdownToken
+                )
             )
-            .ConfigureAwait(false);
+            {
+                hostShutdownActive = true;
+                effectiveDeadline = new ZLinkSpotClosingDeadline(
+                    shutdownWall,
+                    TimeSpan.Zero,
+                    shutdownToken
+                );
+            }
+            else
+            {
+                effectiveDeadline =
+                    deadline
+                    ?? ZLinkSpotClosingDeadline.After(DefaultRequestTimeout, RuntimeTimeProvider);
+            }
+
+            await effectiveDeadline
+                .RunAsync(
+                    RuntimeTimeProvider,
+                    signal =>
+                        InvokeClosingAsync(
+                            reason,
+                            effectiveDeadline.WallTime,
+                            signal,
+                            hostShutdownActive
+                        )
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _closingCompleted.TrySetResult();
+        }
     }
 
     protected abstract ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        CancellationToken deadlineSignal
+        CancellationToken deadlineSignal,
+        bool hostShutdownActive = false
     );
 
     private async ValueTask ExecuteSerializedAsync(

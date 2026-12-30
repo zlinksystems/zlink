@@ -542,11 +542,32 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         }
         try {
             auto closed = std::make_shared<task_completion_source_t<bool>> ();
+            auto close_task = closed->task ();
+            {
+                std::lock_guard lock (self._state->detached_relocation_mutex);
+                self._state->detached_relocation_cleanups.emplace_back (source.key,
+                                                                        std::move (close_task));
+            }
             context->request_close (
               spot_context_state_t::local_close_step (),
-              [closed] (result_t<bool> result) { closed->complete (std::move (result)); },
+              [self, source, closed] (result_t<bool> result) mutable {
+                  if (!result) {
+                      try {
+                          std::rethrow_exception (result.exception ());
+                      }
+                      catch (...) {
+                          self._state->runtime_failures ()->report (std::current_exception ());
+                          report_spot_dispatch_trace (
+                            self._state, message_flow_outcome_t::completed,
+                            dispatch_error_surface_t::actor_relocation,
+                            dispatch_message_kind_t::control, "relocation_cleanup", {}, source.key,
+                            {}, {}, message_flow_result_t::failed, std::nullopt,
+                            "source_cleanup_failed", std::current_exception ());
+                      }
+                  }
+                  closed->complete (result_t<bool>::success (true));
+              },
               spot_close_reason_t::relocation_out);
-            (void) co_await closed->task ();
         }
         catch (...) {
             report_failure (source);

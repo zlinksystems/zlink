@@ -16,9 +16,18 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         private final String spotId;
         private int running;
         private CompletableFuture<Void> drained;
+        private volatile Runnable onFinish;
 
         public Owner(String spotId) {
             this.spotId = spotId;
+        }
+
+        public void onFinish(Runnable callback) {
+            this.onFinish = callback;
+        }
+
+        public synchronized boolean hasRunning() {
+            return running != 0;
         }
 
         private synchronized void start() {
@@ -26,27 +35,31 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         }
 
         private void finish() {
-            CompletableFuture<Void> signal;
+            CompletableFuture<Void> signal = null;
             synchronized (this) {
-                signal = --running == 0 ? drained : null;
+                if (--running == 0) {
+                    signal = drained;
+                    drained = null;
+                }
             }
+            Runnable callback = onFinish;
+            if (callback != null) callback.run();
             if (signal != null) signal.complete(null);
         }
 
         public CompletionStage<Void> beforeClosing(Supplier<CompletionStage<Void>> callback) {
             CompletableFuture<Void> waiting;
             synchronized (this) {
-                if (drained == null)
-                    drained =
-                            running == 0
-                                    ? CompletableFuture.completedFuture(null)
-                                    : new CompletableFuture<>();
+                if (running == 0) {
+                    return callback.get();
+                }
+                if (drained == null) {
+                    drained = new CompletableFuture<>();
+                }
                 waiting = drained;
             }
-            return waiting.isDone()
-                    ? callback.get()
-                    : ZLinkSerialExecutionQueue.manageCurrentInTurn(waiting.copy())
-                            .thenCompose(ignored -> callback.get());
+            return ZLinkSerialExecutionQueue.yieldCurrent(waiting.copy())
+                    .thenCompose(ignored -> beforeClosing(callback));
         }
     }
 

@@ -73,7 +73,9 @@ export class ZLinkSpotSerialTurnExecutor {
     readonly sourceSpotId?: SpotId,
     schedulerOptions?: ZLinkSerialSchedulerOptions
   ) {
-    this.workers = new SpotWorkers(sourceSpotId);
+    this.workers = new SpotWorkers(sourceSpotId, () => {
+      this.lastActivityAtMs = performance.now();
+    });
     this.scheduler = new ZLinkSerialExecutionQueue(
       (record) => this.runQueuedRecord(record),
       schedulerOptions,
@@ -101,6 +103,10 @@ export class ZLinkSpotSerialTurnExecutor {
 
   get hasPendingWork(): boolean {
     return this.scheduler.hasPendingWork;
+  }
+
+  get hasPendingApplicationWork(): boolean {
+    return this.scheduler.hasPendingApplicationWork;
   }
 
   get lastActivityAt(): number {
@@ -401,7 +407,7 @@ export class ZLinkSpotSerialTurnExecutor {
     operation: () => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions
   ): Promise<T> {
-    this.lastActivityAtMs = performance.now();
+    if (workOptions?.lane !== 'lifecycle') this.lastActivityAtMs = performance.now();
     // Application admission crosses the async barrier boundary before it
     // reaches the scheduler. Give an already-authorized framework turn that
     // same boundary so it cannot overtake admitted application records.
@@ -530,14 +536,16 @@ export class ZLinkSpotSerialTurnExecutor {
       work
     );
     this.depth += 1;
-    this.lastActivityAtMs = performance.now();
-    turn.started = this.lastActivityAtMs;
+    const started = performance.now();
+    if (work?.lane !== 'lifecycle') this.lastActivityAtMs = started;
+    turn.started = started;
     turn.nextRunning = this.running;
     if (this.running !== undefined) this.running.previousRunning = turn;
     this.running = turn;
     const owner = this.runSegment(turn, () => runZLinkSpotSerialTurn(this, turn, operation));
     turn.bindOwner(owner);
     const releaseOwner = () => {
+      if (work?.lane !== 'lifecycle') this.lastActivityAtMs = performance.now();
       if (turn.previousRunning !== undefined) turn.previousRunning.nextRunning = turn.nextRunning;
       else this.running = turn.nextRunning;
       if (turn.nextRunning !== undefined) turn.nextRunning.previousRunning = turn.previousRunning;

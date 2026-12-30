@@ -298,6 +298,10 @@ export class ZLinkSerialExecutionQueue {
     );
   }
 
+  get hasPendingApplicationWork(): boolean {
+    return this.activeRecord !== undefined || this.application.records.length > 0;
+  }
+
   whenIdle(): Promise<void> {
     if (!this.hasPendingWork) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));

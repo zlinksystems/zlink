@@ -538,8 +538,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
     }
 
     CompletionStage<Void> closeAsync() {
-        return closeAsync(
-                ZLinkSpotCloseReason.EXPLICIT_CLOSE, host.defaultCloseDeadline(Instant.now()));
+        return closeAsync(ZLinkSpotCloseReason.EXPLICIT_CLOSE, null);
     }
 
     CompletionStage<Void> closeAsync(ZLinkSpotCloseReason reason, Instant deadline) {
@@ -553,23 +552,30 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
             return CompletableFuture.completedFuture(null);
         }
         Supplier<CompletionStage<Void>> callback =
-                () ->
-                        closingCallback(
-                                () ->
-                                        host.runWithOutbound(
-                                                context.dispatchOutbound(),
-                                                () ->
-                                                        ZLinkHandlerStages.fromStageSupplier(
-                                                                () ->
-                                                                        spot.onClosing(
-                                                                                new ZLinkSpotClosingContext(
-                                                                                        reason,
-                                                                                        deadline)))));
-        var closing =
-                context.runClosing(
-                        reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                                ? () -> context.workers.beforeClosing(callback)
-                                : callback);
+                () -> {
+                    Instant hostShutdown =
+                            reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
+                                    ? null
+                                    : host.shutdownDeadline();
+                    Instant effectiveDeadline =
+                            hostShutdown != null
+                                    ? hostShutdown
+                                    : (deadline != null
+                                            ? deadline
+                                            : host.defaultCloseDeadline(Instant.now()));
+                    return closingCallback(
+                            () ->
+                                    host.runWithOutbound(
+                                            context.dispatchOutbound(),
+                                            () ->
+                                                    ZLinkHandlerStages.fromStageSupplier(
+                                                            () ->
+                                                                    spot.onClosing(
+                                                                            new ZLinkSpotClosingContext(
+                                                                                    reason,
+                                                                                    effectiveDeadline)))));
+                };
+        var closing = context.runClosing(() -> context.workers.beforeClosing(callback));
         return reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
                 ? closing.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal)
                 : closing;
