@@ -774,16 +774,21 @@ Owner lease 갱신 한 번이 host 전체의 실행권을 갱신한다. 객체�
 
 **잠시 닫힘에서 막는 것과 보류하는 것.** 위 표의 모든 새 작업과 새 callback 시작을 막는다.
 
-- 이미 local queue가 받은 미시작 작업과 이미 queue에 들어간 timer tick은 보류한다. Gate가 다시 열리면 한 번 실행하며
-  재생성하거나 재전송하지 않는다.
+- 이미 local queue가 받은 미시작 작업과 이미 queue에 들어간 timer tick은 보류한다. Gate가 다시 열리면 아래에서 실행하지 않는다고
+  정한 작업을 빼고 한 번 실행하며 재생성하거나 재전송하지 않는다.
 - 닫혀 있는 동안 새로 들어온 operation은 queue에 받지 않고 `ShuttingDown`으로 끝낸다. 이때 이 host가 위치를 모르는 대상을 새로
   찾거나 객체를 새로 만들려고 하면 그것도 `ShuttingDown`으로 끝난다. 위 표의 `Unavailable`은 상태가 열림일 때의 결과다.
 - Timer의 아직 queue에 넣지 않은 tick은 넣지 않고 보존하며, 다시 열린 뒤
   [Spot timer](../03-spot-actor/10-spot-timer.ko.md) 규칙에 따라 전달한다.
-- **보류는 operation의 deadline과 취소를 연장하지 않는다.** Gate가 다시 열릴 때 deadline이 이미 지났거나 취소된 것으로 확인된
-  작업은 실행하지 않고 그 결과로 한 번 끝낸다. Deadline이 닫히기 전에 지났는지 닫힌 동안 지났는지는 따지지 않는다. Caller가 자기 deadline으로 끝난 뒤
-  같은 일을 다시 요청했을 수 있어, 오래 보류한 request를 실행하면 두 번 실행되기 쉽기 때문이다.
-  - 다른 host가 보낸 request는 함께 전달된 deadline으로 판정한다. 전달되지 않은 취소는 이 host가 알 수 없으므로 판정에 쓰지 않는다.
+- **보류는 operation의 deadline과 취소를 연장하지 않는다.** Caller는 gate를 기다리지 않고 자기 deadline이나 취소로 끝난다. 이 host는 gate가 다시
+  열릴 때 보류한 작업마다 실행할지 정한다. Deadline이 이미 지났거나 취소된 것으로 확인된 작업은 실행하지 않고 permit을 반환한다. Deadline이
+  닫히기 전에 지났는지 닫힌 동안 지났는지는 따지지 않는다. Caller가 끝난 뒤 같은 일을 다시 요청했을 수 있어, 오래 보류한 request를
+  실행하면 두 번 실행되기 쉽기 때문이다.
+  - 다른 host가 보낸 Spot·Actor request는 `ChannelHeader.deadline`으로 판정한다. Source는 이 값에 그 request에 실제로 적용한 timeout이 끝나는 시각을
+    적고, target은 받은 때 읽는다. 형식과 읽는 규칙은
+    [Spot 주소 메시징 §5](../03-spot-actor/06-spot-address-messaging.ko.md#5-existing-owner를-향한-direct-call과-완료-경계)를 두 request에 똑같이 쓴다. 값이 없거나, 읽을 수 없거나, 받은 때 이미 지난 값이면
+    deadline이 없는 request이므로 실행한다.
+  - 전달되지 않은 취소는 이 host가 알 수 없으므로 판정에 쓰지 않는다.
   - Deadline이 없는 one-way send와 timer tick은 위 규칙대로 실행한다.
   - Gate가 열린 뒤에 deadline이 지난 request는 [Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)에 따라 기존 순서에서 실행한다.
 - 이미 시작한 작업의 결과 처리와 정리는 별도 deadline 안에서 진행할 수 있다. 무효가 된 owner 자격으로 새 Store 변경을
@@ -2267,8 +2272,11 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 다른 Store ID의 소식은 확인한 Store 시각에 반영하지 않고, 그 peer를 상대로 세지 않는다. 늦게 온 소식, 중복된 소식, 끊긴 연결에서 온
   소식은 확인한 Store 시각을 낮추지 않고, 지금 값보다 크면 높인다.
 - 같은 token의 갱신이 성공하면 객체 authority를 하나씩 읽지 않고 이어 간다. 닫은 까닭이 모두 없어지면 보류한 작업을 한 번 실행한다.
-- Queue가 받아 둔 request의 deadline이 잠시 닫힌 동안 지나면, 다시 열려도 그 handler는 실행되지 않고 잡았던 permit이 반환된다. 같은 queue에서
-  deadline이 남은 request, one-way send와 timer tick은 기존 순서대로 한 번씩 실행된다. 같은 host가 보낸 request와 다른 host가 보낸 request가 같다.
+- Queue가 받아 둔 request의 deadline이 닫히기 전에 지났거나 잠시 닫힌 동안 지나면, 다시 열려도 그 handler는 한 번도 실행되지 않고 잡았던 permit이
+  반환된다. Caller는 gate가 열리기 전에 자기 deadline으로 끝난다. 같은 Spot이나 Actor에서 deadline이 남은 request, one-way send와 timer tick은
+  각각 queue에 들어간 순서대로 한 번씩 실행된다. 같은 host가 보낸 request와 다른 host가 보낸 Spot·Actor request가 같다.
+- 다른 host가 기본 request timeout보다 긴 timeout으로 보낸 request는, 기본 timeout이 지난 뒤 다시 열려도 자기 deadline이 남았으면 한 번 실행된다.
+  Deadline 값이 없거나 받은 때 이미 지난 request도 다시 열린 뒤 한 번 실행된다.
 - 다시 열린 뒤 앞선 handler가 끝나기를 기다리다 deadline이 지난 request는 기존 순서에서 한 번 실행된다.
 - 멈췄다 깨어난 host에 상대 하나가 연결을 유지하고, 확인하는 동안 규칙 4의 기준으로 다시 멈추지 않았고, 다른 닫은 까닭이 없으면, 보류한 작업은 다음 두 때 가운데 먼저 온 때에 한 번 실행되고
   그 전에는 실행 횟수가 0이다: 갱신이 끝나고 새 ID의 ACK도 받은 때, 처음 닫은 뒤 15초가 지난 때. ACK가 갱신보다 먼저 와도 15초가
