@@ -615,6 +615,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   readonly targetStages = new Map<string, LocalStage>();
+  private readonly activeActorJoinFinalizations = new Map<string, LocalStage>();
   private readonly terminalTargets = new BoundedReplayMap<string, string>(
     RELOCATION_TARGET_TOMBSTONE_LIMIT
   );
@@ -3078,14 +3079,38 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     this.sourceRelocationIds.add(id);
   }
 
-  async awaitPreviousActorRelocation(actorId: string, signal?: AbortSignal): Promise<void> {
+  activeJoinedActorRelocationId(actorId: string): string | undefined {
+    if (this.activeActorJoinFinalizations.size === 0) return undefined;
+    return this.activeActorJoinFinalizations.get(actorId)?.staging.envelope.aggregateId;
+  }
+
+  async awaitPreviousActorRelocation(
+    actorId: string,
+    signal?: AbortSignal,
+    exemptRelocationId?: string
+  ): Promise<void> {
     const store = this.options.locationStore();
     if (store === undefined) return;
     const key = encodeAuthorityKey('actor', actorId);
     const read = requireAuthority(store, key, signal);
     const current = await (signal === undefined ? read : raceAbort(read, signal));
     signal?.throwIfAborted();
-    await this.waitForPreviousTarget(key, current, undefined, signal);
+    const activeStage =
+      exemptRelocationId !== undefined
+        ? this.activeActorJoinFinalizations.get(actorId)
+        : undefined;
+    const skipStage =
+      exemptRelocationId !== undefined &&
+      activeStage?.staging.envelope.aggregateId === exemptRelocationId
+        ? activeStage
+        : undefined;
+    await this.waitForPreviousTarget(
+      key,
+      current,
+      skipStage === undefined ? undefined : exemptRelocationId,
+      signal,
+      skipStage
+    );
   }
 
   private findTargetStage(relocationId: string): LocalStage | undefined {
@@ -3101,7 +3126,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     key: ZLinkAuthorityKey,
     authority: ZLinkAuthoritySnapshot,
     relocationId: string | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    skipStage?: LocalStage
   ): Promise<ZLinkAuthoritySnapshot> {
     const previous = authority.relocation;
     if (
@@ -3115,9 +3141,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const targetStage =
       previous === undefined
         ? [...this.targetStages.values()].find(
-            (stage) => stage.committedRows !== undefined && stage.staging.hidden.has(key.value)
+            (stage) =>
+              stage !== skipStage &&
+              stage.committedRows !== undefined &&
+              stage.staging.hidden.has(key.value)
           )
         : this.findTargetStage(previous.relocationId);
+    if (targetStage !== undefined && targetStage === skipStage) return authority;
     const terminal = targetStage?.terminal;
     if (terminal === undefined && !isFinishingTargetRelocation(previous)) return authority;
     if (terminal !== undefined)
@@ -5319,23 +5349,31 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           `Actor '${hidden.actor.context.actorId}' relocation target has no native identity.`
         );
       }
-      await manager.finalizeActorJoinRelocation(
-        meshName,
-        joinAdmissionId,
-        hidden.actor,
-        toFrameworkActorRef(nativeRef, meshName),
-        previousMembership === undefined
-          ? undefined
-          : (sourceNodeRid) =>
-              this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
-                actorId: nativeRef.actorId,
-                actorObjectGeneration: nativeRef.generation,
-                ...previousMembership,
-                currentAuthorityOwnerGeneration: authority.authorityOwnerGeneration
-              }),
-        signal,
-        beforeJoinCompletion
-      );
+      const actorId = hidden.actor.context.actorId;
+      this.activeActorJoinFinalizations.set(actorId, stage);
+      try {
+        await manager.finalizeActorJoinRelocation(
+          meshName,
+          joinAdmissionId,
+          hidden.actor,
+          toFrameworkActorRef(nativeRef, meshName),
+          previousMembership === undefined
+            ? undefined
+            : (sourceNodeRid) =>
+                this.submitActorJoinSourceLeave(meshName, sourceNodeRid, {
+                  actorId: nativeRef.actorId,
+                  actorObjectGeneration: nativeRef.generation,
+                  ...previousMembership,
+                  currentAuthorityOwnerGeneration: authority.authorityOwnerGeneration
+                }),
+          signal,
+          beforeJoinCompletion
+        );
+      } finally {
+        if (this.activeActorJoinFinalizations.get(actorId) === stage) {
+          this.activeActorJoinFinalizations.delete(actorId);
+        }
+      }
     }
   }
 

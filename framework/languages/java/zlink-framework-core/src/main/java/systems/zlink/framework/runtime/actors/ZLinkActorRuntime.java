@@ -2560,6 +2560,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String entrySpotId,
             long entrySpotGeneration,
             long deadlineNanos) {
+        return commitEntryLocation(
+                actor, entryNodeRid, entrySpotId, entrySpotGeneration, deadlineNanos, null);
+    }
+
+    public CompletionStage<Void> commitEntryLocation(
+            ZLinkActor actor,
+            RoutingId entryNodeRid,
+            String entrySpotId,
+            long entrySpotGeneration,
+            long deadlineNanos,
+            java.util.UUID exemptRelocationId) {
         DefaultActorContext context = requireContext(actor);
         String actorType = actorRegistry.actorType(actor.context().actorId());
         CompletionStage<Void> ownership =
@@ -2583,7 +2594,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         entryNodeRid,
                                         entrySpotId,
                                         entrySpotGeneration,
-                                        () -> System.nanoTime() - deadlineNanos >= 0))
+                                        () -> System.nanoTime() - deadlineNanos >= 0,
+                                        exemptRelocationId))
                 .thenRun(() -> markJoinedEntrySpot(actor, context.actorRef(), entryNodeRid));
     }
 

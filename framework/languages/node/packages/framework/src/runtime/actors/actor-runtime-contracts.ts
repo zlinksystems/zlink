@@ -119,6 +119,7 @@ export type ZLinkActorBoundSessionFactory = (
 export interface ZLinkActorLeave {
   ensureSource(): void;
   committed(): void;
+  readonly insideJoin?: () => boolean;
 }
 
 export interface ZLinkActorJoinCoordinator {

@@ -93,7 +93,11 @@ final class SpotLeaveAfterTransferIntegrationTest {
     private static Map<String, Player> members;
     private static Map<String, CompletableFuture<Void>> joins;
     private static volatile boolean leaveInsideJoined;
+    private static volatile boolean leaveOutsideJoined;
     private static CompletableFuture<String> leaveInsideJoinedResult;
+    private static CompletableFuture<String> leaveOutsideJoinedResult;
+    private static List<String> joinedLeaveTimeline;
+    private static CompletableFuture<String> completionSpot;
     private static volatile boolean entryFails;
     private static volatile boolean roomFails;
 
@@ -126,7 +130,11 @@ final class SpotLeaveAfterTransferIntegrationTest {
         members = new ConcurrentHashMap<>();
         joins = new ConcurrentHashMap<>();
         leaveInsideJoined = false;
+        leaveOutsideJoined = false;
         leaveInsideJoinedResult = new CompletableFuture<>();
+        leaveOutsideJoinedResult = new CompletableFuture<>();
+        joinedLeaveTimeline = new CopyOnWriteArrayList<>();
+        completionSpot = new CompletableFuture<>();
         entryFails = false;
         roomFails = false;
         admissionHold = null;
@@ -410,17 +418,73 @@ final class SpotLeaveAfterTransferIntegrationTest {
                 });
     }
 
-    /** {@code leaveActor} inside {@code OnJoinedActor} fails and leaves the open Join as it is. */
+    /**
+     * {@code leaveActor} inside {@code OnJoinedActor} commits inline and runs {@code OnLeaveActor}
+     * after {@code OnJoinedActor}.
+     */
     @Test
-    void refusedLeaveDoesNotEndTheOpenJoin() throws Exception {
+    void leaveInsideOnJoinedActorCommitsAndRunsOnLeaveActorAfterJoined() throws Exception {
         leaveInsideJoined = true;
+        leavesSubmitted.complete(null);
+        leaveCallbacksDone = new CountDownLatch(1);
+        runInRoom(
+                List.of(ROUTED),
+                (runtime, room) -> {
+                    assertEquals(
+                            "left moving=true",
+                            leaveInsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    assertTrue(leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                    assertEquals(List.of(ROUTED), leaveCallbacks);
+                    assertEquals(
+                            List.of(
+                                    "room:joined-start",
+                                    "room:leave-ended",
+                                    "room:joined-end",
+                                    "room:left"),
+                            joinedLeaveTimeline.stream()
+                                    .filter(
+                                            event ->
+                                                    event.equals("room:joined-start")
+                                                            || event.equals("room:leave-ended")
+                                                            || event.equals("room:joined-end")
+                                                            || event.equals("room:left"))
+                                    .toList());
+                    assertEquals(entrySpotId, completionSpot.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    assertTrue(
+                            joinedLeaveTimeline.indexOf("room:joined-end")
+                                    < joinedLeaveTimeline.indexOf(
+                                            "completed:accepted:" + entrySpotId),
+                            "timeline=" + joinedLeaveTimeline);
+                    assertEquals(entrySpotId, committedSpot(ROUTED));
+                    awaitState(
+                            () -> {
+                                var read =
+                                        new ZLinkProviderLocationRepository(store)
+                                                .read(
+                                                        ZLinkAuthorityKeyCodec.actor(ROUTED),
+                                                        () -> false)
+                                                .toCompletableFuture()
+                                                .join();
+                                return read instanceof ZLinkAuthoritySnapshot snapshot
+                                        && snapshot.relocation() == null;
+                            },
+                            "relocation normalized");
+                    assertEquals(entrySpotId, committedSpot(ROUTED));
+                });
+    }
+
+    /** A {@code leaveActor} called outside {@code OnJoinedActor} while it runs is not exempted. */
+    @Test
+    void leaveOutsideOnJoinedActorIsNotExempted() throws Exception {
+        leaveOutsideJoined = true;
+        leavesSubmitted.complete(null);
         leaveCallbacksDone = new CountDownLatch(1);
         runInRoom(
                 List.of(ROUTED),
                 (runtime, room) -> {
                     assertEquals(
                             "failed moving=true",
-                            leaveInsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                            leaveOutsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS));
                     assertEquals(ROOM, request(runtime, new Probe()));
                     assertEquals(List.of(), leaveCallbacks);
 
@@ -468,7 +532,9 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                     .toCompletableFuture()
                                     .get(WAIT_SECONDS, TimeUnit.SECONDS));
                     joined.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                    assertEquals(ROOM, committedSpot(actorId));
+                    if (!leaveInsideJoined) {
+                        assertEquals(ROOM, committedSpot(actorId));
+                    }
                     // A Join from the other node ends its move after the Join completion.
                     awaitState(() -> !roomActors.isMoving(members.get(actorId)), "the Join ends");
                 }
@@ -648,8 +714,14 @@ final class SpotLeaveAfterTransferIntegrationTest {
         @Override
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion result) {
             var joined = joins.get(context.actorId());
-            if (result instanceof ZLinkActorJoinCompletion.Accepted) joined.complete(null);
-            else joined.completeExceptionally(new AssertionError(result));
+            if (result instanceof ZLinkActorJoinCompletion.Accepted) {
+                String spot = context.spotId().orElse("entry");
+                joinedLeaveTimeline.add("completed:accepted:" + spot);
+                if (ROUTED.equals(context.actorId())) completionSpot.complete(spot);
+                joined.complete(null);
+            } else {
+                joined.completeExceptionally(new AssertionError(result));
+            }
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -754,21 +826,47 @@ final class SpotLeaveAfterTransferIntegrationTest {
             if (roomFails) {
                 return CompletableFuture.failedFuture(new IllegalStateException("room failed"));
             }
+            if (leaveOutsideJoined) {
+                return CompletableFuture.supplyAsync(() -> context.leaveActor(actor))
+                        .thenCompose(stage -> stage)
+                        .handle(
+                                (ignored, failure) -> {
+                                    leaveOutsideJoinedResult.complete(
+                                            (failure == null ? "left" : "failed")
+                                                    + " moving="
+                                                    + roomActors.isMoving(actor));
+                                    return null;
+                                });
+            }
             if (!leaveInsideJoined) return CompletableFuture.completedFuture(null);
+            joinedLeaveTimeline.add("room:joined-start");
             return context.leaveActor(actor)
                     .handle(
                             (ignored, failure) -> {
+                                joinedLeaveTimeline.add("room:leave-ended");
                                 leaveInsideJoinedResult.complete(
                                         (failure == null ? "left" : "failed")
                                                 + " moving="
                                                 + roomActors.isMoving(actor));
                                 return null;
-                            });
+                            })
+                    .thenCompose(
+                            ignored ->
+                                    CompletableFuture.runAsync(
+                                            () -> {
+                                                try {
+                                                    Thread.sleep(50);
+                                                } catch (InterruptedException e) {
+                                                    Thread.currentThread().interrupt();
+                                                }
+                                            }))
+                    .thenRun(() -> joinedLeaveTimeline.add("room:joined-end"));
         }
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             String actorId = actor.context().actorId();
+            joinedLeaveTimeline.add("room:left");
             if (roomHandlerRuns) overlaps.add(actorId);
             // The Store read runs outside this turn, so it cannot wait on the turn.
             committedSpotAtLeave.put(

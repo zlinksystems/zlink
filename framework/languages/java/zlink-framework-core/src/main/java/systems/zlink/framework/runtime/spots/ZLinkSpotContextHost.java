@@ -55,6 +55,14 @@ abstract class ZLinkSpotContextHost {
 
     abstract CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining);
 
+    CompletionStage<Void> leaveActor(
+            ZLinkActor actor,
+            String source,
+            boolean joining,
+            java.util.function.Supplier<java.util.UUID> joiningRelocationId) {
+        return leaveActor(actor, source, joining);
+    }
+
     abstract CompletionStage<Boolean> closeSpot(String spotId, long objectGeneration);
 
     final CompletionStage<Boolean> closeSpot(DefaultSpotContext context) {

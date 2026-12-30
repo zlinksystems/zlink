@@ -122,6 +122,7 @@ struct observations_t
     int entry_left = 0;
     std::atomic<fw::actor_client_t *> joined_sender{nullptr};
     std::function<fw::task_t<void> (fw::actor_id_t)> joined_view;
+    std::function<void (std::string_view)> on_room_leave;
     std::function<fw::task_t<void> ()> join_completion_view;
     std::function<fw::task_t<void> (fw::actor_context_t &, const fw::actor_join_completion_t &)>
       on_join_completed_hook;

@@ -141,6 +141,36 @@ internal sealed partial class ZLinkEntrySpotActivation
             .ConfigureAwait(false);
     }
 
+    private async ValueTask ExecuteLifecycleAsync<TState>(
+        Func<ZLinkEntrySpotActivation, TState, CancellationToken, ValueTask> operation,
+        TState state,
+        CancellationToken cancellationToken,
+        Action<ZLinkSerialWorkItem>? initialize = null
+    )
+    {
+        if (CurrentTurn is not null)
+        {
+            using var _ = ZLinkSpotAmbientContext.Push(this);
+            await operation(this, state, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var capturedOperation = operation;
+        var capturedState = state;
+        await _serial
+            .RunLifecycleAsync(
+                ct =>
+                    RunOnLineAsync(
+                        (activation, innerCt) =>
+                            capturedOperation(activation, capturedState, innerCt),
+                        ct
+                    ),
+                cancellationToken,
+                initialize
+            )
+            .ConfigureAwait(false);
+    }
+
     private async ValueTask ExecuteActorPacketAsync<TState>(
         Func<ZLinkEntrySpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
@@ -162,11 +192,11 @@ internal sealed partial class ZLinkEntrySpotActivation
         }
     }
 
-    private ZLinkSerialPostAdmission QueueSerialized(
+    private ZLinkSerialPostAdmission QueueLifecycle(
         Func<ZLinkEntrySpotActivation, CancellationToken, ValueTask> operation
     )
     {
-        return _serial.TryPostApplicationWithAdmission(ct => RunOnLineAsync(operation, ct), out _);
+        return _serial.TryPostNextWithAdmission(ct => RunOnLineAsync(operation, ct), out _);
     }
 
     private async ValueTask RunOnLineAsync(

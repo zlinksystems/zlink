@@ -269,6 +269,18 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             String entrySpotId,
             long entrySpotGeneration,
             ZLinkStoreCancellation cancellation) {
+        return notifyActorMovedToEntrySpot(
+                actorType, actorId, nodeRid, entrySpotId, entrySpotGeneration, cancellation, null);
+    }
+
+    public CompletionStage<Void> notifyActorMovedToEntrySpot(
+            String actorType,
+            String actorId,
+            RoutingId nodeRid,
+            String entrySpotId,
+            long entrySpotGeneration,
+            ZLinkStoreCancellation cancellation,
+            java.util.UUID exemptRelocationId) {
         ActorRef actorRef = actors.get(actorId);
         String actorKey = ZLinkAuthorityKeyCodec.actor(actorId);
         return CompletableFuture.completedFuture(null)
@@ -284,7 +296,13 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                             }
                             var actor = snapshot.requireActor(actorId);
                             requireJoinActor(
-                                    snapshot, actor, actorRef, actorType, actorId, nodeRid);
+                                    snapshot,
+                                    actor,
+                                    actorRef,
+                                    actorType,
+                                    actorId,
+                                    nodeRid,
+                                    exemptRelocationId);
                             return commitActorMembership(
                                     actorKey,
                                     snapshot,
@@ -308,11 +326,24 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             String actorType,
             String actorId,
             RoutingId nodeRid) {
+        requireJoinActor(snapshot, actor, actorRef, actorType, actorId, nodeRid, null);
+    }
+
+    private void requireJoinActor(
+            ZLinkAuthoritySnapshot snapshot,
+            ZLinkActorAuthorityPayloadCodec.ActorAuthority actor,
+            ActorRef actorRef,
+            String actorType,
+            String actorId,
+            RoutingId nodeRid,
+            java.util.UUID exemptRelocationId) {
         if (snapshot.objectGeneration() != actorRef.objectGeneration())
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Actor authority changed before durable Spot join: " + actorId);
-        if (snapshot.relocation() != null && snapshot.relocation().targetPublicationPending()) {
+        if (snapshot.relocation() != null
+                && snapshot.relocation().targetPublicationPending()
+                && !Objects.equals(snapshot.relocation().relocationId(), exemptRelocationId)) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "Actor relocation publication is incomplete: " + actorId);

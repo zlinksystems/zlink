@@ -3294,13 +3294,20 @@ export class DefaultZLinkSpotManager {
     if (activation === undefined) {
       await this.options.dispatchEntryActorJoin?.(meshName, actor, [], onJoinedFailure);
     } else {
-      await activation.serial.execute(async () => {
+      const runJoined = async () => {
         try {
           await activation.spot.onJoinedActor(actor);
         } catch (error) {
           onJoinedFailure(error);
         }
-      });
+      };
+      await activation.serial.executeLifecycleOperation(() =>
+        activation.serial.execute(() =>
+          typeof activation.runJoinedActor === 'function'
+            ? activation.runJoinedActor(actorId, runJoined)
+            : runJoined()
+        )
+      );
     }
     try {
       await submitSourceLeave(admission.admission.actorRef.nodeRid);
