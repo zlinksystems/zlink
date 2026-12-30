@@ -308,6 +308,14 @@ public sealed partial class LocationRuntimeTests
         var forceStop = runtime.ForceStopToken;
         Task? discarding = null;
         await ingressHeld.Task.WaitAsync(timeout);
+        // Host relocation §14 closes registered Spots before the discard snapshot.
+        // Detach this Spot first, keeping local finalization blocked on its ingress.
+        // The late authority loss below must join that same finalization.
+        var localDiscard = nodeRuntime
+            .DiscardLocationExecutionAsync(spot, () => ValueTask.CompletedTask, shutdown)
+            .AsTask();
+        Assert.True(SpinWait.SpinUntil(() => nodeRuntime.Spots.Count == 0, timeout));
+        Assert.False(localDiscard.IsCompleted);
         var stopping = Task.Run(async () =>
         {
             ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
@@ -330,7 +338,7 @@ public sealed partial class LocationRuntimeTests
                     store.ConflictClaim = false;
                     Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, spot.ExecutionStatus);
                     discarding = runtime.DiscardLocationExecutionAsync(spot).AsTask();
-                    Assert.True(SpinWait.SpinUntil(() => nodeRuntime.Spots.Count == 0, timeout));
+                    Assert.False(discarding.IsCompleted);
                 }
                 else if (discarding is not null && ReferenceEquals(lane, registryLane))
                 {
@@ -357,6 +365,7 @@ public sealed partial class LocationRuntimeTests
             Assert.Same(queued, Assert.Single(node.Pump.RegisterSpot(spot.SpotId).Routes));
             releaseIngress.TrySetResult();
             await ingress.WaitAsync(timeout);
+            await localDiscard.WaitAsync(timeout);
             await discarding.WaitAsync(timeout);
         }
         finally
