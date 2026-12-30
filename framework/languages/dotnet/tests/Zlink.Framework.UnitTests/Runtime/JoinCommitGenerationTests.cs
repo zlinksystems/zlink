@@ -339,6 +339,7 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
                 .DrainDiscardedLocalExecutionsAsync(CancellationToken.None)
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(source.Runtime.TryGetActorState(actorId, out _));
             Assert.Null(actorState.Actor);
             Assert.Empty(trace.JoinCompletions);
             Assert.Equal(0, trace.TargetLifecycleAttemptCount);

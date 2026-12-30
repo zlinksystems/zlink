@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
@@ -111,6 +112,22 @@ public sealed class DiscardedActorJoinCompletionTests
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Empty(host.Probe.Completions);
             Assert.Empty(host.Probe.UnhandledCallbackExceptions);
+            switch (outcome)
+            {
+                case JoinOutcome.Failed:
+                    Assert.IsType<InvalidOperationException>(
+                        Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions)
+                    );
+                    break;
+                case JoinOutcome.Canceled:
+                    Assert.IsType<OperationCanceledException>(
+                        Assert.Single(host.Probe.RemoteSpotUnhandledCallbackExceptions)
+                    );
+                    break;
+                default:
+                    Assert.Empty(host.Probe.RemoteSpotUnhandledCallbackExceptions);
+                    break;
+            }
             Assert.Empty(host.Probe.JoinErrorFlowEvents);
         }
         finally
@@ -157,6 +174,7 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
             if (spotQueueCompletedBeforeResume)
                 host.RequestTargetSpotSerialStop();
+            Assert.Equal(spotQueueCompletedBeforeResume, host.IsTargetSpotSerialCompleted);
             Assert.True(host.IsActorDiscarded);
 
             releaseCommit.TrySetResult();
@@ -241,6 +259,22 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: true);
             Assert.False(host.HasLocalActor);
             Assert.Single(host.Probe.Completions);
+            switch (outcome)
+            {
+                case JoinOutcome.Failed:
+                    Assert.IsType<InvalidOperationException>(
+                        Assert.Single(host.Probe.UnhandledCallbackExceptions)
+                    );
+                    break;
+                case JoinOutcome.Canceled:
+                    Assert.IsType<OperationCanceledException>(
+                        Assert.Single(host.Probe.UnhandledCallbackExceptions)
+                    );
+                    break;
+                default:
+                    Assert.Empty(host.Probe.UnhandledCallbackExceptions);
+                    break;
+            }
         }
         finally
         {
@@ -358,6 +392,13 @@ public sealed class DiscardedActorJoinCompletionTests
                 .Services.GetRequiredService<ZLinkFrameworkRuntime>()
                 .ErrorSink.UnhandledCallbackException += error =>
                 Probe.UnhandledCallbackExceptions.Enqueue(error);
+            if (spotApp is not null)
+            {
+                spotApp
+                    .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                    .ErrorSink.UnhandledCallbackException += error =>
+                    Probe.RemoteSpotUnhandledCallbackExceptions.Enqueue(error);
+            }
         }
 
         internal DiscardedJoinProbe Probe { get; }
@@ -551,6 +592,22 @@ public sealed class DiscardedActorJoinCompletionTests
                 await DrainDiscardedLocalExecutionsAsync();
         }
 
+        internal bool IsTargetSpotSerialCompleted
+        {
+            get
+            {
+                var spot =
+                    _targetSpot ?? throw new InvalidOperationException("Spot was not created.");
+                var completedField =
+                    spot._serial.GetType()
+                        .GetField("_completed", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException(
+                        "Expected _completed field on ZLinkSerialExecutionQueue."
+                    );
+                return (int)completedField.GetValue(spot._serial)! != 0;
+            }
+        }
+
         internal void RequestTargetSpotSerialStop()
         {
             var spot = _targetSpot ?? throw new InvalidOperationException("Spot was not created.");
@@ -649,6 +706,7 @@ public sealed class DiscardedActorJoinCompletionTests
         internal Func<Task>? OnJoinedActor;
         internal ConcurrentQueue<ZLinkActorJoinCompletion> Completions { get; } = new();
         internal ConcurrentQueue<Exception> UnhandledCallbackExceptions { get; } = new();
+        internal ConcurrentQueue<Exception> RemoteSpotUnhandledCallbackExceptions { get; } = new();
         internal ConcurrentQueue<string> JoinErrorFlowEvents { get; } = new();
 
         internal void RecordCompletion(ZLinkActorJoinCompletion completion)
