@@ -91,6 +91,14 @@ internal sealed class ZLinkLocationRuntimeQueryService
         ZLinkStoreLocationResolvers resolvers
     ) : IZLinkLocationDescriptorQuery
     {
+        internal ValueTask<Task?> ObservationChangedAsync(
+            string meshName,
+            CancellationToken cancellationToken
+        ) =>
+            discovery.ObservesMesh(meshName)
+                ? resolvers.MeshObservationChangedAsync(meshName, cancellationToken)
+                : ValueTask.FromResult<Task?>(null);
+
         public async ValueTask<
             ZLinkLocationPage<ZLinkMeshNodeDescriptor>
         > ListMeshNodeDescriptorsAsync(

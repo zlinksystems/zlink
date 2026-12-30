@@ -27,6 +27,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
     private readonly Dictionary<string, MeshObservation> _meshObservations = new(
         StringComparer.Ordinal
     );
+    private readonly Dictionary<string, TaskCompletionSource> _firstMeshObservation = new(
+        StringComparer.Ordinal
+    );
     private long _nextPlacementSelection;
     private long _lastMeshRead;
     private long _lastAuthorityReadSequence;
@@ -223,10 +226,32 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     return;
                 _meshObservations[meshName] = new MeshObservation(read, live);
                 current?.Changed.TrySetResult();
+                if (_firstMeshObservation.Remove(meshName, out var first))
+                    first.TrySetResult();
             })
             .ConfigureAwait(false);
         return live;
     }
+
+    // Subscribe before reading so an observation arriving during projection wakes the pump.
+    internal ValueTask<Task?> MeshObservationChangedAsync(
+        string meshName,
+        CancellationToken cancellationToken
+    ) =>
+        _lane.RunAsync<Task?>(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_meshObservations.TryGetValue(meshName, out var current))
+                return current.Changed.Task;
+            if (!_firstMeshObservation.TryGetValue(meshName, out var first))
+            {
+                first = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _firstMeshObservation.Add(meshName, first);
+            }
+            return first.Task;
+        });
 
     // RouteMesh status uses every live row, before placement or peer selection.
     internal async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ObservedMeshNodesAsync(
