@@ -1206,9 +1206,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{requestedSpotId}' is already materialized."
                 );
-            await preparation
-                .AttachNativeSpotAsync(nativeSpot, cancellationToken)
-                .ConfigureAwait(false);
+            await preparation.AttachNativeSpotAsync(nativeSpot).ConfigureAwait(false);
             ZLinkSpotActivation activation;
             ZLinkSpotCreateResponse? response;
             if (invokeCreate)
@@ -1221,7 +1219,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         request,
                         cancellationToken,
                         durableCreation: true,
-                        onActivationCreated: preparation.TryAttachActivation
+                        onActivationCreated: preparation.AttachActivation
                     )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
@@ -1236,14 +1234,12 @@ internal sealed class ZLinkSpotNodeCatalog(
                         requestedSpotId,
                         cancellationToken,
                         logicalTimers,
-                        onActivationCreated: preparation.TryAttachActivation
+                        onActivationCreated: preparation.AttachActivation
                     )
                     .ConfigureAwait(false);
                 response = null;
             }
-            await preparation
-                .CommitPreparedAsync(activation, cancellationToken)
-                .ConfigureAwait(false);
+            await preparation.CommitPreparedAsync(activation).ConfigureAwait(false);
             // The admission stays with the prepared Spot until publication or discard.
             return new PreparedReservedSpot(activation, false, response, Admission: admission);
         }
@@ -1334,9 +1330,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"Instance Spot '{requestedSpotId}' is already materialized."
                 );
-            await preparation
-                .AttachNativeSpotAsync(nativeSpot, cancellationToken)
-                .ConfigureAwait(false);
+            await preparation.AttachNativeSpotAsync(nativeSpot).ConfigureAwait(false);
             var activation = await _activationFactory
                 .CreateInstanceAsync(
                     factory.SpotType,
@@ -1346,12 +1340,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                     restoreLogicalTimers,
                     logicalTimers,
                     relocationTarget,
-                    onActivationCreated: preparation.TryAttachActivation
+                    onActivationCreated: preparation.AttachActivation
                 )
                 .ConfigureAwait(false);
-            await preparation
-                .CommitPreparedAsync(activation, cancellationToken)
-                .ConfigureAwait(false);
+            await preparation.CommitPreparedAsync(activation).ConfigureAwait(false);
             // The admission stays with the prepared Spot until publication or discard.
             return new PreparedReservedSpot(activation, false, null, stableType, admission);
         }
@@ -1373,6 +1365,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         private readonly ZLinkActivationConcurrencyAdmission.Lease _admission;
         private readonly string _label;
         private readonly object _ownershipLock = new();
+        private readonly CancellationToken _cancellationToken;
         private readonly CancellationTokenRegistration _cancelRegistration;
         private IDisposable? _leaseLostRegistration;
         private IZLinkBackendSpot? _createdNativeSpot;
@@ -1403,26 +1396,28 @@ internal sealed class ZLinkSpotNodeCatalog(
             _pending = pending;
             _admission = admission;
             _label = label;
+            _cancellationToken = cancellationToken;
             _leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
             _cancelRegistration = cancellationToken.Register(DetachPending);
         }
 
-        public bool TryAttachActivation(ZLinkSpotActivation activation)
+        public void AttachActivation(ZLinkSpotActivation activation)
         {
+            bool attached;
             lock (_ownershipLock)
             {
-                if (Volatile.Read(ref _state) != 0 || _createdNativeSpot is null)
-                    return false;
-                _createdNativeSpot = null;
-                _activation = activation;
-                return true;
+                attached = Volatile.Read(ref _state) == 0 && _createdNativeSpot is not null;
+                if (attached)
+                {
+                    _createdNativeSpot = null;
+                    _activation = activation;
+                }
             }
+            if (!attached)
+                throw CreateDiscardedException();
         }
 
-        public async ValueTask AttachNativeSpotAsync(
-            IZLinkBackendSpot nativeSpot,
-            CancellationToken cancellationToken
-        )
+        public async ValueTask AttachNativeSpotAsync(IZLinkBackendSpot nativeSpot)
         {
             bool discarded;
             lock (_ownershipLock)
@@ -1434,18 +1429,11 @@ internal sealed class ZLinkSpotNodeCatalog(
             if (discarded)
             {
                 await nativeSpot.DisposeAsync().ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"{_label} '{_requestedSpotId}' creation was discarded before preparation completed."
-                );
+                throw CreateDiscardedException();
             }
         }
 
-        public async ValueTask CommitPreparedAsync(
-            ZLinkSpotActivation activation,
-            CancellationToken cancellationToken
-        )
+        public async ValueTask CommitPreparedAsync(ZLinkSpotActivation activation)
         {
             _activationReturnedFromFactory = true;
             var stillOwned =
@@ -1464,16 +1452,19 @@ internal sealed class ZLinkSpotNodeCatalog(
                     })
                     .ConfigureAwait(false);
             if (!stillOwned)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"{_label} '{_requestedSpotId}' creation was discarded before preparation completed."
-                );
-            }
+                throw CreateDiscardedException();
             _ownsPreparedRegistration = true;
             Interlocked.Exchange(ref _leaseLostRegistration, null)?.Dispose();
             await _catalog.EndCreationAsync().ConfigureAwait(false);
+        }
+
+        private Exception CreateDiscardedException()
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"{_label} '{_requestedSpotId}' creation was discarded before preparation completed."
+            );
         }
 
         public async ValueTask CleanupOnFailureAsync()
