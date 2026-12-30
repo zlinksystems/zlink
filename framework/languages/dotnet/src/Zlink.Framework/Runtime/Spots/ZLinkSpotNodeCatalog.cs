@@ -1193,11 +1193,12 @@ internal sealed class ZLinkSpotNodeCatalog(
         IZLinkBackendSpot? createdNativeSpot = null;
         ZLinkSpotActivation? activation = null;
         var ownsPreparedRegistration = false;
-        var pendingDetached = 0;
+        // 0 = active, 1 = committed to _preparedSpots, 2 = discarded
+        var preparationState = 0;
         IDisposable? leaseLostRegistration = null;
         void DetachPending()
         {
-            if (Interlocked.Exchange(ref pendingDetached, 1) != 0)
+            if (Interlocked.CompareExchange(ref preparationState, 2, 0) != 0)
                 return;
             Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             var discardSlot = lifecycle?.BeginLocalDiscard(authorityKey);
@@ -1245,7 +1246,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     $"SPOT '{requestedSpotId}' is already materialized."
                 );
             Volatile.Write(ref createdNativeSpot, unclaimedSpot);
-            if (Volatile.Read(ref pendingDetached) != 0)
+            if (Volatile.Read(ref preparationState) != 0)
             {
                 var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
                 unclaimedSpot = null;
@@ -1289,19 +1290,21 @@ internal sealed class ZLinkSpotNodeCatalog(
                     .ConfigureAwait(false);
                 response = null;
             }
-            var stillOwned = await _lane
-                .RunAsync(() =>
-                {
-                    if (
-                        !_pending.TryGetValue(requestedSpotId, out var currentPending)
-                        || !ReferenceEquals(currentPending, pending)
-                    )
-                        return false;
-                    _pending.Remove(requestedSpotId);
-                    _preparedSpots.Add(requestedSpotId, activation!);
-                    return true;
-                })
-                .ConfigureAwait(false);
+            var stillOwned =
+                Interlocked.CompareExchange(ref preparationState, 1, 0) == 0
+                && await _lane
+                    .RunAsync(() =>
+                    {
+                        if (
+                            !_pending.TryGetValue(requestedSpotId, out var currentPending)
+                            || !ReferenceEquals(currentPending, pending)
+                        )
+                            return false;
+                        _pending.Remove(requestedSpotId);
+                        _preparedSpots.Add(requestedSpotId, activation!);
+                        return true;
+                    })
+                    .ConfigureAwait(false);
             if (!stillOwned)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1318,6 +1321,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         }
         catch
         {
+            Interlocked.CompareExchange(ref preparationState, 2, 0);
             Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await _lane
                 .RunAsync(() =>
@@ -1406,11 +1410,12 @@ internal sealed class ZLinkSpotNodeCatalog(
         IZLinkBackendSpot? createdNativeSpot = null;
         ZLinkSpotActivation? activation = null;
         var ownsPreparedRegistration = false;
-        var pendingDetached = 0;
+        // 0 = active, 1 = committed to _preparedSpots, 2 = discarded
+        var preparationState = 0;
         IDisposable? leaseLostRegistration = null;
         void DetachPending()
         {
-            if (Interlocked.Exchange(ref pendingDetached, 1) != 0)
+            if (Interlocked.CompareExchange(ref preparationState, 2, 0) != 0)
                 return;
             Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             var discardSlot = lifecycle?.BeginLocalDiscard(authorityKey);
@@ -1458,7 +1463,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     $"Instance Spot '{requestedSpotId}' is already materialized."
                 );
             Volatile.Write(ref createdNativeSpot, nativeSpot);
-            if (Volatile.Read(ref pendingDetached) != 0)
+            if (Volatile.Read(ref preparationState) != 0)
             {
                 var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
                 nativeSpot = null;
@@ -1481,19 +1486,21 @@ internal sealed class ZLinkSpotNodeCatalog(
                     relocationTarget
                 )
                 .ConfigureAwait(false);
-            var stillOwned = await _lane
-                .RunAsync(() =>
-                {
-                    if (
-                        !_pending.TryGetValue(requestedSpotId, out var currentPending)
-                        || !ReferenceEquals(currentPending, pending)
-                    )
-                        return false;
-                    _pending.Remove(requestedSpotId);
-                    _preparedSpots.Add(requestedSpotId, activation!);
-                    return true;
-                })
-                .ConfigureAwait(false);
+            var stillOwned =
+                Interlocked.CompareExchange(ref preparationState, 1, 0) == 0
+                && await _lane
+                    .RunAsync(() =>
+                    {
+                        if (
+                            !_pending.TryGetValue(requestedSpotId, out var currentPending)
+                            || !ReferenceEquals(currentPending, pending)
+                        )
+                            return false;
+                        _pending.Remove(requestedSpotId);
+                        _preparedSpots.Add(requestedSpotId, activation!);
+                        return true;
+                    })
+                    .ConfigureAwait(false);
             if (!stillOwned)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1510,6 +1517,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         }
         catch
         {
+            Interlocked.CompareExchange(ref preparationState, 2, 0);
             Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await _lane
                 .RunAsync(() =>
@@ -1597,10 +1605,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                     .RunAsync(() =>
                     {
                         if (
-                            _preparedSpots.TryGetValue(activation.SpotId, out var currentPrepared)
-                            && ReferenceEquals(currentPrepared, activation)
+                            !_preparedSpots.TryGetValue(activation.SpotId, out var currentPrepared)
+                            || !ReferenceEquals(currentPrepared, activation)
                         )
-                            _preparedSpots.Remove(activation.SpotId);
+                            return false;
+                        _preparedSpots.Remove(activation.SpotId);
                         if (_closed)
                             return false;
                         if (_spots.ContainsKey(activation.SpotId))
@@ -1752,10 +1761,14 @@ internal sealed class ZLinkSpotNodeCatalog(
                         $"SPOT '{prepared.Activation.SpotId}' became visible before relocation publication."
                     );
                 if (
-                    _preparedSpots.TryGetValue(prepared.Activation.SpotId, out var currentPrepared)
-                    && ReferenceEquals(currentPrepared, prepared.Activation)
+                    !_preparedSpots.TryGetValue(prepared.Activation.SpotId, out var currentPrepared)
+                    || !ReferenceEquals(currentPrepared, prepared.Activation)
                 )
-                    _preparedSpots.Remove(prepared.Activation.SpotId);
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        $"SPOT '{prepared.Activation.SpotId}' prepared incarnation is no longer current."
+                    );
+                _preparedSpots.Remove(prepared.Activation.SpotId);
                 PublishActivationLocked(prepared.Activation);
                 if (prepared.InstanceStableType is not null)
                     _instanceSpotTypes.Add(

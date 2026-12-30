@@ -203,13 +203,23 @@ public sealed class ActorRecreateAfterLeaseLossTests
         var releaseFirst = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var firstExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var calls = 0;
         host.Factory.OnSpotCreate = async () =>
         {
             if (Interlocked.Increment(ref calls) == 1)
             {
                 firstEntered.TrySetResult();
-                await releaseFirst.Task;
+                try
+                {
+                    await releaseFirst.Task;
+                }
+                finally
+                {
+                    firstExited.TrySetResult();
+                }
             }
         };
 
@@ -228,11 +238,18 @@ public sealed class ActorRecreateAfterLeaseLossTests
             Assert.Equal(2UL, secondCreate.Spot.ObjectGeneration);
             Assert.Equal(0, host.LocalDiscardSlotCount);
 
-            // Reverse-order completion: generation 1's late callback must not remove generation 2.
+            // Reverse-order completion: generation 1's late callback must finish and must not
+            // remove generation 2. Do not swallow TimeoutException.
             releaseFirst.TrySetResult();
-            _ = await Record.ExceptionAsync(async () =>
-                await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10))
-            );
+            await firstExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected: generation 1 was discarded/canceled on lease loss.
+            }
 
             var existing = await host.GetOrCreateSpotAsync()
                 .AsTask()
