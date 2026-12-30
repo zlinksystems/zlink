@@ -42,3 +42,4 @@ add_custom_command(TARGET zlink_process_executor_fixture POST_BUILD COMMAND ${CM
 target_compile_definitions(zlink_process_executor_fixture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_test(NAME test_cpp_framework_process_executor_live_host COMMAND test_cpp_framework_process_executor live host)
 set_tests_properties(test_cpp_framework_process_executor_live_host PROPERTIES TIMEOUT 15)
+target_link_libraries(zlink_process_executor_fixture PRIVATE Boost::headers)
