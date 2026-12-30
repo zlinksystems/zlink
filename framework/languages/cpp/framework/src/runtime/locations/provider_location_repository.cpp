@@ -2538,8 +2538,12 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
         const auto payload =
           co_await _store.read (key_inventory_payload (suffix, index), cancellation);
         const auto *stored = std::get_if<store_found_t> (&payload);
-        if (!stored)
+        if (!stored) {
+            const auto latest = co_await _store.read (authority_key, cancellation);
+            if (!matches_store_version (latest, row.value.version))
+                co_return std::nullopt;
             throw authority_data_loss (authority_key, "Committed authority payload is missing");
+        }
         if (aggregate_inventory::digest_hex (stored->value.bytes)
             != authority_aggregate_codec::text (aggregate,
                                                 location_record_fields::authorityPayloadSha256))
@@ -2578,7 +2582,11 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
         // Older writers also left the prepared participant bytes after committing the root.
         snapshot.aggregate =
           authority_aggregate_codec::commit_aggregate_authority (snapshot.aggregate);
-    } else if (status != aggregate_status::aborted) {
+    } else if (status == aggregate_status::aborted) {
+        if (snapshot.aggregate && snapshot.aggregate->relocation
+            && snapshot.aggregate->relocation->relocation_id == id)
+            snapshot.aggregate = nullptr;
+    } else {
         authority_aggregate_codec::invalid_record ();
     }
     snapshot.aggregate =

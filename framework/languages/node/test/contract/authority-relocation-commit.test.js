@@ -79,6 +79,7 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   assert.equal(before.ownerId, sourceOwner.ownerId);
   assert.equal(before.relocation.phase, 'prepared');
   return {
+    prepared,
     request,
     store,
     representativeAuthorityKey: request.representativeAuthorityKey,
@@ -779,4 +780,439 @@ test('etcd exposes committed reply rows to a second repository and versions the 
   assert.equal((await row()).reply, result.reply);
   await first.relocationReplies.acknowledge(identity, writer, 'alreadyTerminal');
   assert.deepEqual(await row(), { ...result, state: 'alreadyTerminal' });
+});
+
+test('aborted aggregate hides and clears matching relocation alongside marker and inventory', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const store = new ZLinkLocationStoreRepository(provider);
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token, 1);
+
+  const aggKey = storeKey(
+    `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate:${encodeURIComponent(prepared.fence.aggregateId.value)}:${prepared.fence.aggregateGeneration}`
+  );
+  const found = await provider.read(aggKey);
+  assert.equal(found.kind, 'found');
+  const abortedBytes = Buffer.from(
+    Buffer.from(found.value.bytes).toString('utf8').replace('"state":"prepared"', '"state":"aborted"')
+  );
+  const marked = await provider.write({
+    conditions: [{ kind: 'version', key: aggKey, expected: found.value.version }],
+    mutations: [{ kind: 'put', key: aggKey, bytes: abortedBytes }]
+  });
+  assert.equal(marked.kind, 'applied');
+
+  // §8.2: aborted aggregate hides both marker and matching aggregate.relocation.
+  const projected = await store.readAuthority(prepared.representativeAuthorityKey);
+  assert.equal(projected.kind, 'snapshot');
+  assert.equal(projected.relocation, undefined);
+
+  // Cleanup removes marker + matching relocation in the same write, then inventory and aggregate record.
+  assert.equal((await store.abortAggregate(prepared.fence)).kind, 'alreadyAborted');
+  await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
+
+  const rawAuthorities = await provider.scan({ prefix: 'authority\0', limit: 1000 });
+  assert.equal(rawAuthorities.kind, 'page');
+  assert.equal(rawAuthorities.value.items.length, prepared.participants.length);
+  for (const item of rawAuthorities.value.items) {
+    const rawJson = Buffer.from(item.value.bytes).toString('utf8');
+    assert.equal(rawJson.includes('"aggregate"'), false, rawJson);
+    assert.equal(rawJson.includes('"relocation"'), false, rawJson);
+  }
+
+  const inventoryPrefix = `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${prepared.fence.aggregateId.value}:${prepared.fence.aggregateGeneration}:`;
+  assert.equal((await provider.scan({ prefix: inventoryPrefix, limit: 1000 })).value.items.length, 0);
+  assert.equal((await provider.read(aggKey)).kind, 'missing');
+});
+
+test('commit and attempt replacement converge when cleanup retires inventory while preserving DATA_LOST on corruption', async () => {
+  const rootKeyFor = (fence) =>
+    storeKey(
+      `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${fence.aggregateId.value}:${fence.aggregateGeneration}:root`
+    );
+
+  // 1. Concurrent cleanup during commit -> stale (not DATA_LOST).
+  {
+    const backing = new ZLinkInMemoryProviderLocationStore();
+    const setupStore = new ZLinkLocationStoreRepository(backing);
+    const source = await setupStore.claimOwnerLease('source-owner', 60_000);
+    const target = await setupStore.claimOwnerLease('target-owner', 60_000);
+    const prepared = await prepareRelocation(setupStore, source.token, target.token, 1);
+    const rootKey = rootKeyFor(prepared.fence);
+    let triggered = false;
+    const intercept = {
+      async read(key, signal) {
+        if (key.value === rootKey.value && !triggered) {
+          triggered = true;
+          await setupStore.abortAggregate(prepared.fence, signal);
+          await setupStore.deleteAggregateInventoryIfUnclaimed(prepared.fence, signal);
+        }
+        return backing.read(key, signal);
+      },
+      write: (req, signal) => backing.write(req, signal),
+      scan: (req, signal) => backing.scan(req, signal)
+    };
+    const interceptedStore = new ZLinkLocationStoreRepository(intercept);
+    const commit = await interceptedStore.commitAggregate(
+      prepared.fence,
+      undefined,
+      3n,
+      prepared.representativeAuthorityKey
+    );
+    assert.equal(commit.kind, 'stale');
+    assert.equal(triggered, true);
+  }
+
+  // 2. Concurrent cleanup during attempt replacement -> conflict (not DATA_LOST).
+  {
+    const backing = new ZLinkInMemoryProviderLocationStore();
+    const setupStore = new ZLinkLocationStoreRepository(backing);
+    const source = await setupStore.claimOwnerLease('source-owner', 60_000);
+    const target = await setupStore.claimOwnerLease('target-owner', 60_000);
+    const prepared = await prepareRelocation(setupStore, source.token, target.token, 1);
+    const rootKey = rootKeyFor(prepared.fence);
+    let triggered = false;
+    const intercept = {
+      async read(key, signal) {
+        if (key.value === rootKey.value && !triggered) {
+          triggered = true;
+          await setupStore.abortAggregate(prepared.fence, signal);
+          await setupStore.deleteAggregateInventoryIfUnclaimed(prepared.fence, signal);
+        }
+        return backing.read(key, signal);
+      },
+      write: (req, signal) => backing.write(req, signal),
+      scan: (req, signal) => backing.scan(req, signal)
+    };
+    const interceptedStore = new ZLinkLocationStoreRepository(intercept);
+    const nextRequest = {
+      ...prepared.request,
+      participants: prepared.request.participants.map((p) => ({
+        ...p,
+        relocation: { ...p.relocation, target: { ...p.relocation.target, attemptGeneration: 4n } }
+      }))
+    };
+    const replace = await interceptedStore.prepareAggregate(nextRequest);
+    assert.equal(replace.kind, 'conflict');
+    assert.equal(triggered, true);
+  }
+
+  // 3. True corruption (prepared aggregate intact, root missing) -> DATA_LOST for both.
+  {
+    const backing = new ZLinkInMemoryProviderLocationStore();
+    const store = new ZLinkLocationStoreRepository(backing);
+    const source = await store.claimOwnerLease('source-owner', 60_000);
+    const target = await store.claimOwnerLease('target-owner', 60_000);
+    const prepared = await prepareRelocation(store, source.token, target.token, 1);
+    const rootKey = rootKeyFor(prepared.fence);
+    const deleted = await backing.write({
+      conditions: [],
+      mutations: [{ kind: 'delete', key: rootKey }]
+    });
+    assert.equal(deleted.kind, 'applied');
+    await assert.rejects(
+      store.commitAggregate(prepared.fence, undefined, 3n, prepared.representativeAuthorityKey),
+      (error) => error?.kind === ZLinkFrameworkErrorKind.DataLost
+    );
+    const nextRequest = {
+      ...prepared.request,
+      participants: prepared.request.participants.map((p) => ({
+        ...p,
+        relocation: { ...p.relocation, target: { ...p.relocation.target, attemptGeneration: 4n } }
+      }))
+    };
+    await assert.rejects(
+      store.prepareAggregate(nextRequest),
+      (error) => error?.kind === ZLinkFrameworkErrorKind.DataLost
+    );
+  }
+});
+
+test('retried commit after normalized target cleanup adopts committed target without rollback', async () => {
+  const backing = new ZLinkInMemoryProviderLocationStore();
+  const store = new ZLinkLocationStoreRepository(backing);
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token, 1);
+  const sourceBefore = new Map();
+  for (const p of prepared.participants) {
+    sourceBefore.set(p.authorityKey.value, await store.readAuthority(p.authorityKey));
+  }
+
+  assert.equal(
+    (
+      await store.commitAggregate(
+        prepared.fence,
+        undefined,
+        3n,
+        prepared.representativeAuthorityKey
+      )
+    ).kind,
+    'committed'
+  );
+  for (const p of prepared.participants) {
+    const committed = await store.readAuthority(p.authorityKey);
+    assert.equal(await store.normalizeCommittedParticipant(prepared.fence, p.authorityKey, committed), true);
+    const normalized = await store.readAuthority(p.authorityKey);
+    const cleared = await store.compareExchangeAuthority(
+      p.authorityKey,
+      normalized.storeVersion,
+      {
+        kind: 'put',
+        generationTransition: 'preserve',
+        relocation: null,
+        payload: normalized.payload
+      }
+    );
+    assert.equal(cleared.kind, 'stored');
+  }
+  await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
+
+  // Retried commit returns stale because target already deleted aggregate + inventory.
+  const retryCommit = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey
+  );
+  assert.equal(retryCommit.kind, 'stale');
+
+  // Host runtime commit-retry probe recognizes normalized target authorities as committed.
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => store,
+    currentOwner: () => target.token
+  });
+  const observed = await runtime.readAggregateForCommitRetry({
+    plan: {
+      targetOwner: target.token,
+      targetDescriptor: prepared.targetDescriptor,
+      targetDescriptorLifecycleGeneration: prepared.targetDescriptorLifecycleGeneration,
+      participants: prepared.participants.map((p) => ({
+        key: p.authorityKey,
+        expected: sourceBefore.get(p.authorityKey.value),
+        ownerTransition: p.ownerTransition,
+        authorityPayload: p.authorityPayload
+      }))
+    }
+  });
+  assert.equal(observed.kind, 'committed');
+  assert.equal(observed.authorities.size, prepared.participants.length);
+  for (const p of prepared.participants) {
+    const authority = await store.readAuthority(p.authorityKey);
+    assert.equal(authority.ownerId, target.token.ownerId);
+    assert.equal(authority.relocation, undefined);
+  }
+});
+
+test('commit converges to alreadyCommitted when committed inventory page is deleted before root', async () => {
+  const backing = new ZLinkInMemoryProviderLocationStore();
+  let interceptPreparedRead = false;
+  let rootKeyToPreserve = null;
+  let pageKeyToDelete = null;
+  let preparedFence = null;
+  let preparedRepKey = null;
+  const intercepted = {
+    read: async (key, signal) => {
+      if (interceptPreparedRead && key.value === pageKeyToDelete?.value) {
+        interceptPreparedRead = false;
+        // Another caller commits and deletes the inventory page while leaving root intact (§8.3 deletion order).
+        const helper = new ZLinkLocationStoreRepository(backing);
+        assert.equal(
+          (await helper.commitAggregate(preparedFence, signal, 3n, preparedRepKey)).kind,
+          'committed'
+        );
+        const del = await backing.write(
+          { conditions: [], mutations: [{ kind: 'delete', key: pageKeyToDelete }] },
+          signal
+        );
+        assert.equal(del.kind, 'applied');
+        assert.equal((await backing.read(rootKeyToPreserve, signal)).kind, 'found');
+      }
+      return backing.read(key, signal);
+    },
+    scan: (req, signal) => backing.scan(req, signal),
+    write: (req, signal) => backing.write(req, signal)
+  };
+  const store = new ZLinkLocationStoreRepository(intercepted);
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token, 1);
+  preparedFence = prepared.fence;
+  preparedRepKey = prepared.representativeAuthorityKey;
+
+  const invPrefix = `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${prepared.fence.aggregateId.value}:${prepared.fence.aggregateGeneration}`;
+  rootKeyToPreserve = storeKey(`${invPrefix}:root`);
+  pageKeyToDelete = storeKey(`${invPrefix}:page:0:0`);
+  assert.equal((await backing.read(rootKeyToPreserve)).kind, 'found');
+  assert.equal((await backing.read(pageKeyToDelete)).kind, 'found');
+
+  // Race: prepared read -> concurrent commit + page delete before root delete -> alreadyCommitted (not DATA_LOST).
+  interceptPreparedRead = true;
+  const raced = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey
+  );
+  assert.equal(raced.kind, 'alreadyCommitted');
+
+  // Direct call on committed aggregate while page is deleted and root still exists also converges.
+  const direct = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey
+  );
+  assert.equal(direct.kind, 'alreadyCommitted');
+});
+
+test('aborted relocation retry does not adopt later relocation normalized on same target', async () => {
+  const backing = new ZLinkInMemoryProviderLocationStore();
+  let holdAuthorityRead = false;
+  let releaseRead;
+  const readHeld = new Promise((resolve) => {
+    releaseRead = resolve;
+  });
+  let notifyHeld;
+  const reachedRead = new Promise((resolve) => {
+    notifyHeld = resolve;
+  });
+  const store = new ZLinkLocationStoreRepository(backing);
+  const gatedStore = new ZLinkLocationStoreRepository(backing);
+  const originalReadAuthority = gatedStore.readAuthority.bind(gatedStore);
+  gatedStore.readAuthority = async (authorityKey, signal) => {
+    if (holdAuthorityRead) {
+      holdAuthorityRead = false;
+      notifyHeld();
+      await readHeld;
+    }
+    return originalReadAuthority(authorityKey, signal);
+  };
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+
+  // Relocation A prepared.
+  const preparedA = await prepareRelocation(store, source.token, target.token, 1);
+  const sourceBefore = new Map();
+  for (const p of preparedA.participants) {
+    sourceBefore.set(p.authorityKey.value, await store.readAuthority(p.authorityKey));
+  }
+
+  // Simulate A aborted & cleaned up in Store while B commits and normalizes on the SAME target.
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    locationStore: () => gatedStore,
+    currentOwner: () => target.token
+  });
+  const prepareA = {
+    relocation: { high: 1n, low: 1n },
+    targetAttemptGeneration: 3n,
+    target: {
+      ownerId: target.token.ownerId,
+      ownerLeaseGeneration: target.token.leaseGeneration
+    }
+  };
+  const stagingIdA = `${prepareA.relocation.high}:${prepareA.relocation.low}:${prepareA.targetAttemptGeneration}`;
+  const stageA = {
+    phase: 'ready',
+    cutoverReceived: true,
+    lane: Promise.resolve(),
+    boundaryRelay: [],
+    offer: { prepare: prepareA },
+    staging: {
+      envelope: { aggregateId: preparedA.fence.aggregateId.value },
+      primaryAuthorityKey: preparedA.representativeAuthorityKey,
+      hidden: new Map()
+    }
+  };
+  runtime.targetStages.set(stagingIdA, stageA);
+
+  // Abort A first so A's commitAggregate returns stale, then pause A's authority read with a gate.
+  assert.equal((await store.abortAggregate(preparedA.fence)).kind, 'aborted');
+  await store.deleteAggregateInventoryIfUnclaimed(preparedA.fence);
+  holdAuthorityRead = true;
+  const reservationA = {
+    prepared: {
+      fence: preparedA.prepared.fence,
+      plannedTargetAuthorityOwnerGenerations: preparedA.prepared.targetAuthorityOwnerGenerations,
+      plan: {
+        targetOwner: target.token,
+        targetDescriptor: preparedA.targetDescriptor,
+        targetDescriptorLifecycleGeneration: preparedA.targetDescriptorLifecycleGeneration,
+        participants: preparedA.participants.map((p) => ({
+          key: p.authorityKey,
+          expected: sourceBefore.get(p.authorityKey.value),
+          ownerTransition: p.ownerTransition,
+          authorityPayload: p.authorityPayload
+        }))
+      }
+    }
+  };
+  const pendingA = runtime.commitTargetReservation(stageA, reservationA);
+  await reachedRead;
+
+  // While A's retry is held: A's target stage is retired from targetStages, and relocation B
+  // commits & normalizes on the exact same target.
+  runtime.targetStages.delete(stagingIdA);
+  const fenceBId = { value: '22222222-2222-4222-8222-222222222222' };
+  const participantsB = [];
+  for (const p of preparedA.participants) {
+    const current = await store.readAuthority(p.authorityKey);
+    participantsB.push({
+      ...p,
+      expectedStoreVersion: current.storeVersion,
+      relocation: undefined
+    });
+  }
+  const requestB = {
+    ...preparedA.request,
+    aggregateId: fenceBId,
+    aggregateGeneration: 1n,
+    representativeAuthorityKey: undefined,
+    participants: participantsB
+  };
+  const prepareB = await store.prepareAggregate(requestB);
+  assert.equal(prepareB.kind, 'prepared');
+  assert.equal((await store.commitAggregate(prepareB.fence)).kind, 'committed');
+  for (const p of requestB.participants) {
+    const committedB = await store.readAuthority(p.authorityKey);
+    assert.equal(
+      await store.normalizeCommittedParticipant(prepareB.fence, p.authorityKey, committedB),
+      true
+    );
+    const normalizedB = await store.readAuthority(p.authorityKey);
+    const clearedB = await store.compareExchangeAuthority(
+      p.authorityKey,
+      normalizedB.storeVersion,
+      {
+        kind: 'put',
+        generationTransition: 'preserve',
+        relocation: null,
+        payload: normalizedB.payload
+      }
+    );
+    assert.equal(clearedB.kind, 'stored');
+  }
+  await store.deleteAggregateInventoryIfUnclaimed(prepareB.fence);
+
+  // Release A's held retry: A must NOT adopt B's normalized authority and must return undefined.
+  releaseRead();
+  const resultA = await pendingA;
+  assert.equal(resultA, undefined);
+
+  // B remains active and untouched on the target (A consumed generation +1, B committed +2).
+  for (const p of requestB.participants) {
+    const after = await store.readAuthority(p.authorityKey);
+    assert.equal(after.ownerId, target.token.ownerId);
+    assert.equal(
+      after.authorityOwnerGeneration,
+      sourceBefore.get(p.authorityKey.value).authorityOwnerGeneration + 2n
+    );
+    assert.equal(after.relocation, undefined);
+  }
+
+  // Even without stage retirement, A's planned targetAuthorityOwnerGeneration (+1) does not match
+  // B's committed generation (+2), so readAggregateForCommitRetry must return stale.
+  const higherGenProbe = await runtime.readAggregateForCommitRetry(reservationA.prepared);
+  assert.equal(higherGenProbe.kind, 'stale');
 });

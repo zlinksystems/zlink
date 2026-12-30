@@ -5090,16 +5090,24 @@ for (const outcome of ['abort', 'commit'] as const) {
     assert.equal(projected.kind, 'snapshot');
     if (projected.kind !== 'snapshot') throw new Error('authority is missing');
     assert.deepEqual(projected.relocation, relocation);
-    if (outcome === 'abort')
+    if (outcome === 'abort') {
       assert.equal((await store.abortAggregate(prepared.fence)).kind, 'aborted');
-    else assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
-    const afterAbort = await store.readAuthority(key);
-    if (afterAbort.kind !== 'snapshot') throw new Error('authority is missing');
-    assert.deepEqual(afterAbort.relocation, relocation);
-    const cleanup = await store.compareExchangeAuthority(key, afterAbort.storeVersion, {
+      const afterAbort = await store.readAuthority(key);
+      if (afterAbort.kind !== 'snapshot') throw new Error('authority is missing');
+      assert.equal(afterAbort.relocation, undefined);
+      const final = await provider.read(rowKey);
+      if (final.kind !== 'found') throw new Error('authority is missing');
+      assert.equal(JSON.parse(Buffer.from(final.value.bytes).toString()).aggregate, undefined);
+      return;
+    }
+    assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+    const afterCommit = await store.readAuthority(key);
+    if (afterCommit.kind !== 'snapshot') throw new Error('authority is missing');
+    assert.deepEqual(afterCommit.relocation, relocation);
+    const cleanup = await store.compareExchangeAuthority(key, afterCommit.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
-      payload: afterAbort.payload,
+      payload: afterCommit.payload,
       relocation: null
     });
     assert.equal(cleanup.kind, 'stored');

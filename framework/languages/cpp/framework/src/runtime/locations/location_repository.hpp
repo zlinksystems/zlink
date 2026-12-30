@@ -682,10 +682,12 @@ struct aggregate_fence_t
 struct aggregate_prepared_t
 {
     aggregate_fence_t fence;
+    std::vector<std::uint64_t> target_authority_owner_generations{};
 };
 struct aggregate_already_prepared_t
 {
     aggregate_fence_t fence;
+    std::vector<std::uint64_t> target_authority_owner_generations{};
 };
 struct aggregate_prepare_conflict_t
 {

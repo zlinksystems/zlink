@@ -36,6 +36,7 @@ export interface ServiceRelocationAggregatePlan {
 export interface ServicePreparedRelocationAggregate {
   readonly fence: ZLinkAggregateFence;
   readonly plan: ServiceRelocationAggregatePlan;
+  readonly plannedTargetAuthorityOwnerGenerations?: ReadonlyMap<string, bigint>;
 }
 
 type AggregateStore = Pick<ZLinkObjectCreationStore, 'prepareAggregate' | 'abortAggregate'>;
@@ -75,7 +76,11 @@ export class ServiceRelocationAggregateCommitter {
     ) {
       throw new Error('Location Store returned a different relocation aggregate fence.');
     }
-    return { fence: result.fence, plan };
+    return {
+      fence: result.fence,
+      plan,
+      plannedTargetAuthorityOwnerGenerations: result.targetAuthorityOwnerGenerations
+    };
   }
 
   async abort(prepared: ServicePreparedRelocationAggregate, signal?: AbortSignal): Promise<void> {

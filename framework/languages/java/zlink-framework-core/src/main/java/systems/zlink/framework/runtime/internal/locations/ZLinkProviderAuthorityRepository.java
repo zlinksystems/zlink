@@ -924,14 +924,29 @@ final class ZLinkProviderAuthorityRepository {
                             var representative =
                                     preserve
                                             ? completed(true)
-                                            : aggregateInventory
-                                                    .representativeIndex(
+                                            : recoverMissingAggregateInventory(
+                                                            aggregateInventory
+                                                                    .representativeIndex(
+                                                                            fence,
+                                                                            aggregate
+                                                                                    .participantCount(),
+                                                                            aggregate
+                                                                                    .inventoryDigest(),
+                                                                            cancellation)
+                                                                    .thenApply(
+                                                                            index ->
+                                                                                    index
+                                                                                            == participant
+                                                                                                    .index()),
                                                             fence,
-                                                            aggregate.participantCount(),
-                                                            aggregate.inventoryDigest(),
+                                                            marker,
+                                                            markerFound.value().version(),
+                                                            AGGREGATE_PREPARED,
+                                                            rowKey,
+                                                            found.value().version(),
+                                                            false,
                                                             cancellation)
-                                                    .thenApply(
-                                                            index -> index == participant.index());
+                                                    .thenApply(result -> result.orElse(false));
                             return representative
                                     .thenCompose(
                                             matches ->
@@ -2652,7 +2667,8 @@ final class ZLinkProviderAuthorityRepository {
                 cancellation,
                 ownsStaging,
                 retryDeadline,
-                reservation);
+                reservation,
+                markers.targetOwnerGenerations());
     }
 
     /**
@@ -2671,7 +2687,8 @@ final class ZLinkProviderAuthorityRepository {
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             boolean ownsStaging,
             Instant retryDeadline,
-            AggregateCapacityReservation reservation) {
+            AggregateCapacityReservation reservation,
+            Map<String, Long> targetOwnerGenerations) {
         List<ZLinkStoreCondition> conditions = new ArrayList<>();
         conditions.add(new ZLinkStoreVersionCondition(key, staging.value().version()));
         conditions.addAll(reservation.conditions());
@@ -2683,7 +2700,8 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreWriteApplied) {
-                                return completed(new ZLinkAggregatePrepared(fence));
+                                return completed(
+                                        new ZLinkAggregatePrepared(fence, targetOwnerGenerations));
                             }
                             return provider.read(key, cancellation)
                                     .thenCompose(
@@ -2696,7 +2714,8 @@ final class ZLinkProviderAuthorityRepository {
                                                             cancellation,
                                                             ownsStaging,
                                                             retryDeadline,
-                                                            raced));
+                                                            raced,
+                                                            targetOwnerGenerations));
                         });
     }
 
@@ -2708,7 +2727,8 @@ final class ZLinkProviderAuthorityRepository {
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             boolean ownsStaging,
             Instant retryDeadline,
-            ZLinkStoreReadResult raced) {
+            ZLinkStoreReadResult raced,
+            Map<String, Long> targetOwnerGenerations) {
         if (!(raced instanceof ZLinkStoreReadFound found)) {
             return completed(new ZLinkAggregateConflict());
         }
@@ -2717,7 +2737,7 @@ final class ZLinkProviderAuthorityRepository {
             return completed(new ZLinkAggregateConflict());
         }
         if (current.state() == AGGREGATE_PREPARED) {
-            return completed(new ZLinkAggregateAlreadyPrepared(fence));
+            return completed(new ZLinkAggregateAlreadyPrepared(fence, targetOwnerGenerations));
         }
         if (current.state() == AGGREGATE_COMMITTED) {
             return completed(new ZLinkAggregateStale());
@@ -2741,7 +2761,8 @@ final class ZLinkProviderAuthorityRepository {
                                                 cancellation,
                                                 ownsStaging,
                                                 retryDeadline,
-                                                reservation.orElseThrow()));
+                                                reservation.orElseThrow(),
+                                                targetOwnerGenerations));
     }
 
     private CompletionStage<Optional<AggregateCapacityReservation>> reserveAggregateCapacity(
@@ -2965,9 +2986,26 @@ final class ZLinkProviderAuthorityRepository {
                             if (!committed && aggregate.state() != AGGREGATE_PREPARED) {
                                 return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
                             }
-                            return loadAggregateParticipants(fence, aggregate, opaqueCancellation)
+                            return recoverMissingAggregateInventory(
+                                            loadAggregateParticipants(
+                                                    fence, aggregate, opaqueCancellation),
+                                            fence,
+                                            aggregateKey(fence),
+                                            found.value().version(),
+                                            aggregate.state(),
+                                            null,
+                                            null,
+                                            committed,
+                                            opaqueCancellation)
                                     .thenCompose(
-                                            participants -> {
+                                            loaded -> {
+                                                if (loaded.isEmpty()) {
+                                                    return completed(
+                                                            Optional.of(
+                                                                    ZLinkAggregateCommitResult
+                                                                            .STALE));
+                                                }
+                                                var participants = loaded.get();
                                                 var request = participants.request();
                                                 var rows = participants.rows();
                                                 if (rows.isEmpty()) {
@@ -4037,8 +4075,9 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAggregateFence fence,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             Instant retryDeadline) {
+        Map<String, Long> targetOwnerGenerations = new java.util.LinkedHashMap<>();
         CompletionStage<AggregateMarkerInstallation> chain =
-                completed(AggregateMarkerInstallation.installedResult());
+                completed(AggregateMarkerInstallation.installedResult(targetOwnerGenerations));
         List<ZLinkStoreKey> installed = new ArrayList<>();
         for (int index = 0; index < request.participants().size(); index++) {
             int participantIndex = index;
@@ -4051,6 +4090,7 @@ final class ZLinkProviderAuthorityRepository {
                                                     fence,
                                                     participantIndex,
                                                     installed,
+                                                    targetOwnerGenerations,
                                                     cancellation,
                                                     retryDeadline)
                                             : completed(result));
@@ -4058,7 +4098,9 @@ final class ZLinkProviderAuthorityRepository {
         return chain.thenCompose(
                 result ->
                         result.installed()
-                                ? completed(result)
+                                ? completed(
+                                        AggregateMarkerInstallation.installedResult(
+                                                targetOwnerGenerations))
                                 : clearAggregateMarkers(fence, installed, cancellation)
                                         .thenApply(ignored -> result));
     }
@@ -4068,6 +4110,7 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkAggregateFence fence,
             int index,
             List<ZLinkStoreKey> installed,
+            Map<String, Long> targetOwnerGenerations,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
             Instant retryDeadline) {
         var participant = request.participants().get(index);
@@ -4098,16 +4141,23 @@ final class ZLinkProviderAuthorityRepository {
                                                             AggregateMarkerInstallation
                                                                     .conflictResult());
                                                 if (current.aggregate() != null) {
+                                                    if (sameAggregateMarker(
+                                                            current.aggregate(),
+                                                            fence,
+                                                            index,
+                                                            participant)) {
+                                                        targetOwnerGenerations.put(
+                                                                participant.authorityKey(),
+                                                                current.aggregate()
+                                                                        .targetAuthorityOwnerGeneration());
+                                                        return completed(
+                                                                AggregateMarkerInstallation
+                                                                        .installedResult(
+                                                                                targetOwnerGenerations));
+                                                    }
                                                     return completed(
-                                                            sameAggregateMarker(
-                                                                            current.aggregate(),
-                                                                            fence,
-                                                                            index,
-                                                                            participant)
-                                                                    ? AggregateMarkerInstallation
-                                                                            .installedResult()
-                                                                    : AggregateMarkerInstallation
-                                                                            .conflictResult());
+                                                            AggregateMarkerInstallation
+                                                                    .conflictResult());
                                                 }
                                                 if (!found.value()
                                                                 .version()
@@ -4180,9 +4230,16 @@ final class ZLinkProviderAuthorityRepository {
                                                                                         ZLinkStoreWriteApplied) {
                                                                                     installed.add(
                                                                                             rowKey);
+                                                                                    targetOwnerGenerations
+                                                                                            .put(
+                                                                                                    participant
+                                                                                                            .authorityKey(),
+                                                                                                    counter
+                                                                                                            .value());
                                                                                     return completed(
                                                                                             AggregateMarkerInstallation
-                                                                                                    .installedResult());
+                                                                                                    .installedResult(
+                                                                                                            targetOwnerGenerations));
                                                                                 }
                                                                                 return resolveAggregateMarkerRace(
                                                                                         request,
@@ -4284,6 +4341,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                         rowKey,
                                                                         found,
                                                                         current,
+                                                                        false,
                                                                         cancellation)
                                                                 .thenApply(
                                                                         cleared -> ok && cleared);
@@ -4350,6 +4408,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                         new ZLinkStoreReadFound(
                                                                                 item.value()),
                                                                         record,
+                                                                        true,
                                                                         cancellation)
                                                                 .thenApply(value -> ok && value));
                             }
@@ -4371,6 +4430,7 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey rowKey,
             ZLinkStoreReadFound found,
             AuthorityRecord current,
+            boolean clearRelocation,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         AggregateParticipantMarker marker = current.aggregate();
         if (marker == null
@@ -4378,16 +4438,16 @@ final class ZLinkProviderAuthorityRepository {
                 || marker.aggregateGeneration() != fence.aggregateGeneration()) {
             return completed(true);
         }
+        AuthorityRecord clearedRecord =
+                clearRelocation
+                        ? current.withoutAbortedAggregate(fence.aggregateId())
+                        : current.withAggregate(null, null);
         return write(
                         new ZLinkStoreWriteRequest(
                                 List.of(
                                         new ZLinkStoreVersionCondition(
                                                 rowKey, found.value().version())),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                rowKey,
-                                                encode(current.withAggregate(null, null)),
-                                                null))),
+                                List.of(new ZLinkStorePut(rowKey, encode(clearedRecord), null))),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -4418,9 +4478,93 @@ final class ZLinkProviderAuthorityRepository {
                                                         rowKey,
                                                         latest,
                                                         exact.record(),
+                                                        clearRelocation,
                                                         cancellation);
                                             });
                         });
+    }
+
+    private <T> CompletionStage<Optional<T>> recoverMissingAggregateInventory(
+            CompletionStage<T> read,
+            ZLinkAggregateFence fence,
+            ZLinkStoreKey aggregateKey,
+            ZLinkStoreVersion expectedAggregateVersion,
+            byte expectedAggregateState,
+            ZLinkStoreKey expectedRowKey,
+            ZLinkStoreVersion expectedRowVersion,
+            boolean allowCommittedRootMissing,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return read.handle(
+                        (value, failure) -> {
+                            if (failure == null) {
+                                return completed(Optional.of(value));
+                            }
+                            if (!ZLinkAggregateInventoryStore.isMissingInventoryValue(failure)) {
+                                return this.<Optional<T>>failed(failure);
+                            }
+                            return provider.read(aggregateKey, cancellation)
+                                    .thenCompose(
+                                            aggregateRead -> {
+                                                if (!(aggregateRead
+                                                                instanceof
+                                                                ZLinkStoreReadFound latestAggregate)
+                                                        || !latestAggregate
+                                                                .value()
+                                                                .version()
+                                                                .equals(expectedAggregateVersion)
+                                                        || decodeAggregate(
+                                                                                latestAggregate
+                                                                                        .value()
+                                                                                        .bytes(),
+                                                                                fence)
+                                                                        .state()
+                                                                != expectedAggregateState) {
+                                                    return completed(Optional.<T>empty());
+                                                }
+                                                if (expectedRowKey != null) {
+                                                    return provider.read(
+                                                                    expectedRowKey, cancellation)
+                                                            .thenCompose(
+                                                                    rowRead ->
+                                                                            rowRead
+                                                                                                    instanceof
+                                                                                                    ZLinkStoreReadFound
+                                                                                                            latestRow
+                                                                                            && latestRow
+                                                                                                    .value()
+                                                                                                    .version()
+                                                                                                    .equals(
+                                                                                                            expectedRowVersion)
+                                                                                    ? this
+                                                                                            .<Optional<
+                                                                                                            T>>
+                                                                                                    failed(
+                                                                                                            failure)
+                                                                                    : completed(
+                                                                                            Optional
+                                                                                                    .<T>
+                                                                                                            empty()));
+                                                }
+                                                if (allowCommittedRootMissing) {
+                                                    return aggregateInventory
+                                                            .rootMissing(fence, cancellation)
+                                                            .thenCompose(
+                                                                    missing ->
+                                                                            missing
+                                                                                    ? completed(
+                                                                                            Optional
+                                                                                                    .<T>
+                                                                                                            empty())
+                                                                                    : this
+                                                                                            .<Optional<
+                                                                                                            T>>
+                                                                                                    failed(
+                                                                                                            failure));
+                                                }
+                                                return this.<Optional<T>>failed(failure);
+                                            });
+                        })
+                .thenCompose(stage -> stage);
     }
 
     private CompletionStage<ZLinkAuthorityWriteResult> put(
@@ -5173,7 +5317,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() == AGGREGATE_ABORTED) {
                                 return completed(
                                         snapshot(
-                                                record.withAggregate(null, null),
+                                                record.withoutAbortedAggregate(fence.aggregateId()),
                                                 value.version().value(),
                                                 value.storeNow()));
                             }
@@ -6190,6 +6334,25 @@ final class ZLinkProviderAuthorityRepository {
                     relocation,
                     decodedAuthority);
         }
+
+        AuthorityRecord withoutAbortedAggregate(UUID aggregateId) {
+            ZLinkAuthorityRelocation nextRelocation =
+                    relocation != null && relocation.relocationId().equals(aggregateId)
+                            ? null
+                            : relocation;
+            return new AuthorityRecord(
+                    payload,
+                    objectGeneration,
+                    authorityOwnerGeneration,
+                    ownerId,
+                    ownerLeaseGeneration,
+                    allocation,
+                    pendingCreation,
+                    null,
+                    null,
+                    nextRelocation,
+                    decodedAuthority);
+        }
     }
 
     private record AggregateParticipantMarker(
@@ -6240,22 +6403,27 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private record AggregateMarkerInstallation(
-            boolean installed, boolean exhausted, ZLinkAggregatePrepareResult reenteredResult) {
-        private static AggregateMarkerInstallation installedResult() {
-            return new AggregateMarkerInstallation(true, false, null);
+            boolean installed,
+            boolean exhausted,
+            ZLinkAggregatePrepareResult reenteredResult,
+            Map<String, Long> targetOwnerGenerations) {
+        private static AggregateMarkerInstallation installedResult(
+                Map<String, Long> targetOwnerGenerations) {
+            return new AggregateMarkerInstallation(
+                    true, false, null, Map.copyOf(targetOwnerGenerations));
         }
 
         private static AggregateMarkerInstallation conflictResult() {
-            return new AggregateMarkerInstallation(false, false, null);
+            return new AggregateMarkerInstallation(false, false, null, Map.of());
         }
 
         private static AggregateMarkerInstallation exhaustedResult() {
-            return new AggregateMarkerInstallation(false, true, null);
+            return new AggregateMarkerInstallation(false, true, null, Map.of());
         }
 
         private static AggregateMarkerInstallation reenteredResult(
                 ZLinkAggregatePrepareResult result) {
-            return new AggregateMarkerInstallation(false, false, result);
+            return new AggregateMarkerInstallation(false, false, result, Map.of());
         }
     }
 

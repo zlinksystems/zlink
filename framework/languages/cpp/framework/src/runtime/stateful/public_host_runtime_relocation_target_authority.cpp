@@ -58,20 +58,42 @@ public_host_runtime_t::submit_relocation_target_authority (
         return relocation_target_settlement_t::retry;
 
     try {
-        const auto adopt_store_fences = [&] {
+        const relocation_attempt_key_t attempt_key{attempt.prepare.relocation.high,
+                                                   attempt.prepare.relocation.low,
+                                                   attempt.prepare.target_attempt_generation};
+        const auto adopt_store_fences = [&] () -> std::optional<relocation_target_settlement_t> {
             std::vector<stateful::authority_relocation_reference_t> current;
             current.reserve (attempt.sources.size ());
+            bool adopted_normalized = false;
             for (std::size_t index = 0; index != attempt.sources.size (); ++index) {
                 const auto read = _relocation_authority->read (attempt.sources[index].kind,
                                                                attempt.sources[index].key);
                 if (!read)
-                    return false;
+                    return std::nullopt;
+                const std::optional<std::uint64_t> expected_owner_generation =
+                  index < attempt.planned_target_owner_generations.size ()
+                      && attempt.planned_target_owner_generations[index] != 0
+                    ? std::optional<std::uint64_t>{attempt.planned_target_owner_generations[index]}
+                    : std::nullopt;
                 if (!stateful::authority_relocation_payload_codec_t::matches_restore_identity (
                       *read, attempt.sources[index], attempt.targets[index],
                       attempt.prepare.target.target_node_generation, target_owner,
-                      attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c))
-                    return false;
+                      attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c,
+                      expected_owner_generation))
+                    return std::nullopt;
+                if (read->committed_relocation_id.empty () && read->relocation_reference.empty ())
+                    adopted_normalized = true;
                 current.push_back (*read);
+            }
+            if (adopted_normalized) {
+                const bool still_active = _relocation_session_terminal_lane.run_sync ([&] {
+                    const auto found = _relocation_target_attempts.find (attempt_key);
+                    return found != _relocation_target_attempts.end ()
+                           && !relocation_target_terminal (found->second)
+                           && found->second.prepare == attempt.prepare;
+                });
+                if (!still_active)
+                    return relocation_target_settlement_t::discard;
             }
             for (std::size_t index = 0; index != current.size (); ++index) {
                 const auto &committed = current[index].target;
@@ -79,7 +101,7 @@ public_host_runtime_t::submit_relocation_target_authority (
                     && _objects.reconcile_relocation_restore_authority (
                          attempt.targets[index], committed, attempt.restore_identity)
                          != stateful::stateful_error_t::none) {
-                    return false;
+                    return std::nullopt;
                 }
             }
             attempt.ready.clear ();
@@ -87,10 +109,10 @@ public_host_runtime_t::submit_relocation_target_authority (
                 attempt.ready.push_back (current[index].ready);
                 attempt.targets[index] = current[index].target;
             }
-            return true;
-        };
-        if (adopt_store_fences ())
             return relocation_target_settlement_t::committed;
+        };
+        if (const auto adopted = adopt_store_fences ())
+            return *adopted;
 
         if (attempt.sources.size () == 1) {
             const object_creation_target_t target_placement{
@@ -111,8 +133,7 @@ public_host_runtime_t::submit_relocation_target_authority (
                 return relocation_target_settlement_t::reply_batch_rejected;
             if (published.status != stateful::authority_publish_status_t::published
                 || !published.current)
-                return adopt_store_fences () ? relocation_target_settlement_t::committed
-                                             : relocation_target_settlement_t::retry;
+                return adopt_store_fences ().value_or (relocation_target_settlement_t::retry);
             const auto &committed = published.current->target;
             const auto &staged = attempt.targets.front ();
             if (!stateful::authority_relocation_payload_codec_t::matches_restore_identity (
@@ -138,16 +159,17 @@ public_host_runtime_t::submit_relocation_target_authority (
               attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c, {},
               relocation_target_fence (attempt), *attempt.replies);
             if (prepared.status != stateful::aggregate_publish_status_t::prepared)
-                return relocation_target_settlement_t::retry;
+                return adopt_store_fences ().value_or (relocation_target_settlement_t::retry);
             attempt.authority_fence = prepared.fence;
-            const relocation_attempt_key_t key{attempt.prepare.relocation.high,
-                                               attempt.prepare.relocation.low,
-                                               attempt.prepare.target_attempt_generation};
+            attempt.planned_target_owner_generations = prepared.target_authority_owner_generations;
             _relocation_session_terminal_lane.run_sync ([&] {
-                const auto found = _relocation_target_attempts.find (key);
+                const auto found = _relocation_target_attempts.find (attempt_key);
                 if (found != _relocation_target_attempts.end ()
-                    && found->second.prepare == attempt.prepare)
+                    && found->second.prepare == attempt.prepare) {
                     found->second.authority_fence = attempt.authority_fence;
+                    found->second.planned_target_owner_generations =
+                      attempt.planned_target_owner_generations;
+                }
             });
         }
         /* The committed aggregate record identifies this move; adopt the
@@ -156,7 +178,7 @@ public_host_runtime_t::submit_relocation_target_authority (
         if (committed.status == stateful::aggregate_publish_status_t::reply_batch_rejected)
             return relocation_target_settlement_t::reply_batch_rejected;
         if (committed.status != stateful::aggregate_publish_status_t::committed)
-            return relocation_target_settlement_t::retry;
+            return adopt_store_fences ().value_or (relocation_target_settlement_t::retry);
         attempt.ready.clear ();
         std::vector<stateful::object_ref_t> adopted;
         adopted.reserve (attempt.targets.size ());

@@ -177,7 +177,10 @@ for (const scenario of ['lost publish reply', 'lost marker reply', 'failed recon
     if (publishing) {
       assert.deepEqual(await repository.prepareAggregate(request), {
         kind: 'alreadyPrepared',
-        fence
+        fence,
+        targetAuthorityOwnerGenerations: new Map([
+          [request.participants[0].authorityKey.value, spot.authorityOwnerGeneration + 1n]
+        ])
       });
       assert.equal((await repository.commitAggregate(fence)).kind, 'committed');
       const moved = await repository.readAuthority(request.participants[0].authorityKey);

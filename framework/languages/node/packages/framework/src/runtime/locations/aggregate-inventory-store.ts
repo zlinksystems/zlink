@@ -94,7 +94,7 @@ export class ZLinkAggregateInventoryError extends ZLinkFrameworkException {
   }
 }
 
-class ZLinkAggregateInventoryMissingValueError extends ZLinkAggregateInventoryError {}
+export class ZLinkAggregateInventoryMissingValueError extends ZLinkAggregateInventoryError {}
 
 /** Internal: an immutable inventory record holds a different value. Repositories map it to conflict. */
 export class ZLinkAggregateInventoryConflictError extends Error {

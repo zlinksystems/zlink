@@ -6760,6 +6760,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           readonly mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>;
         }
       | undefined;
+    const stagingId = relocationStagingId(stage.offer.prepare);
     for (;;) {
       if (stage.phase === 'failed') return undefined;
       signal?.throwIfAborted();
@@ -6844,7 +6845,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         conflict = result?.kind === 'stale' || result?.kind === 'conflict';
       }
       const observed = await this.readAggregateForCommitRetry(publication, signal);
-      if ((stage as LocalStage).phase === 'failed') return undefined;
+      if ((stage as LocalStage).phase === 'failed' || this.targetStages.get(stagingId) !== stage) {
+        return undefined;
+      }
       if (observed.kind === 'committed') {
         stage.committedRows = observed.authorities;
         const primary = observed.authorities.get(stage.staging.primaryAuthorityKey.value);
@@ -6888,6 +6891,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     let source = 0;
     let committed = 0;
     const actor = 'actor' in prepared ? prepared.actor : undefined;
+    const plannedOwnerGenerations =
+      'plannedTargetAuthorityOwnerGenerations' in prepared
+        ? prepared.plannedTargetAuthorityOwnerGenerations
+        : undefined;
     const participants = 'actor' in prepared ? [prepared.actor] : prepared.plan.participants;
     for (const participant of participants) {
       let current: ZLinkAuthorityReadResult;
@@ -6904,7 +6911,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         (current.relocation?.relocationId === expectedRelocation.relocationId &&
           current.relocation.target?.attemptGeneration ===
             expectedRelocation.target?.attemptGeneration);
-      if (sameAttempt && isExactCommittedTarget(current, participant, prepared.plan)) {
+      const expectedOwnerGeneration = plannedOwnerGenerations?.get(participant.key.value);
+      if (
+        sameAttempt &&
+        isExactCommittedTarget(current, participant, prepared.plan, expectedOwnerGeneration)
+      ) {
         committed += 1;
         authorities.set(participant.key.value, current);
       } else if (isExactSourceAuthority(current, participant.expected)) {
@@ -8938,7 +8949,8 @@ function isExactCommittedTarget(
     targetOwner,
     targetDescriptor,
     targetDescriptorLifecycleGeneration
-  }: StandaloneActorReservation['plan']
+  }: StandaloneActorReservation['plan'],
+  expectedAuthorityOwnerGeneration?: bigint
 ): boolean {
   const { expected } = participant;
   if ('ownerTransition' in participant && participant.ownerTransition === 'preserve') {
@@ -8947,9 +8959,13 @@ function isExactCommittedTarget(
       Buffer.from(current.payload).equals(Buffer.from(participant.authorityPayload))
     );
   }
+  const ownerGenerationMatches =
+    expectedAuthorityOwnerGeneration !== undefined
+      ? current.authorityOwnerGeneration === expectedAuthorityOwnerGeneration
+      : current.authorityOwnerGeneration > expected.authorityOwnerGeneration;
   if (
     current.objectGeneration !== expected.objectGeneration ||
-    current.authorityOwnerGeneration <= expected.authorityOwnerGeneration ||
+    !ownerGenerationMatches ||
     current.ownerId !== targetOwner.ownerId ||
     current.ownerLeaseGeneration !== targetOwner.leaseGeneration ||
     !routingIdsEqual(current.allocation.descriptor.rid, targetDescriptor.rid) ||

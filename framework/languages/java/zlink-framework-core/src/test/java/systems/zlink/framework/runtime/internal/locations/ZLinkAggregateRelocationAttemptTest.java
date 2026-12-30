@@ -17,6 +17,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
@@ -709,6 +710,452 @@ final class ZLinkAggregateRelocationAttemptTest {
 
         assertFalse(provider.failSourceRemoval.get());
         assertTrue(fixture.read(fixture.primary).relocation().aborted());
+    }
+
+    @Test
+    void abortedAggregateClearsMatchingRelocationAndInventory() {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(provider);
+        var fixture = new Fixture(repository);
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+
+        ZLinkStoreKey aggregateKey = ZLinkProviderAuthorityRepository.aggregateKey(FENCE);
+        var found =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(aggregateKey, () -> false).toCompletableFuture().join());
+        byte[] abortedBytes =
+                new String(found.value().bytes(), java.nio.charset.StandardCharsets.UTF_8)
+                        .replace("\"state\":\"prepared\"", "\"state\":\"aborted\"")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(
+                                        new ZLinkStoreVersionCondition(
+                                                aggregateKey, found.value().version())),
+                                List.of(new ZLinkStorePut(aggregateKey, abortedBytes, null))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+
+        // §8.2: aborted aggregate hides both marker and matching aggregate.relocation.
+        var projected = fixture.read(fixture.primary);
+        assertEquals(null, projected.relocation());
+
+        // Cleanup removes marker + matching relocation in the same write, then inventory and
+        // aggregate record.
+        assertEquals(
+                ZLinkAggregateAbortResult.ABORTED,
+                repository.abortAggregate(FENCE, OPEN).toCompletableFuture().join());
+
+        var rawPrimary =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(
+                                        ZLinkProviderAuthorityRepository.authorityKey(
+                                                fixture.primary),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join());
+        String rawJson =
+                new String(rawPrimary.value().bytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(rawJson.contains("\"aggregate\""), rawJson);
+        assertFalse(rawJson.contains("\"relocation\""), rawJson);
+        assertTrue(inventoryItems(provider, FENCE).isEmpty());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                provider.read(aggregateKey, () -> false).toCompletableFuture().join());
+
+        // clearSourceProgress still finishes cleanly after marker+relocation removal.
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+        fixture.coordinator
+                .clearSourceProgress(
+                        primary,
+                        FENCE,
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        assertTrue(inventoryItems(provider, FENCE).isEmpty());
+    }
+
+    @Test
+    void commitAndAttemptReplacementConvergeWhenCleanupRetiresInventory() {
+        // 1. Concurrent cleanup during commit -> STALE (not DATA_LOST).
+        {
+            var backing = new ZLinkInMemoryProviderLocationStore();
+            var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
+            var cleanupTriggered = new AtomicBoolean();
+            var repositoryRef =
+                    new java.util.concurrent.atomic.AtomicReference<
+                            ZLinkProviderLocationRepository>();
+            ZLinkLocationStore intercept =
+                    new ZLinkLocationStore() {
+                        @Override
+                        public CompletionStage<ZLinkStoreReadResult> read(
+                                ZLinkStoreKey key,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            if (key.equals(rootKey)
+                                    && cleanupTriggered.compareAndSet(false, true)) {
+                                return repositoryRef
+                                        .get()
+                                        .abortAggregate(FENCE, OPEN)
+                                        .thenCompose(ignored -> backing.read(key, c));
+                            }
+                            return backing.read(key, c);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreWriteResult> write(
+                                ZLinkStoreWriteRequest request,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            return backing.write(request, c);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreScanResult> scan(
+                                ZLinkStoreScanRequest request,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            return backing.scan(request, c);
+                        }
+                    };
+            var setupRepo = new ZLinkProviderLocationRepository(backing);
+            repositoryRef.set(setupRepo);
+            var fixture = new Fixture(setupRepo);
+            var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
+            var interceptedRepo = new ZLinkProviderLocationRepository(intercept);
+            var result =
+                    interceptedRepo
+                            .commitAggregate(
+                                    FENCE,
+                                    List.of(),
+                                    OPEN,
+                                    fixture.primary,
+                                    1L,
+                                    prepared.expectedStoreVersion(fixture.primary))
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(ZLinkAggregateCommitResult.STALE, result);
+            assertTrue(cleanupTriggered.get());
+        }
+
+        // 2. Concurrent cleanup during attempt replacement -> conflict (not DATA_LOST).
+        {
+            var backing = new ZLinkInMemoryProviderLocationStore();
+            var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
+            var cleanupTriggered = new AtomicBoolean();
+            var setupRepo = new ZLinkProviderLocationRepository(backing);
+            var fixture = new Fixture(setupRepo);
+            fixture.prepare(1, fixture.captured, fixture.target).join();
+            var observed = fixture.read(fixture.primary);
+            ZLinkLocationStore intercept =
+                    new ZLinkLocationStore() {
+                        @Override
+                        public CompletionStage<ZLinkStoreReadResult> read(
+                                ZLinkStoreKey key,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            if (key.equals(rootKey)
+                                    && cleanupTriggered.compareAndSet(false, true)) {
+                                return setupRepo
+                                        .abortAggregate(FENCE, OPEN)
+                                        .thenCompose(ignored -> backing.read(key, c));
+                            }
+                            return backing.read(key, c);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreWriteResult> write(
+                                ZLinkStoreWriteRequest request,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            return backing.write(request, c);
+                        }
+
+                        @Override
+                        public CompletionStage<ZLinkStoreScanResult> scan(
+                                ZLinkStoreScanRequest request,
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                            return backing.scan(request, c);
+                        }
+                    };
+            var interceptedRepo = new ZLinkProviderLocationRepository(intercept);
+            var replacementJson = observed.relocation().json();
+            ((com.fasterxml.jackson.databind.node.ObjectNode) replacementJson.get("target"))
+                    .put("attemptGeneration", "2");
+            var replacement = new ZLinkAuthorityRelocation(replacementJson);
+            var writeResult =
+                    interceptedRepo
+                            .compareExchange(
+                                    fixture.primary,
+                                    new ZLinkAuthorityExpectFound(observed.storeVersion()),
+                                    ZLinkAuthorityPut.relocation(observed.payload(), replacement),
+                                    OPEN)
+                            .toCompletableFuture()
+                            .join();
+            assertInstanceOf(ZLinkAuthorityConflict.class, writeResult);
+            assertTrue(cleanupTriggered.get());
+        }
+
+        // 3. True corruption (PREPARED aggregate intact, root missing) -> DATA_LOST for both.
+        {
+            var backing = new ZLinkInMemoryProviderLocationStore();
+            var rootKey = ZLinkAggregateInventoryStore.rootKey(FENCE);
+            var repo = new ZLinkProviderLocationRepository(backing);
+            var fixture = new Fixture(repo);
+            var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
+            var observed = fixture.read(fixture.primary);
+            backing.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(), List.of(new ZLinkStoreDelete(rootKey))),
+                            () -> false)
+                    .toCompletableFuture()
+                    .join();
+            var commitError =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    repo.commitAggregate(
+                                                    FENCE,
+                                                    List.of(),
+                                                    OPEN,
+                                                    fixture.primary,
+                                                    1L,
+                                                    prepared.expectedStoreVersion(fixture.primary))
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(
+                                    systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                    commitError.getCause())
+                            .kind());
+            var replaceError =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> {
+                                var replacementJson = observed.relocation().json();
+                                ((com.fasterxml.jackson.databind.node.ObjectNode)
+                                                replacementJson.get("target"))
+                                        .put("attemptGeneration", "2");
+                                repo.compareExchange(
+                                                fixture.primary,
+                                                new ZLinkAuthorityExpectFound(
+                                                        observed.storeVersion()),
+                                                ZLinkAuthorityPut.relocation(
+                                                        observed.payload(),
+                                                        new ZLinkAuthorityRelocation(
+                                                                replacementJson)),
+                                                OPEN)
+                                        .toCompletableFuture()
+                                        .join();
+                            });
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(
+                                    systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                    replaceError.getCause())
+                            .kind());
+        }
+    }
+
+    @Test
+    void commitAdoptsAlreadyNormalizedTargetAfterCleanup() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var repo = new ZLinkProviderLocationRepository(backing);
+        var fixture = new Fixture(repo);
+        var prepared = fixture.prepare(1, fixture.captured, fixture.target).join();
+
+        // Target commits, normalizes authorities, and deletes aggregate + inventory.
+        var published =
+                fixture.coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+        fixture.coordinator.normalizePublished(prepared, OPEN).toCompletableFuture().join();
+        fixture.coordinator.removeProgress(FENCE, OPEN).toCompletableFuture().join();
+        assertTrue(inventoryItems(backing, FENCE).isEmpty());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                backing.read(ZLinkProviderAuthorityRepository.aggregateKey(FENCE), () -> false)
+                        .toCompletableFuture()
+                        .join());
+
+        // Retried commit after lost reply receives STALE from commitAggregate and must adopt the
+        // normalized target authorities as Published without rolling back.
+        var retried =
+                fixture.coordinator.commit(prepared, List.of(), OPEN).toCompletableFuture().join();
+        assertEquals(published.fence(), retried.fence());
+        assertEquals(published.targetOwnerGenerations(), retried.targetOwnerGenerations());
+    }
+
+    @Test
+    void abortedRelocationRetryDoesNotAdoptLaterNormalizedRelocationOnSameTarget()
+            throws Exception {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var repo = new ZLinkProviderLocationRepository(backing);
+        var holdRead = new AtomicBoolean();
+        var reachedRead = new CompletableFuture<Void>();
+        var releaseRead = new CompletableFuture<Void>();
+        var gatedRowKey = new java.util.concurrent.atomic.AtomicReference<ZLinkStoreKey>();
+        ZLinkLocationStore gatedProvider =
+                new ZLinkLocationStore() {
+                    @Override
+                    public CompletionStage<ZLinkStoreReadResult> read(
+                            ZLinkStoreKey key,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        if (key.equals(gatedRowKey.get()) && holdRead.compareAndSet(true, false)) {
+                            reachedRead.complete(null);
+                            return releaseRead.thenCompose(ignored -> backing.read(key, c));
+                        }
+                        return backing.read(key, c);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkStoreWriteResult> write(
+                            ZLinkStoreWriteRequest request,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        return backing.write(request, c);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkStoreScanResult> scan(
+                            ZLinkStoreScanRequest request,
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation c) {
+                        return backing.scan(request, c);
+                    }
+                };
+        var fixture = new Fixture(repo);
+        var preparedA = fixture.prepare(1, fixture.captured, fixture.target).join();
+        gatedRowKey.set(
+                ZLinkProviderAuthorityRepository.authorityKey(
+                        preparedA.request().participants().getFirst().authorityKey()));
+        // Abort A so A's commitAggregate receives STALE and probes normalized authority.
+        repo.abortAggregate(FENCE, OPEN).toCompletableFuture().join();
+
+        var stageActiveA = new AtomicBoolean(true);
+        var gatedCoordinator =
+                new ZLinkAggregateRelocationCoordinator(
+                        new ZLinkProviderLocationRepository(gatedProvider), ignored -> true);
+        holdRead.set(true);
+        var pendingA =
+                gatedCoordinator
+                        .commit(preparedA, List.of(), OPEN, stageActiveA::get)
+                        .toCompletableFuture();
+        CompletableFuture.anyOf(reachedRead, pendingA)
+                .get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(
+                reachedRead.isDone(),
+                () ->
+                        "expected read gate to be reached; pendingA="
+                                + pendingA.handle(
+                                                (v, e) ->
+                                                        e != null
+                                                                ? e.toString()
+                                                                : String.valueOf(v))
+                                        .getNow("running"));
+
+        // While A's retry is held: A's target stage retires, and relocation B commits & normalizes
+        // on the exact same target.
+        stageActiveA.set(false);
+        var fenceB = new ZLinkAggregateFence(FENCE.aggregateId(), 2);
+        var expectedB =
+                preparedA.request().participants().stream()
+                        .map(
+                                p -> {
+                                    var cur = fixture.read(p.authorityKey());
+                                    return new ZLinkAggregateRelocationCoordinator
+                                            .ExpectedParticipant(
+                                            p.authorityKey(),
+                                            cur.objectGeneration(),
+                                            cur.authorityOwnerGeneration());
+                                })
+                        .toList();
+        fixture.coordinator
+                .prepareSource(
+                        expectedB,
+                        fixture.primary,
+                        fenceB,
+                        1,
+                        ZLinkAuthoritySnapshot::payload,
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        var capturedB =
+                fixture.coordinator
+                        .captureSource(expectedB, fixture.primary, fenceB, 1, OPEN)
+                        .toCompletableFuture()
+                        .join();
+        var inventoryB =
+                fixture.coordinator
+                        .readSealedInventory(
+                                fenceB, new ZLinkAuthorityEntry(fixture.primary, capturedB), OPEN)
+                        .toCompletableFuture()
+                        .join();
+        var participantsB =
+                inventoryB.stream()
+                        .map(
+                                inventoryEntry -> {
+                                    var entry = inventoryEntry.authority();
+                                    var row = entry.snapshot();
+                                    return new ZLinkAggregateRelocationCoordinator.Participant(
+                                            entry.key(),
+                                            row.allocation().objectKind(),
+                                            row.objectGeneration(),
+                                            row.authorityOwnerGeneration(),
+                                            inventoryEntry.expectedStoreVersion(),
+                                            inventoryEntry.ownerTransition(),
+                                            inventoryEntry.authorityPayload(),
+                                            inventoryEntry.membershipMutation(),
+                                            entry.key().equals(fixture.primary)
+                                                    ? capturedB.storeVersion()
+                                                    : inventoryEntry.expectedStoreVersion());
+                                })
+                        .toList();
+        var requestB =
+                new ZLinkAggregateRelocationCoordinator.Request(
+                        fenceB.aggregateId(),
+                        fenceB.aggregateGeneration(),
+                        1L,
+                        participantsB,
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkProviderAuthorityRepositoryTest.goldenRoot()),
+                        preparedA.request().targetDescriptor(),
+                        preparedA.request().targetDescriptorLifecycleGeneration(),
+                        preparedA.request().capacityBundle(),
+                        preparedA.request().targetOwner(),
+                        capturedB.relocation().coordinatorExpectedStoreVersion());
+        var preparedB =
+                fixture.coordinator.prepare(requestB, capturedB, OPEN).toCompletableFuture().join();
+        fixture.coordinator.commit(preparedB, List.of(), OPEN).toCompletableFuture().join();
+        fixture.coordinator.normalizePublished(preparedB, OPEN).toCompletableFuture().join();
+        fixture.coordinator.removeProgress(fenceB, OPEN).toCompletableFuture().join();
+
+        // Release A: must NOT adopt B's normalized row, and B stays active on target.
+        releaseRead.complete(null);
+        var failure = assertThrows(CompletionException.class, pendingA::join);
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                failure.getCause());
+        var afterB = fixture.read(fixture.primary);
+        assertEquals(fixture.targetOwner.ownerId(), afterB.ownerId());
+        assertEquals(
+                fixture.captured.authorityOwnerGeneration() + 2, afterB.authorityOwnerGeneration());
+        assertEquals(null, afterB.relocation());
+
+        // Even with an active stage predicate, A's planned targetOwnerGeneration (+1) must not
+        // adopt B's higher generation (+2).
+        var higherGenFailure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.coordinator
+                                        .commit(preparedA, List.of(), OPEN, () -> true)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                higherGenFailure.getCause());
     }
 
     @RepeatedTest(20)

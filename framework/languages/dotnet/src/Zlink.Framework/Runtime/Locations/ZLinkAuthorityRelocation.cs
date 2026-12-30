@@ -366,6 +366,22 @@ internal static class ZLinkAuthorityAggregateCodec
         return fields.Count == 0 ? null : JsonSerializer.SerializeToElement(fields);
     }
 
+    internal static JsonElement? WithoutAbortedAggregate(JsonElement? aggregate, Guid aggregateId)
+    {
+        if (aggregate is not { } current)
+            return null;
+        if (!current.TryGetProperty("relocation", out var relocation))
+            return null;
+        var parsed = Read(current);
+        if (parsed is null || parsed.RelocationId == aggregateId)
+            return null;
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["relocation"] = relocation,
+        };
+        return JsonSerializer.SerializeToElement(fields);
+    }
+
     internal static ZLinkAuthorityRelocation? Read(JsonElement aggregate)
     {
         if (aggregate.ValueKind != JsonValueKind.Object)
