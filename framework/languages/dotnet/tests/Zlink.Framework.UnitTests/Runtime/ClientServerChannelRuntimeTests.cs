@@ -4190,8 +4190,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
             using var context = Systems.Zlink.Zlink.CreateContext();
             using var dealer = context.CreateDealerSocket();
             dealer.SetRoutingId(RoutingId.From("malformed-client"));
+            using var monitor = dealer.MonitorOpen(SocketEvent.ConnectionReady);
             dealer.Connect(endpoint);
-            await Task.Delay(100);
+            using var poller = Systems.Zlink.Zlink.CreatePoller();
+            poller.Add(monitor, PollEventFlags.PollIn, 1);
+            Assert.True(poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(5)) > 0);
+            Assert.Equal(MonitorEventType.ConnectionReady, monitor.Recv(RecvFlags.DontWait)?.Event);
             var malformed = Message.From(new byte[] { 0x5a, 0x4d, 0x01, 0xff, 0x00 });
             await dealer.Send().Message(malformed).Async(CancellationToken.None).Admitted;
             await Task.Delay(250);
