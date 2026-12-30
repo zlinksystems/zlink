@@ -55,7 +55,9 @@ def archive_files():
         "include/zlink/json.hpp": "",
         "include/zlink/stream_connector.hpp":
             '#include <zlink/json.hpp>\n#include "stream_connector/options.hpp"\n#include <vector>\n',
-        "include/zlink/stream_connector/options.hpp": "",
+        "include/zlink/stream_connector/options.hpp": "#include <zlink/detail/messagepack_profile.hpp>\n",
+        "include/zlink/detail/messagepack_profile.hpp": "#include <zlink/detail/protobuf_message.hpp>\n",
+        "include/zlink/detail/protobuf_message.hpp": "",
         CONNECTOR_CONFIG: "find_dependency(Threads)\nfind_dependency(nlohmann_json)\n# find_dependency(lz4)\n",
         "lib/cmake/zlink_stream_connector_cpp/Findlz4.cmake": "find_package(lz4 CONFIG QUIET)\n",
         "lib/cmake/zlink_stream_connector_cpp/zlink_stream_connector_cppTargets-release.cmake":
@@ -143,6 +145,9 @@ include("{self.output.as_posix()}/vcpkg/{package}/portfile.cmake")
 """, encoding="utf-8")
         result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        for header in ("messagepack_profile.hpp", "protobuf_message.hpp"):
+            installed = work / "packages" / "include" / "zlink" / "detail" / header
+            self.assertEqual(installed.is_file(), package == "zlink-stream-connector", str(installed))
         return re.search(r"^-- download (.*)$", result.stdout, re.MULTILINE).group(1)
 
     def run_recipe(self, package, platform, archive):
@@ -288,7 +293,8 @@ include("{self.output.as_posix()}/vcpkg/{package}/portfile.cmake")
         self.assertEqual(extracted["zlink-framework"], expected)
         self.assertEqual(extracted["zlink-stream-connector"],
                          {name for name in expected if "stream_connector" in name
-                          or name.endswith("/json.hpp") or name.startswith("share/licenses/")})
+                          or name.endswith(("/json.hpp", "/messagepack_profile.hpp", "/protobuf_message.hpp"))
+                          or name.startswith("share/licenses/")})
 
 
 if __name__ == "__main__":

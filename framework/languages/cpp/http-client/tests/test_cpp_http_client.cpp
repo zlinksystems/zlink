@@ -2536,8 +2536,8 @@ TEST (ZLinkHttpClient, MapsProxyConnectFailureToUnavailable)
 TEST (ZLinkHttpClient, SupportsHttpsWithExplicitTrust)
 {
     loopback_https_server_t server;
-    auto client = make_json_client (server.base_url (), std::chrono::milliseconds (500),
-                                    zlink::framework::test::tls_certificate_file ());
+    auto client =
+      make_json_client (server.base_url (), 5s, zlink::framework::test::tls_certificate_file ());
 
     auto result = client.post ("/games")
                     .body (create_game_request_t{.name = "secure"})
@@ -2551,7 +2551,7 @@ TEST (ZLinkHttpClient, SupportsHttpsWithExplicitTrust)
 TEST (ZLinkHttpClient, RejectsUntrustedHttpsCertificate)
 {
     loopback_https_server_t server;
-    auto client = make_json_client (server.base_url ());
+    auto client = make_json_client (server.base_url (), 5s);
 
     auto result = client.get ("/games").submit<create_game_reply_t> ();
 

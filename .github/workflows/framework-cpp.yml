@@ -886,6 +886,8 @@ jobs:
             # Every other test, except the samples and the Godot and Axmol
             # end-to-end tests, which start it with Docker.
             $selections += , @('-LE', '^(unit|contract)$', '-E', '(^sample_|^test_(godot|axmol)_stream_connector$)')
+          } else {
+            $selections += , @('-R', '^test_cpp_http_client$')
           }
           # Every set runs even when an earlier one fails, so one failure does not hide the rest.
           $failed = $false
