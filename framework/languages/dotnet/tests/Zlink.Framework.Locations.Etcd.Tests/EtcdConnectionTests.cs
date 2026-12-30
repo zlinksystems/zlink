@@ -474,8 +474,7 @@ public sealed class EtcdConnectionTests
             }
             catch (TimeoutException error)
             {
-                var snapshot = Snapshot(out _);
-                throw new TimeoutException(Diagnostics(snapshot, available, accepted), error);
+                throw new TimeoutException(Diagnostics(available, accepted), error);
             }
         }
 
@@ -536,6 +535,9 @@ public sealed class EtcdConnectionTests
                 }
             }
         }
+
+        internal string Diagnostics(TimeSpan? available, TimeSpan? accepted) =>
+            Diagnostics(Snapshot(out _), available, accepted);
 
         private string Diagnostics(Attempt[] snapshot, TimeSpan? available, TimeSpan? accepted)
         {
