@@ -265,9 +265,13 @@ is one such case.
 - A peer with neither a descriptor nor an admitted connection leaves the list when the first successful Store read that confirms the
   missing descriptor is applied. Removal doesn't wait for the row to be deleted from the Store. A removed peer no longer counts
   toward the topology's `degraded` decision.
-- A peer without a descriptor whose admitted connection remains stays in the list until that connection ends.
-- While the Store can't be read, the result of the last successful read is kept. A peer isn't removed by counting elapsed time on
-  the local clock.
+- A peer without a descriptor whose admitted connection remains stays in the list until that connection ends. When it ends, the peer
+  is removed without waiting for the next read.
+- While the Store can't be read, the descriptor decision from the last successful read is kept. A peer isn't removed by counting
+  elapsed time on the local clock.
+- The first successful read after the Store recovers also removes peers immediately, as above. The grace period that
+  [Location runtime §10](../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received) places before removing a connection intent applies
+  only to connections, not to the status list.
 
 Status queries don't read the Store separately. They share the result that automatic discovery confirms every `PollingInterval`.
 This rule doesn't apply to peers connected manually without automatic discovery.
@@ -626,11 +630,13 @@ or contract test.
   target state as one complete status.
 - Placement weight `0`, capacity exhaustion, and recovery match public
   status.
-- In an automatic RouteMesh, when the host of a peer that needs a connection stops without a shutdown procedure, the peer is in the
-  list and RouteMesh is `degraded` until the owner lease expires. Once the first successful Store read after expiry is applied, the
-  peer leaves the list even if its descriptor row is still in the Store, and RouteMesh is `ready` if nothing else prevents it. If an
-  admitted connection to the expired peer remains, the peer stays in the list until that connection ends. The list doesn't change
-  while Store reads fail.
+- In an automatic RouteMesh where every other condition is normal, suppose the host of a peer that needs a connection stops without a
+  shutdown procedure and without announcing `relocating`, `relocated`, or `draining`. From the time the disconnection is detected until
+  the first successful Store read that confirms the expired owner lease is applied, the peer is in the list and RouteMesh is
+  `degraded`. Once that read is applied, the peer leaves the list even if its descriptor row is still in the Store, and RouteMesh is
+  `ready`.
+- If an admitted connection to the expired peer remains, the peer stays in the list until that connection ends. A failed Store read
+  alone doesn't remove a peer.
 - Automatic fanout's 15-second record timeout only turns that publisher
   unavailable.
 
