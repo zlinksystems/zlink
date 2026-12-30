@@ -1170,8 +1170,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             supports_unreliable = path == bound_session_push_path_t::unreliable;
             if (found->second.bound_session_stream_sink) {
                 stream_binding_token = found->second.binding_token;
-                if (found->second.bound_stream)
-                    session_registry = found->second.bound_stream->_state->session_registry.lock ();
+                if (found->second.bound_session_route)
+                    session_registry = found->second.bound_session_route->session_registry.lock ();
             }
         }
         return std::nullopt;
@@ -1705,7 +1705,10 @@ task_t<void> session_actor_t::relay_internal (
         if (found->second.source_session_rid && found->second.source_binding_generation != 0) {
             relay_source = detail::bound_session_relay_source_t{
               *found->second.source_session_rid, found->second.source_binding_generation,
-              relay_sequence, reply_submission};
+              relay_sequence, reply_submission,
+              found->second.bound_session_route
+                ? found->second.bound_session_route->mesh_node.lock ()
+                : nullptr};
         }
         auto metadata = header.metadata ().values ();
         metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
@@ -1912,7 +1915,10 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
         if (found->second.source_session_rid && found->second.source_binding_generation != 0) {
             relay_source = detail::bound_session_relay_source_t{
               *found->second.source_session_rid, found->second.source_binding_generation,
-              relay_sequence, reply_submission};
+              relay_sequence, reply_submission,
+              found->second.bound_session_route
+                ? found->second.bound_session_route->mesh_node.lock ()
+                : nullptr};
         }
         auto metadata = header.metadata ().values ();
         metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),

@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/host/app_test_access.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -177,8 +179,28 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
     const auto bound_result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (bound_result);
     auto bound = bound_result.value ();
-    ASSERT_TRUE (gateway.record_bound_session_route (actor, owner_rid, session_rid, 1, 11, 17,
-                                                     binding.binding_generation));
+    auto *mesh_host = app_test_access_t::mesh_host (app);
+    ASSERT_NE (nullptr, mesh_host);
+    ASSERT_FALSE (mesh_host->nodes ().empty ());
+    const auto mesh_node = mesh_host->nodes ().front ();
+    const auto session_registry =
+      std::shared_ptr<stateful::stream_session_registry_t> (native, &native->sessions ());
+    ASSERT_TRUE (gateway.record_bound_session_route_transition (
+      actor, actor_bound_session_route_t{owner_rid,
+                                         session_rid,
+                                         actor.object_generation (),
+                                         1,
+                                         11,
+                                         17,
+                                         binding.binding_generation,
+                                         0,
+                                         0,
+                                         false,
+                                         {},
+                                         0,
+                                         "seal-relay-mesh",
+                                         mesh_node,
+                                         session_registry}));
     ASSERT_TRUE (
       gateway.record_session_relay_source (actor, session_rid, binding.binding_generation));
     const auto seal = sessions.seal_remote_route (
@@ -199,8 +221,22 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
         const auto other = manager.bind (other_actor).async ().result ();
         ASSERT_TRUE (other);
         other_bound = other.value ();
-        ASSERT_TRUE (gateway.record_bound_session_route (other_actor, owner_rid, session_rid, 1, 11,
-                                                         17, other_binding.binding_generation));
+        ASSERT_TRUE (gateway.record_bound_session_route_transition (
+          other_actor, actor_bound_session_route_t{owner_rid,
+                                                   session_rid,
+                                                   other_actor.object_generation (),
+                                                   1,
+                                                   11,
+                                                   17,
+                                                   other_binding.binding_generation,
+                                                   0,
+                                                   0,
+                                                   false,
+                                                   {},
+                                                   0,
+                                                   "seal-relay-mesh",
+                                                   mesh_node,
+                                                   session_registry}));
         ASSERT_TRUE (gateway.record_session_relay_source (other_actor, session_rid,
                                                           other_binding.binding_generation));
         const auto other_seal = sessions.seal_remote_route (

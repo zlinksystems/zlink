@@ -288,8 +288,8 @@ struct cleanup_push_host_t
     fw::result_t<void> bind_route ()
     {
         return gateway ().record_bound_session_route (actor, zlink::routing_id_t::from (first_rid),
-                                                      zlink::routing_id_t::from ("session"), 1, 1,
-                                                      1, 1);
+                                                      {}, zlink::routing_id_t::from ("session"), 1,
+                                                      1, 1, 1);
     }
 
     bool has_route ()

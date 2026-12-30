@@ -2122,7 +2122,8 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteIsUnavailableAtSubmis
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (
       node_rid_t::from_string ("native-route-node"), "player", "native-route-actor", 7);
-    ASSERT_TRUE (gateway.record_bound_session_route (actor, node, std::nullopt, 11, 13, 17, 19));
+    ASSERT_TRUE (
+      gateway.record_bound_session_route (actor, node, {}, std::nullopt, 11, 13, 17, 19));
 
     auto reliable = gateway.actor_context (actor).bound_session ().send (42).async ();
     ASSERT_TRUE (reliable.await_ready ());
@@ -2177,7 +2178,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceAD
                                            "source transport is stopping");
     });
     ASSERT_TRUE (
-      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
                                           zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
 
     const auto result =
@@ -2230,7 +2231,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
           co_return result_t<void>::success ();
       });
     ASSERT_TRUE (
-      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
                                           zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
     auto session = gateway.actor_context (actor).bound_session ();
     auto held = session.send (std::string ("held")).async ();
