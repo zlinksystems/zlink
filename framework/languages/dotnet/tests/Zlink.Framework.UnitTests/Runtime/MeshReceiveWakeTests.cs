@@ -73,12 +73,106 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task SubmittedWorkFollowsCompletionContract()
+    public async Task FallbackContractApplicationTurnsKeepTheirReservation()
     {
         if (
             await IsolatedTestProcess.RunIsolatedAsync(
                 typeof(MeshReceiveWakeTests),
-                nameof(SubmittedWorkFollowsCompletionContract)
+                nameof(FallbackContractApplicationTurnsKeepTheirReservation),
+                processorCount: 2
+            )
+        )
+            return;
+        var poller = new ControlledReceivePoller();
+        var failure = new InvalidOperationException("Injected process wait failure.");
+        poller.BeforeWait = () => throw failure;
+        var receiver = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        await poller.FirstWait.Task.WaitAsync(CompletionBound);
+        using var claim = new ManualResetEventSlim();
+        var assigned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var count = 0;
+        var application = ZLinkProcessExecutionPool.CreateApplicationSource(
+            _ =>
+            {
+                Interlocked.Increment(ref count);
+                completed.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            error => completed.TrySetException(error)
+        );
+        application.BeforeClaim = () =>
+        {
+            assigned.TrySetResult();
+            claim.Wait(CompletionBound);
+        };
+        try
+        {
+            application.Signal();
+            await assigned.Task.WaitAsync(CompletionBound);
+            poller.AllowWait();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.Removed.Task.WaitAsync(CompletionBound)
+            );
+            claim.Set();
+            await completed.Task.WaitAsync(CompletionBound);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                application.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+            Assert.Equal(1, count);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+        }
+        finally
+        {
+            claim.Set();
+            poller.ReleaseWait();
+        }
+    }
+
+    [Fact]
+    public async Task FallbackContractSubmittedWorkHonorsCancellation()
+    {
+        var item = new ZLinkSerialWorkItem(static _ => throw new InvalidOperationException());
+        var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        await using var queue = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None
+        );
+        item.BindTerminalRelease(queue);
+        Exception? terminal = null;
+        item.AddTerminalRelease(error => terminal = error);
+        item.AllowCancelBeforeStart();
+        Assert.True(item.TryCancelBeforeStart(new CancellationToken(true)));
+        var turn = new ZLinkSerialTurn(
+            static _ => Task.CompletedTask,
+            static _ => false,
+            static _ => { },
+            item
+        );
+        await item.InvokeAsync(
+            error => throw error,
+            default,
+            turn,
+            new InvalidOperationException()
+        );
+        Assert.True(item.Completion.IsCanceled);
+        Assert.Null(terminal);
+        Assert.True(item.IsTerminalReleased);
+    }
+
+    [Fact]
+    public async Task FallbackContractSubmittedWorkFollowsCompletionContract()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MeshReceiveWakeTests),
+                nameof(FallbackContractSubmittedWorkFollowsCompletionContract)
             )
         )
             return;
@@ -93,7 +187,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             runner,
             errors,
             CancellationToken.None,
-            ZLinkExecutionLanePolicy.Default,
+            new ZLinkExecutionLanePolicy(8, TimeSpan.FromMinutes(1)),
             sharedGate: true
         );
         var queue = new ZLinkSerialExecutionQueue(
@@ -165,6 +259,8 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 source.Removed.Task.WaitAsync(CompletionBound)
             );
+            var retiring = owner.ReleaseExecutionSourceAsync().AsTask();
+            Assert.False(retiring.IsCompleted);
             Volatile.Write(ref ready, true);
             queue.NotifyReadiness();
             standalone.NotifyReadiness();
@@ -180,14 +276,14 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 standalone.DisposeAsync().AsTask().WaitAsync(CompletionBound)
             );
-            await CheckFailure(queue.Post(_ => ValueTask.CompletedTask, false, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                retiring.WaitAsync(CompletionBound)
+            );
             Assert.Equal(0, queue.ApplicationPendingCount);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 source.DisposeAsync().AsTask().WaitAsync(CompletionBound)
             );
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                owner.DisposeAsync().AsTask().WaitAsync(CompletionBound)
-            );
+            await owner.DisposeAsync().AsTask().WaitAsync(CompletionBound);
 
             var outcome = await runningHost
                 .Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>()

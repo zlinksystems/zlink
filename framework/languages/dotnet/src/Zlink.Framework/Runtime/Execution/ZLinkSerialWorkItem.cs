@@ -309,8 +309,14 @@ internal sealed class ZLinkSerialWorkItem
         Exception? poolFailure = null
     )
     {
+        var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
+        if (ZLinkObjectExecution.IsHeld(executionStatus, cancellationToken))
+            return ZLinkSerialWorkItemResult.Paused;
+        if (executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
+            executionStatus = ZLinkObjectExecutionStatus.Stopped;
         if (
-            poolFailure is not null
+            executionStatus == ZLinkObjectExecutionStatus.Allowed
+            && poolFailure is not null
             && Resume is null
             && Lane == ZLinkSerialWorkLane.Application
             && ReservationHeld
@@ -325,11 +331,6 @@ internal sealed class ZLinkSerialWorkItem
             );
             return ZLinkSerialWorkItemResult.Completed;
         }
-        var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
-        if (ZLinkObjectExecution.IsHeld(executionStatus, cancellationToken))
-            return ZLinkSerialWorkItemResult.Paused;
-        if (executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
-            executionStatus = ZLinkObjectExecutionStatus.Stopped;
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
             _relocationRelease?.Invoke();

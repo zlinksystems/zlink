@@ -25,6 +25,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private Func<ZLinkSerialExecutionQueue?>? _executionOwnerProvider;
     private ZLinkSerialWorkItem? _readyItem;
     private readonly Func<CancellationToken, ValueTask> _notifyShared;
+    private static readonly Func<CancellationToken, ValueTask> StandaloneReservation = static _ =>
+        ValueTask.CompletedTask;
     private readonly Action<ZLinkSerialWorkItem> _importSharedApplication;
     private readonly Action<ZLinkSerialWorkItem> _importSharedLifecycle;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
@@ -1498,7 +1500,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         )
             return null;
         Volatile.Write(ref _drainScheduled, 1);
-        return DrainAsync;
+        return StandaloneReservation;
     }
 
     internal void PublishDrain(Func<CancellationToken, ValueTask>? drain)
@@ -1579,11 +1581,11 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private ValueTask RunScheduledDrain(ZLinkProcessExecutionPool.ApplicationSource source)
     {
         var drain = _taskRunner.RunQueuedTurn(
-            static (self, token) =>
-                ReferenceEquals(self._sharedOwner, self)
-                    ? self.DrainSharedAsync(token)
-                    : self.DrainAsync(token),
-            this
+            static (state, token) =>
+                ReferenceEquals(state.Queue._sharedOwner, state.Queue)
+                    ? state.Queue.DrainSharedAsync(token, state.Source)
+                    : state.Queue.DrainAsync(token, state.Source),
+            (Queue: this, Source: source)
         );
         if (drain.IsCompleted)
             drain.GetAwaiter().GetResult();
@@ -1674,7 +1676,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             _sharedOwner!._applicationQueue.Enqueue(ready);
     }
 
-    private async ValueTask DrainSharedAsync(CancellationToken cancellationToken)
+    private async ValueTask DrainSharedAsync(
+        CancellationToken cancellationToken,
+        ZLinkProcessExecutionPool.ApplicationSource source
+    )
     {
         var sliceStartedAt = Stopwatch.GetTimestamp();
         while (true)
@@ -1710,7 +1715,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         mailbox._reportHandlerException,
                         mailbox.GetExecutionToken(item),
                         turn,
-                        _drainSource?.PoolFailure
+                        source.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1829,7 +1834,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         TrySignalDrained();
     }
 
-    private async ValueTask DrainAsync(CancellationToken cancellationToken)
+    private async ValueTask DrainAsync(
+        CancellationToken cancellationToken,
+        ZLinkProcessExecutionPool.ApplicationSource source
+    )
     {
         _ = cancellationToken;
         if (!await _drainGate!.WaitAsync(0, CancellationToken.None).ConfigureAwait(false))
@@ -1859,7 +1867,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         _reportHandlerException,
                         GetExecutionToken(item),
                         turn,
-                        _drainSource?.PoolFailure
+                        source.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)

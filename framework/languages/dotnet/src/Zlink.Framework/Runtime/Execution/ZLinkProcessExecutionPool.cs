@@ -360,7 +360,7 @@ internal sealed class ZLinkProcessExecutionPool
         if (_stopping && _failure is not null)
         {
             while (TakeApplicationUnderLock() is { } source)
-                ThreadPool.UnsafeQueueUserWorkItem(static app => app.RunFallback(), source, false);
+                source.QueueFallback();
             return;
         }
         while (!_stopping && _idle.First is { } entry)
@@ -383,7 +383,11 @@ internal sealed class ZLinkProcessExecutionPool
         if (worker.Application is { } reserved)
         {
             worker.Application = null;
-            reserved.CompleteUnderLock();
+            // TakeApplicationUnderLock already charged this turn to Running.
+            if (_failure is not null)
+                reserved.QueueFallback();
+            else
+                reserved.CompleteUnderLock();
         }
     }
 
@@ -439,6 +443,7 @@ internal sealed class ZLinkProcessExecutionPool
 #else
                     worker.Wake.WaitOne();
 #endif
+                    worker.Application?.BeforeClaim?.Invoke();
                     continue;
                 }
                 if (worker.Receiving)
@@ -1268,9 +1273,13 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
+        internal Action? BeforeClaim { get; set; }
         internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
 
-        internal void RunFallback()
+        internal void QueueFallback() =>
+            ThreadPool.UnsafeQueueUserWorkItem(static app => app.RunFallback(), this, false);
+
+        private void RunFallback()
         {
             using var worker = new ApplicationTurn { Source = this };
             _currentTurn = worker;
