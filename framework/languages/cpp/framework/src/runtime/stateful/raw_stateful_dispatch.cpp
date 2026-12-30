@@ -733,16 +733,23 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
+    const bool register_local_bound_session_hop =
+      owner.kind == object_kind_t::actor && application.reply_route_id.has_value ()
+      && application.source_session_routing_id.has_value () && hop > 0 && turn.accepted_owner
+      && turn.accepted_owner->local_bound_session_origin.has_value ();
+    const foundation::call_id_t local_bs_op{application.operation.high, application.operation.low};
     auto complete = foundation::completion_sink_t::with_reply (
       [this, owner, sequence, operation = application.operation,
-       reply_route =
-         application.reply_route_id] (foundation::operation_terminal_t terminal,
-                                      foundation::completion_payload_t completion_payload) {
+       reply_route = application.reply_route_id, register_local_bound_session_hop,
+       local_bs_op] (foundation::operation_terminal_t terminal,
+                     foundation::completion_payload_t completion_payload) {
           const auto *failed = completion_payload.reply_status ();
           // A hop with no observed terminal retains the original delivery for
           // authority settlement. An explicit application failure is a reply.
           if (terminal != foundation::operation_terminal_t::completed && !failed)
               return;
+          const bool bound_session_replied = terminal == foundation::operation_terminal_t::completed
+                                             && failed && failed->bound_session_replied;
           std::optional<protocol::application_payload_t> reply;
           protocol::reply_relay_t relay{operation,
                                         *reply_route,
@@ -761,11 +768,17 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
               relay.failure_code =
                 static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
           }
-          const bool bound_session_replied = terminal == foundation::operation_terminal_t::completed
-                                             && failed && failed->bound_session_replied;
           auto completion = std::make_shared<task_t<bool>> (
             complete_relocated_source_async (owner, sequence, relay, reply, bound_session_replied));
-          detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
+          auto transport = _transport;
+          detail::observe_task_completion (
+            *completion,
+            [completion, transport = std::move (transport),
+             erase_local_bs = register_local_bound_session_hop && !bound_session_replied,
+             local_bs_op] (const result_t<bool> &) {
+                if (erase_local_bs)
+                    transport->erase_local_bound_session_request (local_bs_op);
+            });
       });
     bool sent = false;
     if (owner.kind == object_kind_t::actor) {
@@ -779,14 +792,37 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
             session = protocol::actor_message_header_t::bound_session_source_t{
               *application.source_session_routing_id, application.source_binding_generation,
               application.source_session_sequence};
-        if (application.reply_route_id.has_value ())
+        if (application.reply_route_id.has_value ()) {
+            struct local_bs_guard_t
+            {
+                mesh::raw_mesh_node_owner_t *transport = nullptr;
+                foundation::call_id_t op{};
+                ~local_bs_guard_t ()
+                {
+                    if (transport)
+                        transport->erase_local_bound_session_request (op);
+                }
+            } local_bs_guard;
+            if (register_local_bound_session_hop) {
+                const auto &origin = *turn.accepted_owner->local_bound_session_origin;
+                auto operations = origin.operation_registry ? origin.operation_registry
+                                                            : _transport->operation_registry ();
+                _transport->register_local_bound_session_request (
+                  std::move (operations), local_bs_op, owner.key, owner.object_generation,
+                  session->binding_generation, session->session_sequence, origin.reply_submission);
+                local_bs_guard.transport = _transport;
+                local_bs_guard.op = local_bs_op;
+            }
             sent = co_await _transport->request_to_actor (
               target_routing_id, application.source_actor, target, *application.application, window,
               std::move (complete), application.operation, session, std::nullopt, hop);
-        else
+            if (sent)
+                local_bs_guard.transport = nullptr;
+        } else {
             sent = co_await _transport->send_to_actor (target_routing_id, application.source_actor,
                                                        target, std::move (*application.application),
                                                        session, application.operation, hop);
+        }
     } else {
         protocol::spot_route_fence_t target{owner.key, owner.object_generation,      {},
                                             0,         *target_authority_generation, 0};

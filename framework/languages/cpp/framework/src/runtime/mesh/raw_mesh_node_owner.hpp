@@ -766,6 +766,7 @@ class raw_mesh_node_owner_t
         std::uint64_t session_sequence = 0;
         physical_receiver_t receiver;
         std::shared_ptr<detail::stream_reply_submission_t> reply_submission;
+        bool local_hop = false;
     };
     bool deliver_bound_session_reply (pending_bound_session_request_t pending,
                                       foundation::operation_terminal_t terminal,
