@@ -8,6 +8,7 @@
 #include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <array>
+#include <windows.h>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -24,7 +25,25 @@ bool exercise (std::string_view name)
     auto done = std::make_shared<std::promise<void>> ();
     auto completed = done->get_future ();
     auto signal = [done] { done->set_value (); };
-    if (name == "call") {
+    if (name == "released" || name == "held") {
+        bool held = name == "held";
+        auto end = std::shared_ptr<int> (new int, [done, held] (int *v) {
+            delete v;
+            if (!held) done->set_value ();
+        });
+        auto task = detail::submit_logical_multicast_task (
+          [end = std::move (end), done, held] {
+              if (held) {
+                  HANDLE gate = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+                  if (gate) {
+                      done->set_value ();
+                      WaitForSingleObject (gate, INFINITE);
+                  }
+              }
+              return result_t<void>::success ();
+          }, 5s);
+        if (!task.result ()) return false;
+    } else if (name == "call") {
         if (!detail::submit_blocking_call (signal))
             return false;
     } else if (name == "observation") {

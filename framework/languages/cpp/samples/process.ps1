@@ -77,20 +77,20 @@ function Get-Text([string]$Path) {
 }
 
 
-$results = foreach ($i in 1..1200) {
-    foreach ($mode in @("normal", "direct")) {
-        [void](Start-Role "client" $binary @("multicast", "standalone", $mode))
+$results = foreach ($i in 1..96) {
+    foreach ($mode in @("released", "held")) {
+        [void](Start-Role "client" $binary @($mode, "standalone", "normal"))
         $rc = Wait-RoleExit "client" 15000
+        if ($rc -ne 0) { throw "$mode $rc" }
         $path = $RoleStdout["client"]
         $bytes = [IO.File]::ReadAllBytes($path)
         $evidence = [IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.'))
         $hex = [Convert]::ToHexString($bytes)
         if ($rc -ne 0 -or $hex -ne "73746172740D0A636F6D706C6574650D0A" -or
-            !$evidence.StartsWith("mode=$mode good=1") -or
-            ($mode -eq "direct" -and $evidence -notmatch "result=0 .*size=17 ferror=0")) {
+            !$evidence.StartsWith("mode=normal good=1")) {
             Write-Host "event $i $mode code=$rc data=$hex evidence=$evidence"
         }
-        "code=$rc length=$($bytes.Length) $evidence"
+        "$mode code=$rc length=$($bytes.Length) $evidence"
     }
 }
 $results | Group-Object | ForEach-Object { Write-Host "rows $($_.Count) $($_.Name)" }

@@ -28,7 +28,8 @@ enable_testing()
     add_executable(test_cpp_framework_process_executor
       ../tests/Zlink.Framework.UnitTests/test_cpp_framework_process_executor.cpp)
     target_compile_features(test_cpp_framework_process_executor PRIVATE cxx_std_20)
-    target_link_libraries(test_cpp_framework_process_executor PRIVATE zlink_process_executor_fixture)
+    add_library(sequence_guard SHARED sequence_guard.cpp)
+    add_dependencies(test_cpp_framework_process_executor zlink_process_executor_fixture sequence_guard)
     foreach(_executor call observation multicast)
       foreach(_mode host standalone)
         add_test(

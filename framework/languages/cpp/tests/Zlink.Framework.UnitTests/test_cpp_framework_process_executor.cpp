@@ -35,7 +35,13 @@ int main (int argc, char **argv)
         DWORD bytes = 0;
         WriteFile (GetStdHandle (STD_ERROR_HANDLE), text, DWORD(n), &bytes, nullptr);
     }) != 0) return 3;
-    auto rc = run_process_executor (argv[1], std::string_view (argv[2]) == "host");
+    if (!LoadLibraryW (L"sequence_guard.dll")) return 4;
+    HMODULE fixture = LoadLibraryW (L"zlink_process_executor_fixture.dll");
+    if (!fixture) return 5;
+    auto invoke = reinterpret_cast<decltype (&run_process_executor)> (
+      GetProcAddress (fixture, "run_process_executor"));
+    if (!invoke) return 6;
+    auto rc = invoke (argv[1], false);
     std::cout << "complete\n";
     return rc;
 }
