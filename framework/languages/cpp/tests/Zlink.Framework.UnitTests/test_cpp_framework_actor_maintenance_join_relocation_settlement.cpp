@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/actor_destroy_end.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
@@ -640,6 +641,7 @@ void settlement_after_target_destroy (bool drain)
         ASSERT_EQ (spot_state->actor_transfer_coordinator->try_append_backlog (actor_key,
                                                                                std::move (request)),
                    fw::detail::handoff_append_result_t::appended);
+        fw::test::stop_mesh_observation (source.app);
         stopping.emplace (source.app.shutdown (400ms));
     }
     source_store->release.complete (fw::result_t<void>::success ());

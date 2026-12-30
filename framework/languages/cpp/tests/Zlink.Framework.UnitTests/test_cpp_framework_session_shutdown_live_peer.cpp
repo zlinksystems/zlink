@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/host_readiness.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -559,7 +561,7 @@ struct host_state_t
 {
     fw::app_t app = fw::app_t::create ();
     host_observer_t *observer = nullptr;
-    std::shared_ptr<rt::in_memory_location_store_t> locations;
+    std::shared_ptr<fw::location_store_t> locations;
     std::atomic_bool exited{false};
     std::atomic_int exit_code{-1};
 };
@@ -570,7 +572,7 @@ struct host_t
     std::thread thread;
     linger_probe_t linger;
 
-    host_t (std::shared_ptr<rt::in_memory_location_store_t> store,
+    host_t (std::shared_ptr<fw::location_store_t> store,
             const std::string &prefix,
             const std::string &actor_mesh_endpoint = {})
     {
@@ -1072,7 +1074,39 @@ TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDurin
                actor_obs->snapshot_events ());
 }
 
-TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLinger)
+struct session_descriptor_store_t final : fw::location_store_t
+{
+    explicit session_descriptor_store_t (std::shared_ptr<fw::location_store_t> store) :
+        inner (std::move (store))
+    {
+    }
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        return inner->read (std::move (key));
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        return inner->write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        if (request.prefix.starts_with ("mesh-node") && hold_next_scan.exchange (false)) {
+            entered.set_value ();
+            co_await release.task ();
+        }
+        co_return co_await inner->scan (std::move (request));
+    }
+
+    std::shared_ptr<fw::location_store_t> inner;
+    std::atomic_bool hold_next_scan{false};
+    std::promise<void> entered;
+    fw::task_completion_source_t<void> release;
+};
+
+void verify_forced_mesh_linger (bool hold_scan)
 {
     fw::completion_owner_t completion;
     const auto id = unique_id ("forced-linger");
@@ -1083,7 +1117,8 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
 
     auto locations = std::make_shared<rt::in_memory_location_store_t> ();
     host_t actor_host (locations, id + "-a");
-    host_t session_host (locations, id + "-s", actor_host.mesh_endpoint ());
+    auto descriptors = std::make_shared<session_descriptor_store_t> (locations);
+    host_t session_host (descriptors, id + "-s", actor_host.mesh_endpoint ());
     latch_release_guard_t release_guard{actor_obs, session_obs};
     const auto actor_ref = create_actor (actor_host, id);
 
@@ -1100,6 +1135,16 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
     session_obs->suppress_relay_after_hold.store (true, std::memory_order_release);
     bound_actor->send (live_peer_relay_msg_t{"blocked"}).submit ();
     ASSERT_TRUE (wait_future (session_obs->relay_entered_future, wait_limit));
+
+    fw::test::scope_exit_t release_scan (
+      [&] { descriptors->release.complete (fw::result_t<void>::success ()); });
+    if (hold_scan) {
+        auto entered = descriptors->entered.get_future ();
+        descriptors->hold_next_scan = true;
+        ASSERT_TRUE (wait_future (entered, wait_limit));
+    } else {
+        fw::test::stop_mesh_observation (session_host.state->app);
+    }
 
     const auto started = std::chrono::steady_clock::now ();
     auto shutdown = session_host.state->app.shutdown (300ms);
@@ -1128,8 +1173,18 @@ TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLin
 
     ASSERT_TRUE (terminal && *terminal);
     EXPECT_EQ (fw::termination_outcome_t::force_stopped, terminal->value ().outcome);
-    EXPECT_EQ (fw::termination_reason_t::deadline_exceeded, terminal->value ().reason);
+    EXPECT_EQ (hold_scan ? fw::termination_reason_t::teardown_failed
+                         : fw::termination_reason_t::deadline_exceeded,
+               terminal->value ().reason);
     session_host.linger.expect_zero ();
+}
+
+TEST (SessionShutdownLivePeer, DeadlineExpiredForcedShutdownSetsZeroMeshCloseLinger)
+{
+    for (const bool hold_scan : {false, true}) {
+        SCOPED_TRACE (hold_scan);
+        verify_forced_mesh_linger (hold_scan);
+    }
 }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE

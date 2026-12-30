@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
@@ -682,6 +683,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move,
             ready_timeout);
         const auto started = std::chrono::steady_clock::now ();
         constexpr auto budget = std::chrono::seconds (1);
+        if (hold_callback)
+            zlink::framework::test::stop_mesh_observation (target);
         auto stopping_target = target.shutdown (hold_callback ? budget : shutdown_timeout);
         bool observed = false;
         if (staged) {
