@@ -231,7 +231,7 @@ void verify_message_follow_route_admission_and_suppression ()
     using namespace zlink::framework;
     spots::actor_transfer_coordinator_t coordinator;
     const actor_ref_t target = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("node-b"), "player", "actor-message-follow", 7);
+      node_rid_t::from_string ("node-b"), "player", "actor-message-follow", 7, {});
     const spot_route_t route{node_rid_t::from_string ("node-b"), "spot-b", "game"};
     const auto source_fence = runtime::protocol::actor_route_fence_t{
       "actor-message-follow", 7, zlink::routing_id_t::from ("node-a").to_bytes (), 11, 13, 17};

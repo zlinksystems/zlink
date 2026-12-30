@@ -80,7 +80,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     actor_gateway.bind_serializers (serializers);
     const auto actor_node = local_drop ? "session-owner" : "dst";
     const auto actor_ref = detail::actor_ref_access_t::make (node_rid_t::from_string (actor_node),
-                                                             "player", "actor-a", 1);
+                                                             "player", "actor-a", 1, {});
     std::vector<detail::stream_header_t> writes;
     std::vector<std::string> written_payloads;
     if (roundtrip) {
@@ -143,7 +143,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     if (local_drop) {
         session_gateway.set_dispatch (diagnostics);
         const auto reliable_only = detail::actor_ref_access_t::make (
-          node_rid_t::from_string (actor_node), "player", "reliable-only", 1);
+          node_rid_t::from_string (actor_node), "player", "reliable-only", 1, {});
         assert (session_gateway.bind_session_sink (
           reliable_only, [] (std::string, stream_codec_t, const zlink::message_t &) {
               assert (false && "unsupported unreliable push entered the reliable sink");
@@ -699,7 +699,7 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                                      std::uint32_t{1}, 1, 1});
     std::atomic_int deliveries{0};
     const auto previous_actor = actor_ref_access_t::make (
-      node_rid_t::from_string (previous.node_id), {}, previous.key, previous.object_generation);
+      node_rid_t::from_string (previous.node_id), {}, previous.key, previous.object_generation, {});
     auto stream_builder = runtime_failure_builder ();
     stream_builder.stream ("projection").bind ("tcp://127.0.0.1:0");
     auto streams = stream_runtime_t::from (stream_builder);
@@ -889,7 +889,7 @@ void verify_bound_session_push_source_does_not_prejudge_current_binding ()
     const auto other_node =
       node_rid_t::from_string (zlink::routing_id_t::from ("fw06-other-node").to_string ());
     const auto actor =
-      detail::actor_ref_access_t::make (other_node, "player", "fw06-source-actor", 7);
+      detail::actor_ref_access_t::make (other_node, "player", "fw06-source-actor", 7, {});
     const auto submitted =
       actor_owner
         ->send_bound_session (
@@ -960,7 +960,7 @@ void verify_bound_session_push_to_local_session_owner_uses_local_admission ()
                                              std::uint64_t) { return true; }});
 
     const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string (self.to_string ()), "player", "fw06-local-actor", 7);
+      node_rid_t::from_string (self.to_string ()), "player", "fw06-local-actor", 7, {});
     const detail::stream_header_t push_header (
       detail::stream_message_kind_t::send, stream_codec_t::raw, detail::stream_header_flags_t::none,
       std::nullopt, "LocalOwnerPush");

@@ -2424,13 +2424,13 @@ test('runtime host bound session disconnect awaits the native close terminal for
     finishClose = resolve;
   });
   Object.assign(hostMesh, {
-    primaryMeshCompletions: {
+    meshCompletionTable: () => ({
       async submit(start) {
         start();
         await closed;
         return { terminalResult: 0, failureCode: 0, parts: [] };
       }
-    },
+    }),
     primaryMeshNode: {
       closeActorBoundSession(actor, generation, timeoutMs) {
         nativeDisconnects.push({ actor, generation, timeoutMs });
@@ -2627,7 +2627,8 @@ test('runtime host local spot join preserves routed Session target for stream-bo
   });
   const manager = new framework.DefaultZLinkActorManager(
     {
-      actorFactories: new Map([['player', PlayerFactory]])
+      actorFactories: new Map([['player', PlayerFactory]]),
+      actorMeshNameProvider: () => 'play'
     },
     detachedTaskRunner
   );
@@ -6158,7 +6159,7 @@ test('remote Actor packet target refresh updates Actor state after a Spot transf
   const store = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => ({ getState: () => state }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
   await store.updateFromWire(actorId, {
     routerChannelId: 'zoneworld.zones',
@@ -6259,7 +6260,7 @@ test('remote actor packet target wire preserves the complete Ready authority fen
   const store = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => ({ getState: () => state }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
 
   await store.updateFromWire(actorId, actorPacketWire.encodeRemoteActorPacketTarget(target));
@@ -6292,7 +6293,7 @@ test('actor packet target keeps a Ready snapshot across equivalent routing-id in
     }),
     streamBindingRuntime: () => ({ find: () => undefined }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
 
   assert.strictEqual(store.targetForState('actor-ready-fence'), target);
@@ -6322,7 +6323,7 @@ test('actor packet target does not fabricate a Ready hint from native membership
         return 'game';
       }
     },
-    primaryNodeRid: () => zlink.RoutingId.from('actor-node')
+    nodeRidForMesh: () => zlink.RoutingId.from('actor-node')
   });
   assert.equal(store.targetForState('actor-no-ready'), undefined);
 });
@@ -8549,6 +8550,7 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
             sendLocalBoundSessionError: (...args) => runtime.sendLocalBoundSessionError(...args)
           }),
           spotNodeRuntime: () => ({
+            resolveMeshNode: () => undefined,
             dispatchEntryActorPacket: () => Promise.resolve().then(handler)
           }),
           applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),

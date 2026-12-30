@@ -213,8 +213,9 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         `Actor '${actor.actorId}' generation is stale.`
       );
     }
-    const node = this.options.nativeActorNodeProvider?.() ?? this.options.nativeActorNode;
-    const completions = this.options.nativeActorCompletionTableProvider?.();
+    const meshName = state.meshName ?? actor.meshName;
+    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
+    const completions = this.options.nativeActorCompletionTableProvider?.(meshName);
     if (node === undefined || completions === undefined) return false;
     await this.destroyLocal(
       state,
@@ -448,7 +449,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     if (this.states.has(actorId) || this.relocationStaged.has(actorId)) {
       throw new Error(`Actor '${actorId}' already exists on the relocation target.`);
     }
-    const node = this.options.nativeActorNodeProvider?.() ?? this.options.nativeActorNode;
+    const meshName = this.options.actorMeshNameProvider?.(actorType);
+    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
     const restore = node?.restoreActorAuthority;
     if (node === undefined || restore === undefined) {
       throw new Error('Actor relocation requires native authority restore support.');
@@ -519,7 +521,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   /** Commit removes current ownership; a Join profile may still own its leave callback. */
   detachRelocationSource(state: ZLinkActorRuntimeState): void {
     if (this.detachActorStateRegistration(state)) {
-      this.discardNativeRelocationSource(state.nativeActorRef);
+      this.discardNativeRelocationSource(state.nativeActorRef, state.meshName);
     }
   }
 
@@ -543,7 +545,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     if (state === undefined) return;
     const failures: unknown[] = [];
     try {
-      this.discardNativeRelocationSource(state.nativeActorRef);
+      this.discardNativeRelocationSource(state.nativeActorRef, state.meshName);
     } catch (error) {
       failures.push(error);
     }
@@ -566,9 +568,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     await this.finalizeActorState(state);
   }
 
-  private discardNativeRelocationSource(nativeActorRef: ZLinkBackendActorRef | undefined): void {
+  private discardNativeRelocationSource(
+    nativeActorRef: ZLinkBackendActorRef | undefined,
+    meshName?: string
+  ): void {
     if (nativeActorRef === undefined) return;
-    const node = this.options.nativeActorNodeProvider?.() ?? this.options.nativeActorNode;
+    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
     node?.discardRelocatedActor?.(nativeActorRef);
   }
 
@@ -589,7 +594,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         const { actorId, nativeActorRef } = state;
         const steps = (remaining ??= [
           () => this.options.discardActorActivation?.(actor, error),
-          () => this.discardNativeRelocationSource(nativeActorRef),
+          () => this.discardNativeRelocationSource(nativeActorRef, state.meshName),
           () => this.options.actorDestroyedCleanup?.(actorId),
           disposeHandlers
         ]);

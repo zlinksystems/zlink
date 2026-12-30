@@ -178,12 +178,12 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
     auto spot = runtime->get_or_create_spot ("source");
     auto actor = runtime->create_actor ("player", "source");
     const auto absent = fw::detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("n"),
-                                                              "player", "missing", 1);
+                                                              "player", "missing", 1, {});
     const auto local = runtime->status ().routing_id ();
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("payload"));
     // An empty node ID rejects the send before either route can run.
-    const auto unroutable = fw::detail::actor_ref_access_t::make ({}, "player", "missing", 1);
+    const auto unroutable = fw::detail::actor_ref_access_t::make ({}, "player", "missing", 1, {});
     std::optional<fw::task_t<zlink::submit_result_t>> rejected;
     const auto actor_caller = fw::tests::measure_allocations (
       [&] { rejected.emplace (actor.send_to (unroutable, parts)); });

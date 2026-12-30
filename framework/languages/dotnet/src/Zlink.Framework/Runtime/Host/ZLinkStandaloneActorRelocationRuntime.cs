@@ -166,7 +166,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 )
             );
 
-        var sourceNode = runtime.GetSpotNodeRuntime(sourceRef.Value.NodeRid);
+        var sourceNode = runtime.GetSpotNodeRuntime(
+            sourceAuthority.MeshName,
+            sourceRef.Value.NodeRid
+        );
         var relocationId = Guid.NewGuid();
         var handoffId = relocationId.ToString("N");
         //  Drain이 끄는 per-actor relocation도 remote-join 경로와 같은 terminal
@@ -2026,7 +2029,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     CurrentSpotGeneration = savedRecovery.TargetSpotGeneration,
                     CurrentSpotKind = StringComparer.Ordinal.Equals(
                         savedRecovery.TargetSpotId,
-                        runtime.GetSpotNodeRuntime(prepare.Target.NodeRid).EntrySpotId
+                        runtime
+                            .GetSpotNodeRuntime(sourceAuthority.MeshName, prepare.Target.NodeRid)
+                            .EntrySpotId
                     )
                         ? ZLinkSpotKind.Entry
                         : ZLinkSpotKind.User,
@@ -2051,7 +2056,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             }
             else if (participant.RecoveryPayload.IsEmpty)
             {
-                var targetNode = runtime.GetSpotNodeRuntime(prepare.Target.NodeRid);
                 var store =
                     registration.Locations.ResolveStore()
                     ?? throw new ZLinkConfigurationException(
@@ -2086,6 +2090,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     prepare.SourceNodeGeneration
                 );
                 var entry = membership.CurrentSpotKind == ZLinkSpotKind.Entry;
+                var targetNode = runtime.GetSpotNodeRuntime(
+                    membership.MeshName,
+                    prepare.Target.NodeRid
+                );
                 var target = membership with
                 {
                     State = ZLinkActorAuthorityState.Ready,
@@ -2213,7 +2221,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .ConfigureAwait(false);
         }
 
-        var node = runtime.GetSpotNodeRuntime(prepare.Target.NodeRid);
+        var node = runtime.GetSpotNodeRuntime(targetAuthority.MeshName, prepare.Target.NodeRid);
         var targetActivation = remoteJoinRecovery is null
             ? ResolveTargetMembership(node, targetAuthority)
             : null;
@@ -2487,7 +2495,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var followUntil =
             Stopwatch.GetElapsedTime(0) + registration.Locations.Options.MessageFollowDuration;
         runtime
-            .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
+            .GetSpotNodeRuntime(stage.TargetAuthority.MeshName, stage.TargetAuthority.NodeRid)
             .Node.SetLocalActorAuthority(
                 actorRef,
                 publication.AuthorityOwnerGeneration,

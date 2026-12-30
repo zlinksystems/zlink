@@ -293,7 +293,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
         const auto store_actor = actor_ref_access_t::make (
           node_rid_t::from_string (std::string (actor_ref.node_rid ().value ())),
           stable_type.value (), std::string (actor_ref.actor_id ().value ()),
-          actor_ref.object_generation ());
+          actor_ref.object_generation (), std::string (actor_ref.mesh_name ()));
         const auto selected = co_await state->lane.run_task (
           [&] { return self.find_active_remote_actor_join_target_on_lane (target_spot_id); });
         if (!selected)

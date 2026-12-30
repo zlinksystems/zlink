@@ -67,7 +67,9 @@ export interface ZLinkLocalNativeActorJoinOptions {
   ) => Promise<void>;
   readonly reportSourceLeaveError: (error: unknown) => void;
   readonly postCommitBinder?: ZLinkPostCommitActorBinder;
-  readonly completionTableProvider: () => ZLinkMeshCompletionTable | undefined;
+  readonly completionTableProvider: (
+    meshName: string | undefined
+  ) => ZLinkMeshCompletionTable | undefined;
   readonly actorJoinRelocation?: ZLinkActorJoinRelocation;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
 }
@@ -378,7 +380,7 @@ export class ZLinkLocalNativeActorJoin {
       state.meshName ?? meshName,
       actorType
     );
-    const completions = this.requireCompletions();
+    const completions = this.requireCompletions(state.meshName ?? meshName);
     let relocationId: string = randomUUID();
     const operationId = completionOperationId ?? createRandomOperationIdentity();
     const completionRequested = completionOperationId !== undefined;
@@ -607,8 +609,8 @@ export class ZLinkLocalNativeActorJoin {
     };
   }
 
-  private requireCompletions(): ZLinkMeshCompletionTable {
-    const completions = this.options.completionTableProvider();
+  private requireCompletions(meshName: string | undefined): ZLinkMeshCompletionTable {
+    const completions = this.options.completionTableProvider(meshName);
     if (completions === undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorRouteNotFound,

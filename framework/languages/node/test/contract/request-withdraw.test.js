@@ -112,7 +112,7 @@ async function startHosts(t, path) {
     }
   });
   const [router] = routers;
-  const status = target.host.requirePrimaryMeshNode().status();
+  const status = target.host.requireMeshNode(undefined).status();
   const targetRid = String(status.routingId);
   const { host, registration } = await start({
     spotNodes: {

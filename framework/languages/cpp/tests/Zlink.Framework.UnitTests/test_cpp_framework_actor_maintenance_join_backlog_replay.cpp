@@ -110,7 +110,7 @@ void local_join_backlog (backlog_case_t scenario)
                              .run ([&] {
                                  return fw::detail::actor_ref_access_t::make (
                                    fw::node_rid_t::from_string (first_rid), actor_type, actor_id,
-                                   state->actor_generations.at (key));
+                                   state->actor_generations.at (key), {});
                              })
                              .get ();
         fw::runtime::messaging::envelope_header_t header;
@@ -164,7 +164,7 @@ void local_join_backlog (backlog_case_t scenario)
                              .run ([&] {
                                  return fw::detail::actor_ref_access_t::make (
                                    fw::node_rid_t::from_string (first_rid), actor_type, actor_id,
-                                   state->actor_generations.at (key));
+                                   state->actor_generations.at (key), {});
                              })
                              .get ();
         fw::detail::spot_node_runtime_t runtime (state);

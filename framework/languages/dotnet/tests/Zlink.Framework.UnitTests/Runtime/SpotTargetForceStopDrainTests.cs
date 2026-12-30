@@ -63,7 +63,10 @@ namespace Zlink.Framework.UnitTests.Runtime
                     .Async();
                 await handler.Entered.Task.WaitAsync(ObservationLimit);
 
-                var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
+                var node = host.Runtime.GetSpotNodeRuntime(
+                    RelocationBehaviorHost.MeshName,
+                    host.LocalNodeRid
+                );
                 var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
                 store.Arm();
                 using var countWritesAfterDeadline = host.Runtime.ForceStopToken.Register(
@@ -152,7 +155,10 @@ namespace Zlink.Framework.UnitTests.Runtime
                     .Async();
                 await handler.Entered.Task.WaitAsync(ObservationLimit);
 
-                var node = host.Runtime.GetSpotNodeRuntime(host.LocalNodeRid);
+                var node = host.Runtime.GetSpotNodeRuntime(
+                    RelocationBehaviorHost.MeshName,
+                    host.LocalNodeRid
+                );
                 var activation = Assert.Single(node.Spots, item => item.SpotId == spotId);
                 using var deadline = new CancellationTokenSource();
                 var drain = host
@@ -258,7 +264,10 @@ namespace Zlink.Framework.UnitTests.Runtime
                 );
                 var retire = target.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
                 var admission = target
-                    .Runtime.GetSpotNodeRuntime(target.LocalNodeRid)
+                    .Runtime.GetSpotNodeRuntime(
+                        RelocationBehaviorHost.MeshName,
+                        target.LocalNodeRid
+                    )
                     .ActivationAdmission;
                 relocation = source
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()

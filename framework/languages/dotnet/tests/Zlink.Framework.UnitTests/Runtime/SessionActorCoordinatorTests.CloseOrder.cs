@@ -305,7 +305,7 @@ public sealed partial class SessionActorCoordinatorTests
             },
         };
         Assert.False(
-            fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, stale)
+            fixture.Runtime.TryHandleBoundSessionReplacedNotification("actors", node, source, stale)
         );
         Assert.Equal(3, attempt.Count);
         Assert.Equal(0, retired.Lifetime.CallbackCount);
@@ -332,11 +332,21 @@ public sealed partial class SessionActorCoordinatorTests
             Assert.Equal(0, attempt.Count);
             Assert.Equal(0, retired.Lifetime.CallbackCount);
             Assert.False(
-                fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, stale)
+                fixture.Runtime.TryHandleBoundSessionReplacedNotification(
+                    "actors",
+                    node,
+                    source,
+                    stale
+                )
             );
         }
         Assert.True(
-            fixture.Runtime.TryHandleBoundSessionReplacedNotification(node, source, record)
+            fixture.Runtime.TryHandleBoundSessionReplacedNotification(
+                "actors",
+                node,
+                source,
+                record
+            )
         );
         Assert.Equal(0, attempt.Count);
         fixture.Confirm.SetResult();

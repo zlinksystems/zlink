@@ -101,7 +101,7 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     detail::session_actor_manager_access_t::bind_disconnect (actors, {}, {});
     const std::string actor_id (209, 'a');
     const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
-                                                         "player", actor_id, 1);
+                                                         "player", actor_id, 1, {});
     std::size_t writes = 0;
     streams.attach_transport_writer (
       stream, [&] (const detail::stream_header_t &header, const zlink::message_t &payload) {
@@ -190,7 +190,7 @@ TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsW
     gateway.set_dispatch (std::move (options));
     const std::string actor_id (209, 'a');
     const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
-                                                         "player", actor_id, 1);
+                                                         "player", actor_id, 1, {});
     streams.attach_transport_writer (
       stream, [] (const detail::stream_header_t &, const zlink::message_t &) {
           return fw::task_t<void> (fw::result_t<void>::success ());
@@ -929,7 +929,7 @@ TEST (ActorHeaderAllocations, StreamEncodedForwardingCostDoesNotGrowWithPayload)
     detail::session_actor_manager_access_t::attach (actors, stream);
     auto actor = actors
                    .bind (detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("owner"),
-                                                            "type", "actor", 1))
+                                                            "type", "actor", 1, {}))
                    .async ()
                    .result ()
                    .value ();

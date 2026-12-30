@@ -18,21 +18,13 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
   const mesh_assembly_t &assembly,
   const mesh_nodes_t &mesh_nodes,
   runtime::mesh_node_host_service_t *mesh_node_service,
-  weak_mesh_nodes_t &weak_mesh_nodes,
   wrap_creation_payload_t wrap_creation_payload)
 {
     auto &options = _options;
     const auto &_state = _app_state;
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
     const auto location_runtime = assembly.location_runtime;
-    const auto &application_mesh_name = assembly.application_mesh_name;
     if (location_runtime && !mesh_nodes.empty ()) {
-        const auto application_mesh_it =
-          std::find_if (mesh_nodes.begin (), mesh_nodes.end (), [&] (const auto &mesh) {
-              return mesh->mesh_name () == application_mesh_name;
-          });
-        const auto application_mesh =
-          application_mesh_it != mesh_nodes.end () ? *application_mesh_it : mesh_nodes.front ();
         auto actor_manager = _state->services.build_provider ().get_required<actor_manager_t> ();
         auto *serializers = &_state->serializers;
         const auto request_timeout = std::chrono::seconds (30);
@@ -55,9 +47,9 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                      "Actor creation was rejected");
           });
-        detail::configure_app_actor_gateway (
-          _state.get (), options, actor_gateway_runtime, mesh_node_service, application_mesh,
-          mesh_nodes, assembly.mesh_node_registrations, weak_mesh_nodes, request_timeout);
+        detail::configure_app_actor_gateway (_state.get (), options, actor_gateway_runtime,
+                                             mesh_node_service, mesh_nodes,
+                                             assembly.mesh_node_registrations, request_timeout);
     }
 }
 
