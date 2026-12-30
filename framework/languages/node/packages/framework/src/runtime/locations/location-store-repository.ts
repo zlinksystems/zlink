@@ -101,6 +101,7 @@ import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryConflictError,
   ZLinkAggregateInventoryError,
+  ZLinkAggregateInventoryMissingValueError,
   ZLinkAggregateInventoryStore,
   type StoredAggregateInventoryEntry
 } from './aggregate-inventory-store';
@@ -1245,6 +1246,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const existing = decodeAggregateRecord(aggregateRead.value.bytes, fence);
       const reconciled = await this.reconcileAggregatePrepare(
         existing,
+        aggregateRead.value.version,
         preparingBytes,
         fence,
         signal,
@@ -1275,6 +1277,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         const existing = decodeAggregateRecord(raced.value.bytes, fence);
         const reconciled = await this.reconcileAggregatePrepare(
           existing,
+          raced.value.version,
           preparingBytes,
           fence,
           signal,
@@ -1436,6 +1439,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         const latest = decodeAggregateRecord(aggregateRead.value.bytes, fence);
         const reconciled = await this.reconcileAggregatePrepare(
           latest,
+          aggregateRead.value.version,
           preparingBytes,
           fence,
           signal,
@@ -1493,6 +1497,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           const existing = decodeAggregateRecord(read.value.bytes, fence);
           const reconciled = await this.reconcileAggregatePrepare(
             existing,
+            read.value.version,
             preparingBytes,
             fence,
             signal,
@@ -1511,6 +1516,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 
   private async reconcileAggregatePrepare(
     record: AggregateRecord,
+    expectedVersion: ZLinkStoreVersion,
     preparingBytes: Uint8Array,
     fence: ZLinkAggregateFence,
     signal: AbortSignal | undefined,
@@ -1518,11 +1524,24 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkAggregatePrepareResult | undefined> {
     if (!sameAggregatePrepare(record, preparingBytes)) return { kind: 'conflict' };
     if (record.state === 'prepared') {
-      const entries = await this.aggregateInventory.read(
-        fence,
-        Buffer.from(record.inventoryDigestSha256, 'hex'),
-        signal
-      );
+      let entries: readonly StoredAggregateInventoryEntry[];
+      try {
+        entries = await this.aggregateInventory.read(
+          fence,
+          Buffer.from(record.inventoryDigestSha256, 'hex'),
+          signal
+        );
+      } catch (error) {
+        if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
+        const latest = await this.provider.read(aggregateKey(fence), signal);
+        if (latest.kind === 'missing') return { kind: 'conflict' };
+        if (latest.value.version.value !== expectedVersion.value) {
+          const latestRecord = decodeAggregateRecord(latest.value.bytes, fence);
+          if (latestRecord.state === 'committed') return { kind: 'stale' };
+          return { kind: 'conflict' };
+        }
+        throw error;
+      }
       if (!(await this.replaceRepresentativeAttempt(request, fence, entries, signal))) {
         return { kind: 'conflict' };
       }
@@ -1681,11 +1700,29 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: 'alreadyCommitted' };
       }
       if (aggregate.state !== 'prepared') return { kind: 'stale' };
-      const entries = await this.aggregateInventory.read(
-        fence,
-        Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
-        signal
-      );
+      let entries: readonly StoredAggregateInventoryEntry[];
+      try {
+        entries = await this.aggregateInventory.read(
+          fence,
+          Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
+          signal
+        );
+      } catch (error) {
+        if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
+        const latest = await this.provider.read(rowKey, signal);
+        if (latest.kind === 'missing') return { kind: 'stale' };
+        if (latest.value.version.value !== aggregateRead.value.version.value) {
+          const latestAggregate = decodeAggregateRecord(latest.value.bytes, fence);
+          if (latestAggregate.state === 'committed') {
+            if (deferMarkerNormalization !== true) {
+              await this.normalizeCommittedAggregate(fence, latestAggregate, signal);
+            }
+            return { kind: 'alreadyCommitted' };
+          }
+          return { kind: 'stale' };
+        }
+        throw error;
+      }
       if (entries.length !== aggregate.participantCount) {
         throw new Error('Aggregate inventory count differs from its authority record.');
       }
@@ -1975,11 +2012,21 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     aggregate: AggregateRecord,
     signal?: AbortSignal
   ): Promise<ZLinkStoreWriteRequest | undefined> {
-    const entries = await this.aggregateInventory.read(
-      fence,
-      Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
-      signal
-    );
+    let entries: readonly StoredAggregateInventoryEntry[];
+    try {
+      entries = await this.aggregateInventory.read(
+        fence,
+        Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
+        signal
+      );
+    } catch (error) {
+      if (!(error instanceof ZLinkAggregateInventoryMissingValueError)) throw error;
+      const latest = await this.provider.read(key, signal);
+      if (latest.kind === 'missing' || latest.value.version.value !== version.value) {
+        return undefined;
+      }
+      throw error;
+    }
     if (entries.length !== aggregate.participantCount) return undefined;
     const isolation = await this.isolation.groupCondition(entries, signal);
     if (isolation === undefined) return undefined;
@@ -4255,7 +4302,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return {
       record:
         aggregate.state === 'aborted'
-          ? { ...record, aggregate: undefined, visibleStoreVersion: undefined }
+          ? withoutAbortedAggregate(record, marker.aggregateId)
           : record,
       aggregate
     };
@@ -4595,7 +4642,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           if (record?.aggregate === undefined) return { kind: 'unreadable' as const };
           const snapshot =
             committedRecord === undefined
-              ? record.snapshot
+              ? withoutAbortedAggregate(record, fence.aggregateId.value).snapshot
               : await this.readCommittedParticipant(
                   fence,
                   record,
@@ -4630,6 +4677,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (result.kind === 'applied') return true;
     }
   }
+}
+
+function withoutAbortedAggregate(record: AuthorityRecord, aggregateId: string): AuthorityRecord {
+  const snapshot =
+    record.snapshot.relocation?.relocationId === aggregateId
+      ? { ...record.snapshot, relocation: undefined }
+      : record.snapshot;
+  return {
+    ...record,
+    snapshot,
+    aggregate: undefined,
+    visibleStoreVersion: undefined
+  };
 }
 
 /**

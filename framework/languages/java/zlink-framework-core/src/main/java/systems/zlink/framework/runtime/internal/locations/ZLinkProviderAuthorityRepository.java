@@ -931,7 +931,39 @@ final class ZLinkProviderAuthorityRepository {
                                                             aggregate.inventoryDigest(),
                                                             cancellation)
                                                     .thenApply(
-                                                            index -> index == participant.index());
+                                                            index -> index == participant.index())
+                                                    .handle(
+                                                            (matches, failure) -> {
+                                                                if (failure == null) {
+                                                                    return completed(matches);
+                                                                }
+                                                                if (!ZLinkAggregateInventoryStore
+                                                                        .isMissingInventoryValue(
+                                                                                failure)) {
+                                                                    return this.<Boolean>failed(
+                                                                            failure);
+                                                                }
+                                                                return isPreparedAggregateUnchanged(
+                                                                                fence,
+                                                                                marker,
+                                                                                markerFound
+                                                                                        .value()
+                                                                                        .version(),
+                                                                                rowKey,
+                                                                                found.value()
+                                                                                        .version(),
+                                                                                cancellation)
+                                                                        .thenCompose(
+                                                                                unchanged ->
+                                                                                        unchanged
+                                                                                                ? this
+                                                                                                        .<Boolean>
+                                                                                                                failed(
+                                                                                                                        failure)
+                                                                                                : completed(
+                                                                                                        false));
+                                                            })
+                                                    .thenCompose(stage -> stage);
                             return representative
                                     .thenCompose(
                                             matches ->
@@ -2966,8 +2998,76 @@ final class ZLinkProviderAuthorityRepository {
                                 return completed(Optional.of(ZLinkAggregateCommitResult.STALE));
                             }
                             return loadAggregateParticipants(fence, aggregate, opaqueCancellation)
+                                    .handle(
+                                            (participants, failure) -> {
+                                                if (failure == null) {
+                                                    return completed(Optional.of(participants));
+                                                }
+                                                if (!ZLinkAggregateInventoryStore
+                                                        .isMissingInventoryValue(failure)) {
+                                                    return this.<Optional<LoadedAggregate>>failed(
+                                                            failure);
+                                                }
+                                                return provider.read(
+                                                                aggregateKey(fence),
+                                                                opaqueCancellation)
+                                                        .thenCompose(
+                                                                reread -> {
+                                                                    if (!(reread
+                                                                                    instanceof
+                                                                                    ZLinkStoreReadFound
+                                                                                            latest)
+                                                                            || !latest.value()
+                                                                                    .version()
+                                                                                    .equals(
+                                                                                            found.value()
+                                                                                                    .version())
+                                                                            || decodeAggregate(
+                                                                                                    latest.value()
+                                                                                                            .bytes(),
+                                                                                                    fence)
+                                                                                            .state()
+                                                                                    != aggregate
+                                                                                            .state()) {
+                                                                        return completed(
+                                                                                Optional
+                                                                                        .<LoadedAggregate>
+                                                                                                empty());
+                                                                    }
+                                                                    if (committed) {
+                                                                        return aggregateInventory
+                                                                                .rootMissing(
+                                                                                        fence,
+                                                                                        opaqueCancellation)
+                                                                                .thenCompose(
+                                                                                        missing ->
+                                                                                                missing
+                                                                                                        ? completed(
+                                                                                                                Optional
+                                                                                                                        .<LoadedAggregate>
+                                                                                                                                empty())
+                                                                                                        : this
+                                                                                                                .<Optional<
+                                                                                                                                LoadedAggregate>>
+                                                                                                                        failed(
+                                                                                                                                failure));
+                                                                    }
+                                                                    return this
+                                                                            .<Optional<
+                                                                                            LoadedAggregate>>
+                                                                                    failed(failure);
+                                                                });
+                                            })
+                                    .thenCompose(stage -> stage)
                                     .thenCompose(
-                                            participants -> {
+                                            loaded -> {
+                                                if (loaded.isEmpty()) {
+                                                    return completed(
+                                                            Optional.of(
+                                                                    ZLinkAggregateCommitResult
+                                                                            .STALE));
+                                                }
+                                                var participants = loaded.get();
                                                 var request = participants.request();
                                                 var rows = participants.rows();
                                                 if (rows.isEmpty()) {
@@ -4284,6 +4384,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                         rowKey,
                                                                         found,
                                                                         current,
+                                                                        false,
                                                                         cancellation)
                                                                 .thenApply(
                                                                         cleared -> ok && cleared);
@@ -4350,6 +4451,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                         new ZLinkStoreReadFound(
                                                                                 item.value()),
                                                                         record,
+                                                                        true,
                                                                         cancellation)
                                                                 .thenApply(value -> ok && value));
                             }
@@ -4371,6 +4473,7 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey rowKey,
             ZLinkStoreReadFound found,
             AuthorityRecord current,
+            boolean clearRelocation,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         AggregateParticipantMarker marker = current.aggregate();
         if (marker == null
@@ -4378,16 +4481,16 @@ final class ZLinkProviderAuthorityRepository {
                 || marker.aggregateGeneration() != fence.aggregateGeneration()) {
             return completed(true);
         }
+        AuthorityRecord clearedRecord =
+                clearRelocation
+                        ? current.withoutAbortedAggregate(fence.aggregateId())
+                        : current.withAggregate(null, null);
         return write(
                         new ZLinkStoreWriteRequest(
                                 List.of(
                                         new ZLinkStoreVersionCondition(
                                                 rowKey, found.value().version())),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                rowKey,
-                                                encode(current.withAggregate(null, null)),
-                                                null))),
+                                List.of(new ZLinkStorePut(rowKey, encode(clearedRecord), null))),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -4418,8 +4521,40 @@ final class ZLinkProviderAuthorityRepository {
                                                         rowKey,
                                                         latest,
                                                         exact.record(),
+                                                        clearRelocation,
                                                         cancellation);
                                             });
+                        });
+    }
+
+    private CompletionStage<Boolean> isPreparedAggregateUnchanged(
+            ZLinkAggregateFence fence,
+            ZLinkStoreKey aggregateKey,
+            ZLinkStoreVersion expectedAggregateVersion,
+            ZLinkStoreKey rowKey,
+            ZLinkStoreVersion expectedRowVersion,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return provider.read(aggregateKey, cancellation)
+                .thenCompose(
+                        aggregateRead -> {
+                            if (!(aggregateRead instanceof ZLinkStoreReadFound latestAggregate)
+                                    || !latestAggregate
+                                            .value()
+                                            .version()
+                                            .equals(expectedAggregateVersion)
+                                    || decodeAggregate(latestAggregate.value().bytes(), fence)
+                                                    .state()
+                                            != AGGREGATE_PREPARED) {
+                                return completed(false);
+                            }
+                            return provider.read(rowKey, cancellation)
+                                    .thenApply(
+                                            rowRead ->
+                                                    rowRead instanceof ZLinkStoreReadFound latestRow
+                                                            && latestRow
+                                                                    .value()
+                                                                    .version()
+                                                                    .equals(expectedRowVersion));
                         });
     }
 
@@ -5173,7 +5308,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() == AGGREGATE_ABORTED) {
                                 return completed(
                                         snapshot(
-                                                record.withAggregate(null, null),
+                                                record.withoutAbortedAggregate(fence.aggregateId()),
                                                 value.version().value(),
                                                 value.storeNow()));
                             }
@@ -6188,6 +6323,25 @@ final class ZLinkProviderAuthorityRepository {
                     next,
                     nextVisibleStoreVersion,
                     relocation,
+                    decodedAuthority);
+        }
+
+        AuthorityRecord withoutAbortedAggregate(UUID aggregateId) {
+            ZLinkAuthorityRelocation nextRelocation =
+                    relocation != null && relocation.relocationId().equals(aggregateId)
+                            ? null
+                            : relocation;
+            return new AuthorityRecord(
+                    payload,
+                    objectGeneration,
+                    authorityOwnerGeneration,
+                    ownerId,
+                    ownerLeaseGeneration,
+                    allocation,
+                    pendingCreation,
+                    null,
+                    null,
+                    nextRelocation,
                     decodedAuthority);
         }
     }

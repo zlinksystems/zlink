@@ -303,12 +303,25 @@ provider_location_repository_t::commit_aggregate (aggregate_fence_t fence,
         }
         if (state == aggregate_status::committed)
             co_return aggregate_commit_result_t::already_committed;
+        inventory_rejection_t rejection;
         const auto participants = co_await read_inventory (
-          fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> ());
-        if (!participants
-            || participants->size ()
-                 != record.at (location_record_fields::participantCount).get<std::size_t> ())
-            co_return aggregate_commit_result_t::stale;
+          fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
+          &rejection);
+        if (!participants) {
+            if (rejection.reason == inventory_rejection_t::reason_t::missing_record) {
+                const auto latest = co_await _store.read (key);
+                if (!matches_store_version (latest, found->value.version))
+                    co_return aggregate_commit_result_t::stale;
+            }
+            throw framework_exception_t (framework_error_kind_t::data_lost,
+                                         "Unreadable aggregate inventory at "
+                                           + rejection.key.value);
+        }
+        if (participants->size ()
+            != record.at (location_record_fields::participantCount).get<std::size_t> ())
+            throw framework_exception_t (framework_error_kind_t::data_lost,
+                                         "Aggregate inventory participant count differs at "
+                                           + key.value);
         if (!(co_await owner_is_live_async (target.owner)))
             co_return aggregate_commit_result_t::stale;
         std::map<std::string, stored_target_t> descriptors;
@@ -509,6 +522,7 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
                     if (!terminal)
                         co_return true;
                     const auto id = aggregate_inventory::uuid (fence.aggregate_id);
+                    bool all_normalized = true;
                     for (std::size_t index = 0; index < participants->size (); ++index) {
                         const auto &participant = (*participants)[index];
                         const auto key = key_authority (participant.key.value);
@@ -519,8 +533,10 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
                             continue;
                         const auto &snapshot = observed->snapshot;
                         if (snapshot.aggregate && snapshot.aggregate->relocation
-                            && snapshot.aggregate->relocation->relocation_id == id)
-                            co_return true;
+                            && snapshot.aggregate->relocation->relocation_id == id) {
+                            all_normalized = false;
+                            continue;
+                        }
                         const auto &found = std::get<store_found_t> (row);
                         const auto authority = parse_json (found.value.bytes);
                         const auto marker = authority.find (location_record_fields::aggregate);
@@ -529,8 +545,10 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
                             || marker->at (location_record_fields::aggregateGeneration)
                                  != std::to_string (fence.aggregate_generation))
                             continue;
-                        if (!matches_aggregate_marker (*marker, fence, cleanup.entries[index]))
-                            co_return false;
+                        if (!matches_aggregate_marker (*marker, fence, cleanup.entries[index])) {
+                            all_normalized = false;
+                            continue;
+                        }
                         // Detach the authority before deleting the records that its marker references.
                         if (cancellation.stop_requested ())
                             co_return co_await cancelled<bool> ();
@@ -540,8 +558,10 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (
                         if (!std::holds_alternative<store_write_applied_t> (co_await write_async (
                               std::move (normalize), nullptr, {}, "compare_exchange",
                               std::chrono::steady_clock::time_point::max (), cancellation)))
-                            co_return false;
+                            all_normalized = false;
                     }
+                    if (!all_normalized)
+                        co_return false;
                 }
             }
             catch (const nlohmann::json::exception &) {

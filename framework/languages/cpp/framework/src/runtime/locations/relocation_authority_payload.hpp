@@ -82,9 +82,14 @@ class authority_relocation_payload_codec_t
             || current.target_owner.owner_id != target_owner.owner_id
             || current.target_owner.lease_generation != target_owner.lease_generation)
             return false;
-        if (current.committed_relocation_id.empty ())
+        if (current.committed_relocation_id.empty ()) {
+            if (current.relocation_reference.empty () && current.ready
+                && (!current.ready->aggregate || !current.ready->aggregate->relocation))
+                return current.ready->allocation.target.node_lifecycle_generation
+                       == target_node_generation;
             return current.source == source && current.relocation_reference == reference
                    && current.checksum_crc32c == checksum;
+        }
         if (current.source.kind != source.kind || current.source.key != source.key
             || current.source.object_generation != source.object_generation
             || current.source.mesh_name != source.mesh_name

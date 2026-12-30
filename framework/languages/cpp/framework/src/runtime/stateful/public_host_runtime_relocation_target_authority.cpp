@@ -138,7 +138,8 @@ public_host_runtime_t::submit_relocation_target_authority (
               attempt.restore_identity.reference, attempt.restore_identity.checksum_crc32c, {},
               relocation_target_fence (attempt), *attempt.replies);
             if (prepared.status != stateful::aggregate_publish_status_t::prepared)
-                return relocation_target_settlement_t::retry;
+                return adopt_store_fences () ? relocation_target_settlement_t::committed
+                                             : relocation_target_settlement_t::retry;
             attempt.authority_fence = prepared.fence;
             const relocation_attempt_key_t key{attempt.prepare.relocation.high,
                                                attempt.prepare.relocation.low,
@@ -156,7 +157,8 @@ public_host_runtime_t::submit_relocation_target_authority (
         if (committed.status == stateful::aggregate_publish_status_t::reply_batch_rejected)
             return relocation_target_settlement_t::reply_batch_rejected;
         if (committed.status != stateful::aggregate_publish_status_t::committed)
-            return relocation_target_settlement_t::retry;
+            return adopt_store_fences () ? relocation_target_settlement_t::committed
+                                         : relocation_target_settlement_t::retry;
         attempt.ready.clear ();
         std::vector<stateful::object_ref_t> adopted;
         adopted.reserve (attempt.targets.size ());

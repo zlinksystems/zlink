@@ -1324,6 +1324,15 @@ in_memory_location_repository_t::abort_aggregate (aggregate_fence_t fence,
             aggregate->second.request.target_owner};
           apply_capacity_bundle (_pending_by_placement, target,
                                  aggregate->second.request.capacity_bundle, false);
+          const auto id = aggregate_inventory::uuid (fence.aggregate_id);
+          for (const auto &participant : aggregate->second.request.participants) {
+              const auto authority = _authorities.find (participant.key.value);
+              if (authority == _authorities.end ())
+                  continue;
+              const auto &progress = authority->second.aggregate;
+              if (progress && progress->relocation && progress->relocation->relocation_id == id)
+                  authority->second.aggregate = nullptr;
+          }
           aggregate->second.status = aggregate_status_t::aborted;
           return completed (aggregate_abort_result_t::aborted);
       })
@@ -1411,7 +1420,7 @@ task_t<bool> in_memory_location_repository_t::delete_relocation_inventory (
                          && progress->relocation->relocation_id == id;
               });
             if (progress_remains)
-                return completed (true);
+                return completed (false);
         }
         _sealed_inventories.erase (aggregate_inventory::key_suffix (fence));
         if (matches)

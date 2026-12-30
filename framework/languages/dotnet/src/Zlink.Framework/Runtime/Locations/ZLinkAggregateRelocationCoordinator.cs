@@ -336,23 +336,38 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                         var isRepresentative = participant.Envelope.AuthorityKey == representative;
                         if (
                             read is ZLinkAuthorityReadResult.Found found
-                            && ZLinkAuthorityRelocation.MatchesCommittedTarget(
-                                found.Snapshot,
-                                relocation.RelocationId,
-                                isRepresentative ? relocation.Target!.AttemptGeneration : null
-                            )
-                            && found.Snapshot.Relocation!.Target?.Identity
-                                == relocation.Target!.Identity
-                            && found.Snapshot.Relocation.SourceInventorySha256
-                                == relocation.SourceInventorySha256
-                            && found.Snapshot.Payload.Span.SequenceEqual(
-                                ZLinkAggregateParticipantPayload.Commit(
-                                    participant.Envelope.ObjectKind,
-                                    participant.OwnerTransition,
-                                    participant.ApplicationAuthorityPayload.Span,
-                                    request.TargetOwner,
+                            && (
+                                (
+                                    ZLinkAuthorityRelocation.MatchesCommittedTarget(
+                                        found.Snapshot,
+                                        relocation.RelocationId,
+                                        isRepresentative
+                                            ? relocation.Target!.AttemptGeneration
+                                            : null
+                                    )
+                                    && found.Snapshot.Relocation!.Target?.Identity
+                                        == relocation.Target!.Identity
+                                    && found.Snapshot.Relocation.SourceInventorySha256
+                                        == relocation.SourceInventorySha256
+                                    && found.Snapshot.Payload.Span.SequenceEqual(
+                                        ZLinkAggregateParticipantPayload.Commit(
+                                            participant.Envelope.ObjectKind,
+                                            participant.OwnerTransition,
+                                            participant.ApplicationAuthorityPayload.Span,
+                                            request.TargetOwner,
+                                            request.TargetDescriptor,
+                                            request.TargetDescriptorLifecycleGeneration
+                                        )
+                                    )
+                                )
+                                || IsExactNormalizedTargetAuthority(
+                                    found.Snapshot,
+                                    participant.Envelope,
                                     request.TargetDescriptor,
-                                    request.TargetDescriptorLifecycleGeneration
+                                    request.TargetDescriptorLifecycleGeneration,
+                                    request.TargetOwner,
+                                    allowCurrentAuthorityGeneration: participant.OwnerTransition
+                                        == ZLinkAuthorityGenerationTransition.Preserve
                                 )
                             )
                         )

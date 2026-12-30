@@ -1588,6 +1588,19 @@ public final class ZLinkAggregateRelocationCoordinator {
                                 return publishedFromAggregateMarker(prepared, cancellation);
                             }
                             if (attempt.failure() == null) {
+                                if (attempt.result() == ZLinkAggregateCommitResult.STALE) {
+                                    return readNormalizedTargetPublication(prepared, cancellation)
+                                            .thenCompose(
+                                                    adopted ->
+                                                            adopted.isPresent()
+                                                                    ? CompletableFuture
+                                                                            .completedFuture(
+                                                                                    adopted.get())
+                                                                    : failed(
+                                                                            new AuthorityConflictException(
+                                                                                    attempt
+                                                                                            .result())));
+                                }
                                 return failed(new AuthorityConflictException(attempt.result()));
                             }
                             Throwable original = unwrap(attempt.failure());
@@ -1597,7 +1610,18 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     published
                                                             ? publishedFromAggregateMarker(
                                                                     prepared, cancellation)
-                                                            : failed(original));
+                                                            : readNormalizedTargetPublication(
+                                                                            prepared, cancellation)
+                                                                    .thenCompose(
+                                                                            adopted ->
+                                                                                    adopted
+                                                                                                    .isPresent()
+                                                                                            ? CompletableFuture
+                                                                                                    .completedFuture(
+                                                                                                            adopted
+                                                                                                                    .get())
+                                                                                            : failed(
+                                                                                                    original)));
                         });
     }
 
@@ -1618,6 +1642,69 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                 prepared.request(),
                                                                 prepared.inventoryDigest(),
                                                                 generations)));
+    }
+
+    private CompletionStage<Optional<Published>> readNormalizedTargetPublication(
+            Prepared prepared, ZLinkStoreCancellation cancellation) {
+        var targetOwner = prepared.request().targetOwner();
+        var targetRid = prepared.request().targetDescriptor().rid();
+        long targetLifecycle = prepared.request().targetDescriptorLifecycleGeneration();
+        Map<String, Long> generations = new LinkedHashMap<>();
+        CompletionStage<Boolean> reads = CompletableFuture.completedFuture(true);
+        for (Participant participant : prepared.request().participants()) {
+            reads =
+                    reads.thenCompose(
+                            matched -> {
+                                if (!matched) {
+                                    return CompletableFuture.completedFuture(false);
+                                }
+                                return authorityStore
+                                        .read(participant.authorityKey(), cancellation)
+                                        .thenApply(
+                                                read -> {
+                                                    if (!(read
+                                                                    instanceof
+                                                                    ZLinkAuthoritySnapshot snapshot)
+                                                            || snapshot.relocation() != null
+                                                            || snapshot.objectGeneration()
+                                                                    != participant
+                                                                            .objectGeneration()
+                                                            || !ownerGenerationMatches(
+                                                                    participant,
+                                                                    snapshot
+                                                                            .authorityOwnerGeneration())
+                                                            || !snapshot.ownerId()
+                                                                    .equals(targetOwner.ownerId())
+                                                            || snapshot.ownerLeaseGeneration()
+                                                                    != targetOwner.leaseGeneration()
+                                                            || snapshot.allocation() == null
+                                                            || !snapshot.allocation()
+                                                                    .descriptor()
+                                                                    .rid()
+                                                                    .equals(targetRid)
+                                                            || snapshot.allocation()
+                                                                            .descriptorLifecycleGeneration()
+                                                                    != targetLifecycle) {
+                                                        return false;
+                                                    }
+                                                    generations.put(
+                                                            participant.authorityKey(),
+                                                            snapshot.authorityOwnerGeneration());
+                                                    return true;
+                                                });
+                            });
+        }
+        return reads.thenApply(
+                        matched ->
+                                matched
+                                        ? Optional.of(
+                                                new Published(
+                                                        prepared.fence(),
+                                                        prepared.request(),
+                                                        prepared.inventoryDigest(),
+                                                        generations))
+                                        : Optional.<Published>empty())
+                .exceptionally(failure -> Optional.empty());
     }
 
     private CompletionStage<Boolean> isPublished(
