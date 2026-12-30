@@ -1997,8 +1997,19 @@ task_t<bool> serial_execution_queue_t::commit_relocation_source (
                     if (auto member = child.lock ())
                         members.push_back (std::move (member));
             }
-            // Keep the native seal for Message Follow. Only local turns can
-            // remain here: ingress after the cut retains its mailbox original.
+        }
+        // Import the backlog before commit so the publication scan only
+        // visits producers that raced this transition. Import can run controls.
+        if (owns_shared_gate ())
+            import_publications ();
+        for (const auto &member : members)
+            member->import_publications ();
+        {
+            std::lock_guard producer (_mutex);
+            if (_relocation_seal != binding)
+                return false;
+            // Keep the native seal for Message Follow. Received messages use
+            // their mailbox originals, not the local ownership-lost terminal.
             _relocated.store (true, std::memory_order_release);
         }
         const auto retire = [&refused] (serial_execution_queue_t &queue) {
