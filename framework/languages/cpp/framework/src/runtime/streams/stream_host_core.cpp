@@ -1546,4 +1546,30 @@ std::shared_ptr<void> stream_host_service_test_access_t::retain_connection (
     return state;
 }
 
+std::optional<stateful::stream_connection_t>
+stream_host_service_test_access_t::open_mesh_connection (stream_host_service_t &service,
+                                                         const zlink::routing_id_t &rid,
+                                                         std::string_view mesh_name)
+{
+    for (const auto &listener : service._listeners) {
+        if (!listener || !listener->_core_socket)
+            continue;
+        std::shared_ptr<stream_host_service_t::listener_t::core_session_t> current;
+        {
+            const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
+            const std::lock_guard lock (listener->_core_sessions_mutex);
+            const auto found = listener->_core_sessions.find (key);
+            if (found != listener->_core_sessions.end ())
+                current = found->second.session;
+        }
+        if (!current || !current->mesh_bindings)
+            return std::nullopt;
+        const auto mesh_node = listener->find_mesh_node (mesh_name);
+        if (!mesh_node)
+            return std::nullopt;
+        return listener->get_or_open_mesh_connection (current->mesh_bindings, mesh_node, rid);
+    }
+    return std::nullopt;
+}
+
 } // namespace zlink::framework::runtime

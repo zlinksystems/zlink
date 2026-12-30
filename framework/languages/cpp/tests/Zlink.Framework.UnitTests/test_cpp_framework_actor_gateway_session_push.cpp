@@ -10,6 +10,9 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/host/app_test_access.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include <zlink/framework/contracts/configuration/app.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
@@ -83,12 +86,6 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
 
     const std::string actor_id = "bound-session-lifetime-actor-" + std::string (48, 'a');
     const auto actor = actor_ref_access_t::make (framework_node_rid, "player", actor_id, 7);
-    if (!gateway.record_bound_session_route (
-          actor, node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 11, 13, 17,
-          19)) {
-        provider.close ();
-        return 2;
-    }
 
     const char *const raw_arguments[] = {"actor-gateway-coroutine-lifetime"};
     auto **const arguments = const_cast<char **> (raw_arguments);
@@ -112,6 +109,35 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
         app_thread.join ();
         provider.close ();
         return 3;
+    }
+    auto *mesh_host = app_test_access_t::mesh_host (app);
+    if (!mesh_host || mesh_host->nodes ().empty ()) {
+        app.stop ();
+        app_thread.join ();
+        provider.close ();
+        return 2;
+    }
+    const auto mesh_node = mesh_host->nodes ().front ();
+    if (!gateway.record_bound_session_route_transition (
+          actor,
+          actor_bound_session_route_t{node_rid,
+                                      zlink::routing_id_t::from ("bound-session-lifetime-session"),
+                                      actor.object_generation (),
+                                      11,
+                                      13,
+                                      17,
+                                      19,
+                                      0,
+                                      0,
+                                      false,
+                                      {},
+                                      0,
+                                      "bound-session-lifetime-mesh",
+                                      mesh_node})) {
+        app.stop ();
+        app_thread.join ();
+        provider.close ();
+        return 2;
     }
 
     std::promise<void> lane_entered;
@@ -143,7 +169,20 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
 
     const auto sender = state->bound_session_sender;
     const actor_bound_session_route_t route{
-      node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 7, 11, 13, 17, 19};
+      node_rid,
+      zlink::routing_id_t::from ("bound-session-lifetime-session"),
+      7,
+      11,
+      13,
+      17,
+      19,
+      0,
+      0,
+      false,
+      {},
+      0,
+      "bound-session-lifetime-mesh",
+      mesh_node};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
       sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));

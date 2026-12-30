@@ -437,15 +437,14 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
     if (!state->accepting_replacements || state->closing.load (std::memory_order_acquire)) {
         return false;
     }
-    const auto found_binding = state->actor_bindings.find (replacement.actor_authority.actor_id);
-    if (found_binding == state->actor_bindings.end ()) {
-        trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
-                           "reason=binding-fence-mismatch", &_runtime.dispatch_options_ref ());
-        return false;
+    std::shared_ptr<detail::mesh_node_runtime_t> mesh_node;
+    if (!receiving_mesh_name.empty ()) {
+        mesh_node = find_mesh_node (receiving_mesh_name);
+    } else if (const auto found = state->actor_bindings.find (replacement.actor_authority.actor_id);
+               found != state->actor_bindings.end ()) {
+        mesh_node = found->second.mesh_node.lock ();
     }
-    const auto mesh_node = found_binding->second.mesh_node.lock ();
-    if (!mesh_node
-        || (!receiving_mesh_name.empty () && mesh_node->mesh_name () != receiving_mesh_name)) {
+    if (!mesh_node) {
         trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
                            "reason=mesh-mismatch", &_runtime.dispatch_options_ref ());
         return false;
@@ -479,7 +478,10 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
                                        : message_flow_reason_t::stale_target);
         return false;
     }
-    if (!state->exact (replacement)) {
+    const auto found_binding = state->actor_bindings.find (replacement.actor_authority.actor_id);
+    if (found_binding == state->actor_bindings.end ()
+        || found_binding->second.mesh_node.lock ().get () != mesh_node.get ()
+        || !state->exact (replacement)) {
         trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
                            "reason=binding-fence-mismatch", &_runtime.dispatch_options_ref ());
         return false;

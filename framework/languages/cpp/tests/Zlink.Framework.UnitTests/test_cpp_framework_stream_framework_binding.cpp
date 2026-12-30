@@ -292,8 +292,12 @@ int transport_bound_close (bool tls, bool remote)
     const auto rid = stream.routing_id ().value ();
     auto &sessions = mesh->native_node ().sessions ();
     const auto status = mesh->native_node ().status ();
-    const stateful::stream_connection_t connection{rid.to_hex (), 1, mesh->routing_id (),
-                                                   status.lifecycle_generation ()};
+    const auto opened_connection =
+      runtime::stream_host_service_test_access_t::open_mesh_connection (host, rid,
+                                                                        mesh->mesh_name ());
+    if (!opened_connection)
+        return 343;
+    const auto connection = *opened_connection;
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor,   "close-actor", 7, 11, "player",
       status.routing_id ().to_string ()};

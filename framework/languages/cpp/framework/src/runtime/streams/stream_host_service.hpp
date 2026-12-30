@@ -8,6 +8,7 @@
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
@@ -281,6 +282,8 @@ struct stream_host_service_test_access_t
     static std::shared_ptr<void> retain_connection (service_provider_t &services,
                                                     stream_t stream,
                                                     host::public_host_runtime_t &node);
+    static std::optional<stateful::stream_connection_t> open_mesh_connection (
+      stream_host_service_t &service, const zlink::routing_id_t &rid, std::string_view mesh_name);
     static void create_core_sessions (stream_host_service_t &service,
                                       const std::vector<zlink::routing_id_t> &rids);
     static void deliver_core_monitor_event (stream_host_service_t &service,

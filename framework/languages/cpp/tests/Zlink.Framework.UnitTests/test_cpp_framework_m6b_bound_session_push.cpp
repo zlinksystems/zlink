@@ -170,7 +170,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                                              actor_ref, 11);
         assert (session_gateway.record_bound_session_route (
           actor_ref, zlink::routing_id_t::from ("session-owner"),
-          zlink::routing_id_t::from ("session"), 1, 3, 4, updated.binding_generation));
+          zlink::routing_id_t::from ("session"), 1, 3, 4, updated.binding_generation, 0, 0, false,
+          {}, 0,
+          std::shared_ptr<stateful::stream_session_registry_t> (target, &target->sessions ())));
         const auto expect_stale_drop = [&] (const result_t<void> &terminal, const char *mode) {
             assert (terminal.error_kind () == framework_error_kind_t::unavailable);
             acknowledge_delivery (clock::now () + 5s);
