@@ -53,11 +53,28 @@ struct stream_binding_t
     friend bool operator== (const stream_binding_t &, const stream_binding_t &) = default;
 };
 
+struct stream_outbound_order_entry_t
+{
+    std::uint64_t token = 0;
+    std::shared_ptr<task_completion_source_t<void>> ready;
+    std::function<void ()> on_ready;
+};
+
+struct stream_outbound_order_state_t
+{
+    std::mutex mutex;
+    std::deque<stream_outbound_order_entry_t> queue;
+    std::uint64_t next_token = 1;
+    bool retired = false;
+};
+
 struct stream_ingress_drain_t
 {
     std::map<std::pair<std::uint64_t, std::uint64_t>, task_completion_source_t<void>> active;
     bool accepts_ingress = true;
     bool accepts_completion = true;
+    std::shared_ptr<stream_outbound_order_state_t> outbound_order =
+      std::make_shared<stream_outbound_order_state_t> ();
 };
 
 struct stream_dispatch_t
@@ -117,6 +134,7 @@ class stream_session_registry_t
 
     explicit stream_session_registry_t (authority_resolver_t resolver,
                                         std::function<void ()> activity_handler = {});
+    ~stream_session_registry_t () noexcept;
 
     static std::string connection_key (const zlink::routing_id_t &rid) { return rid.to_hex (); }
 
@@ -129,11 +147,15 @@ class stream_session_registry_t
     task_t<void> close_current (
       protocol::bound_session_close_t request,
       protocol::retired_bound_session_route_fence_t owner,
-      std::function<bool ()> request_pending = [] { return true; });
+      std::function<bool ()> request_pending = [] { return true; },
+      std::optional<task_t<void>> outbound_ready = std::nullopt,
+      std::shared_ptr<void> outbound_ticket = nullptr);
     task_t<std::shared_ptr<task_t<void>>> admit_close_current (
       protocol::bound_session_close_t request,
       protocol::retired_bound_session_route_fence_t owner,
-      std::function<bool ()> request_pending = [] { return true; });
+      std::function<bool ()> request_pending = [] { return true; },
+      std::optional<task_t<void>> outbound_ready = std::nullopt,
+      std::shared_ptr<void> outbound_ticket = nullptr);
 
     std::vector<stream_binding_t> bindings (const stream_connection_t &connection) const;
     std::pair<stateful_error_t, stream_binding_t> bind (const stream_connection_t &connection,
@@ -238,6 +260,18 @@ class stream_session_registry_t
     bool is_current (const stream_binding_t &binding) const;
     std::optional<stream_binding_t> current_binding (const std::string &actor_id) const;
 
+    // Session-Actor binding §5: reserve wire-ordered outbound turns on the
+    // Session owner so 56/33 replies, 49 pushes, and 54 close submit to Core
+    // STREAM in wire arrival order.
+    std::pair<task_t<void>, std::shared_ptr<void>>
+    reserve_outbound_slot (const std::string &actor_id,
+                           std::uint64_t object_generation,
+                           std::uint64_t binding_generation);
+    std::pair<bool, std::shared_ptr<void>> reserve_outbound_turn (const std::string &actor_id,
+                                                                  std::uint64_t object_generation,
+                                                                  std::uint64_t binding_generation,
+                                                                  std::function<void ()> on_ready);
+
   private:
     using outbound_submit_t = task_t<void> (*) (const void *,
                                                 const stream_binding_t &,
@@ -329,7 +363,9 @@ class stream_session_registry_t
                                        protocol::retired_bound_session_route_fence_t owner,
                                        std::string session_rid,
                                        std::function<bool ()> request_pending,
-                                       close_step_t step);
+                                       close_step_t step,
+                                       std::optional<task_t<void>> outbound_ready,
+                                       std::shared_ptr<void> outbound_ticket);
     const session_binding_aggregate_t *
     current_aggregate_unlocked (const std::string &actor_id) const;
     static std::vector<stream_held_relay_t>
@@ -345,6 +381,21 @@ class stream_session_registry_t
                                 std::uint64_t object_generation,
                                 std::uint64_t expected_owner_lease_generation);
     task_t<void> drain_held_relays (std::string actor_id, std::uint64_t barrier_token);
+    struct outbound_reservation_t
+    {
+        bool immediate = true;
+        std::shared_ptr<task_completion_source_t<void>> ready;
+        std::shared_ptr<void> ticket;
+    };
+    static outbound_reservation_t
+    reserve_outbound_state (std::shared_ptr<stream_outbound_order_state_t> state,
+                            std::function<void ()> on_ready,
+                            bool create_ready_task);
+    outbound_reservation_t reserve_outbound_entry (const std::string &actor_id,
+                                                   std::uint64_t object_generation,
+                                                   std::uint64_t binding_generation,
+                                                   std::function<void ()> on_ready,
+                                                   bool create_ready_task);
     void notify_changed () noexcept;
 
     authority_resolver_t _resolver;

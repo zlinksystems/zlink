@@ -98,6 +98,8 @@ class service_mailbox_application_t
         // Offsets survive moves of the received message.
         std::size_t payload_offset;
         std::size_t payload_size;
+        std::optional<task_t<void>> outbound_ready;
+        std::shared_ptr<void> outbound_ticket;
     };
 
     bound_session_push_t *bound_session_push () noexcept
@@ -256,6 +258,9 @@ struct service_mailbox_record_t
       received_at;
     // Set for ClientServer requests, whose deadline is measured from the receipt.
     messaging::request_receipt_t receipt;
+    // Wire-arrival outbound FIFO reservation for BoundSessionClose(54) and ReplyRelay(33).
+    mutable std::optional<task_t<void>> outbound_ready;
+    mutable std::shared_ptr<void> outbound_ticket;
 
     // UTC receive time for application handlers; now() when the record has none.
     [[nodiscard]] std::chrono::system_clock::time_point application_received_at () const

@@ -412,6 +412,13 @@ struct bound_session_operations_t
                                           std::uint64_t,
                                           std::function<void ()>)>
       reserve_relocation_reply = {};
+    std::function<bool (const std::string &,
+                        std::uint64_t,
+                        const zlink::routing_id_t &,
+                        std::uint64_t,
+                        std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)>,
+                        std::function<void (result_t<void>)>)>
+      enqueue_bound_session_reply = {};
 };
 
 using user_spot_create_completion_t =
@@ -1707,6 +1714,13 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
 
     mutable runtime::state_lane_t _spot_actor_index_lane;
 
+    struct outbound_order_gate_t
+    {
+        std::mutex mutex;
+        stateful::stream_session_registry_t *sessions = nullptr;
+    };
+    std::shared_ptr<outbound_order_gate_t> _outbound_order_gate =
+      std::make_shared<outbound_order_gate_t> ();
     std::unique_ptr<completion_owner_t> _completion_owner;
     bool _started = false;
     bool _closing = false;

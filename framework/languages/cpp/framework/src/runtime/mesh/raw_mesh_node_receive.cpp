@@ -316,6 +316,24 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                   control.bound_session_send (),
                   detail::message_flow_tracer_t (_options.dispatch).flow_tracing ()))
                 return reject ();
+            if (!send.channel.has_value ()) {
+                std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
+                  const std::string &, std::uint64_t, std::uint64_t)>
+                  reserve_slot;
+                {
+                    std::lock_guard lock (_bound_session_outbound_order_mutex);
+                    reserve_slot = _bound_session_outbound_order.reserve_slot;
+                }
+                if (reserve_slot) {
+                    if (auto *push = received->application.bound_session_push ()) {
+                        auto [ready, ticket] =
+                          reserve_slot (send.actor.actor_id, send.actor.object_generation,
+                                        send.expected_binding_generation);
+                        push->outbound_ready.emplace (std::move (ready));
+                        push->outbound_ticket = std::move (ticket);
+                    }
+                }
+            }
             received->classify (header);
             received->service_control = std::make_shared<const protocol::service_control_record_t> (
               std::move (service_ingress.record));
@@ -325,9 +343,83 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                      admitted->descriptor.lifecycle_generation),
                                      raw_mesh_pump_result_t::application);
         }
+        if (control.has_bound_session_reply ()) {
+            const auto wire_reply =
+              protocol::read_bound_session_reply (control.bound_session_reply ());
+            const auto op_key =
+              std::make_pair (wire_reply.operation.high, wire_reply.operation.low);
+            std::optional<pending_bound_session_request_t> pending;
+            {
+                std::lock_guard lock (*_bound_session_requests_mutex);
+                const auto found = _bound_session_requests->find (op_key);
+                if (found != _bound_session_requests->end ()
+                    && found->second.binding_generation == wire_reply.source_binding_generation
+                    && found->second.session_sequence == wire_reply.source_session_sequence) {
+                    pending = std::move (found->second);
+                    _bound_session_requests->erase (found);
+                }
+            }
+            if (!pending)
+                return raw_mesh_pump_result_t::infrastructure;
+            if (wire_reply.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
+                const protocol::reply_header_t failure{
+                  pending->correlation, wire_reply.terminal_result, wire_reply.failure_code};
+                (void) deliver_bound_session_reply (
+                  std::move (*pending), foundation::operation_terminal_t::transport_failed, failure,
+                  raw_mesh_reply_detail::request_metric_terminal (failure));
+            } else if (control.bound_session_reply ().has_payload_descriptor () && !body.empty ()) {
+                const auto &descriptor = control.bound_session_reply ().payload_descriptor ();
+                auto payload = protocol::application_payload_t::from_service_frame (
+                  descriptor.packet_name (), descriptor.content_type (), std::move (body.front ()));
+                (void) deliver_bound_session_reply (
+                  std::move (*pending), foundation::operation_terminal_t::completed,
+                  protocol::operation_reply_t{
+                    protocol::reply_header_t{pending->correlation,
+                                             protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                             protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                    std::move (payload)});
+            } else {
+                (void) deliver_bound_session_reply (
+                  std::move (*pending), foundation::operation_terminal_t::completed,
+                  protocol::reply_header_t{pending->correlation,
+                                           protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                           protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
+            }
+            return raw_mesh_pump_result_t::infrastructure;
+        }
         if (control.has_actor_left () || control.has_actor_destroy ()
             || control.has_bound_session_replaced () || control.has_session_relocation_route ()
             || control.has_reply_relay () || control.has_reply_relay_ack ()) {
+            if (control.has_reply_relay ()) {
+                const auto relay = protocol::read_reply_relay (control.reply_relay ());
+                std::optional<std::tuple<std::string, std::uint64_t, std::uint64_t>> target_binding;
+                {
+                    std::lock_guard lock (*_bound_session_requests_mutex);
+                    const auto found = _bound_session_requests->find (
+                      std::make_pair (relay.operation.high, relay.operation.low));
+                    if (found != _bound_session_requests->end ()) {
+                        target_binding.emplace (found->second.actor_id,
+                                                found->second.object_generation,
+                                                found->second.binding_generation);
+                    }
+                }
+                if (target_binding) {
+                    std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
+                      const std::string &, std::uint64_t, std::uint64_t)>
+                      reserve_slot;
+                    {
+                        std::lock_guard lock (_bound_session_outbound_order_mutex);
+                        reserve_slot = _bound_session_outbound_order.reserve_slot;
+                    }
+                    if (reserve_slot) {
+                        auto [ready, ticket] = reserve_slot (std::get<0> (*target_binding),
+                                                             std::get<1> (*target_binding),
+                                                             std::get<2> (*target_binding));
+                        received->outbound_ready.emplace (std::move (ready));
+                        received->outbound_ticket = std::move (ticket);
+                    }
+                }
+            }
             const auto local = _topology.local_descriptor ();
             received->classify (header);
             received->service_control = std::make_shared<const protocol::service_control_record_t> (
@@ -479,6 +571,23 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             }
             if (!fenced)
                 return reject ();
+            if (control.has_bound_session_close ()) {
+                const auto close =
+                  protocol::read_bound_session_close (control.bound_session_close ());
+                std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
+                  const std::string &, std::uint64_t, std::uint64_t)>
+                  reserve_slot;
+                {
+                    std::lock_guard lock (_bound_session_outbound_order_mutex);
+                    reserve_slot = _bound_session_outbound_order.reserve_slot;
+                }
+                if (reserve_slot) {
+                    auto [ready, ticket] = reserve_slot (close.actor_id, close.object_generation,
+                                                         close.session.retired_binding_generation);
+                    received->outbound_ready.emplace (std::move (ready));
+                    received->outbound_ticket = std::move (ticket);
+                }
+            }
             received->classify (header);
             received->service_control = std::make_shared<const protocol::service_control_record_t> (
               std::move (service_ingress.record));

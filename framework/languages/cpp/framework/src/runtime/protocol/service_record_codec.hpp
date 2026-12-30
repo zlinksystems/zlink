@@ -64,6 +64,7 @@ std::pair<actor_join_reply_tail_t, std::optional<application_payload_t>>
 decode_actor_join_service_reply (std::uint64_t correlation, std::vector<zlink::message_t> frames);
 
 bound_session_send_t read_bound_session_send (const service::v1::BoundSessionSend &record);
+bound_session_reply_t read_bound_session_reply (const service::v1::BoundSessionReply &record);
 bound_session_replaced_t
 read_bound_session_replaced (const service::v1::BoundSessionReplaced &record);
 
