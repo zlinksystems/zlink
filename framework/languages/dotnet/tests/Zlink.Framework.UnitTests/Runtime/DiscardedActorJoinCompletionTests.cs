@@ -205,7 +205,7 @@ public sealed class DiscardedActorJoinCompletionTests
         internal static async Task<DiscardedJoinHost> StartAsync()
         {
             var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
-            var store = new CreationCommitStore(new ZLinkInMemoryProviderLocationStore(time));
+            var store = new ZLinkInMemoryProviderLocationStore(time);
             var probe = new DiscardedJoinProbe();
             var listener = new ActivityListener
             {
@@ -236,7 +236,7 @@ public sealed class DiscardedActorJoinCompletionTests
                 o.DisableImplicitHandlerAutoRegistration();
                 o.AddLocationStore(store);
                 o.UseTestTimeProvider(time);
-                o.ConfigureDispatch(d => d.MessageFlow(ZLinkDiagnosticsLevel.Normal));
+                o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
                 options = o.ConfigureLocations();
                 options.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
                 options.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
@@ -267,14 +267,15 @@ public sealed class DiscardedActorJoinCompletionTests
             return host;
         }
 
-        internal async Task CreateSpotAsync() =>
-            Assert.IsType<ZLinkSpotCreateResult.Created>(
-                await _app
-                    .Services.GetRequiredService<IZLinkSpotManager>()
-                    .GetOrCreate(SpotId, "room")
-                    .InMesh(Mesh)
-                    .Async()
-            );
+        internal async Task CreateSpotAsync()
+        {
+            var created = await _app
+                .Services.GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate(SpotId, "room")
+                .InMesh(Mesh)
+                .Async();
+            Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+        }
 
         internal async Task DeferJoinAsync() =>
             await _app
