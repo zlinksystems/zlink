@@ -23,6 +23,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
@@ -252,9 +253,13 @@ cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> nativ
 task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
   actor_ref_t actor,
   runtime::serial_execution_queue_t::execution_status_t status,
-  framework_error_kind_t disposal)
+  framework_error_kind_t disposal,
+  std::shared_ptr<void> discard_slot)
 {
     const auto state = _state;
+    if (!discard_slot && state && state->location_lifecycle)
+        discard_slot = state->location_lifecycle->execution_runtime ().begin_local_discard (
+          runtime::actor_authority_key (actor.actor_id ().value ()));
     auto [selected, queue] = co_await state->lane.run_task ([state, actor] {
         const auto selected =
           spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
@@ -285,10 +290,28 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
     });
     if (!released || !released.value ())
         co_return released;
-    const auto cleaned =
-      co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
-    if (!cleaned)
-        co_return detail::propagate_failure<bool> (cleaned, "Local Actor cleanup failed");
+    // Detach local native Actor registration before ending the discard slot so the next
+    // generation can register locally without colliding with the prior generation.
+    if (native) {
+        const auto cleaned = co_await native->discard_application_actor_async (
+          std::string (actor.actor_id ().value ()), actor.object_generation (), std::nullopt);
+        if (cleaned != runtime::stateful::stateful_error_t::none
+            && cleaned != runtime::stateful::stateful_error_t::not_found) {
+            discard_slot.reset ();
+            co_return result_t<bool>::failure (framework_error_kind_t::internal_failure,
+                                               "Local Actor native cleanup failed");
+        }
+    }
+    // Location runtime §5.1: local discard slot ends as soon as local registration is detached,
+    // without waiting for gateway cleanup or application callbacks.
+    discard_slot.reset ();
+    if (services) {
+        if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
+            const auto cleaned = co_await gateway->get ().destroy_actor_async (actor, std::nullopt);
+            if (!cleaned)
+                co_return detail::propagate_failure<bool> (cleaned, "Local Actor cleanup failed");
+        }
+    }
     co_return result_t<bool>::success (true);
 }
 

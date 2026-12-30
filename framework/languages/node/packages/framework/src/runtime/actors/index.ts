@@ -574,6 +574,14 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     node?.discardRelocatedActor?.(nativeActorRef);
   }
 
+  private ownerLeaseLifecycle():
+    | {
+        onOwnerLeaseEnded?(listener: () => void): () => void;
+      }
+    | undefined {
+    return this.options.locationLifecycle;
+  }
+
   private trackExecution(state: ZLinkActorRuntimeState): void {
     const actor = state.actor;
     if (actor === undefined) return;
@@ -969,13 +977,33 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         }
       });
       if (operation.created) {
+        let unsubscribeLeaseEnded: (() => void) | undefined;
+        const releaseLeaseListener = () => {
+          const unsubscribe = unsubscribeLeaseEnded;
+          unsubscribeLeaseEnded = undefined;
+          unsubscribe?.();
+        };
+        unsubscribeLeaseEnded = this.ownerLeaseLifecycle()?.onOwnerLeaseEnded?.(() => {
+          releaseLeaseListener();
+          if (state.clearFailedCreation(operation.task)) {
+            if (this.states.get(actorId) === state && !state.hasActorOrCreation) {
+              this.states.delete(actorId);
+              this.actorMeshNames.delete(actorId);
+              this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
+            }
+          }
+        });
         void operation.task.then(
           (result) => {
+            releaseLeaseListener();
             if (result.status !== 'created') {
               this.discardFailedState(actorId, state, operation.task);
             }
           },
-          () => this.discardFailedState(actorId, state, operation.task)
+          () => {
+            releaseLeaseListener();
+            this.discardFailedState(actorId, state, operation.task);
+          }
         );
       }
 

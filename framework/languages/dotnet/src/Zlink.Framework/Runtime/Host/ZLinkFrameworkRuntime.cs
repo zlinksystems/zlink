@@ -987,6 +987,22 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 spot.FenceLocationExecution();
     }
 
+    internal IDisposable? BeginLocalDiscard(ZLinkAuthorityKey key) =>
+        _locationRuntime?.BeginLocalDiscard(key);
+
+    internal ValueTask AwaitLocalDiscardAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    ) =>
+        _locationRuntime is { } locations
+            ? locations.AwaitLocalDiscardAsync(key, cancellationToken)
+            : ValueTask.CompletedTask;
+
+    internal ValueTask MarkLocalDetachedAsync(object execution, Exception? failure = null) =>
+        _locationRuntime is { } locations
+            ? locations.MarkLocalDetachedAsync(execution, failure)
+            : ValueTask.CompletedTask;
+
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
         _locationRuntime is { } locations
             ? locations.DiscardExecutionsAndWaitAsync(new HashSet<object> { execution })
@@ -1024,23 +1040,73 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var completions = new List<Task>();
         foreach (var spot in discarded.OfType<ZLinkSpotActivation>())
         {
+            var membersDetached = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             async ValueTask DiscardMembers()
             {
-                var members = (
-                    await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
-                )
-                    .Where(actor => ReferenceEquals(actor.Activation, spot))
-                    .ToArray();
-                if (_locationRuntime is { } locations)
-                    await locations
-                        .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
-                        .ConfigureAwait(false);
-                await Task.WhenAll(
-                        members.Select(member =>
-                            _actorSessionManager.DiscardLocationExecutionAsync(member).AsTask()
-                        )
+                Task[]? memberTasks = null;
+                Exception? detachFailure = null;
+                try
+                {
+                    var members = (
+                        await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
                     )
-                    .ConfigureAwait(false);
+                        .Where(actor => ReferenceEquals(actor.Activation, spot))
+                        .ToArray();
+                    if (_locationRuntime is { } locations)
+                        await locations
+                            .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
+                            .ConfigureAwait(false);
+                    var memberDetachSignals = new Task[members.Length];
+                    memberTasks = new Task[members.Length];
+                    for (var i = 0; i < members.Length; i++)
+                    {
+                        var member = members[i];
+                        var detached = new TaskCompletionSource(
+                            TaskCreationOptions.RunContinuationsAsynchronously
+                        );
+                        memberDetachSignals[i] = detached.Task;
+                        memberTasks[i] = _actorSessionManager
+                            .DiscardLocationExecutionAsync(
+                                member,
+                                error =>
+                                {
+                                    if (error is null)
+                                        detached.TrySetResult();
+                                    else
+                                        detached.TrySetException(error);
+                                }
+                            )
+                            .AsTask();
+                    }
+                    await Task.WhenAll(memberDetachSignals).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    detachFailure = error;
+                }
+                if (detachFailure is null)
+                    membersDetached.TrySetResult();
+                else if (membersDetached.TrySetException(detachFailure))
+                    _ = membersDetached.Task.Exception;
+                if (memberTasks is not null)
+                {
+                    try
+                    {
+                        await Task.WhenAll(memberTasks).ConfigureAwait(false);
+                    }
+                    catch (Exception memberError)
+                    {
+                        if (detachFailure is null || ReferenceEquals(detachFailure, memberError))
+                            throw;
+                        throw new AggregateException(detachFailure, memberError);
+                    }
+                }
+                if (detachFailure is not null)
+                    System
+                        .Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(detachFailure)
+                        .Throw();
             }
             var node = _state?.SpotNodes.GetValueOrDefault(
                 ZLinkSpotNodeName.FromBoundary(spot.SpotNodeName, nameof(spot.SpotNodeName))
@@ -1052,7 +1118,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         : node.DiscardLocationExecutionAsync(
                             spot,
                             DiscardMembers,
-                            generationShutdown
+                            generationShutdown,
+                            membersDetached.Task
                         )
                 ).AsTask()
             );

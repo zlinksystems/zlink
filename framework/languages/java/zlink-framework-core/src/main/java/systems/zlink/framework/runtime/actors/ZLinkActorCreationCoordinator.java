@@ -287,7 +287,15 @@ public final class ZLinkActorCreationCoordinator
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             Creation acceptedCreation) {
         return Creation.beforePlacement(acceptedCreation, terminal, deadline)
-                .thenCompose(ignored -> selectTarget(actorType, excludedTargets, terminal))
+                .thenCompose(
+                        ignored ->
+                                selectTarget(
+                                        actorType,
+                                        excludedTargets,
+                                        terminal,
+                                        acceptedCreation == null
+                                                ? null
+                                                : acceptedCreation.placementRefreshBudget()))
                 .thenCompose(
                         target ->
                                 sendToTarget(
@@ -966,7 +974,11 @@ public final class ZLinkActorCreationCoordinator
                                         current,
                                         ready,
                                         terminalFor(terminal, current),
-                                        () -> !ownsLive(current, creation)),
+                                        () ->
+                                                !ownsLive(current, creation)
+                                                        || (creation != null
+                                                                && creation
+                                                                        .isHostShutdownStopReached())),
                         status ->
                                 status == ZLinkObjectCommitResult.COMMITTED
                                         || status == ZLinkObjectCommitResult.ALREADY_COMMITTED)
@@ -1428,13 +1440,23 @@ public final class ZLinkActorCreationCoordinator
             String actorType,
             Set<ZLinkPlacementTarget> excludedTargets,
             CompletableFuture<?> terminal) {
+        return selectTarget(actorType, excludedTargets, terminal, null);
+    }
+
+    CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
+            String actorType,
+            Set<ZLinkPlacementTarget> excludedTargets,
+            CompletableFuture<?> terminal,
+            java.util.concurrent.atomic.AtomicBoolean refreshBudget) {
         return locationResolvers.selectPlacement(
                 meshName,
                 ZLinkPlacementObjectKind.ACTOR,
                 actorType,
                 node,
                 excludedTargets,
-                terminal);
+                terminal,
+                false,
+                refreshBudget);
     }
 
     public CompletionStage<ZLinkActorRuntime.EntrySpotTarget> selectEntrySpotTarget(

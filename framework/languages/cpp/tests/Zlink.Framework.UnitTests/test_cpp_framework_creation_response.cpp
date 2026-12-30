@@ -44,6 +44,7 @@ class creation_store_t final : public location_store_t
   public:
     in_memory_location_store_t inner;
     std::atomic_int creation_reads{0};
+    std::atomic_int creation_writes{0};
     std::atomic_int terminal_writes{0};
     std::atomic_bool pause_write{false};
     task_completion_source_t<void> writing;
@@ -78,10 +79,18 @@ class creation_store_t final : public location_store_t
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
         std::optional<store_key_t> terminal;
-        for (const auto &mutation : request.mutations)
-            if (const auto *put = std::get_if<store_put_t> (&mutation);
-                put && put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
-                terminal = put->key;
+        bool creation_mutation = false;
+        for (const auto &mutation : request.mutations) {
+            if (const auto *put = std::get_if<store_put_t> (&mutation)) {
+                if (put->key.value.starts_with (std::string ("authority") + '\0')
+                    || put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
+                    creation_mutation = true;
+                if (put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
+                    terminal = put->key;
+            }
+        }
+        if (creation_mutation)
+            ++creation_writes;
         if (terminal && defer_commit.exchange (false)) {
             std::lock_guard lock (mutex);
             deferred = std::move (request);
@@ -110,6 +119,8 @@ enum class reply_case_t
     normal,
     approve,
     reject,
+    empty_protobuf_accept,
+    empty_protobuf_reject,
     large_accept,
     large_reject,
     encode_accept,
@@ -131,6 +142,10 @@ template <class Response> Response creation_reply (reply_case_t scenario)
             return Response::accept (std::string ("approved"));
         case reply_case_t::reject:
             return Response::reject (std::string ("declined"));
+        case reply_case_t::empty_protobuf_accept:
+            return Response::accept (service::v1::CreationOperationTerminalV2{});
+        case reply_case_t::empty_protobuf_reject:
+            return Response::reject (service::v1::CreationOperationTerminalV2{});
         case reply_case_t::normal:
             return Response::accept ();
     }
@@ -326,6 +341,67 @@ void check_creation_replies (reply_case_t accept, reply_case_t reject)
                        placement_allocation_state_t::active);
         }
     }
+}
+
+TEST (CreationTerminalSizeTest, EmptyProtobufReplyPreservedOnAcceptAndReject)
+{
+    auto store = std::make_shared<creation_store_t> ();
+    creation_host_t host (store, "creator");
+    ASSERT_TRUE (host.ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<actor_manager_t> ();
+    auto &spots = services.get_required<spot_manager_t> ();
+
+    // Baseline normal creation (no prior generation) Store call counts.
+    const auto actor_reads_before = store->creation_reads.load ();
+    const auto actor_writes_before = store->creation_writes.load ();
+    host.scenario = reply_case_t::normal;
+    const auto plain_actor =
+      actors.get_or_create (actor_id_t ("plain-actor"), "player").timeout (5s).async ().result ();
+    ASSERT_TRUE (plain_actor);
+    const auto *plain_created = std::get_if<actor_create_created_t> (&plain_actor.value ());
+    ASSERT_NE (plain_created, nullptr);
+    EXPECT_FALSE (plain_created->reply.has_value ());
+    const auto actor_reads = store->creation_reads.load () - actor_reads_before;
+    const auto actor_writes = store->creation_writes.load () - actor_writes_before;
+
+    const auto spot_reads_before = store->creation_reads.load ();
+    const auto spot_writes_before = store->creation_writes.load ();
+    host.scenario = reply_case_t::normal;
+    const auto plain_spot =
+      spots.get_or_create (spot_id_t ("plain-room"), "room").timeout (5s).async ().result ();
+    ASSERT_TRUE (plain_spot);
+    EXPECT_EQ (plain_spot.value ().state, spot_create_state_t::created);
+    EXPECT_FALSE (plain_spot.value ().reply.has_value ());
+    const auto spot_reads = store->creation_reads.load () - spot_reads_before;
+    const auto spot_writes = store->creation_writes.load () - spot_writes_before;
+
+    std::printf ("NORMAL_CREATION_STORE_CALLS actor_reads=%d actor_writes=%d spot_reads=%d "
+                 "spot_writes=%d\n",
+                 actor_reads, actor_writes, spot_reads, spot_writes);
+
+    // 0-byte protobuf reply on Actor reject & accept.
+    host.scenario = reply_case_t::empty_protobuf_reject;
+    const auto rejected_actor =
+      actors.get_or_create (actor_id_t ("empty-actor"), "player").timeout (5s).async ().result ();
+    ASSERT_TRUE (rejected_actor);
+    const auto *declined_actor = std::get_if<actor_create_rejected_t> (&rejected_actor.value ());
+    ASSERT_NE (declined_actor, nullptr);
+    ASSERT_TRUE (declined_actor->reply.has_value ());
+    EXPECT_TRUE (declined_actor->reply->empty ());
+    EXPECT_NO_THROW (
+      (void) declined_actor->reply->decode<service::v1::CreationOperationTerminalV2> ());
+
+    host.scenario = reply_case_t::empty_protobuf_accept;
+    const auto accepted_actor =
+      actors.get_or_create (actor_id_t ("empty-actor"), "player").timeout (5s).async ().result ();
+    ASSERT_TRUE (accepted_actor);
+    const auto *created_actor = std::get_if<actor_create_created_t> (&accepted_actor.value ());
+    ASSERT_NE (created_actor, nullptr);
+    ASSERT_TRUE (created_actor->reply.has_value ());
+    EXPECT_TRUE (created_actor->reply->empty ());
+    EXPECT_NO_THROW (
+      (void) created_actor->reply->decode<service::v1::CreationOperationTerminalV2> ());
 }
 
 TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllowsFreshCreate)

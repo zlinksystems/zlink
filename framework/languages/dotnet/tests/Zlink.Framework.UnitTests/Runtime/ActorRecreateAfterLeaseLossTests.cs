@@ -137,6 +137,454 @@ public sealed class ActorRecreateAfterLeaseLossTests
     }
 
     [Fact]
+    public async Task Blocked_creation_callback_does_not_prevent_recreation_after_lease_loss_and_late_accept_does_not_touch_new_generation()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var firstEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var calls = 0;
+        host.Factory.OnFactoryCreate = async () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task;
+            }
+        };
+
+        try
+        {
+            var firstCreate = host.GetOrCreateAsync();
+            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While the first generation's factory is still blocked, the second generation succeeds.
+            var secondCreate = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await host.GetOrCreateAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(2UL, secondCreate.Actor.ObjectGeneration);
+            // The first factory is still blocked before constructing an instance, so the second
+            // generation constructs instance #1.
+            Assert.Equal(
+                new RecreateReply(1, 1),
+                await host.RequestAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Late completion of the blocked first factory must not touch the second generation.
+            releaseFirst.TrySetResult();
+            _ = await Record.ExceptionAsync(async () =>
+                await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(
+                new RecreateReply(1, 2),
+                await host.RequestAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Blocked_spot_creation_callback_does_not_prevent_recreation_after_lease_loss_and_late_completion_does_not_touch_new_generation()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var firstEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var firstExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var calls = 0;
+        host.Factory.OnSpotCreate = async () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                firstEntered.TrySetResult();
+                try
+                {
+                    await releaseFirst.Task;
+                }
+                finally
+                {
+                    firstExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var firstCreate = host.GetOrCreateSpotAsync();
+            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While generation 1's OnCreateAsync is still blocked, generation 2 completes.
+            var secondCreate = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, secondCreate.State);
+            Assert.Equal(2UL, secondCreate.Spot.ObjectGeneration);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Reverse-order completion: generation 1's late callback must finish and must not
+            // remove generation 2. Do not swallow TimeoutException.
+            releaseFirst.TrySetResult();
+            await firstExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected: generation 1 was discarded/canceled on lease loss.
+            }
+
+            var existing = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Existing, existing.State);
+            Assert.Equal(2UL, existing.Spot.ObjectGeneration);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Actor_discard_detaches_and_allows_recreation_while_app_callback_blocks()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        var handlerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handlerExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Factory.OnHandle = async actor =>
+        {
+            if (actor.Instance == 1)
+            {
+                handlerEntered.TrySetResult();
+                try
+                {
+                    await releaseHandler.Task;
+                }
+                finally
+                {
+                    handlerExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var blockedRequest = host.RequestAsync().AsTask();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await host.BeginReleaseWaitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await host.PassReleaseWaitAsync(cleanupFirst: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While generation 1's real Actor handler callback is still blocked, generation 2 is
+            // created because local and native registration detached without waiting for app
+            // callbacks.
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await host.GetOrCreateAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(2UL, created.Actor.ObjectGeneration);
+            Assert.False(handlerExited.Task.IsCompleted);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Releasing generation 1's blocked callback must not disturb generation 2.
+            releaseHandler.TrySetResult();
+            await handlerExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await blockedRequest.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected if lease loss ended the in-flight request.
+            }
+
+            Assert.Equal(
+                new RecreateReply(2, 1),
+                await host.RequestAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task User_spot_recreates_while_member_actor_handler_blocks()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Factory.JoinedSpot = joined;
+        var firstSpot = await host.GetOrCreateSpotAsync()
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(ZLinkSpotCreateState.Created, firstSpot.State);
+        Assert.Equal(1UL, firstSpot.Spot.ObjectGeneration);
+
+        await host.JoinSpotAsync(RecreateHost.SpotId).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await joined.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var handlerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handlerExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Factory.OnHandle = async actor =>
+        {
+            if (actor.Instance == 1)
+            {
+                handlerEntered.TrySetResult();
+                try
+                {
+                    await releaseHandler.Task;
+                }
+                finally
+                {
+                    handlerExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var blockedRequest = host.RequestAsync().AsTask();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await host.BeginSpotReleaseWaitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await host.PassReleaseWaitAsync(cleanupFirst: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While the discarded User Spot's member Actor handler is still blocked, recreating the
+            // same-ID User Spot succeeds because local and native Spot registration detached
+            // without waiting for app callbacks.
+            var recreatedSpot = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
+            Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
+            Assert.False(handlerExited.Task.IsCompleted);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Releasing the old member Actor's blocked callback must not disturb the new Spot.
+            releaseHandler.TrySetResult();
+            await handlerExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await blockedRequest.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected if lease loss ended the in-flight request.
+            }
+
+            var existing = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Existing, existing.State);
+            Assert.Equal(2UL, existing.Spot.ObjectGeneration);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task User_spot_recreates_while_spot_message_handler_blocks()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        var firstSpot = await host.GetOrCreateSpotAsync()
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(ZLinkSpotCreateState.Created, firstSpot.State);
+        Assert.Equal(1UL, firstSpot.Spot.ObjectGeneration);
+
+        var handlerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handlerExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Factory.OnSpotMessage = async spot =>
+        {
+            if (spot.Instance == 1)
+            {
+                handlerEntered.TrySetResult();
+                try
+                {
+                    await releaseHandler.Task;
+                }
+                finally
+                {
+                    handlerExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var blockedRequest = host.RequestSpotAsync().AsTask();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await host.BeginSpotReleaseWaitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await host.PassReleaseWaitAsync(cleanupFirst: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            var recreatedSpot = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
+            Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
+            Assert.False(handlerExited.Task.IsCompleted);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            var replyDuring = await host.RequestSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, replyDuring.Instance);
+
+            releaseHandler.TrySetResult();
+            await handlerExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                _ = await blockedRequest.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is ZLinkFrameworkException or OperationCanceledException)
+            {
+                // Expected if lease loss ended the in-flight request.
+            }
+
+            var replyAfter = await host.RequestSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, replyAfter.Instance);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task User_spot_recreates_while_spot_timer_handler_blocks()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        var timerEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseTimer = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var timerExited = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        host.Factory.EnableSpotTimer = true;
+        host.Factory.OnSpotTimer = async spot =>
+        {
+            if (spot.Instance == 1)
+            {
+                timerEntered.TrySetResult();
+                try
+                {
+                    await releaseTimer.Task;
+                }
+                finally
+                {
+                    timerExited.TrySetResult();
+                }
+            }
+        };
+
+        try
+        {
+            var firstSpot = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, firstSpot.State);
+            Assert.Equal(1UL, firstSpot.Spot.ObjectGeneration);
+
+            host.AdvanceClock(TimeSpan.FromMilliseconds(20));
+            await timerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await host.BeginSpotReleaseWaitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await host.PassReleaseWaitAsync(cleanupFirst: false)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            var recreatedSpot = await host.GetOrCreateSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
+            Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
+            Assert.False(timerExited.Task.IsCompleted);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            var replyDuring = await host.RequestSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, replyDuring.Instance);
+
+            releaseTimer.TrySetResult();
+            await timerExited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var replyAfter = await host.RequestSpotAsync()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, replyAfter.Instance);
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseTimer.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Actor_created_with_a_lost_store_response_serves_requests()
     {
         await using var host = await RecreateHost.StartAsync(createActor: false);
@@ -152,6 +600,7 @@ public sealed class ActorRecreateAfterLeaseLossTests
 internal sealed class RecreateHost : IAsyncDisposable
 {
     internal const string ActorId = "recreated-actor";
+    internal const string SpotId = "recreated-spot";
     private const string Mesh = "recreate";
     private readonly IHost _app;
     private readonly ControllableTimeProvider _time;
@@ -172,19 +621,32 @@ internal sealed class RecreateHost : IAsyncDisposable
         _locations = app.Services.GetRequiredService<ZLinkLocationRuntime>();
         Factory = app.Services.GetRequiredService<RecreateProbe>();
         Actors = app.Services.GetRequiredService<IZLinkActorManager>();
+        Spots = app.Services.GetRequiredService<IZLinkSpotManager>();
     }
 
     internal RecreateProbe Factory { get; }
 
     internal IZLinkActorManager Actors { get; }
 
+    internal IZLinkSpotManager Spots { get; }
+
     internal CreationCommitStore Store { get; }
+
+    internal void AdvanceClock(TimeSpan delta) => _time.Advance(delta);
+
+    internal ValueTask<RecreateSpotMessageReply> RequestSpotAsync() =>
+        _app
+            .Services.GetRequiredService<IZLinkSpotClient>()
+            .RequestToSpot(SpotId, new RecreateSpotMessageRequest())
+            .Async<RecreateSpotMessageReply>();
 
     internal bool HasLocalActor =>
         _app.Services.GetRequiredService<ZLinkFrameworkRuntime>()
             .TryGetActorState(ActorId, out var state) && state.Actor is not null;
 
     internal bool IsAdmissionOpen => _locations.IsOwnerAdmissionOpen;
+
+    internal int LocalDiscardSlotCount => _locations.LocalDiscardSlotCount;
 
     internal static async Task<RecreateHost> StartAsync(bool createActor = true)
     {
@@ -209,6 +671,11 @@ internal sealed class RecreateHost : IAsyncDisposable
                 "actor",
                 factory => factory.DisableRelocation()
             );
+            objects.AddSpotFactory<RecreateSpot>(
+                "room",
+                factory =>
+                    factory.ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide).DisableRelocation()
+            );
         });
         var app = builder.Build();
         await app.StartAsync();
@@ -224,7 +691,10 @@ internal sealed class RecreateHost : IAsyncDisposable
     /// The lease expires, the renewal that finds out discards the Actor, and the same process
     /// claims again.
     /// </summary>
-    internal async Task LoseLeaseAndReclaimAsync()
+    internal Task LoseLeaseAndReclaimAsync() =>
+        LoseLeaseAndReclaimAsync(drainLocalExecutions: true);
+
+    internal async Task LoseLeaseAndReclaimAsync(bool drainLocalExecutions)
     {
         var lost = _locations.OwnerToken;
         var renewed = NextRenewalAsync();
@@ -238,7 +708,8 @@ internal sealed class RecreateHost : IAsyncDisposable
             );
             await renewed;
             Assert.NotEqual(lost, _locations.OwnerToken);
-            await _locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+            if (drainLocalExecutions)
+                await _locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
         }
         finally
         {
@@ -251,6 +722,14 @@ internal sealed class RecreateHost : IAsyncDisposable
     {
         var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await GetOrCreateAsync()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+    }
+
+    internal async Task BeginSpotReleaseWaitAsync()
+    {
+        var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await GetOrCreateSpotAsync()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
     }
@@ -305,11 +784,20 @@ internal sealed class RecreateHost : IAsyncDisposable
     internal ValueTask<ZLinkActorCreateResult> GetOrCreateAsync() =>
         Actors.GetOrCreate(ActorId, "actor").InMesh(Mesh).Async();
 
+    internal ValueTask<ZLinkSpotCreateResult> GetOrCreateSpotAsync() =>
+        Spots.GetOrCreate(SpotId, "room").InMesh(Mesh).Async();
+
     internal ValueTask<RecreateReply> RequestAsync() =>
         _app
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(ActorId, new RecreateRequest())
             .Async<RecreateReply>();
+
+    internal ValueTask<RecreateJoinReply> JoinSpotAsync(string spotId) =>
+        _app
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(ActorId, new RecreateJoinRequest(spotId))
+            .Async<RecreateJoinReply>();
 
     // The runtime raises this after the cleanup of that renewal has completed.
     private Task NextRenewalAsync()
@@ -406,12 +894,89 @@ public sealed record RecreateRequest;
 
 public sealed record RecreateReply(int Instance, int Count);
 
+public sealed record RecreateJoinRequest(string SpotId);
+
+public sealed record RecreateJoinReply;
+
+public sealed record RecreateSpotMessageRequest;
+
+public sealed record RecreateSpotMessageReply(int Instance);
+
 public sealed class RecreateProbe
 {
     public int Created;
+    public int SpotCreated;
 
     /// <summary>Decides the next creation only.</summary>
     internal Func<Task<bool>>? OnCreate;
+
+    /// <summary>Optional hook run inside the Actor factory before returning the Actor.</summary>
+    internal Func<Task>? OnFactoryCreate;
+
+    /// <summary>Optional hook run inside the Spot OnCreateAsync before returning.</summary>
+    internal Func<Task>? OnSpotCreate;
+
+    /// <summary>Optional hook run inside the Actor request handler.</summary>
+    internal Func<RecreateActor, Task>? OnHandle;
+
+    /// <summary>Optional hook run inside the Spot message handler.</summary>
+    internal Func<RecreateSpot, Task>? OnSpotMessage;
+
+    /// <summary>Optional hook run inside the Spot timer handler.</summary>
+    internal Func<RecreateSpot, Task>? OnSpotTimer;
+
+    /// <summary>Registers a periodic timer on RecreateSpot when true.</summary>
+    internal bool EnableSpotTimer;
+
+    /// <summary>Optional signal completed when an Actor joins RecreateSpot.</summary>
+    internal TaskCompletionSource? JoinedSpot;
+}
+
+public sealed class RecreateSpot(IZLinkSpotContext context, RecreateProbe probe)
+    : IZLinkSpot<RecreateActor>
+{
+    public IZLinkSpotContext Context { get; } = context;
+
+    public int Instance { get; } = Interlocked.Increment(ref probe.SpotCreated);
+
+    public void Configure()
+    {
+        Context.Handlers.AddActorPacket<RecreateSpotRequestHandler, RecreateActor>();
+        Context.Handlers.AddPacket<RecreateSpotMessageHandler>();
+    }
+
+    public async ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
+        ZLinkMessage createRequest,
+        CancellationToken ct
+    )
+    {
+        if (probe.EnableSpotTimer)
+            await Context
+                .AddTimer<RecreateSpotTimerHandler>(
+                    "spot-tick",
+                    TimeSpan.FromMilliseconds(10),
+                    cancellationToken: ct
+                )
+                .ConfigureAwait(false);
+        if (probe.OnSpotCreate is { } hook)
+            await hook();
+        return ZLinkSpotCreateResponse.Accept();
+    }
+
+    public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+        string actor,
+        ZLinkMessage request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+    public ValueTask OnJoinedActorAsync(RecreateActor actor, CancellationToken ct)
+    {
+        probe.JoinedSpot?.TrySetResult();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnLeaveActorAsync(RecreateActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
 }
 
 public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZLinkActor
@@ -423,10 +988,15 @@ public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZ
 
 public sealed class RecreateActorFactory(RecreateProbe probe) : IZLinkActorFactory<RecreateActor>
 {
-    public ValueTask<RecreateActor> CreateAsync(
+    public async ValueTask<RecreateActor> CreateAsync(
         IZLinkActorContext context,
         CancellationToken ct = default
-    ) => ValueTask.FromResult(new RecreateActor(context, Interlocked.Increment(ref probe.Created)));
+    )
+    {
+        if (probe.OnFactoryCreate is { } hook)
+            await hook();
+        return new RecreateActor(context, Interlocked.Increment(ref probe.Created));
+    }
 }
 
 public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe probe)
@@ -443,8 +1013,11 @@ public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe 
             ? ZLinkActorCreateResponse.Accept()
             : ZLinkActorCreateResponse.Reject();
 
-    public void Configure() =>
+    public void Configure()
+    {
         Context.Handlers.AddActorPacket<RecreateRequestHandler, RecreateActor>();
+        Context.Handlers.AddActorPacket<RecreateJoinHandler, RecreateActor>();
+    }
 
     public ValueTask OnJoinedActorAsync(RecreateActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
@@ -453,7 +1026,7 @@ public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe 
         ValueTask.CompletedTask;
 }
 
-public sealed class RecreateRequestHandler
+public sealed class RecreateRequestHandler(RecreateProbe probe)
     : IZLinkEntrySpotActorRequestHandler<
         RecreateEntry,
         RecreateActor,
@@ -461,11 +1034,84 @@ public sealed class RecreateRequestHandler
         RecreateReply
     >
 {
-    public ValueTask<RecreateReply> HandleAsync(
+    public async ValueTask<RecreateReply> HandleAsync(
         RecreateEntry spot,
         RecreateActor actor,
         IZLinkMessageContext context,
         RecreateRequest request,
         CancellationToken ct
-    ) => ValueTask.FromResult(new RecreateReply(actor.Instance, ++actor.Count));
+    )
+    {
+        if (probe.OnHandle is { } hook)
+            await hook(actor);
+        return new RecreateReply(actor.Instance, ++actor.Count);
+    }
+}
+
+public sealed class RecreateJoinHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        RecreateEntry,
+        RecreateActor,
+        RecreateJoinRequest,
+        RecreateJoinReply
+    >
+{
+    public ValueTask<RecreateJoinReply> HandleAsync(
+        RecreateEntry spot,
+        RecreateActor actor,
+        IZLinkMessageContext context,
+        RecreateJoinRequest request,
+        CancellationToken ct
+    )
+    {
+        actor.Context.JoinSpot(request.SpotId).Defer();
+        return ValueTask.FromResult(new RecreateJoinReply());
+    }
+}
+
+public sealed class RecreateSpotRequestHandler(RecreateProbe probe)
+    : IZLinkSpotActorRequestHandler<RecreateSpot, RecreateActor, RecreateRequest, RecreateReply>
+{
+    public async ValueTask<RecreateReply> HandleAsync(
+        RecreateSpot spot,
+        RecreateActor actor,
+        IZLinkMessageContext context,
+        RecreateRequest request,
+        CancellationToken ct
+    )
+    {
+        if (probe.OnHandle is { } hook)
+            await hook(actor);
+        return new RecreateReply(actor.Instance, ++actor.Count);
+    }
+}
+
+public sealed class RecreateSpotMessageHandler(RecreateProbe probe)
+    : IZLinkSpotRequestHandler<RecreateSpot, RecreateSpotMessageRequest, RecreateSpotMessageReply>
+{
+    public async ValueTask<RecreateSpotMessageReply> HandleAsync(
+        RecreateSpot spot,
+        IZLinkMessageContext context,
+        RecreateSpotMessageRequest request,
+        CancellationToken ct
+    )
+    {
+        if (probe.OnSpotMessage is { } hook)
+            await hook(spot);
+        return new RecreateSpotMessageReply(spot.Instance);
+    }
+}
+
+public sealed class RecreateSpotTimerHandler(RecreateProbe probe)
+    : IZLinkSpotTimerHandler<RecreateSpot>
+{
+    public async ValueTask HandleAsync(
+        RecreateSpot spot,
+        ZLinkTimerTick tick,
+        CancellationToken cancellationToken
+    )
+    {
+        if (probe.OnSpotTimer is { } hook)
+            await hook(spot);
+    }
 }

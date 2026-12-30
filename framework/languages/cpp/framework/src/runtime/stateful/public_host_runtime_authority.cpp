@@ -195,6 +195,11 @@ const actor_ref_t &actor_handle_t::ref () const noexcept
     return _actor;
 }
 
+std::stop_token public_host_runtime_t::relocation_stop_token () const noexcept
+{
+    return _delay_owner ? _delay_owner->relocation_stop_token () : std::stop_token{};
+}
+
 void public_host_runtime_t::configure_location_execution (
   std::function<std::chrono::steady_clock::time_point ()> clock,
   std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
@@ -398,6 +403,14 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::destroy_application_ac
     return remove_application_actor_async (
       std::move (actor_id), object_generation,
       stateful::stateful_object_runtime_t::destroy_mode_t::immediate, owner);
+}
+
+task_t<stateful::stateful_error_t> public_host_runtime_t::discard_application_actor_async (
+  std::string actor_id, std::uint64_t object_generation, std::optional<std::uint64_t> owner)
+{
+    return remove_application_actor_async (
+      std::move (actor_id), object_generation,
+      stateful::stateful_object_runtime_t::destroy_mode_t::discard, owner);
 }
 
 task_t<stateful::stateful_error_t> public_host_runtime_t::finish_closing_actor_async (

@@ -78,6 +78,19 @@ struct creation_gate_t
     std::array<fw::task_completion_source_t<int>, 4> direct;
     std::atomic<bool> hold_close{false};
     std::atomic<int> closes{0};
+    std::atomic<bool> hold_member_probe{false};
+    fw::task_completion_source_t<void> member_probe_entered;
+    fw::task_completion_source_t<void> member_probe_released;
+    fw::task_completion_source_t<void> member_probe_exited;
+    std::atomic<bool> hold_spot_probe{false};
+    fw::task_completion_source_t<void> spot_probe_entered;
+    fw::task_completion_source_t<void> spot_probe_released;
+    fw::task_completion_source_t<void> spot_probe_exited;
+    std::atomic<bool> enable_spot_timer{false};
+    std::atomic<bool> hold_spot_timer{false};
+    fw::task_completion_source_t<void> spot_timer_entered;
+    fw::task_completion_source_t<void> spot_timer_released;
+    fw::task_completion_source_t<void> spot_timer_exited;
     std::weak_ptr<void> first_member;
     std::weak_ptr<fw::detail::spot_node_builder_state_t> node;
 };
@@ -155,6 +168,13 @@ class lobby_t final : public fw::entry_spot_t<member_t>
     std::shared_ptr<creation_gate_t> _gate;
 };
 
+class chamber_t;
+
+struct chamber_timer_handler_t
+{
+    fw::task_t<void> handle (chamber_t &spot, const fw::timer_tick_t &);
+};
+
 class chamber_t final : public fw::spot_t<member_t>
 {
   public:
@@ -164,13 +184,22 @@ class chamber_t final : public fw::spot_t<member_t>
     }
     fw::spot_context_t &context () noexcept override { return _context; }
     const fw::spot_context_t &context () const noexcept override { return _context; }
+    const std::shared_ptr<creation_gate_t> &gate () const noexcept { return _gate; }
     void configure () override
     {
         _context.handlers ().add_handler<&chamber_t::probe> ();
         _context.handlers ().add_actor_request<&chamber_t::member_probe> ();
+        if (_gate->enable_spot_timer.load ())
+            (void) _context.add_timer<chamber_timer_handler_t> ("spot-tick",
+                                                                std::chrono::milliseconds (10));
     }
     probe_t member_probe (member_t &actor, fw::message_context_t &, const probe_t &)
     {
+        if (_gate->hold_member_probe.exchange (false)) {
+            _gate->member_probe_entered.complete (fw::result_t<void>::success ());
+            (void) _gate->member_probe_released.task ().result ();
+            _gate->member_probe_exited.complete (fw::result_t<void>::success ());
+        }
         return {actor.instance};
     }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
@@ -187,7 +216,15 @@ class chamber_t final : public fw::spot_t<member_t>
         if (_instance == 1)
             _gate->retired.complete (fw::result_t<void>::success ());
     }
-    probe_t probe (const probe_t &) { return {_instance}; }
+    probe_t probe (const probe_t &)
+    {
+        if (_gate->hold_spot_probe.exchange (false)) {
+            _gate->spot_probe_entered.complete (fw::result_t<void>::success ());
+            (void) _gate->spot_probe_released.task ().result ();
+            _gate->spot_probe_exited.complete (fw::result_t<void>::success ());
+        }
+        return {_instance};
+    }
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
     {
         co_await _gate->enter ();
@@ -211,6 +248,17 @@ class chamber_t final : public fw::spot_t<member_t>
     std::shared_ptr<creation_gate_t> _gate;
     const int _instance;
 };
+
+inline fw::task_t<void> chamber_timer_handler_t::handle (chamber_t &spot, const fw::timer_tick_t &)
+{
+    auto gate = spot.gate ();
+    if (gate->hold_spot_timer.exchange (false)) {
+        gate->spot_timer_entered.complete (fw::result_t<void>::success ());
+        (void) gate->spot_timer_released.task ().result ();
+        gate->spot_timer_exited.complete (fw::result_t<void>::success ());
+    }
+    co_return;
+}
 
 class quest_t final : public fw::instance_spot_t
 {
@@ -732,13 +780,14 @@ TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
     ASSERT_NE (previous->front ().descriptor.lease_generation, owner_token->lease_generation);
     auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
     ASSERT_NE (host, nullptr);
-    const auto candidates =
-      rt::mesh_node_host_service_detail::placement_candidates (
-        discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
-        host->nodes ().front ()->pin_creation_node (), owner_token,
-        std::chrono::steady_clock::now () + wait_budget, [] (const auto &) { return false; })
-        .result ()
-        .value ();
+    bool refresh_available = true;
+    const auto candidates = rt::mesh_node_host_service_detail::placement_candidates (
+                              discovery, creation_mesh, fw::placement_object_kind_t::actor,
+                              actor_type, host->nodes ().front ()->pin_creation_node (),
+                              owner_token, std::chrono::steady_clock::now () + wait_budget,
+                              [] (const auto &) { return false; }, refresh_available)
+                              .result ()
+                              .value ();
     ASSERT_EQ (1u, candidates.size ());
     EXPECT_EQ (owner_token->owner_id, candidates.front ().owner_id);
     EXPECT_EQ (owner_token->lease_generation, candidates.front ().lease_generation);
@@ -1473,6 +1522,340 @@ TEST_P (LocationOutageCleanup, RecordOfTheFormerOwnerIdIsRemoved)
     ASSERT_TRUE (removed) << (removed.error () ? removed.error ()->what () : "");
     EXPECT_TRUE (removed.value ());
     EXPECT_FALSE (read (key));
+}
+
+TEST_F (LocalPlacementOwner, LocalDiscardSlotsOrderSameGenerationAndLeaveZeroSlots)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    auto &loc = runtime ();
+    EXPECT_EQ (0u, loc.local_discard_slot_count ());
+    for (int i = 0; i < 64; ++i) {
+        const auto key = rt::actor_authority_key ("slot-actor-" + std::to_string (i));
+        auto handle = loc.begin_local_discard (key);
+        ASSERT_NE (handle, nullptr);
+        EXPECT_EQ (1u, loc.local_discard_slot_count ());
+
+        auto waiter =
+          loc.await_local_discard (key, std::chrono::steady_clock::now () + wait_budget);
+        EXPECT_FALSE (waiter.await_ready ());
+
+        handle.reset ();
+        const auto waited = waiter.result ();
+        ASSERT_TRUE (waited) << (waited.error () ? waited.error ()->what () : "");
+        EXPECT_EQ (0u, loc.local_discard_slot_count ());
+    }
+}
+
+TEST_F (LocalPlacementOwner, ActorRecreationWaitsWhilePreparedDiscardIsHeld)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created) << room.message;
+    const auto first = create (caller (), object_t::actor);
+    ASSERT_TRUE (first.succeeded && first.created) << first.message;
+
+    const auto key = key_of (object_t::actor);
+    const auto before = read (key);
+    ASSERT_TRUE (before);
+
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto accepted = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto release = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto cleanup = runtime ().discarded_authority_cleanup ();
+    node->lane.run_sync ([&] {
+        node->discarded_authority_cleanup = [cleanup = std::move (cleanup), release, accepted,
+                                             key] (fw::authority_key_t k,
+                                                   fw::authority_snapshot_t fence,
+                                                   fw::task_t<void> settled) -> fw::task_t<void> {
+            if (k.value == key.value) {
+                accepted->complete (fw::result_t<void>::success ());
+                co_await release->task ();
+            }
+            co_await cleanup (std::move (k), std::move (fence), std::move (settled));
+        };
+    });
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &start;
+        ~unblock_t () { start.complete (fw::result_t<void>::success ()); }
+    } unblock{*release};
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+    const auto requested = accepted->task ().result_for (wait_budget);
+    ASSERT_TRUE (requested && *requested);
+    EXPECT_GE (runtime ().local_discard_slot_count (), 1u);
+
+    // Simulate another host releasing the expired record while this host's prepared cleanup is
+    // still held, so a same-ID recreation arrives before discard_local_actor_async detaches.
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    const auto removed = repository.cleanup_discarded (key, *before, *owner_token).result ();
+    ASSERT_TRUE (removed) << (removed.error () ? removed.error ()->what () : "");
+    ASSERT_TRUE (removed.value ());
+    ASSERT_FALSE (read (key));
+
+    const auto admission_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+           && std::chrono::steady_clock::now () < admission_deadline) {
+        renew ();
+        std::this_thread::yield ();
+    }
+    ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
+
+    const auto admission_key = fw::detail::activation_admission_t::actor_key (created_actor);
+    const auto before_instances = gate->instances.load ();
+    auto recreated = std::async (
+      std::launch::async, [this] { return create (caller (), object_t::actor, creation_timeout); });
+    // Confirm the recreation has entered target activation admission (immediately before
+    // await_local_discard) and remains blocked on the previous generation's discard slot without
+    // creating a new instance yet.
+    const auto admit_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (!node->activation_admission->holds (admission_key)
+           && recreated.wait_for (std::chrono::milliseconds (0)) != std::future_status::ready
+           && gate->instances.load () == before_instances
+           && std::chrono::steady_clock::now () < admit_deadline) {
+        std::this_thread::yield ();
+    }
+    ASSERT_TRUE (node->activation_admission->holds (admission_key))
+      << "recreation did not hold target activation admission while previous discard was held";
+    EXPECT_EQ (std::future_status::timeout, recreated.wait_for (std::chrono::milliseconds (100)));
+    EXPECT_EQ (before_instances, gate->instances.load ());
+    EXPECT_TRUE (node->activation_admission->holds (admission_key));
+
+    release->complete (fw::result_t<void>::success ());
+    const auto next = recreated.get ();
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+    const auto reply = ask (caller (), object_t::actor);
+    ASSERT_TRUE (reply) << (reply.error () ? reply.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, reply.value ().value);
+}
+
+TEST_F (LocalPlacementOwner, UserSpotRecreatesWhileMemberActorHandlerBlocks)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created) << room.message;
+    const auto first_actor = create (caller (), object_t::actor);
+    ASSERT_TRUE (first_actor.succeeded && first_actor.created) << first_actor.message;
+
+    const auto sent = caller ()
+                        .get_required<fw::actor_client_t> ()
+                        .send (fw::actor_id_t (created_actor), move_t{created_room})
+                        .async ()
+                        .result_for (wait_budget);
+    ASSERT_TRUE (sent && *sent);
+    const auto admitted = gate->first_join.task ().result_for (wait_budget);
+    ASSERT_TRUE (admitted && *admitted);
+
+    const auto room_key = key_of (object_t::user_spot);
+    const auto actor_key = key_of (object_t::actor);
+    const auto room_before = read (room_key);
+    const auto actor_before = read (actor_key);
+    ASSERT_TRUE (room_before && actor_before);
+
+    gate->hold_member_probe.store (true);
+    auto blocked =
+      std::async (std::launch::async, [this] { return ask (caller (), object_t::actor); });
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &released;
+        ~unblock_t () { released.complete (fw::result_t<void>::success ()); }
+    } unblock{gate->member_probe_released};
+    const auto entered = gate->member_probe_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    const auto actor_removed =
+      repository.cleanup_discarded (actor_key, *actor_before, *owner_token).result ();
+    ASSERT_TRUE (actor_removed) << (actor_removed.error () ? actor_removed.error ()->what () : "");
+    const auto room_removed =
+      repository.cleanup_discarded (room_key, *room_before, *owner_token).result ();
+    ASSERT_TRUE (room_removed) << (room_removed.error () ? room_removed.error ()->what () : "");
+    ASSERT_FALSE (read (room_key));
+
+    const auto admission_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+           && std::chrono::steady_clock::now () < admission_deadline) {
+        renew ();
+        std::this_thread::yield ();
+    }
+    ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
+
+    // While the discarded member Actor's handler is still blocked, recreating the same-ID User
+    // Spot succeeds because local and native registration detached without waiting for callbacks.
+    const auto before_instances = gate->instances.load ();
+    const auto next = create (caller (), object_t::user_spot, creation_timeout);
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    EXPECT_FALSE (gate->member_probe_exited.task ().await_ready ());
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+
+    const auto probe_during = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_during) << (probe_during.error () ? probe_during.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_during.value ().value);
+
+    // Releasing the old member Actor's blocked callback must not disturb the recreated User Spot.
+    gate->member_probe_released.complete (fw::result_t<void>::success ());
+    const auto exited = gate->member_probe_exited.task ().result_for (wait_budget);
+    ASSERT_TRUE (exited && *exited);
+    (void) blocked.get ();
+
+    const auto probe_after = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_after) << (probe_after.error () ? probe_after.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_after.value ().value);
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+}
+
+TEST_F (LocalPlacementOwner, UserSpotRecreatesWhileSpotMessageHandlerBlocks)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created) << room.message;
+
+    const auto room_key = key_of (object_t::user_spot);
+    const auto room_before = read (room_key);
+    ASSERT_TRUE (room_before);
+
+    gate->hold_spot_probe.store (true);
+    auto blocked =
+      std::async (std::launch::async, [this] { return ask (caller (), object_t::user_spot); });
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &released;
+        ~unblock_t () { released.complete (fw::result_t<void>::success ()); }
+    } unblock{gate->spot_probe_released};
+    const auto entered = gate->spot_probe_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    const auto room_removed =
+      repository.cleanup_discarded (room_key, *room_before, *owner_token).result ();
+    ASSERT_TRUE (room_removed) << (room_removed.error () ? room_removed.error ()->what () : "");
+    ASSERT_FALSE (read (room_key));
+
+    const auto admission_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+           && std::chrono::steady_clock::now () < admission_deadline) {
+        renew ();
+        std::this_thread::yield ();
+    }
+    ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
+
+    const auto before_instances = gate->instances.load ();
+    const auto next = create (caller (), object_t::user_spot, creation_timeout);
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    EXPECT_FALSE (gate->spot_probe_exited.task ().await_ready ());
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+
+    const auto probe_during = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_during) << (probe_during.error () ? probe_during.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_during.value ().value);
+
+    gate->spot_probe_released.complete (fw::result_t<void>::success ());
+    const auto exited = gate->spot_probe_exited.task ().result_for (wait_budget);
+    ASSERT_TRUE (exited && *exited);
+    (void) blocked.get ();
+
+    const auto probe_after = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_after) << (probe_after.error () ? probe_after.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_after.value ().value);
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+}
+
+TEST_F (LocalPlacementOwner, UserSpotRecreatesWhileSpotTimerHandlerBlocks)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    gate->enable_spot_timer.store (true);
+    gate->hold_spot_timer.store (true);
+    struct unblock_t
+    {
+        fw::task_completion_source_t<void> &released;
+        ~unblock_t () { released.complete (fw::result_t<void>::success ()); }
+    } unblock{gate->spot_timer_released};
+
+    const auto room = create (caller (), object_t::user_spot);
+    ASSERT_TRUE (room.succeeded && room.created) << room.message;
+
+    const auto room_key = key_of (object_t::user_spot);
+    const auto room_before = read (room_key);
+    ASSERT_TRUE (room_before);
+
+    const auto entered = gate->spot_timer_entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+
+    ASSERT_NO_FATAL_FAILURE (lose_lease ());
+
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    const auto room_removed =
+      repository.cleanup_discarded (room_key, *room_before, *owner_token).result ();
+    ASSERT_TRUE (room_removed) << (room_removed.error () ? room_removed.error ()->what () : "");
+    ASSERT_FALSE (read (room_key));
+
+    const auto admission_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (rt::lease_access::decide (runtime ()).state != rt::execution_right_t::state_t::open
+           && std::chrono::steady_clock::now () < admission_deadline) {
+        renew ();
+        std::this_thread::yield ();
+    }
+    ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
+
+    const auto before_instances = gate->instances.load ();
+    const auto next = create (caller (), object_t::user_spot, creation_timeout);
+    ASSERT_TRUE (next.succeeded && next.created) << next.message;
+    EXPECT_FALSE (gate->spot_timer_exited.task ().await_ready ());
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+
+    const auto probe_during = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_during) << (probe_during.error () ? probe_during.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_during.value ().value);
+
+    gate->spot_timer_released.complete (fw::result_t<void>::success ());
+    const auto exited = gate->spot_timer_exited.task ().result_for (wait_budget);
+    ASSERT_TRUE (exited && *exited);
+
+    const auto probe_after = ask (caller (), object_t::user_spot);
+    ASSERT_TRUE (probe_after) << (probe_after.error () ? probe_after.error ()->what () : "");
+    EXPECT_EQ (before_instances + 1, probe_after.value ().value);
+    EXPECT_EQ (0u, runtime ().local_discard_slot_count ());
+}
+
+TEST_F (LocalPlacementOwner, PlacementCandidatesRefreshesDiscoveryAtMostOncePerCreation)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    rt::live_location_reader_t discovery (repository);
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+
+    bool refresh_available = true;
+    const auto first = rt::mesh_node_host_service_detail::placement_candidates (
+                         discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
+                         host->nodes ().front ()->pin_creation_node (), owner_token,
+                         std::chrono::steady_clock::now () + wait_budget,
+                         [] (const auto &) { return true; }, refresh_available)
+                         .result ()
+                         .value ();
+    EXPECT_TRUE (first.empty ());
+    EXPECT_FALSE (refresh_available);
+
+    const auto second = rt::mesh_node_host_service_detail::placement_candidates (
+                          discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
+                          host->nodes ().front ()->pin_creation_node (), owner_token,
+                          std::chrono::steady_clock::now () + wait_budget,
+                          [] (const auto &) { return true; }, refresh_available)
+                          .result ()
+                          .value ();
+    EXPECT_TRUE (second.empty ());
+    EXPECT_FALSE (refresh_available);
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join

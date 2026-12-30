@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
@@ -736,27 +738,17 @@ task_t<actor_ref_t> mesh_node_runtime_t::create_application_actor_async (
 {
     if (!owner)
         owner = pin_creation_node ();
+    if (_state->spot_state && _state->spot_state->location_lifecycle)
+        co_await _state->spot_state->location_lifecycle->execution_runtime ().await_local_discard (
+          runtime::actor_authority_key (actor_id));
     // State lanes §blocking boundary (06:211-226): this internal coroutine awaits its lane turns.
-    std::optional<std::uint64_t> discarded_generation;
     co_await _state->spot_state->lane.run_task ([&] {
-        const auto cleanup_key = actor_type + ":" + actor_id;
-        if (const auto cleanup = _state->spot_state->actor_cleanups.find (cleanup_key);
-            cleanup != _state->spot_state->actor_cleanups.end ()
-            && cleanup->second.generation < object_generation)
-            discarded_generation = cleanup->second.generation;
         _state->spot_state->actor_types_by_id[actor_id] = actor_type;
         _state->spot_state->mesh_runtime_owned_native_actor_ids.insert (actor_id);
     });
     std::exception_ptr failure;
     try {
         if (!owner || _state->spot_state->stopping.load ())
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "Actor creation is stopping");
-        // Finish native cleanup for a discarded older incarnation before reserving the new one.
-        if (discarded_generation)
-            (void) co_await owner->destroy_application_actor_async (actor_id,
-                                                                    *discarded_generation);
-        if (_state->spot_state->stopping.load ())
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Actor creation is stopping");
         const auto &descriptor = owner->transport ().startup_descriptor ();

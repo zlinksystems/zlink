@@ -66,7 +66,8 @@ placement_candidates (live_location_reader_t &discovery,
                       std::shared_ptr<host::public_host_runtime_t> source,
                       std::optional<location_owner_token_t> local_owner,
                       std::chrono::steady_clock::time_point deadline,
-                      std::function<bool (const mesh_node_descriptor_t &)> excluded);
+                      std::function<bool (const mesh_node_descriptor_t &)> excluded,
+                      bool &refresh_available);
 
 location_write_intent_t mesh_new_claim_intent (
   const std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> &registrations,

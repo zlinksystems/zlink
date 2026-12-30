@@ -145,15 +145,18 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
              std::shared_ptr<host::public_host_runtime_t> origin,
              std::chrono::steady_clock::time_point until,
              std::set<std::pair<std::string, std::uint64_t>> excluded,
-             spot_id_t id)
+             spot_id_t id,
+             std::shared_ptr<bool> refresh_available)
         {
             const auto candidates = co_await placement_candidates (
               self->_services->get_required<live_location_reader_t> (), mesh,
               placement_object_kind_t::user_spot, type, origin, self->current_location_owner (),
-              until, [&excluded] (const auto &candidate) {
+              until,
+              [&excluded] (const auto &candidate) {
                   return excluded.contains (
                     {candidate.rid.to_hex (), candidate.lifecycle_generation});
-              });
+              },
+              *refresh_available);
             if (candidates.empty ())
                 co_return std::nullopt;
             co_return choose_placement_target (candidates, id);
@@ -196,6 +199,8 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
 
     const auto source_attempt =
       _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
+    const bool source_accepted_open = !source_attempt.paused ();
+    auto placement_refresh_available = std::make_shared<bool> (true);
     while (true) {
         if (std::chrono::steady_clock::now () >= deadline)
             co_return result_t<spot_create_result_t>::failure (
@@ -204,6 +209,16 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
         if (_stop.load ())
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
+        if (source_accepted_open && source_attempt.paused ()) {
+            const auto opened = co_await await_result (source_attempt.await_open (deadline));
+            if (!opened)
+                co_return detail::propagate_failure<spot_create_result_t> (
+                  opened, "User Spot creation source execution wait failed");
+            if (!opened.value ())
+                co_return result_t<spot_create_result_t>::failure (
+                  framework_error_kind_t::unavailable,
+                  "User Spot creation source is no longer active");
+        }
         if (source_attempt.discarded ())
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::unavailable, "User Spot creation source is no longer active");
@@ -273,7 +288,8 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
 
         // Source does NOT reserve (§7): choose candidate and send cmd 47 directly with frame 2.
         const auto placement_target = co_await select_user_spot_target_t::run (
-          this, selected_mesh, stable_type, native, deadline, excluded_targets, *spot_id);
+          this, selected_mesh, stable_type, native, deadline, excluded_targets, *spot_id,
+          placement_refresh_available);
         if (_stop.load () || native->status ().state != host::node_status_t::state_t::serving)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "User Spot creation source is stopping");

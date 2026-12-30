@@ -1576,6 +1576,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                             // The Store response can outlive the attempt when the lease ends.
                             auto applied_ready =
                               std::make_shared<std::optional<authority_snapshot_t>> ();
+                            const auto shutdown_stop =
+                              self ? self->relocation_stop_token () : std::stop_token{};
                             const auto complete =
                               [] (
                                 std::shared_ptr<location_repository_t> store,
@@ -1583,6 +1585,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 bool accepted, bool rejected,
                                 creation_terminal_publication_t publication, auto ready_payload,
                                 std::shared_ptr<std::optional<authority_snapshot_t>> applied_ready,
+                                std::stop_token shutdown_stop,
                                 const authority_snapshot_t &refreshed) -> task_t<bool> {
                                 current_fence.expected_store_version = refreshed.store_version;
                                 object_creation_completion_t completion;
@@ -1594,7 +1597,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 else
                                     completion = object_creation_failed_t{publication};
                                 const auto result = co_await store->complete_creation (
-                                  {key, current_fence, std::move (completion)});
+                                  {key, current_fence, std::move (completion)}, shutdown_stop);
                                 const auto *completed =
                                   std::get_if<object_creation_completed_result_t> (&result);
                                 if (completed)
@@ -1605,11 +1608,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               {ops, spot_authority_key (request.spot_id), creating_snapshot,
                                fence.reservation_id, operation,
                                [complete, store, key, fence, accepted, rejected, publication,
-                                ready_payload,
-                                applied_ready] (const authority_snapshot_t &refreshed) {
+                                ready_payload, applied_ready,
+                                shutdown_stop] (const authority_snapshot_t &refreshed) {
                                    return complete (store, key, fence, accepted, rejected,
                                                     publication, ready_payload, applied_ready,
-                                                    refreshed);
+                                                    shutdown_stop, refreshed);
                                }});
                             if (settled.outcome == settle_outcome_t::lease_ended) {
                                 co_await end_preparation (preparation_terminal, attempt);

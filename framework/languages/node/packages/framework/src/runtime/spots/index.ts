@@ -481,7 +481,7 @@ export class DefaultZLinkSpotManager {
         this.activations.registerPreparing(activation);
       },
       discardActivation: (activation) => {
-        this.activations.finishClose(activation.meshName, activation.spotId);
+        this.activations.finishClose(activation.meshName, activation.spotId, activation);
       },
       registerActivation: async (activation) => {
         if (this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost') {
@@ -529,7 +529,7 @@ export class DefaultZLinkSpotManager {
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
-            this.activations.finishClose(activation.meshName, activation.spotId);
+            this.activations.finishClose(activation.meshName, activation.spotId, activation);
             activation.serial.closeAdmission();
             const disposal = activation.serial.whenIdle().then(async () => {
               // An already submitted Join can commit while the discard closes admission.
@@ -1299,6 +1299,22 @@ export class DefaultZLinkSpotManager {
         release?.();
       }
     });
+    if (operation.owner) {
+      let unsubscribeLeaseEnded: (() => void) | undefined;
+      const releaseLeaseListener = () => {
+        const unsubscribe = unsubscribeLeaseEnded;
+        unsubscribeLeaseEnded = undefined;
+        unsubscribe?.();
+      };
+      unsubscribeLeaseEnded = this.ownerLeaseLifecycle()?.onOwnerLeaseEnded?.(() => {
+        releaseLeaseListener();
+        this.activations.detachDiscardedPending(meshName, spotId, operation.ready);
+      });
+      void operation.ready.then(
+        () => releaseLeaseListener(),
+        () => releaseLeaseListener()
+      );
+    }
     return await awaitWithAbort(operation.ready, args.signal);
   }
 
@@ -1314,6 +1330,14 @@ export class DefaultZLinkSpotManager {
     return this.activations
       .list(meshName)
       .filter(({ spotId }) => !this.isSpotClosing(meshName, spotId));
+  }
+
+  private ownerLeaseLifecycle():
+    | {
+        onOwnerLeaseEnded?(listener: () => void): () => void;
+      }
+    | undefined {
+    return this.options.locationLifecycle;
   }
 
   private trackDiscardDisposal(meshName: string, disposal: Promise<void>): void {
@@ -1591,7 +1615,7 @@ export class DefaultZLinkSpotManager {
       operation.reason,
       deadline
     );
-    this.activations.finishClose(meshName, spotId);
+    this.activations.finishClose(meshName, spotId, operation.activation);
     const intentRecords: unknown[] = [];
     operation.activation.serial.visitPendingApplication((record) => {
       const context = record.context as
@@ -1648,7 +1672,7 @@ export class DefaultZLinkSpotManager {
         if (initialized !== undefined && initialized !== operation.activation) {
           await this.activationLifecycle.cleanupFailedIncarnation(initialized);
         }
-        this.activations.finishClose(meshName, spotId);
+        this.activations.finishClose(meshName, spotId, operation.activation);
         operation.activation.serial.rejectPendingReplays(error);
         operation.activation.serial.closeAdmission();
         operation.activation.markClosed();
@@ -1784,7 +1808,7 @@ export class DefaultZLinkSpotManager {
     const discard = async () => {
       await this.activationLifecycle.cleanupFailedIncarnation(activation);
       if (this.activations.activationForClose(meshName, spotId) === activation) {
-        this.activations.finishClose(meshName, spotId);
+        this.activations.finishClose(meshName, spotId, activation);
       }
       await activation.serialExecutor.close();
     };

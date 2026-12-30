@@ -91,9 +91,9 @@ placement_candidates (live_location_reader_t &discovery,
                       std::shared_ptr<host::public_host_runtime_t> source,
                       std::optional<location_owner_token_t> local_owner,
                       std::chrono::steady_clock::time_point deadline,
-                      std::function<bool (const mesh_node_descriptor_t &)> excluded)
+                      std::function<bool (const mesh_node_descriptor_t &)> excluded,
+                      bool &refresh_available)
 {
-    bool refresh_available = true;
     while (std::chrono::steady_clock::now () < deadline) {
         if (source->status ().state != host::node_status_t::state_t::serving)
             co_return result_t<std::vector<mesh_node_descriptor_t>>::failure (
@@ -162,11 +162,12 @@ mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
     if (!native)
         co_return result_t<mesh_node_descriptor_t>::failure (framework_error_kind_t::shutting_down,
                                                              "Actor source is stopping");
+    bool refresh_available = true;
     const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
       _services->get_required<live_location_reader_t> (), source->mesh_name (),
       placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
       native, current_location_owner (), deadline,
-      [] (const mesh_node_descriptor_t &) { return false; });
+      [] (const mesh_node_descriptor_t &) { return false; }, refresh_available);
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "No compatible Entry Spot target is available");
