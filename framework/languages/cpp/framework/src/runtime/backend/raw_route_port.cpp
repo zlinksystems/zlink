@@ -91,10 +91,13 @@ const char *submit_result_name (zlink::submit_result_t result) noexcept
 binding_completion_observer_t
 observe_send_completion (zlink::async_result_t<void> pending,
                          raw_send_stage_trace_t trace,
-                         std::shared_ptr<task_completion_source_t<zlink::submit_result_t>> source)
+                         std::shared_ptr<task_completion_source_t<zlink::submit_result_t>> source,
+                         std::shared_ptr<raw_send_receipt_t> receipt)
 {
     try {
         co_await std::move (pending);
+        if (receipt)
+            receipt->accept ();
         if (trace) {
             try {
                 trace ("router_admission_submit", "admitted");
@@ -188,14 +191,18 @@ raw_route_port_t::submit_send (std::span<const std::uint8_t> target_routing_id,
 raw_send_submission_t
 raw_route_port_t::submit_send (std::span<const std::uint8_t> target_routing_id,
                                std::span<zlink::message_t> parts,
-                               raw_send_stage_trace_t trace)
+                               raw_send_stage_trace_t trace,
+                               std::shared_ptr<raw_send_receipt_t> receipt)
 {
-    return submit_send_impl (target_routing_id, parts, std::move (trace));
+    return submit_send_impl (target_routing_id, parts, std::move (trace), std::move (receipt));
 }
 
 template <typename Parts>
-raw_send_submission_t raw_route_port_t::submit_send_impl (
-  std::span<const std::uint8_t> target_routing_id, Parts parts, raw_send_stage_trace_t trace)
+raw_send_submission_t
+raw_route_port_t::submit_send_impl (std::span<const std::uint8_t> target_routing_id,
+                                    Parts parts,
+                                    raw_send_stage_trace_t trace,
+                                    std::shared_ptr<raw_send_receipt_t> receipt)
 {
     // The binding owns DONTWAIT backpressure retry and its payload snapshot.
     // Submit under the socket lock. Its terminal observer deliberately has no
@@ -248,6 +255,8 @@ raw_send_submission_t raw_route_port_t::submit_send_impl (
             }
             auto submission = std::move (operation).async ();
             pending = take_submission_admission (submission);
+            if (!pending && receipt)
+                receipt->accept ();
         }
         if (!pending) {
             if (trace) {
@@ -277,7 +286,8 @@ raw_send_submission_t raw_route_port_t::submit_send_impl (
         }
         auto source = std::make_shared<task_completion_source_t<zlink::submit_result_t>> ();
         auto result = std::make_shared<task_t<zlink::submit_result_t>> (source->task ());
-        observe_send_completion (std::move (*pending), std::move (trace), source);
+        observe_send_completion (std::move (*pending), std::move (trace), source,
+                                 std::move (receipt));
         return {raw_send_submission_state_t::pending_backpressure, std::nullopt,
                 std::move (result)};
     }
@@ -567,7 +577,8 @@ void raw_route_port_t::signal_activity () noexcept
 }
 
 bool raw_route_port_t::receive_if_ready (zlink::received_t &record,
-                                         zlink::poll_event_flag_t revents)
+                                         zlink::poll_event_flag_t revents,
+                                         std::uint64_t *read)
 {
     std::lock_guard lock (*_socket_mutex);
     if (_socket == nullptr
@@ -585,6 +596,11 @@ bool raw_route_port_t::receive_if_ready (zlink::received_t &record,
     if (result != 0) {
         throw std::runtime_error ("raw route receive failed with result " + std::to_string (result)
                                   + " and errno " + std::to_string (errno));
+    }
+    if (read) {
+        // The socket gate serializes readers and immediate submissions.
+        *read = _reads->load (std::memory_order_relaxed) + 1;
+        _reads->store (*read, std::memory_order_release);
     }
     if (!record.routing_id ()) {
         throw std::runtime_error ("raw ROUTER receive omitted source routing id");

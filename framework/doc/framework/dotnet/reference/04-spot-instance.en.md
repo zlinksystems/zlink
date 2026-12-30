@@ -333,10 +333,12 @@ unlike `LeaveActorAsync`, it does not just release membership, it removes the Ac
 
 **Await `LeaveActorAsync` where you call it.** In a `SpotWide` Spot, other handlers and timer callbacks of this Spot can run while you
 wait, so read the state of the Spot and of other Actors again after you get the result. If the handler goes on without
-waiting, it can overlap the next handler. When an
-Actor removes itself while it handles a request from its bound session, the call completes once the request is accepted,
-and the Actor returns after that processing ends
+waiting, it can overlap the next handler
 ([execution contract §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.en.md#leave-actor-gate)).
+
+`LeaveActorAsync` succeeds when the membership change to the Entry Spot commits.
+It does not wait for the Entry Spot's `OnJoinedActorAsync` or the source Spot's `OnLeaveActorAsync`
+([Spot and Actor membership §4.1](../../common/spec/server/03-spot-actor/05-spot-actor-membership.en.md#leave-actor-completion)).
 
 **Do not wait for `CloseAsync` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
 started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other

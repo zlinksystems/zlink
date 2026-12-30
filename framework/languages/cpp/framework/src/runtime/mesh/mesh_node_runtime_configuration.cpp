@@ -13,6 +13,7 @@
 #include <chrono>
 #include <limits>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace zlink::framework::detail
@@ -403,25 +404,41 @@ void mesh_peer_connections_t::connect (zlink::routing_id_t expected_routing_id,
 
 void mesh_peer_connections_t::disconnect (std::string endpoint)
 {
-    std::vector<mesh_peer_connection_t> removed;
+    std::vector<mesh_peer_connection_t> matches;
     std::function<void (const mesh_peer_connection_t &)> deactivate;
     _state->lane
       .run ([&] {
-          for (auto it = _state->peer_connections.begin ();
-               it != _state->peer_connections.end ();) {
-              if (it->endpoint != endpoint) {
-                  ++it;
-                  continue;
-              }
-              removed.push_back (*it);
-              it = _state->peer_connections.erase (it);
-          }
+          for (const auto &connection : _state->peer_connections)
+              if (connection.endpoint == endpoint)
+                  matches.push_back (connection);
           deactivate = _state->runtime_peer_disconnect;
       })
       .get ();
-    if (deactivate)
-        for (const auto &connection : removed)
-            deactivate (connection);
+    if (matches.empty ())
+        return;
+
+    // Core owns one outbound registration per endpoint. Retain its public
+    // intent IDs on failure and leave any concurrently added IDs untouched.
+    if (deactivate) {
+        try {
+            for (const auto &connection : matches)
+                deactivate (connection);
+        }
+        catch (...) {
+            _state->spot_state->runtime_failures ()->report_diagnostic (std::current_exception ());
+            return;
+        }
+    }
+    std::unordered_set<std::uint64_t> removed;
+    for (const auto &connection : matches)
+        removed.insert (connection.intent_id);
+    _state->lane
+      .run ([&] {
+          std::erase_if (_state->peer_connections, [&] (const auto &connection) {
+              return removed.contains (connection.intent_id);
+          });
+      })
+      .get ();
 }
 
 std::vector<mesh_peer_connection_t> mesh_peer_connections_t::list_connections () const

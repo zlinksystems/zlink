@@ -51,6 +51,7 @@ using namespace framework_mesh_node_vertical_fixture;
 
 std::atomic<std::size_t> native_connect_calls{0};
 std::atomic<std::size_t> native_disconnect_calls{0};
+std::atomic<zlink_connect_result_t> next_disconnect{ZLINK_CONNECT_OK};
 std::atomic<std::size_t> native_call_sequence{0};
 std::atomic<std::size_t> last_native_connect{0};
 std::atomic<std::size_t> last_native_disconnect{0};
@@ -66,6 +67,11 @@ extern "C" zlink_connect_result_t __wrap_zlink_disconnect (void *socket, const c
 {
     ++native_disconnect_calls;
     last_native_disconnect = ++native_call_sequence;
+    const auto result = next_disconnect.exchange (ZLINK_CONNECT_OK);
+    if (result == ZLINK_CONNECT_BUSY)
+        return result;
+    if (result == ZLINK_CONNECT_NOT_FOUND)
+        (void) __real_zlink_disconnect (socket, endpoint);
     return __real_zlink_disconnect (socket, endpoint);
 }
 #endif
@@ -94,6 +100,16 @@ void verify_automatic_intent_respects_manual_peer ()
     local.disconnect_peer (rid, "tcp://127.0.0.1:1");
     // Removing the manual intent permits the existing RID-order discovery direction.
     assert (local.native_node ().connect_peer (remote.listen_endpoint (), rid, 0, "default", true));
+#if defined(ZLINK_TEST_CONNECT_COUNT)
+    const std::string endpoint = "tcp://127.0.0.1:7";
+    const auto other = zlink::routing_id_t::from ("another-peer");
+    local.connect_peer_async (other, endpoint, 1, "default", true).result ().value ();
+    const auto before = native_disconnect_calls.load ();
+    next_disconnect = ZLINK_CONNECT_BUSY;
+    assert (!local.disconnect_peer_async (other, endpoint, true).result ());
+    local.disconnect_peer_async (other, endpoint, true).result ().value ();
+    assert (native_disconnect_calls == before + 2);
+#endif
     local.stop ();
     remote.stop ();
 
@@ -209,6 +225,26 @@ void verify_peer_intent_ids_and_callback_lifetime ()
     assert (!runtime->native_node ().connect_peer (dynamic, expected, 0, "default", true));
     assert (!runtime->native_node ().connect_peer (host_only, expected, 0, "default", true));
 
+#if defined(ZLINK_TEST_CONNECT_COUNT)
+    const auto attempts = native_disconnect_calls.load ();
+    const std::string manual = "tcp://127.0.0.1:6";
+    connections.connect (manual);
+    last = connections.list_connections ().back ().intent_id;
+    next_disconnect = ZLINK_CONNECT_BUSY;
+    connections.disconnect (manual);
+    assert (connections.list_connections ().back ().intent_id == last);
+    connections.disconnect (manual);
+    assert (connections.list_connections ().back ().intent_id != last);
+    assert (native_disconnect_calls == attempts + 2);
+    connections.connect (manual);
+    last = connections.list_connections ().back ().intent_id;
+    next_disconnect = ZLINK_CONNECT_NOT_FOUND;
+    connections.disconnect (manual);
+    assert (connections.list_connections ().back ().intent_id != last);
+    assert (native_disconnect_calls == attempts + 3);
+    // Each new manual endpoint creates one additional transport intent.
+    ++last;
+#endif
     auto callbacks =
       state->lane
         .run (

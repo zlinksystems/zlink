@@ -34,7 +34,7 @@ import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { ZLinkSpotSerialTurnExecutor } from '../spots/spot-serial-turn-executor';
 import type { ZLinkActorJoinRelocation } from './actor-join-relocation';
 import { ZLINK_REMOTE_ACTOR_JOIN_PACKET } from './actor-remote-wire';
-import type { ZLinkActorJoinRuntimeResult } from './actor-runtime-contracts';
+import type { ZLinkActorLeave, ZLinkActorJoinRuntimeResult } from './actor-runtime-contracts';
 import {
   ZLinkActorRuntimeState,
   toFrameworkActorRef,
@@ -62,7 +62,8 @@ export interface ZLinkLocalNativeActorJoinOptions {
   readonly localSourceLeave?: (
     actor: ZLinkActor,
     spotId: RoutingId | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    joined?: Promise<void>
   ) => Promise<void>;
   readonly reportSourceLeaveError: (error: unknown) => void;
   readonly postCommitBinder?: ZLinkPostCommitActorBinder;
@@ -165,8 +166,33 @@ export class ZLinkLocalNativeActorJoin {
         releaseClaim
       );
     }
+    return await this.joinLocalEntry(
+      node,
+      actor,
+      state,
+      actorRef,
+      request,
+      signal,
+      targetNodeRid,
+      spotRouteTarget?.spotId,
+      spotRouteTarget?.routerChannelId
+    );
+  }
+
+  async joinLocalEntry(
+    node: ZLinkBackendMeshNode,
+    actor: ZLinkActor,
+    state: ZLinkActorRuntimeState,
+    actorRef: ZLinkBackendActorRef,
+    request: Message,
+    signal: AbortSignal | undefined,
+    targetNodeRid: RoutingId,
+    storeSpotId?: RoutingId,
+    routerChannelId?: string,
+    leave?: ZLinkActorLeave
+  ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const target = {
-      routerChannelId: spotRouteTarget?.routerChannelId ?? runtimeActorMeshName(actor, state, ''),
+      routerChannelId: routerChannelId ?? runtimeActorMeshName(actor, state, ''),
       targetNodeRid,
       spotId: toFrameworkRoutingId(node.entrySpot().routingId),
       spotKind: ZLinkSpotKind.Entry,
@@ -178,9 +204,10 @@ export class ZLinkLocalNativeActorJoin {
       state,
       actorRef,
       target,
-      spotRouteTarget?.spotId ?? target.spotId,
+      storeSpotId ?? target.spotId,
       request,
-      signal
+      signal,
+      leave
     );
   }
 
@@ -192,7 +219,8 @@ export class ZLinkLocalNativeActorJoin {
     target: ZLinkSpotRouteTarget,
     storeSpotId: RoutingId,
     request: Message,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
     // The previous relocation's target flow may still write this Actor's authority row and
@@ -201,6 +229,8 @@ export class ZLinkLocalNativeActorJoin {
       actor.context.actorId,
       signal
     );
+    // The preceding relocation may have changed the source.
+    leave?.ensureSource();
     const locationAfterPrevious = node.actorLookup(actor.context.actorId);
     if (routingIdsEqual(toFrameworkRoutingId(locationAfterPrevious.spotId), target.spotId)) {
       return { accepted: true, actor: toFrameworkActorRef(actorRef, meshName) };
@@ -260,10 +290,27 @@ export class ZLinkLocalNativeActorJoin {
       if (this.options.localEntryJoin === undefined)
         throw new Error('Local Entry Actor Join runtime is not configured.');
       await commit();
-      try {
-        await this.options.localEntryJoin(actor, signal);
-      } finally {
-        await leaveSource();
+      if (leave !== undefined) {
+        // Reserve the source lifecycle position before the caller can Close.
+        // A synchronous shutdown refusal after the commit cannot undo it.
+        const notify = async () => this.options.localEntryJoin!(actor);
+        const joined = notify().catch((error) => this.options.reportSourceLeaveError(error));
+        try {
+          void this.options
+            .localSourceLeave?.(actor, previousSpotId, undefined, joined)
+            .catch((error) => this.options.reportSourceLeaveError(error));
+        } catch (error) {
+          this.options.reportSourceLeaveError(error);
+        } finally {
+          leave.committed();
+        }
+        await joined;
+      } else {
+        try {
+          await this.options.localEntryJoin(actor, signal);
+        } finally {
+          await leaveSource();
+        }
       }
       response = { accepted: true };
     } else {
