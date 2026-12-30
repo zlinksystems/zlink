@@ -4,6 +4,21 @@ set -euo pipefail
 action="${1:-}"
 run_dir=".run"
 
+# Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+readonly ZLINK_CONTAINER_SETUP_SECONDS=60
+setup_redis() {
+  local status
+  timeout -k 2s "${ZLINK_CONTAINER_SETUP_SECONDS}s" docker "$@" && return 0
+  status=$?
+  if [[ "$status" == 124 || "$status" == 137 ]]; then
+    printf 'Container %s did not finish within %s seconds (exit=%s)\n' \
+      "$1" "$ZLINK_CONTAINER_SETUP_SECONDS" "$status" >&2
+  else
+    printf 'Container %s failed (exit=%s)\n' "$1" "$status" >&2
+  fi
+  return "$status"
+}
+
 find_port() {
   python3 - "$1" "$2" <<'PY'
 import socket
@@ -58,12 +73,20 @@ case "$action" in
     redis_name="zlink-redis-dotnet-engine-lobby-$$-$RANDOM"
 
     redis_container="$(
-      timeout 15s docker create --name "$redis_name" --tmpfs /data \
+      setup_redis create --name "$redis_name" --tmpfs /data \
         -p "127.0.0.1:${redis_port}:6379" redis:7.2-alpine
-    )"
+    )" || {
+      status=$?
+      # A timed-out create can leave a container without returning its ID.
+      id="$(timeout 5s docker inspect --type container -f '{{.Id}}' "$redis_name" 2>/dev/null || true)"
+      if [[ "$id" =~ ^[0-9a-f]{12,64}$ ]]; then
+        timeout 15s docker rm -fv "$id" >/dev/null 2>&1 || true
+      fi
+      exit "$status"
+    }
     printf '%s\n' "$redis_container" > "$run_dir/redis.container"
     trap stop_run ERR
-    timeout 15s docker start "$redis_container" >/dev/null
+    setup_redis start "$redis_container" >/dev/null
 
     published="$(
       timeout 15s docker inspect -f '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' \

@@ -267,14 +267,21 @@ class ZLinkEtcdProviderTest {
                     ZLinkStoreScanPageResult.class,
                     await(store.scan(new ZLinkStoreScanRequest("", null, 10), null)));
             assertEquals(0, store.scheduledCancellationTaskCount());
-            await(store.read(KEY, NEVER));
-            // The executor's count is approximate: it misses a task that a thread has taken but not
-            // started. A finished task stays in the count.
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            boolean scheduled;
-            while (!(scheduled = store.scheduledCancellationTaskCount() > 0)
-                    && System.nanoTime() < until) Thread.sleep(1);
-            assertTrue(scheduled);
+            CompletionStage<ZLinkStoreReadResult> pending;
+            try (var paused = backend.pause()) {
+                // Observe the count during a poll, outside the gap between dequeue and start.
+                var observed = new CompletableFuture<Long>();
+                pending =
+                        store.read(
+                                KEY,
+                                () -> {
+                                    long count = store.scheduledCancellationTaskCount();
+                                    if (count > 0) observed.complete(count);
+                                    return false;
+                                });
+                assertTrue(await(observed) > 0);
+            }
+            assertInstanceOf(ZLinkStoreReadFound.class, await(pending));
         }
     }
 

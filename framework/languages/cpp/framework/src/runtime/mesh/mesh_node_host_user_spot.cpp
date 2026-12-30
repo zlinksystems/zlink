@@ -6,6 +6,7 @@
 #include "runtime/protocol/operation_id_sequence.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_store_limits.hpp"
@@ -39,6 +40,10 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
   std::optional<message_t> request,
   std::chrono::milliseconds timeout)
 {
+    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
+        co_return result_t<spot_create_result_t>::failure (
+          *admission, "User Spot creation is unavailable in the current host state");
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     if (!_location_store || stable_type.empty ())
         co_return result_t<spot_create_result_t>::failure (

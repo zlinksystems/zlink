@@ -42,7 +42,7 @@ using detail::is_blank;
 using detail::report_actor_dispatch_stage_trace;
 using detail::report_actor_dispatch_stage_trace_lazy;
 using detail::report_spot_dispatch_error;
-using detail::resolve_target_spot_generation;
+using detail::resolve_target_spot_version;
 
 struct spot_handler_terminal_t : task_completion_source_t<zlink::message_t>
 {

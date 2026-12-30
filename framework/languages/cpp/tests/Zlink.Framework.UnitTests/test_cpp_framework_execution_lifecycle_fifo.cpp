@@ -882,6 +882,11 @@ bool verify_cancellable_serial_submission_lifecycle ()
         target_fence.authority_owner_generation = 2;
         const auto target_actor = actor_ref_access_t::make (node_rid_t::from_string ("target"),
                                                             "player", "atomic-admission", 1);
+        handoff_packet_t send;
+        send.packet_name = "PreparedSend";
+        auto prepared = transfers.admit_dispatch_packet (key, nullptr, true, std::move (send));
+        if (!prepared.released_packet || prepared.queue_submission)
+            return false;
         transfers.activate_message_follow (
           key, source_fence, target_actor,
           spot_route_t{node_rid_t::from_string ("target"), spot_id_t ("target-spot"), "game"},
@@ -891,6 +896,8 @@ bool verify_cancellable_serial_submission_lifecycle ()
         // original operation rather than submitting to the prepared old queue.
         const auto followed =
           transfers.admit_dispatch_packet (key, nullptr, true, packet, submit, &source_fence);
+        const auto followed_send = transfers.admit_dispatch_packet (
+          key, nullptr, true, std::move (*prepared.released_packet), submit, &source_fence);
         const auto fresh_followed = transfers.admit_dispatch_packet (
           key, nullptr, true, packet, submit, nullptr, source_fence.object_generation);
         const auto returned = transfers.admit_dispatch_packet (
@@ -905,6 +912,9 @@ bool verify_cancellable_serial_submission_lifecycle ()
             || calls != 3 || followed.queue_submission
             || followed.message_follow_source != source_fence || !followed.released_packet
             || followed.released_packet->metadata != packet.metadata
+            || followed_send.queue_submission || followed_send.message_follow_source != source_fence
+            || !followed_send.released_packet || followed_send.released_packet->is_request
+            || followed_send.released_packet->packet_name != "PreparedSend"
             || fresh_followed.queue_submission
             || fresh_followed.message_follow_source != source_fence
             || returned.message_follow_source

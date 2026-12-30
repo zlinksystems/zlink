@@ -720,10 +720,10 @@ void verify_mesh_request_admission (bool to_spot)
            auto receiver) { receiver.observe (submit (std::move (parts))); });
     runtime.bind_spot_mesh_transport ("admission-mesh", {},
                                       [&] (const zlink::routing_id_t &, const std::string &spot_id,
-                                           std::uint64_t generation, message_parts_t parts,
+                                           auto version, message_parts_t parts,
                                            std::chrono::milliseconds) {
                                           EXPECT_EQ (spot_id, "admission-spot");
-                                          EXPECT_EQ (generation, 1);
+                                          EXPECT_EQ (version.object_generation, 1);
                                           return submit (std::move (parts));
                                       });
     const auto resolver_owner = std::make_shared<admitted_spot_resolver_t> ();
@@ -830,11 +830,11 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotSenderLookupDoesNotEnterStateLa
     channel.bind_spot_mesh_transport (
       "admission-mesh",
       [observer = spot_lookup_copy_observer_t (lookup_lane_copies), &target_lane,
-       &target_admissions] (const zlink::routing_id_t &node, const std::string &spot,
-                            std::uint64_t generation, message_parts_t) -> task_t<result_t<void>> {
+       &target_admissions] (const zlink::routing_id_t &node, const std::string &spot, auto version,
+                            message_parts_t) -> task_t<result_t<void>> {
           EXPECT_EQ (node.to_string (), "target");
           EXPECT_EQ (spot, "admission-spot");
-          EXPECT_EQ (generation, 1u);
+          EXPECT_EQ (version.object_generation, 1u);
           co_return co_await target_lane.run_task ([&] {
               ++target_admissions;
               return result_t<void>::success ();
@@ -916,16 +916,16 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingSpotSendRetainsTransportThro
     std::weak_ptr<int> retained = lifetime;
     task_completion_source_t<result_t<void>> target_admission;
     bool entered = false;
-    channel.bind_spot_mesh_transport ("admission-mesh",
-                                      [lifetime, &target_admission, &entered] (
-                                        const zlink::routing_id_t &, const std::string &,
-                                        std::uint64_t, message_parts_t) -> task_t<result_t<void>> {
-                                          entered = true;
-                                          auto result = co_await target_admission.task ();
-                                          EXPECT_EQ (*lifetime, 7);
-                                          co_return result;
-                                      },
-                                      {});
+    channel.bind_spot_mesh_transport (
+      "admission-mesh",
+      [lifetime, &target_admission, &entered] (const zlink::routing_id_t &, const std::string &,
+                                               auto, message_parts_t) -> task_t<result_t<void>> {
+          entered = true;
+          auto result = co_await target_admission.task ();
+          EXPECT_EQ (*lifetime, 7);
+          co_return result;
+      },
+      {});
     lifetime.reset ();
     auto client = builder.route_client (serializers);
     {
@@ -934,7 +934,7 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingSpotSendRetainsTransportThro
         unsigned replacement_submits = 0;
         channel.bind_spot_mesh_transport (
           "admission-mesh",
-          [&replacement_submits] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+          [&replacement_submits] (const zlink::routing_id_t &, const std::string &, auto,
                                   message_parts_t) -> task_t<result_t<void>> {
               ++replacement_submits;
               co_return result_t<void>::success ();
@@ -1015,7 +1015,7 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotSenderPublicationRetriesWithout
                prepared.set_value ();
                released.wait ();
            }
-       })] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+       })] (const zlink::routing_id_t &, const std::string &, auto,
             message_parts_t) -> task_t<result_t<void>> { co_return result_t<void>::success (); },
       {});
     compete = true;
@@ -1028,7 +1028,7 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotSenderPublicationRetriesWithout
                    if (runtime::state_lane_t::current ())
                        EXPECT_TRUE (state->spot_mesh_requesters.contains ("retry"));
                }),
-               &sends] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+               &sends] (const zlink::routing_id_t &, const std::string &, auto,
                         message_parts_t) -> task_t<result_t<void>> {
                   ++sends;
                   co_return result_t<void>::success ();
@@ -1091,7 +1091,7 @@ TEST (CppFrameworkRouteClientChannelRouting, BothRouteInitializersPublishAfterPr
                    prepared.set_value ();
                    released.wait ();
                }
-           })] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+           })] (const zlink::routing_id_t &, const std::string &, auto,
                 runtime::messaging::message_parts_t) -> task_t<result_t<void>> {
               co_return result_t<void>::success ();
           },
@@ -1171,12 +1171,12 @@ TEST (CppFrameworkRouteClientChannelRouting, RoutePresenceKeepsPriorityOverRebou
     for (unsigned binding = 0; binding != 2; ++binding) {
         channel.bind_spot_mesh_transport (
           "admission-mesh",
-          [&] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+          [&] (const zlink::routing_id_t &, const std::string &, auto,
                message_parts_t) -> task_t<result_t<void>> {
               ++mesh_calls;
               co_return result_t<void>::success ();
           },
-          [&] (const zlink::routing_id_t &, const std::string &, std::uint64_t, message_parts_t,
+          [&] (const zlink::routing_id_t &, const std::string &, auto, message_parts_t,
                std::chrono::milliseconds) -> request_task_t<result_t<message_parts_t>> {
               ++mesh_calls;
               co_return result_t<message_parts_t>::failure (framework_error_kind_t::not_found,
@@ -1249,8 +1249,8 @@ void run_late_spot_terminal (
     task_completion_source_t<result_t<message_parts_t>> physical_reply;
     channel.bind_spot_mesh_transport (
       "admission-mesh", {},
-      [&physical_reply] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
-                         message_parts_t, std::chrono::milliseconds) {
+      [&physical_reply] (const zlink::routing_id_t &, const std::string &, auto, message_parts_t,
+                         std::chrono::milliseconds) {
           auto admitted = std::make_shared<task_completion_source_t<void>> ();
           admitted->complete (
             result_t<void>::failure (framework_error_kind_t::shutting_down, "admission closed"));
@@ -1349,14 +1349,14 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotTerminalInvalidatesOnlyStaleRou
                 channel.bind_spot_address_resolver (resolver_owner);
                 channel.bind_spot_mesh_transport (
                   "admission-mesh",
-                  [kind, origin] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+                  [kind, origin] (const zlink::routing_id_t &, const std::string &, auto,
                                   message_parts_t) -> task_t<result_t<void>> {
                       co_return detail::result_access_t::failure<void> (detail::with_error_origin (
                         framework_exception_t (kind, "target terminal"), origin));
                   },
-                  [kind, origin] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
-                                  message_parts_t, std::chrono::milliseconds)
-                    -> request_task_t<result_t<message_parts_t>> {
+                  [kind, origin] (
+                    const zlink::routing_id_t &, const std::string &, auto, message_parts_t,
+                    std::chrono::milliseconds) -> request_task_t<result_t<message_parts_t>> {
                       co_return detail::result_access_t::failure<message_parts_t> (
                         detail::with_error_origin (framework_exception_t (kind, "target terminal"),
                                                    origin));

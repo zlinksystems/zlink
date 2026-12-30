@@ -29,12 +29,17 @@ const apply = `const applied = await this.client.rpc<TxnResponse>(
           operation
         );`;
 function replaceExactly(text, from, to, count = 1) {
-  const found = text.split(from).length - 1;
+  // Match literal source, allowing only line indentation to vary.
+  const pattern = from
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/^[ \t]+/gm, "^[ \\t]*");
+  const target = new RegExp(pattern, "gm");
+  const found = text.match(target)?.length ?? 0;
   if (found !== count)
     throw new Error(
       `not-built: mutation expected ${count} target(s), found ${found}: ${from}`,
     );
-  return text.split(from).join(to);
+  return text.replace(target, () => to);
 }
 const mutations = {
   "split-record-transaction": (s) =>
@@ -50,7 +55,10 @@ const mutations = {
     replaceExactly(
       s,
       "if (!applied.succeeded) continue;",
-      "if (!applied.succeeded) return {kind: 'conflict', storeNow: date(clock)};",
+      `if (!applied.succeeded) {
+        for (const entry of active()) entry.resolve({kind: 'conflict', storeNow: date(clock)});
+        return;
+      }`,
     ),
   "retransmit-unknown-transaction": (s) =>
     replaceExactly(
