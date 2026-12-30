@@ -173,7 +173,7 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
         auto mesh_service = std::make_unique<runtime::mesh_node_host_service_t> (
           _state->monitoring->runtime_failures, mesh_node_registrations, _state->serializers,
           _state->handlers, options.dispatch_options (), _state->listener_statuses,
-          _state->application_job_queue);
+          _state->application_job_queue, _state->status_access);
         mesh_node_service = mesh_service.get ();
         mesh_nodes = mesh_service->nodes ();
         _state->route_mesh_nodes = mesh_nodes;

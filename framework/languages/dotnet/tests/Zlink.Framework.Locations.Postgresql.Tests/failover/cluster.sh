@@ -43,7 +43,7 @@ destroy() {
 reset() {
     destroy
     docker network create "$cluster" >/dev/null
-    docker run -d --name "$primary" --network "$cluster" --publish 127.0.0.1::5432 \
+    "$(dirname "$0")/../../../../../../scripts/run-test-container.sh" -d --name "$primary" --network "$cluster" --publish 127.0.0.1::5432 \
         --tmpfs /var/lib/postgresql \
         -e POSTGRES_PASSWORD="$password" "$image" -c synchronous_commit=remote_apply >/dev/null
     wait_for "$primary" 'SELECT NOT pg_is_in_recovery()' t
@@ -51,7 +51,7 @@ reset() {
         echo "host replication postgres all scram-sha-256" >> "$PGDATA/pg_hba.conf"
     '
     query "$primary" 'SELECT pg_reload_conf()' >/dev/null
-    docker run -d --name "$standby" --network "$cluster" --publish 127.0.0.1::5432 \
+    "$(dirname "$0")/../../../../../../scripts/run-test-container.sh" -d --name "$standby" --network "$cluster" --publish 127.0.0.1::5432 \
         --tmpfs /var/lib/postgresql \
         -e REPLICATION_PRIMARY="$primary" -e PGPASSWORD="$password" --entrypoint bash "$image" -ec '
             install -d -o postgres -g postgres -m 0700 "$PGDATA"

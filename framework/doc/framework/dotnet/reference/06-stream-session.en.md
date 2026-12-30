@@ -145,10 +145,15 @@ await bound.RelayAsync(ZLinkMessage.From(new RoomUpdated(state)), ct);
 `CancellationToken`.
 
 **Completion.** `RelayAsync` is a one-way operation that completes normally once source-local
-admission is accepted. `NotifyDisconnectedAsync` is a notification of a logical disconnect while
-the connection is still maintained, and it waits until the callback terminates. A physical
-disconnect is automatically notified by the Framework to the entire current binding, so this
-call is not a substitute path for that.
+admission is accepted. `NotifyDisconnectedAsync` signals a logical disconnect while keeping the connection open.
+When the connection closes, the Framework automatically notifies every current binding. The callback
+runs at most once per binding.
+
+When the callback ends, even on failure or cancellation, the Actor owner removes only the binding
+matching the notification identity in the same Actor turn. For a logical disconnect, the Session
+owner removes its binding when the callback ends or the deadline expires. It sends no separate
+cleanup request (38). If the notification is lost, the Actor may retain the binding until the next
+bind or Actor destruction. The Session owner ignores pushes and close requests for the old binding.
 
 **When to use it.** Use it from Actor-side code to deliver directly to a specific bound client.
 A reply to a request is handled by the Session side's `Reply`.

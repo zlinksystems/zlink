@@ -913,6 +913,18 @@ export class ServiceStatefulRuntime {
     return this.registry.binding(actor);
   }
 
+  retireActorSessionBinding(binding: ServiceSessionBinding): void {
+    const current = this.registry.binding(binding.actor);
+    if (current !== undefined && sameSessionBinding(current, binding)) {
+      this.registry.unbindSession(
+        binding.actor,
+        binding.bindingGeneration,
+        binding.sessionRid,
+        binding.sessionOwnerNodeRid
+      );
+    }
+  }
+
   restoreActorSessionBinding(
     actorRef: ServiceActorRef,
     sessionNodeRid: string,
@@ -2467,6 +2479,15 @@ export class ServiceStatefulRuntime {
       (error) => pending.replyFailure(error)
     );
     return pending;
+  }
+
+  releaseSessionDelivery(binding: ServiceStreamSessionBinding): void {
+    const key = actorKey(binding.actor);
+    const delivery = this.sessionDeliveries.get(key);
+    if (delivery !== undefined && sameSessionBinding(delivery.binding, binding)) {
+      this.sessionDeliveries.delete(key);
+    }
+    this.retiredSessionDeliveries.delete(sessionDeliveryKey(binding));
   }
 
   unbindSession(
@@ -6730,6 +6751,32 @@ export class ServiceStatefulRuntime {
       return null;
     }
     return state;
+  }
+
+  /** A mailbox turn may outlive the source while it awaits sender authority. */
+  followSelectedSpot(record: ServiceMailboxRecord): boolean {
+    if (this.spotMessageFollow.size === 0) return false;
+    const ingress = record.ingress;
+    const message = record.stateful as ServiceStatefulMailboxData;
+    if (
+      ingress === undefined ||
+      message.targetSpot === undefined ||
+      !this.spotMessageFollow.has(spotKey(message.targetSpot))
+    )
+      return false;
+    const wire = decodeStatefulHeader(ingress.wire);
+    if (wire.kind !== 'spotSend' && wire.kind !== 'spotRequest') return false;
+    // The mailbox already took the original permit. Follow owns the stable buffers
+    // until relay or restoration and must not take that permit a second time.
+    const applicationJobOwner = this.raw.takeResidentIngress(partsByteLength(ingress.parts));
+    try {
+      return (
+        this.holdOrRelaySpotMessage({ ...ingress, applicationJobOwner }, wire, message.reply) !==
+        undefined
+      );
+    } finally {
+      applicationJobOwner.close();
+    }
   }
 
   private holdOrRelaySpotMessage(

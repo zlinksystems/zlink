@@ -213,22 +213,25 @@ int session_disconnect_resolves_context_without_ingress_metadata (bool replay)
           std::static_pointer_cast<test::session_disconnect_probe_spot_t> (spot->spot_instance);
         std::cerr << "Session disconnect public invocation without ingress metadata starts"
                   << std::endl;
-        const auto delivered =
-          spot_context_access_t::create (spot).handlers ().invoke_actor_packet (
-            rt::protocol::session_disconnected_packet_name, *typed_spot, *instance, provider,
-            serializers, body);
         const auto mismatched =
           spot_context_access_t::create (spot).handlers ().invoke_actor_packet (
             rt::protocol::session_disconnected_packet_name, *typed_spot, *instance, provider,
             serializers,
             zlink::message_t::from (rt::protocol::encode_session_disconnected (
               {zlink::routing_id_t::from ("session-owner").to_bytes (), 2, 8})));
+        if (!gateway.bound_session_route_async (actor).result ().value ())
+            return 8;
+        const auto delivered =
+          spot_context_access_t::create (spot).handlers ().invoke_actor_packet (
+            rt::protocol::session_disconnected_packet_name, *typed_spot, *instance, provider,
+            serializers, body);
         int unregistered = 9;
         const auto missing = spot_context_access_t::create (spot).handlers ().invoke_actor_packet (
           rt::protocol::session_disconnected_packet_name, *typed_spot, unregistered, provider,
           serializers, body);
         node->worker_executor->drain ();
-        const auto passed = delivered && delivered.value ().is_empty () && mismatched
+        const auto passed = !gateway.bound_session_route_async (actor).result ().value ()
+                                && delivered && delivered.value ().is_empty () && mismatched
                                 && mismatched.value ().is_empty () && callbacks->load () == 1
                                 && !missing
                                 && missing.error_kind () == framework_error_kind_t::not_found
@@ -336,7 +339,8 @@ int session_disconnect_resolves_context_without_ingress_metadata (bool replay)
     replay_handler->run ().result ().value ();
     replay_handler->cancel ();
     drain_spot_node_executors (*node);
-    const auto passed = began && !acknowledged_early && completed && completed.value ().is_empty ()
+    const auto passed = !gateway.bound_session_route_async (actor).result ().value () && began
+                            && !acknowledged_early && completed && completed.value ().is_empty ()
                             && callbacks->load () == 1 && terminals->load () == 1
                             && preserved_route->load (std::memory_order_acquire)
                             && node->actor_transfer_coordinator->pending_count () == 0

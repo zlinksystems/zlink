@@ -1543,9 +1543,9 @@ class spot_node_runtime_t
     task_t<zlink::submit_result_t>
     send_actor_leave_notification (zlink::routing_id_t target_node_rid,
                                    runtime::messaging::message_parts_t parts) const;
-    task_t<std::optional<std::uint64_t>>
-    resolve_spot_generation (const zlink::routing_id_t &target_node_rid,
-                             const spot_id_t &target_spot_id) const;
+    task_t<std::optional<spot_route_version_t>>
+    resolve_spot_version (const zlink::routing_id_t &target_node_rid,
+                          const spot_id_t &target_spot_id) const;
     // Canonical actorJoin(28) reaches this boundary without a stable type.
     // Read the target's Store Authority row here (not a cacheable routing
     // projection), alongside the Actor Authority fence/type resolution in

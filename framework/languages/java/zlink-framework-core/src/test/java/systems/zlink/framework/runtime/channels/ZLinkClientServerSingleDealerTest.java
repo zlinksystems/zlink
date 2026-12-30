@@ -35,6 +35,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -61,6 +62,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -756,39 +758,138 @@ final class ZLinkClientServerSingleDealerTest {
     }
 
     @Test
-    void pausedOrFullServerIsBypassedImmediatelyToHealthyServer() throws Exception {
-        EchoHandler.tag = "A";
-        EchoHandler.holdGate = null;
+    void pausedServerIsBypassedWhileBothServersAreReady() throws Exception {
+        try (Context ctx = Zlink.createContext();
+                RouterSocket routerA = ctx.createRouterSocket()) {
+            routerA.setRoutingId(RoutingId.from("paused-a"));
+            routerA.bind("tcp://127.0.0.1:*");
+            var options = new DefaultZLinkFrameworkOptions();
+            options.addClientServerChannel("pause")
+                    .client()
+                    .connect(routerA.options().lastEndpoint());
+            options.addClientServerChannel("pause")
+                    .server()
+                    .setBindHost("127.0.0.1")
+                    .listen()
+                    .setWeight(0)
+                    .addRequestHandler(TagBHandler.class, EchoReq.class, EchoRes.class);
 
-        DefaultZLinkFrameworkOptions srvAOpts = new DefaultZLinkFrameworkOptions();
-        srvAOpts.addClientServerChannel("bypass")
-                .server()
-                .setBindHost("127.0.0.1")
-                .listen()
-                .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
+            try (var runtime = start(options)) {
+                awaitStatus(
+                        runtime,
+                        "pause",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.isReady()
+                                        && st.targets().stream().anyMatch(t -> t.weight() == 0));
+                var dealer =
+                        ZLinkFrameworkRuntimeTestAccess.channels(runtime)
+                                .clientServerClientRuntime("pause")
+                                .dealer();
+                routerA.options().receiveFlowState(ReceiveFlowState.PAUSED);
+                // Only A is eligible. A small probe waits once the DEALER sees PAUSED.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    assertTrue(System.nanoTime() < deadline, "DEALER did not observe PAUSED");
+                    try (Message probe = Message.from("probe")) {
+                        var admission = dealer.sendDirect(probe);
+                        if (!ZLinkOneWayCalls.isImmediateAdmission(admission)) {
+                            assertTrue(admission.toCompletableFuture().cancel(false));
+                            break;
+                        }
+                    }
+                    Thread.sleep(10);
+                }
+                runtime.channelRuntimeOptions()
+                        .clientServerChannel("pause")
+                        .configureServerSocket()
+                        .weight(100);
+                awaitStatus(
+                        runtime,
+                        "pause",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.targets().stream().allMatch(t -> t.weight() == 100));
+                for (int i = 0; i < 10; i++) {
+                    EchoRes reply =
+                            runtime.client()
+                                    .requestToChannel("pause", new EchoReq("r" + i))
+                                    .timeout(Duration.ofSeconds(3))
+                                    .submit(EchoRes.class)
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+                    assertEquals("B:r" + i, reply.text());
+                }
+            }
+        }
+    }
+
+    @Test
+    void pausedOrFullServerIsBypassedImmediatelyToHealthyServer() throws Exception {
         DefaultZLinkFrameworkOptions srvBOpts = new DefaultZLinkFrameworkOptions();
         srvBOpts.addClientServerChannel("bypass")
                 .server()
                 .setBindHost("127.0.0.1")
                 .listen()
+                .setWeight(0)
                 .addRequestHandler(TagBHandler.class, EchoReq.class, EchoRes.class);
 
-        try (ZLinkFrameworkRuntime srvA = start(srvAOpts);
+        try (Context ctx = Zlink.createContext();
+                RouterSocket routerA = ctx.createRouterSocket();
                 ZLinkFrameworkRuntime srvB = start(srvBOpts)) {
-            String epA = srvA.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "bypass").endpoint();
+            routerA.setRoutingId(RoutingId.from("blocked-a"));
+            routerA.options().recvHwm(1);
+            routerA.options().peerWeight(100);
+            routerA.bind("tcp://127.0.0.1:*");
+            String epA = routerA.options().lastEndpoint();
             String epB = srvB.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "bypass").endpoint();
-
-            // Pause Server A's Core receive flow so its pipe stops admitting work.
-            ZLinkFrameworkRuntimeTestAccess.channels(srvA)
-                    .serverSocket("bypass")
-                    .setReceiveFlowState(ReceiveFlowState.PAUSED);
 
             DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
             cliOpts.addClientServerChannel("bypass").client().connect(epA).connect(epB);
 
             try (ZLinkFrameworkRuntime cli = start(cliOpts)) {
-                awaitStatus(cli, "bypass", st -> st.readyTargetCount() == 2);
-                // All requests must bypass paused Server A and complete via healthy Server B.
+                awaitStatus(
+                        cli,
+                        "bypass",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.targets().stream().anyMatch(t -> t.weight() == 0)
+                                        && st.targets().stream().anyMatch(t -> t.weight() == 100));
+
+                // Only the unread A can accept sends. Ignore transient stalls as TCP drains.
+                var dealer =
+                        ZLinkFrameworkRuntimeTestAccess.channels(cli)
+                                .clientServerClientRuntime("bypass")
+                                .dealer();
+                byte[] payload = new byte[64 * 1024];
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    assertTrue(System.nanoTime() < deadline, "A never backpressured the DEALER");
+                    try (Message probe = Message.from(payload)) {
+                        var admission = dealer.sendDirect(probe);
+                        if (ZLinkOneWayCalls.isImmediateAdmission(admission)) {
+                            continue;
+                        }
+                        var pending = admission.toCompletableFuture();
+                        try {
+                            pending.get(100, TimeUnit.MILLISECONDS);
+                        } catch (TimeoutException stillPending) {
+                            assertTrue(pending.cancel(false));
+                            break;
+                        }
+                    }
+                }
+
+                srvB.channelRuntimeOptions()
+                        .clientServerChannel("bypass")
+                        .configureServerSocket()
+                        .weight(100);
+                awaitStatus(
+                        cli,
+                        "bypass",
+                        st ->
+                                st.readyTargetCount() == 2
+                                        && st.targets().stream().allMatch(t -> t.weight() == 100));
                 for (int i = 0; i < 10; i++) {
                     EchoRes reply =
                             cli.client()
@@ -798,6 +899,12 @@ final class ZLinkClientServerSingleDealerTest {
                                     .toCompletableFuture()
                                     .get(3, TimeUnit.SECONDS);
                     assertEquals("B:r" + i, reply.text());
+                }
+                while (true) {
+                    try (Received observed = new Received()) {
+                        if (!routerA.recv(observed, RecvFlags.DONT_WAIT)) break;
+                        assertArrayEquals(payload, observed.singlePartOrThrow().toByteArray());
+                    }
                 }
             }
         }

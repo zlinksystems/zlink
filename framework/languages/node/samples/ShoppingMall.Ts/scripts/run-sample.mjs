@@ -47,6 +47,8 @@ let workDir;
 
 const children = [];
 const portLeases = new Map();
+// Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+const containerSetupSeconds = 60;
 const dockerCommandTimeoutMs = 10_000;
 const processExitPollIntervalMs = 50;
 const sampleProcessShutdownGracePeriodMs = 30_000;
@@ -315,7 +317,12 @@ async function startRedis() {
       return endpoint;
     } catch (error) {
       releasePortLease(port);
-      removeRedisAttempt(redisContainer, name);
+      // The daemon can publish the ID after the create client timed out.
+      const deadline = Date.now() + dockerCommandTimeoutMs;
+      while (!removeRedisAttempt(redisContainer, name) &&
+             error.cause?.code === 'ETIMEDOUT' && Date.now() < deadline) {
+        await sleep(250);
+      }
       redisContainer = undefined;
       if (!/address already in use|port is already allocated|Bind for .* failed/i.test(String(error))) {
         throw error;
@@ -411,10 +418,10 @@ function removeRedisAttempt(containerId, name) {
     ], { encoding: 'utf8', timeout: dockerCommandTimeoutMs, windowsHide: true });
     if (inspected.status === 0) exactId = inspected.stdout.trim();
   }
-  if (!/^[0-9a-f]{12,64}$/.test(exactId ?? '')) return;
-  spawnSync('docker', ['rm', '-fv', exactId], {
+  if (!/^[0-9a-f]{12,64}$/.test(exactId ?? '')) return false;
+  return spawnSync('docker', ['rm', '-fv', exactId], {
     stdio: 'ignore', timeout: dockerCommandTimeoutMs, windowsHide: true
-  });
+  }).status === 0;
 }
 
 function parseRunnerOptions(args) {
@@ -580,14 +587,19 @@ function run(executable, args, options = {}) {
 
 function command(executable, args) {
   const invocation = platformCommand(executable, args);
+  const setup = executable === 'docker' && ['create', 'start'].includes(args[0]);
   const result = spawnSync(invocation.executable, invocation.args, {
     encoding: 'utf8',
-    timeout: executable === 'docker' ? dockerCommandTimeoutMs : undefined,
+    timeout: setup ? containerSetupSeconds * 1000 : executable === 'docker' ? dockerCommandTimeoutMs : undefined,
+    killSignal: 'SIGKILL',
     windowsHide: true
   });
+  if (setup && result.error?.code === 'ETIMEDOUT') {
+    throw new Error(`Container ${args[0]} did not finish within ${containerSetupSeconds} seconds (exit=124)`, { cause: result.error });
+  }
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${executable} ${args.join(' ')} failed: ${result.stderr.trim()}`);
+    throw new Error(`${executable} ${args.join(' ')} failed (exit=${result.status}): ${result.stderr.trim()}`);
   }
   return result.stdout;
 }

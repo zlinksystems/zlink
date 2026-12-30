@@ -189,30 +189,42 @@ internal sealed class ZLinkActorInboundPipeline(
             : null;
         ArgumentNullException.ThrowIfNull(executor);
         var dispatches = new Task[frames.Count];
+        var settled = 0;
         try
         {
             for (var i = 0; i < frames.Count; i++)
             {
                 var frame = frames[i];
-                dispatches[i] = executor
-                    .ExecuteActorAsync(
-                        frame.Actor.ActorId,
-                        static async (_, state, ct) =>
-                        {
-                            using (state.Frame)
-                                await state
-                                    .Pipeline.DispatchFrameAsync(
-                                        state.Frame,
-                                        ct,
-                                        allowCapture: true
-                                    )
-                                    .ConfigureAwait(false);
-                        },
-                        new ScheduledFrame(this, frame),
-                        i == 0 && frames.ApplicationJobAdmission is not null,
-                        cancellationToken
-                    )
-                    .AsTask();
+                var scheduled = new ScheduledFrame(this, frame);
+                var transferred = i == 0 && frames.ApplicationJobAdmission is not null;
+                try
+                {
+                    var queued = scheduled.TrySubmit(executor, transferred, cancellationToken);
+                    if (queued is { } admitted)
+                    {
+                        dispatches[i] = admitted.AsTask();
+                        continue;
+                    }
+
+                    // A suffix can lose admission while the prefix still owns turns. Publish
+                    // their handoffs in order even if a prefix handler failed.
+                    for (; settled < i; settled++)
+                        await dispatches[settled]
+                            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    dispatches[i] = DispatchFrameAsync(
+                            frame,
+                            cancellationToken,
+                            allowCapture: true,
+                            unclaimed: executor
+                        )
+                        .AsTask();
+                    await dispatches[i].ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    settled = i + 1;
+                }
+                catch (Exception failure)
+                {
+                    dispatches[i] = Task.FromException(failure);
+                }
             }
 
             await Task.WhenAll(dispatches).ConfigureAwait(false);
@@ -307,7 +319,8 @@ internal sealed class ZLinkActorInboundPipeline(
             ValueTask
         >? completeCanonicalReplay = null,
         bool? relocationReplay = null,
-        bool callerOwnsDispatchTurn = false
+        bool callerOwnsDispatchTurn = false,
+        ZLinkSpotSerialExecutor? unclaimed = null
     )
     {
         using var flow = ZLinkFlowContext.Enter(
@@ -375,7 +388,12 @@ internal sealed class ZLinkActorInboundPipeline(
                 .ConfigureAwait(false);
             return;
         }
-        if (allowCapture && ingress.BlocksLocalDispatch && !frame.RouteContext.IsDirectRoute)
+        if (
+            allowCapture
+            && ingress.BlocksLocalDispatch
+            && !frame.RouteContext.IsDirectRoute
+            && ingress.Route.Route != ZLinkActorFrameRoute.MessageFollow
+        )
         {
             await CompleteMovingBoundaryAsync(frame, acknowledgeHandledFrame, cancellationToken)
                 .ConfigureAwait(false);
@@ -407,6 +425,23 @@ internal sealed class ZLinkActorInboundPipeline(
         )
         {
             acknowledgeHandledFrame?.Invoke();
+            return;
+        }
+
+        if (unclaimed is not null)
+        {
+            // Capture was cancelled while this frame waited. Only the original owner queue
+            // can start the handler, and only after admission has reopened.
+            var retry = new ScheduledFrame(this, frame).TrySubmit(
+                unclaimed,
+                false,
+                cancellationToken
+            );
+            if (retry is { } admitted)
+                await admitted.ConfigureAwait(false);
+            else
+                await CompleteMovingBoundaryAsync(frame, null, cancellationToken)
+                    .ConfigureAwait(false);
             return;
         }
 
@@ -538,32 +573,36 @@ internal sealed class ZLinkActorInboundPipeline(
                 .ConfigureAwait(false);
         }
         catch (ZLinkFrameworkException exception)
-            when (allowCapture && IsUnitSealRefusal(exception, state))
+            when (allowCapture
+                && exception.InnerException is ZLinkActorRuntimeState.RelocationAdmissionRefusal
+            )
         {
-            // The frame passed the arrival capture check before its unit
-            // sealed, then its turn was refused by the Actor handoff
-            // (NotFound) or by the sealed Spot (Rejected). Both are the same
-            // unit seal: hold the frame for the handoff when capture accepts
-            // it, otherwise end it at the moving boundary.
-            ZLinkActorHandoffCaptureResult retryCapture;
+            // The inner Actor mailbox can also lose the owner after the first projection.
             try
             {
-                retryCapture = state.Handoff.TryCapture(
+                var retry = state.Handoff.ProjectArrivalIngress(
+                    state.NativeActorRef,
                     frame,
                     runtime,
                     static (rt, fr) => EnsureRelocationReplyRoute(rt, fr)
                 );
+                if (
+                    retry.Capture == ZLinkActorHandoffCaptureResult.Captured
+                    || await RouteAwayFromCurrentActorAsync(
+                            state,
+                            retry.Route,
+                            frame,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return;
             }
             catch (ZLinkActorHandoffRejectedException)
             {
-                retryCapture = ZLinkActorHandoffCaptureResult.NotSealed;
+                // An incomplete fence cannot be retained.
             }
-            if (retryCapture == ZLinkActorHandoffCaptureResult.Captured)
-                return;
 
-            // A bound-session frame cannot be made durable because it has no
-            // owner lease fence. Requests receive an observable retry terminal;
-            // one-way sends have no reply contract and stop at this boundary.
             await CompleteMovingBoundaryAsync(frame, acknowledgeHandledFrame, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -726,18 +765,6 @@ internal sealed class ZLinkActorInboundPipeline(
             cancellationToken,
             frame.DirectReply
         );
-
-    private static bool IsUnitSealRefusal(
-        ZLinkFrameworkException exception,
-        ZLinkActorRuntimeState state
-    ) =>
-        exception.Kind switch
-        {
-            ZLinkFrameworkErrorKind.NotFound => state.Handoff.BlocksLocalDispatch,
-            ZLinkFrameworkErrorKind.Rejected => state.Handoff.BlocksLocalDispatch
-                || state.LiveActivation?.HasRelocationBarrier == true,
-            _ => false,
-        };
 
     private async ValueTask<bool> RouteAwayFromCurrentActorAsync(
         ZLinkActorRuntimeState state,
@@ -1141,7 +1168,27 @@ internal sealed class ZLinkActorInboundPipeline(
     private sealed record ScheduledFrame(
         ZLinkActorInboundPipeline Pipeline,
         ZLinkSpotActorFrame Frame
-    );
+    )
+    {
+        public ValueTask? TrySubmit(
+            ZLinkSpotSerialExecutor executor,
+            bool transferred,
+            CancellationToken cancellationToken
+        ) =>
+            executor.TryExecuteActorAsync(
+                Frame.Actor.ActorId,
+                static async (_, state, ct) =>
+                {
+                    using (state.Frame)
+                        await state
+                            .Pipeline.DispatchFrameAsync(state.Frame, ct, allowCapture: true)
+                            .ConfigureAwait(false);
+                },
+                this,
+                transferred,
+                cancellationToken
+            );
+    }
 }
 
 internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime runtime)

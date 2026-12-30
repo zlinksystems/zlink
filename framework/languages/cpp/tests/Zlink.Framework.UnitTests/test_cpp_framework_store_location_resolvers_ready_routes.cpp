@@ -293,21 +293,20 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     zlink::framework::serializer_registry_t serializers;
     runtime.bind_spot_mesh_transport (
       "mesh-instance",
-      [&] (const zlink::routing_id_t &node_rid, const std::string &spot_id,
-           std::uint64_t generation, zlink::framework::runtime::messaging::message_parts_t)
+      [&] (const zlink::routing_id_t &node_rid, const std::string &spot_id, auto version,
+           zlink::framework::runtime::messaging::message_parts_t)
         -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           if (node_rid.to_string () == "node-instance" && spot_id == "instance-spot"
-              && generation == 11)
+              && version.object_generation == 11)
               ++sends;
           co_return zlink::framework::result_t<void>::success ();
       },
-      [&] (const zlink::routing_id_t &node_rid, const std::string &spot_id,
-           std::uint64_t generation, zlink::framework::runtime::messaging::message_parts_t parts,
-           std::chrono::milliseconds)
+      [&] (const zlink::routing_id_t &node_rid, const std::string &spot_id, auto version,
+           zlink::framework::runtime::messaging::message_parts_t parts, std::chrono::milliseconds)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>> {
           if (node_rid.to_string () == "node-instance" && spot_id == "instance-spot"
-              && generation == 11)
+              && version.object_generation == 11)
               ++requests;
           auto header = envelope_codec.decode_header (parts).value ();
           header.kind = zlink::framework::runtime::messaging::message_kind_t::response;

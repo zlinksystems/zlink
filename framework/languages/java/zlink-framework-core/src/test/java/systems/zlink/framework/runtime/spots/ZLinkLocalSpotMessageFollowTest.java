@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +10,8 @@ import static systems.zlink.framework.runtime.spots.ZLinkRelocatedWorkFixture.*;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
@@ -19,6 +22,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
@@ -32,7 +36,9 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess.PendingRelay;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess.ReplyObserver;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotNodeTestAccess;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
@@ -55,12 +61,14 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
+import systems.zlink.framework.spots.ZLinkEntrySpotActorSendHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotActorRequestHandler;
+import systems.zlink.framework.spots.ZLinkSpotActorSendHandler;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
@@ -847,6 +855,169 @@ final class ZLinkLocalSpotMessageFollowTest {
         }
     }
 
+    private enum Destination {
+        LOCAL_SPOT,
+        REMOTE_SPOT,
+        MEMBER,
+        PER_ACTOR,
+        ARRIVALS,
+        CLAIM,
+        ENTRY
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "LOCAL_SPOT,false",
+        "LOCAL_SPOT,true",
+        "REMOTE_SPOT,false",
+        "REMOTE_SPOT,true",
+        "MEMBER,false",
+        "MEMBER,true",
+        "PER_ACTOR,false",
+        "PER_ACTOR,true",
+        "ARRIVALS,false",
+        "ARRIVALS,true",
+        "CLAIM,false",
+        "CLAIM,true",
+        "ENTRY,false",
+        "ENTRY,true"
+    })
+    void selectedSourceRouteAfterCommitRunsOnceAtTarget(Destination destination, boolean request)
+            throws Exception {
+        boolean actor =
+                destination != Destination.LOCAL_SPOT && destination != Destination.REMOTE_SPOT;
+        boolean perActor = destination == Destination.PER_ACTOR;
+        var backing = new ZLinkInMemoryLocationStore();
+        var sourceRecorder = new Recorder();
+        var targetRecorder = new Recorder();
+        try (var source =
+                host(options(perActor, SOURCE, backing, Duration.ofSeconds(30)), sourceRecorder)) {
+            if (destination != Destination.ENTRY) {
+                await(source.spotManager().getOrCreate(SPOT, "room").submit());
+                assertEquals(new Held(SOURCE, STATE), ask(source, SPOT, false, new Write(STATE)));
+            }
+            if (actor) {
+                await(source.actorManager().getOrCreate(ACTOR, "player").submit());
+                if (destination != Destination.ENTRY) {
+                    await(
+                            source.actorClient()
+                                    .requestToActor(ACTOR, new Join(SPOT))
+                                    .submit(String.class));
+                    await(sourceRecorder.oneWay("actor-joined"));
+                }
+            }
+            var sourceNode = ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH);
+            var sourceSpot =
+                    destination == Destination.ENTRY
+                            ? sourceNode.spotNode().entrySpot()
+                            : ZLinkJavaRawSpotNodeTestAccess.localSpot(sourceNode.spotNode(), SPOT);
+            var selected = new CompletableFuture<Void>();
+            var resumeArrivals = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            try (var other =
+                            host(
+                                    options(
+                                            perActor,
+                                            OTHER,
+                                            backing,
+                                            Duration.ofSeconds(30),
+                                            source),
+                                    new Recorder());
+                    var target =
+                            host(
+                                    options(
+                                            perActor,
+                                            TARGET,
+                                            backing,
+                                            Duration.ofSeconds(30),
+                                            source,
+                                            other),
+                                    targetRecorder);
+                    var ignored =
+                            ZLinkJavaRawSpotTestAccess.holdNextRoute(
+                                    sourceSpot, actor, selected, release)) {
+                awaitPeers(source, 2);
+                awaitPeers(other, 2);
+                try {
+                    var caller = destination == Destination.LOCAL_SPOT ? source : other;
+                    var pending =
+                            actor
+                                    ? (request
+                                            ? other.actorClient()
+                                                    .requestToActor(ACTOR, new Probe("selected"))
+                                                    .timeout(WAIT)
+                                                    .submit(String.class)
+                                            : other.actorClient()
+                                                    .sendToActor(ACTOR, new Probe("selected"))
+                                                    .submit())
+                                    : request
+                                            ? caller.route()
+                                                    .requestToSpot(SPOT, new Write("selected"))
+                                                    .inMesh(MESH)
+                                                    .timeout(WAIT)
+                                                    .submit(Held.class)
+                                            : caller.route()
+                                                    .sendToSpot(SPOT, new WriteOneWay("selected"))
+                                                    .inMesh(MESH)
+                                                    .submit();
+                    await(selected);
+                    if (destination == Destination.ARRIVALS || destination == Destination.CLAIM) {
+                        var start =
+                                destination == Destination.CLAIM
+                                        ? new CompletableFuture<Void>()
+                                        : resumeArrivals;
+                        systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess
+                                .holdArrival(
+                                        ZLinkFrameworkRuntimeTestAccess.actors(source),
+                                        ACTOR,
+                                        release,
+                                        start,
+                                        WAIT);
+                        if (destination == Destination.CLAIM)
+                            systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess
+                                    .holdClaim(
+                                            ZLinkFrameworkRuntimeTestAccess.actors(source),
+                                            start,
+                                            resumeArrivals,
+                                            WAIT);
+                    }
+                    assertRelocated(relocate(source));
+                    if (destination == Destination.LOCAL_SPOT
+                            || destination == Destination.REMOTE_SPOT) {
+                        assertEquals(0, source.activeSpotCount(MESH));
+                        assertNull(
+                                ZLinkJavaRawSpotNodeTestAccess.localSpot(
+                                        sourceNode.spotNode(), SPOT));
+                    }
+                    var replies = new AtomicInteger();
+                    try (var observed =
+                            new ReplyObserver(
+                                    ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH),
+                                    replies::incrementAndGet)) {
+                        release.complete(null);
+                        resumeArrivals.complete(null);
+                        var result = await(pending);
+                        var expected = new Held(TARGET, "selected");
+                        if (request) assertEquals(actor ? TARGET : expected, result);
+                        assertEquals(expected, await(targetRecorder.oneWay("selected")));
+                        assertEquals(1, targetRecorder.count("selected"));
+                        assertEquals(0, sourceRecorder.count("selected"));
+                        assertEquals(
+                                0,
+                                source.status()
+                                        .capacity()
+                                        .applicationJobQueue()
+                                        .queuedApplicationJobs());
+                        assertEquals(request ? 1 : 0, replies.get());
+                    }
+                } finally {
+                    release.complete(null);
+                    resumeArrivals.complete(null);
+                }
+            }
+        }
+    }
+
     @Test
     void queueRelocationRejectionOnSourceExecutesOnceOnTarget() throws Exception {
         var backing = new ZLinkInMemoryLocationStore();
@@ -1365,6 +1536,15 @@ final class ZLinkLocalSpotMessageFollowTest {
             ZLinkLocationStore store,
             Duration messageFollowDuration,
             ZLinkFrameworkRuntime... peers) {
+        return options(false, rid, store, messageFollowDuration, peers);
+    }
+
+    private static DefaultZLinkFrameworkOptions options(
+            boolean perActor,
+            String rid,
+            ZLinkLocationStore store,
+            Duration messageFollowDuration,
+            ZLinkFrameworkRuntime... peers) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureLocations().setMessageFollowDuration(messageFollowDuration);
         options.addLocationStore(store);
@@ -1385,7 +1565,14 @@ final class ZLinkLocalSpotMessageFollowTest {
                 PlayerFactory.class,
                 factory -> factory.recreateOnRelocation());
         objects.addSpotFactory(
-                "room", Room.class, factory -> factory.preserveStateWith(RoomState.class));
+                "room",
+                Room.class,
+                factory -> {
+                    if (perActor) {
+                        factory.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
+                        factory.recreateOnRelocation();
+                    } else factory.preserveStateWith(RoomState.class);
+                });
         objects.addInstanceSpotFactory(
                 "inst", Instance.class, factory -> factory.preserveStateWith(InstanceState.class));
         return options;
@@ -1399,7 +1586,11 @@ final class ZLinkLocalSpotMessageFollowTest {
 
     public record Join(String spotId) {}
 
-    public record Probe() {}
+    public record Probe(String value) {
+        public Probe() {
+            this("");
+        }
+    }
 
     public record FailRequest(String target) {}
 
@@ -1426,11 +1617,46 @@ final class ZLinkLocalSpotMessageFollowTest {
         }
     }
 
+    public static final class EntryProbeSendHandler
+            implements ZLinkEntrySpotActorSendHandler<Lobby, Player, Probe> {
+        @Override
+        public CompletionStage<Void> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, Probe probe) {
+            if (!probe.value().isEmpty())
+                spot.recorder.record(spot.context().nodeRid().toString(), probe.value());
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class EntryProbeHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, Probe, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Player actor, ZLinkMessageContext messageContext, Probe request) {
+            if (!request.value().isEmpty())
+                spot.recorder.record(spot.context().nodeRid().toString(), request.value());
+            return CompletableFuture.completedFuture(spot.context().nodeRid().toString());
+        }
+    }
+
+    public static final class ProbeSendHandler
+            implements ZLinkSpotActorSendHandler<Room, Player, Probe> {
+        @Override
+        public CompletionStage<Void> handle(
+                Room spot, Player actor, ZLinkMessageContext context, Probe probe) {
+            if (!probe.value().isEmpty())
+                spot.recorder.record(spot.context().nodeRid().toString(), probe.value());
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     public static final class ProbeHandler
             implements ZLinkSpotActorRequestHandler<Room, Player, Probe, String> {
         @Override
         public CompletionStage<String> handle(
                 Room spot, Player actor, ZLinkMessageContext messageContext, Probe request) {
+            if (!request.value().isEmpty())
+                spot.recorder.record(spot.context().nodeRid().toString(), request.value());
             return CompletableFuture.completedFuture(spot.context().nodeRid().toString());
         }
     }
@@ -1445,7 +1671,10 @@ final class ZLinkLocalSpotMessageFollowTest {
     public static final class Lobby implements ZLinkEntrySpot<Player> {
         private final ZLinkEntrySpotContext context;
 
+        private final Recorder recorder;
+
         public Lobby(ZLinkEntrySpotContext context, Recorder recorder) {
+            this.recorder = recorder;
             this.context = context;
             recorder.entry = context;
         }
@@ -1458,6 +1687,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         @Override
         public void configure() {
             context.handlers().addHandler(JoinHandler.class);
+            context.handlers().addHandler(EntryProbeHandler.class);
+            context.handlers().addHandler(EntryProbeSendHandler.class);
         }
 
         @Override
@@ -1491,6 +1722,7 @@ final class ZLinkLocalSpotMessageFollowTest {
             context.handlers().addHandler(RoomWrite.class);
             context.handlers().addHandler(RoomWriteSend.class);
             context.handlers().addHandler(ProbeHandler.class);
+            context.handlers().addHandler(ProbeSendHandler.class);
             context.handlers().addHandler(RoomFailureHandler.class);
             context.handlers().addHandler(PlayerFailureHandler.class);
         }

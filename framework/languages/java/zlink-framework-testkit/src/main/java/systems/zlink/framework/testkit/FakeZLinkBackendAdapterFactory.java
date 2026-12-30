@@ -2163,6 +2163,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
+        public CompletionStage<Void> releaseDisconnectedActor(
+                RoutingId sessionRid, String actorId, long generation, Duration timeout) {
+            return unbindActor(sessionRid, actorId).submit(timeout);
+        }
+
+        @Override
         public ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId) {
             record("unbindActor." + actorId);
             return timeout -> CompletableFuture.completedFuture(null);
