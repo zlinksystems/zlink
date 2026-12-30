@@ -112,11 +112,31 @@ struct instance_spot_retained_message_t
     mutable std::shared_ptr<task_completion_source_t<zlink::message_t>> completion;
 };
 
+struct spot_shutdown_deadline_t
+{
+    std::chrono::system_clock::time_point wall_time;
+    std::chrono::steady_clock::time_point monotonic_time;
+    std::stop_token signal;
+
+    std::stop_token signal_at (std::chrono::steady_clock::time_point now) const
+    {
+        if (signal.stop_requested () || now < monotonic_time)
+            return signal;
+        static const auto expired = [] {
+            std::stop_source source;
+            source.request_stop ();
+            return source.get_token ();
+        }();
+        return expired;
+    }
+};
+
 struct host_lifecycle_snapshot_t
 {
     framework_runtime_state_t phase = framework_runtime_state_t::preparing;
     std::optional<std::chrono::system_clock::time_point> shutdown_deadline;
     std::stop_token cleanup_cancellation;
+    std::optional<std::chrono::steady_clock::time_point> shutdown_at;
 };
 
 enum class handler_invocation_phase_t
@@ -151,8 +171,7 @@ class spot_node_builder_state_t
     std::map<std::string, spot_context_t> spot_contexts_by_id;
     std::atomic<bool> shutdown_closing_active{false};
     std::mutex shutdown_closing_mutex;
-    std::chrono::system_clock::time_point shutdown_closing_deadline{};
-    std::stop_token shutdown_closing_cancellation{};
+    spot_shutdown_deadline_t shutdown_closing_deadline{};
     std::mutex detached_relocation_mutex;
     std::uint64_t next_detached_relocation_id = 0;
     std::map<std::uint64_t, std::pair<std::string, task_t<bool>>> detached_relocation_cleanups;

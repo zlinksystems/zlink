@@ -124,8 +124,10 @@ void app_state_t::framework_assembly_t::bind_spot_runtime (
                 auto &operation = access->state->termination_operation;
                 std::lock_guard operation_lock (operation.mutex);
                 snapshot.shutdown_deadline = operation.deadline_at;
-                if (operation.started)
+                if (operation.started) {
                     snapshot.cleanup_cancellation = operation.cleanup_cancellation.get_token ();
+                    snapshot.shutdown_at = access->state->delays.stop_deadline ();
+                }
                 return snapshot;
             });
             spot_runtime.set_route_client (route_client);

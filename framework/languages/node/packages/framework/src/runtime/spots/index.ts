@@ -180,6 +180,7 @@ export {
 export { ZLinkPublicSpotManager, type ZLinkPublicSpotManagerOptions } from './spot-manager-public';
 
 export interface ZLinkSpotManagerOptions {
+  readonly getHostShutdownDeadline?: () => SpotClosingDeadline | undefined;
   readonly defaultRequestTimeoutMs?: number;
   readonly spotFactories: readonly Type<ZLinkSpot>[];
   readonly instanceSpotFactories?: ReadonlyMap<
@@ -475,7 +476,8 @@ export class DefaultZLinkSpotManager {
       admission: options.admission,
       statefulExecutionAllowed: options.statefulExecution?.admissionOpen,
       defaultRequestTimeoutMs: options.defaultRequestTimeoutMs,
-      getHostShutdownDeadline: (meshName) => this.hostShutdownDeadlines.get(meshName),
+      getHostShutdownDeadline: (meshName) =>
+        options.getHostShutdownDeadline?.() ?? this.hostShutdownDeadlines.get(meshName),
       leaveActor: (spotId, actor, signal, meshName) =>
         this.actorMembership.leaveActor(spotId, actor, signal, meshName),
       requestContextClose: (activation, objectGeneration, signal) =>

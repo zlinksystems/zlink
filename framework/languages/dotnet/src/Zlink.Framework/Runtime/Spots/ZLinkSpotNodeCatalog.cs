@@ -189,9 +189,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         ? ZLinkSpotCloseReason.HostShutdown
                         : ZLinkSpotCloseReason.ExplicitClose,
                     cancellationToken,
-                    closingDeadline: hostShutdown && runtime.ShutdownDeadlineToken is { } signal
-                        ? new ZLinkSpotClosingDeadline(deadline, default, signal)
-                        : null
+                    closingDeadline: hostShutdown ? runtime.ShutdownClosingDeadline : null
                 )
                 .ConfigureAwait(false);
             if (!closed)

@@ -394,17 +394,18 @@ internal sealed partial class ZLinkEntrySpotActivation
                     );
                     await activation
                         ._workers.DrainBeforeClosingAsync(() =>
-                            activation._runtime.TryGetShutdownClosingDeadline(out _, out _)
+                            activation._runtime.ShutdownClosingDeadline.HasValue
                         )
                         .ConfigureAwait(false);
-                    await deadline
+                    var closing = activation._runtime.ShutdownClosingDeadline ?? deadline;
+                    await closing
                         .RunAsync(
                             activation._runtime.Registration.TimeProvider,
                             signal =>
                                 ZLinkSpotClosingInvocation.InvokeAsync(
                                     activation.EntrySpot.OnClosingAsync,
                                     ZLinkSpotCloseReason.HostShutdown,
-                                    deadline.WallTime,
+                                    closing.WallTime,
                                     signal
                                 )
                         )

@@ -12,8 +12,49 @@ const {
   ZLinkRuntimeTaskRunner
 } = require('../../packages/framework/dist/runtime/execution');
 const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/workers');
+const { isDeadlineExceededError } = require('../../packages/framework/dist/runtime/abort');
 
 const MESH = 'spot-closing-workers-mesh';
+
+for (const expired of [false, true]) {
+  test(`Spot model §3.4 HostShutdown passes the ${expired ? 'expired' : 'active'} closing signal`, async () => {
+    const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    const { signal } = new AbortController();
+    const budget = expired ? 0 : 60_000;
+    const deadline = {
+      wallTime: new Date(Date.now() + budget),
+      at: performance.now() + budget,
+      signal
+    };
+    let received;
+    class ShutdownSpot {
+      async onClosing(context, cleanup) {
+        received = { context, cleanup };
+      }
+    }
+    const manager = new framework.DefaultZLinkSpotManager({
+      defaultRequestTimeoutMs: 5000,
+      detachedTaskRunner: createRunner(),
+      spotFactories: [ShutdownSpot],
+      workerRuntime: pool
+    });
+    try {
+      await manager.create(MESH, ShutdownSpot);
+      await manager.drainForShutdown(MESH, undefined, deadline);
+      assert.equal(received.context.reason, ZLinkSpotCloseReason.HostShutdown);
+      assert.equal(received.context.deadline.getTime(), deadline.wallTime.getTime());
+      assert.equal(received.cleanup.aborted, expired);
+      assert.equal(signal.aborted, false);
+      if (expired) {
+        assert.equal(isDeadlineExceededError(received.cleanup.reason), true);
+      } else {
+        assert.equal(received.cleanup, signal);
+      }
+    } finally {
+      await pool.stop();
+    }
+  });
+}
 
 function createDeferred() {
   let resolve;
@@ -25,12 +66,13 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
-function closeUserSpot(manager, meshName, spotId, signal) {
+function closeUserSpot(manager, meshName, spotId, { signal, committed } = {}) {
   return manager.closeUserWithAuthority(
     meshName,
     spotId,
     async (onCommitted) => {
       onCommitted();
+      committed?.resolve();
       return { release: async () => undefined };
     },
     signal
@@ -38,76 +80,66 @@ function closeUserSpot(manager, meshName, spotId, signal) {
 }
 
 function createRunner() {
-  return new ZLinkRuntimeTaskRunner(
-    new ZLinkRuntimeTaskErrorSink(),
-    new AbortController().signal
-  );
+  return new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal);
 }
 
-function createCpuGate(key) {
-  const gate = new Int32Array(new SharedArrayBuffer(12));
+async function startHeldCpuWorker(ctx, key) {
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  const started = 0;
+  const released = 1;
   setEnvironmentData(key, gate);
-  return {
-    gate,
-    async waitStarted() {
-      if (Atomics.load(gate, 0) === 0) {
-        await Atomics.waitAsync(gate, 0, 0, 5000).value;
-      }
-      assert.equal(Atomics.load(gate, 0), 1);
-    },
-    release() {
-      Atomics.store(gate, 1, 1);
-      Atomics.notify(gate, 1);
-    },
-    cleanup() {
-      this.release();
-      setEnvironmentData(key, undefined);
-    }
-  };
-}
 
-function makeCpuWork(key) {
-  return new Function(
-    `const gate = process.getBuiltinModule('worker_threads').getEnvironmentData(${JSON.stringify(key)});
-     Atomics.store(gate, 0, 1);
-     Atomics.notify(gate, 0);
-     Atomics.wait(gate, 1, 0, 8000);
-     Atomics.add(gate, 2, 1);
-     return 'cpu-done';`
-  );
+  function release() {
+    Atomics.store(gate, released, 1);
+    Atomics.notify(gate, released);
+  }
+
+  function cleanup() {
+    release();
+    Atomics.notify(gate, started);
+    setEnvironmentData(key, undefined);
+  }
+
+  try {
+    // The worker gets a copy of the environment at startup. Only the gate is shared.
+    const work = new Function(
+      `const gate = process.getBuiltinModule('worker_threads').getEnvironmentData(${JSON.stringify(key)});
+       Atomics.store(gate, ${started}, 1);
+       Atomics.notify(gate, ${started});
+       Atomics.wait(gate, ${released}, 0);
+       return 'cpu-done';`
+    );
+    const call = ctx.runCpuWorker(work).submit();
+    await Promise.race([
+      Atomics.waitAsync(gate, started, 0, 5000).value,
+      call.then(() => assert.fail('CPU worker completed before release'))
+    ]);
+    assert.equal(Atomics.load(gate, started), 1);
+    return { release, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 async function startHeldWorker(ctx, io, key) {
-  const cpuGate = io ? undefined : createCpuGate(key);
-  const ioStarted = createDeferred();
-  const ioRelease = createDeferred();
-  const callerAbort = new AbortController();
-  const workerCall = io
-    ? ctx
-        .runIoWorker(async () => {
-          ioStarted.resolve();
-          await ioRelease.promise;
-          return 'io-done';
-        })
-        .submit(callerAbort.signal)
-    : ctx.runCpuWorker(makeCpuWork(key)).submit(callerAbort.signal);
-  const rejected = assert.rejects(workerCall);
+  if (!io) return startHeldCpuWorker(ctx, key);
 
-  if (io) await ioStarted.promise;
-  else await cpuGate.waitStarted();
+  const started = createDeferred();
+  const release = createDeferred();
+  const callerAbort = new AbortController();
+  const call = ctx
+    .runIoWorker(async () => {
+      started.resolve();
+      await release.promise;
+      return 'io-done';
+    })
+    .submit(callerAbort.signal);
+  const rejected = assert.rejects(call);
+  await started.promise;
   callerAbort.abort();
   await rejected;
-
-  return {
-    release() {
-      ioRelease.resolve();
-      cpuGate?.release();
-    },
-    cleanup() {
-      ioRelease.resolve();
-      cpuGate?.cleanup();
-    }
-  };
+  return { release: release.resolve, cleanup: release.resolve };
 }
 
 for (const io of [false, true]) {
@@ -255,8 +287,12 @@ test(
       held = await startHeldWorker(ctx, true, 'e16-abort');
 
       const callerAbort = new AbortController();
-      const closePromise = closeUserSpot(manager, MESH, spot.spotId, callerAbort.signal);
-      await new Promise((resolve) => setImmediate(resolve));
+      const committed = createDeferred();
+      const closePromise = closeUserSpot(manager, MESH, spot.spotId, {
+        signal: callerAbort.signal,
+        committed
+      });
+      await committed.promise;
       assert.equal(closingCount, 0);
 
       callerAbort.abort();
@@ -550,6 +586,7 @@ test(
     const closingEntered = createDeferred();
     const closingFinish = createDeferred();
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
+    let shutdownDeadline;
     let observed;
     let ctx;
 
@@ -573,6 +610,7 @@ test(
       defaultRequestTimeoutMs: 5000,
       detachedTaskRunner: createRunner(),
       spotFactories: [ShutdownMidWaitSpot],
+      getHostShutdownDeadline: () => shutdownDeadline,
       workerRuntime: pool
     });
 
@@ -581,26 +619,29 @@ test(
       const spot = await manager.create(MESH, ShutdownMidWaitSpot);
       held = await startHeldWorker(ctx, true, 'e16-mid-wait');
 
-      const closePromise = closeUserSpot(manager, MESH, spot.spotId);
-      await new Promise((resolve) => setImmediate(resolve));
+      const committed = createDeferred();
+      const closePromise = closeUserSpot(manager, MESH, spot.spotId, { committed });
+      await committed.promise;
       assert.equal(observed, undefined);
 
-      // Host shutdown starts mid-wait with an already-expired deadline.
       const expiredController = new AbortController();
-      expiredController.abort();
-      const expiredWallTime = new Date(Date.now() - 1000);
-      const shutdownPromise = manager.drainForShutdown(MESH, undefined, {
+      const expiredWallTime = new Date();
+      shutdownDeadline = {
         wallTime: expiredWallTime,
+        at: performance.now(),
         signal: expiredController.signal
-      });
+      };
 
       held.release();
       await closingEntered.promise;
       assert.ok(observed);
+      assert.equal(observed.reason, ZLinkSpotCloseReason.ExplicitClose);
       assert.equal(observed.deadline.getTime(), expiredWallTime.getTime());
       assert.equal(observed.aborted, true);
+      assert.equal(expiredController.signal.aborted, false);
 
-      // Under HostShutdown §14, onClosing is still awaited even when deadline expired.
+      const shutdownPromise = manager.drainForShutdown(MESH, undefined, shutdownDeadline);
+      // Host relocation §14 awaits onClosing even after cancellation.
       let shutdownResolved = false;
       void shutdownPromise.then(() => {
         shutdownResolved = true;

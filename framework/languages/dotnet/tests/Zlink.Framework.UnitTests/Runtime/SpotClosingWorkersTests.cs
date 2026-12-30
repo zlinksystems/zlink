@@ -232,6 +232,53 @@ public sealed class SpotClosingWorkersTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostShutdown_supplies_the_closing_signal_at_callback_entry(bool expired)
+    {
+        var clock = new ManualTimeProvider();
+        var probe = new SpotProbe();
+        using var host = BuildHost(probe, clock: clock);
+        await host.StartAsync().WaitAsync(Wait);
+        try
+        {
+            var manager = host.Services.GetRequiredService<IZLinkSpotManager>();
+            await manager
+                .GetOrCreate("shutdown-signal", UserType)
+                .InMesh(Mesh)
+                .Request(ZLinkMessage.Empty)
+                .Timeout(Wait)
+                .Async();
+            using var cleanup = new CancellationTokenSource();
+            var budget = TimeSpan.FromSeconds(1);
+            var deadline = ZLinkSpotClosingDeadline.After(budget, clock) with
+            {
+                HostSignal = cleanup.Token,
+            };
+            if (expired)
+                clock.Advance(budget);
+
+            // Enter the real Spot lifecycle turn with a host-controlled signal.
+            // A public Shutdown arms its timer as soon as it publishes the deadline.
+            var framework = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var activation = Assert.Single(framework.GetSpotNodeRuntime(Mesh).Catalog.Spots);
+            await activation
+                .CloseAsync(ZLinkSpotCloseReason.HostShutdown, deadline, CancellationToken.None)
+                .AsTask()
+                .WaitAsync(Wait);
+            var record = probe.ClosingRecords["shutdown-signal"];
+            Assert.Equal(ZLinkSpotCloseReason.HostShutdown, record.Reason);
+            Assert.Equal(deadline.WallTime, record.Deadline);
+            Assert.Equal(expired, record.TokenCancelledAtEntry);
+            Assert.False(cleanup.IsCancellationRequested);
+        }
+        finally
+        {
+            await host.StopAsync().WaitAsync(Wait);
+        }
+    }
+
     [Fact]
     public async Task HostShutdown_starting_mid_wait_takes_over_deadline_and_cancellation()
     {
@@ -251,18 +298,29 @@ public sealed class SpotClosingWorkersTests
             using var worker = StartHeldWorker(probe.Contexts["mid-wait-spot"], io: true);
             await worker.WaitStartedAsync();
 
+            // Explicit Close must own the operation before Shutdown can join it.
+            var framework = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var activation = Assert.Single(framework.GetSpotNodeRuntime(Mesh).Catalog.Spots);
             var closeTask = manager.CloseAsync(spot.Spot).AsTask();
-            await Task.Delay(30);
+            Assert.True(SpinWait.SpinUntil(() => activation.HasCommittedClose, Wait));
             Assert.Equal(0, probe.ClosingCount("mid-wait-spot"));
 
+            var expired = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var registration =
+                framework.Registration.Locations.ShutdownDeadline.Token.Register(() =>
+                    expired.TrySetResult()
+                );
             var shutdownTask = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(80)).AsTask();
-            await Task.Delay(160);
+            await expired.Task.WaitAsync(Wait);
             Assert.Equal(0, probe.ClosingCount("mid-wait-spot"));
             Assert.False(shutdownTask.IsCompleted);
 
             worker.Release();
             await probe.ClosingEntered.Task.WaitAsync(Wait);
             var record = probe.ClosingRecords["mid-wait-spot"];
+            Assert.Equal(ZLinkSpotCloseReason.ExplicitClose, record.Reason);
             Assert.True(record.TokenCancelledAtEntry);
             Assert.True(record.Deadline <= record.CalledAt);
             Assert.False(shutdownTask.IsCompleted);
@@ -506,7 +564,11 @@ public sealed class SpotClosingWorkersTests
             })
             .Build();
 
-    private static IHost BuildHost(SpotProbe probe, TimeSpan? instanceIdleTimeout = null) =>
+    private static IHost BuildHost(
+        SpotProbe probe,
+        TimeSpan? instanceIdleTimeout = null,
+        TimeProvider? clock = null
+    ) =>
         new HostBuilder()
             .ConfigureServices(services =>
             {
@@ -514,6 +576,8 @@ public sealed class SpotClosingWorkersTests
                 services.AddZLinkFramework(options =>
                 {
                     options.UseTestLocationStore();
+                    if (clock is not null)
+                        options.UseTestTimeProvider(clock);
                     var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
                     if (instanceIdleTimeout is { } idle)
                         mesh.SetInstanceSpotIdleTimeout(idle);

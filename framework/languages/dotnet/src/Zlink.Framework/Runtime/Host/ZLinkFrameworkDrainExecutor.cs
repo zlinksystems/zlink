@@ -152,7 +152,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             var deadline = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + timeout;
             var wallTime = _timeProvider.GetUtcNow() + timeout;
             _shutdownAt = (wallTime, deadline);
-            _storeRegistration?.SetShutdownDeadlineWallTime(wallTime);
+            _storeRegistration?.SetShutdownDeadline(wallTime, deadline);
             if (!_shutdownFinished)
                 _shutdownDeadlineTimer = ZLinkDeadlineDelay.Schedule(
                     deadline,
