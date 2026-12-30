@@ -89,8 +89,9 @@ class gated_instance_spot_t final : public zlink::framework::instance_spot_t
     gated_instance_spot_t (zlink::framework::instance_spot_context_t context,
                            std::shared_ptr<creation_gate_t> gate,
                            std::atomic_int &initializations,
-                           std::atomic_int &received_events) :
-        _context (std::move (context)), _received_events (received_events)
+                           std::atomic_int &received_events,
+                           std::atomic_int &failed_requests) :
+        _context (std::move (context)), _received_events (received_events), _failed_requests (failed_requests)
     {
         ++initializations;
         gate->enter ();
@@ -111,12 +112,21 @@ class gated_instance_spot_t final : public zlink::framework::instance_spot_t
     framework_instance_spot_activation_fixture::traced_reply_t
     on_request (const framework_instance_spot_activation_fixture::traced_request_t &request)
     {
+        if (request.value == 42) {
+            ++_failed_requests;
+            throw zlink::framework::detail::with_failure_code (
+              zlink::framework::framework_exception_t (
+                zlink::framework::framework_error_kind_t::unavailable, "nested request failed"),
+              static_cast<std::uint32_t> (
+                wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+        }
         return {request.value + 1};
     }
 
   private:
     zlink::framework::instance_spot_context_t _context;
     std::atomic_int &_received_events;
+    std::atomic_int &_failed_requests;
 };
 
 class counted_instance_spot_t final : public zlink::framework::instance_spot_t
@@ -555,6 +565,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     std::atomic_int initializations_a{0};
     std::atomic_int initializations_b{0};
     std::atomic_int received_events{0};
+    std::atomic_int failed_requests{0};
     const auto make_app = [&] (std::string routing_id, const auto &gate, auto &initializations) {
         auto app = fw::app_t::create ();
         app.logging ().use_file (routing_id + ".flow").set_min_level (fw::log_level_t::debug);
@@ -572,9 +583,9 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
           .set_default_request_timeout (500ms)
           .add_instance_spot_factory<gated_instance_spot_t> (
             "gated-player",
-            [gate, &initializations, &received_events] (fw::instance_spot_context_t context) {
+            [gate, &initializations, &received_events, &failed_requests] (fw::instance_spot_context_t context) {
                 return std::make_shared<gated_instance_spot_t> (std::move (context), gate,
-                                                                initializations, received_events);
+                                                                initializations, received_events, failed_requests);
             },
             [] (auto &factory) { factory.disable_relocation (); });
         return app;
@@ -761,6 +772,19 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     }
     EXPECT_EQ (3, initializations_a + initializations_b);
     EXPECT_EQ (3, received_events.load ());
+
+    const auto failed = client_a.request_to_spot ("terminal-request", traced_request_t{42})
+                          .instance_spot ("gated-player")
+                          .in_mesh ("creating-follow")
+                          .timeout (5s)
+                          .async<traced_reply_t> ()
+                          .result_for (6s);
+    ASSERT_TRUE (failed);
+    ASSERT_FALSE (*failed);
+    ASSERT_TRUE (failed->error ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed->error ()->kind ());
+    EXPECT_STREQ ("nested request failed", failed->error ()->what ());
+    EXPECT_EQ (1, failed_requests.load ());
 }
 
 // Spot address messaging §5: a request completes terminal-once. A fence refusal
