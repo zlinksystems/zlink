@@ -124,6 +124,86 @@ final class ZLinkActorMultiMeshTest {
     }
 
     @Test
+    void sessionOwnerFenceGovernsConnectionClose() throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+        var connected = new CompletableFuture<ZLinkSessionContext>();
+        SESSION_CONNECTED.set(connected);
+        try (var source = startPeer(store, "source-node", true);
+                var target = startPeer(store, "target-node", true)) {
+            var actor =
+                    assertInstanceOf(
+                                    ZLinkActorCreateResult.Created.class,
+                                    await(
+                                            target.actorManager()
+                                                    .create("fenced-session", "second-allowed")
+                                                    .inMesh("second")
+                                                    .submit()))
+                            .actor();
+            var endpoint =
+                    java.net.URI.create(
+                            source.listenerStatus(
+                                            ZLinkListenerKind.STREAM,
+                                            "actor-multi-mesh-source-node")
+                                    .endpoint());
+            var owner = ZLinkFrameworkRuntimeTestAccess.meshNode(source, "second");
+            var node = ZLinkFrameworkRuntimeTestAccess.meshNode(target, "second").spotNode();
+            var ref = ZLinkActorRuntimeTestAccess.actorRef(target.actors(), actor.actorId());
+            try (var client = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                client.setSoTimeout(5000);
+                var session = await(connected);
+                var bindings =
+                        source.sessionActors(
+                                "actor-multi-mesh-source-node", session.routingId().orElseThrow());
+                await(bindings.bind(actor));
+                assertBindingControls(client);
+                var route = node.boundSessionRoute(ref).orElseThrow();
+                var current = owner.localSessionOwner().orElseThrow();
+                assertEquals(current.ownerId(), route.sessionOwnerId());
+                var changed =
+                        new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                current.sourceNodeRid(),
+                                current.sourceNodeGeneration(),
+                                current.ownerId() + "-next",
+                                current.ownerLeaseGeneration());
+                owner.clearLocalOwnerFence();
+                owner.confirmLocalOwnerFence(changed);
+                try {
+                    assertEquals(changed, owner.localSessionOwner().orElseThrow());
+                    assertFailure(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            node.closeActorBoundSessionAsync(ref, Duration.ofSeconds(5)));
+                    assertEquals(route, node.boundSessionRoute(ref).orElseThrow());
+                    assertTrue(await(target.actorManager().destroy(actor)));
+                    await(
+                            ZLinkActorRuntimeTestAccess.awaitTeardown(
+                                    target.actors(), actor.actorId()));
+                    assertTrue(node.boundSessionRoute(ref).isEmpty());
+                    assertEquals(changed, owner.localSessionOwner().orElseThrow());
+                } finally {
+                    owner.clearLocalOwnerFence();
+                    owner.confirmLocalOwnerFence(current);
+                }
+                // Reading the next binding's controls proves the original connection is live.
+                var next =
+                        assertInstanceOf(
+                                        ZLinkActorCreateResult.Created.class,
+                                        await(
+                                                target.actorManager()
+                                                        .create(
+                                                                "next-session-actor",
+                                                                "second-allowed")
+                                                        .inMesh("second")
+                                                        .submit()))
+                                .actor();
+                await(bindings.bind(next));
+                assertBindingControls(client);
+            }
+        } finally {
+            SESSION_CONNECTED.compareAndSet(connected, null);
+        }
+    }
+
+    @Test
     void localSessionBindingEndsWithActor() throws Exception {
         assertSessionBindingEndsWithActor(false);
     }

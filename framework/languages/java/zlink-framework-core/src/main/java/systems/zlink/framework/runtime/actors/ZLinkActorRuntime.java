@@ -3381,8 +3381,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         var terminal =
                 requested.exceptionallyCompose(
                         failure -> {
-                            // An absent Session route is terminal. Destroy retires the Actor's
-                            // own binding even when the disconnect turn has not run (§5).
+                            // §5: destroy retires its own binding without retrying a missing
+                            // route, a different owner fence or a replaced binding. All three
+                            // return ROUTE_NOT_CONNECTED. An application close keeps that error.
                             if (unwrap(failure) instanceof ZLinkFrameworkException error
                                     && error.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
                                     && ZLinkRequestFailureMapping.causeCode(error)
