@@ -6,6 +6,7 @@ const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkChannelSocketRegistry
 } = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
+const { ZLinkNodeBackendAdapterFactory } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
 const {
   decodeChannelEnvelope,
   encodeChannelReplyParts,
@@ -23,6 +24,22 @@ async function waitUntil(predicate, timeoutMs = 5_000, describeFailure) {
   throw new Error(`Timed out waiting for condition.${detail}`);
 }
 
+function observeDealer(onCreate) {
+  const {
+    ZLinkNodeBackendAdapterFactory
+  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const adapter = factory.createChannelAdapter();
+  const createDealer = adapter.createDealerSocket.bind(adapter);
+  adapter.createDealerSocket = (context) => {
+    const dealer = createDealer(context);
+    onCreate(dealer.nativeInstance);
+    return dealer;
+  };
+  factory.createChannelAdapter = () => adapter;
+  return factory;
+}
+
 test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and sends 0x02 business records', async () => {
   const ctx = zlink.createContext();
   const r1 = zlink.createRouterSocket(ctx);
@@ -37,32 +54,7 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
   const ep2 = r2.options.lastEndpoint;
 
   let dealerCreations = 0;
-  const {
-    ZLinkNodeBackendAdapterFactory
-  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
-  const realFactory = new ZLinkNodeBackendAdapterFactory();
-  const countingFactory = {
-    createTopicMessage: () => realFactory.createTopicMessage(),
-    createMeshAdapter: () => realFactory.createMeshAdapter(),
-    createStreamAdapter: () => realFactory.createStreamAdapter(),
-    createMonitoringAdapter: () => realFactory.createMonitoringAdapter(),
-    createChannelAdapter() {
-      const inner = realFactory.createChannelAdapter();
-      return {
-        ...inner,
-        createContext: () => inner.createContext(),
-        createTopicMessage: () => inner.createTopicMessage(),
-        createRouterSocket: (c) => inner.createRouterSocket(c),
-        createPublisherSocket: (c) => inner.createPublisherSocket(c),
-        createSubscriberSocket: (c) => inner.createSubscriberSocket(c),
-        createReadablePoller: (s) => inner.createReadablePoller(s),
-        createDealerSocket(c) {
-          dealerCreations += 1;
-          return inner.createDealerSocket(c);
-        }
-      };
-    }
-  };
+  const countingFactory = observeDealer(() => { dealerCreations += 1; });
 
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -144,6 +136,291 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
     r1.close();
     r2.close();
     ctx.close();
+  }
+});
+
+test('automatic endpoint removal prevents Core reconnect after same-port listener restart', async () => {
+  const context = zlink.createContext();
+  const router1 = zlink.createRouterSocket(context);
+  router1.options.linger = 0;
+  router1.setRoutingId(zlink.RoutingId.from('restart-server-1'));
+  router1.peerWeight = 100;
+  router1.bind('tcp://127.0.0.1:0');
+  const endpoint = router1.options.lastEndpoint;
+  const registration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } }, },
+    locations: { useInMemoryStores: true }
+  });
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const channelAdapter = factory.createChannelAdapter();
+  const backendContext = channelAdapter.createContext();
+  const nativeMonitoringAdapter = factory.createMonitoringAdapter();
+  let emitMonitor;
+  const monitoringAdapter = {
+    openSocketMonitor(socket) {
+      const nativeMonitor = nativeMonitoringAdapter.openSocketMonitor(socket);
+      let handler;
+      nativeMonitor.onEvent((event) => handler?.(event));
+      emitMonitor = (event) => handler?.(event);
+      return {
+        nativeInstance: nativeMonitor.nativeInstance,
+        onEvent(next) { handler = next; },
+        drain() { return nativeMonitor.drain(); },
+        async dispose() { await nativeMonitor.dispose(); }
+      };
+    }
+  };
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    channelAdapter,
+    backendContext,
+    monitoringAdapter
+  );
+  const descriptor = {
+    channelName: 'orders', serverRid: 'restart-server-1', lifecycleGeneration: 1n,
+    descriptorRevision: 1n, endpoint, weight: 100,
+    state: framework.ZLinkFrameworkRuntimeState.Serving, securityIdentity: 'default',
+    ownerId: 'owner-1', leaseGeneration: 1n, updatedAt: new Date()
+  };
+  const connected = () => sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()
+    .some((attempt) => attempt.endpoint === endpoint && attempt.state === zlink.ConnectionAttemptState.Connected);
+  let disconnected = false;
+  const monitor = sockets.clientServerMonitoringSource('orders');
+  monitor.onEvent((event) => {
+    if (event.nativeEvent === framework.ZLinkSocketNativeEventType.Disconnected) disconnected = true;
+  });
+  let router2;
+  try {
+    sockets.replaceAutomaticClientServerDescriptors('orders', [descriptor]);
+    await waitUntil(connected, 2_000, () => JSON.stringify(sockets.clientServerClientChannel('orders').dealer.connectionAttemptsSnapshot()));
+    const clientChannel = sockets.clientServerClientChannel('orders');
+    await waitUntil(() => clientChannel.peersByEndpoint.has(endpoint), 2_000);
+    emitMonitor({
+      nativeEvent: framework.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'restart-server-1',
+      remoteAddr: endpoint,
+      localAddr: '',
+      value: 0n,
+      connectionId: clientChannel.peersByEndpoint.get(endpoint).connectionId
+    });
+    await waitUntil(() => sockets.clientServerActiveTargets('orders')[0]?.weight === 0, 2_000, () => JSON.stringify({ targets: sockets.clientServerActiveTargets('orders'), peers: [...sockets.clientServerClientChannel('orders').peersByEndpoint] }, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+    sockets.replaceAutomaticClientServerDescriptors('orders', []);
+    assert.equal(sockets.clientServerAutomaticDescriptors('orders').length, 0);
+    assert.equal(connected(), true, 'descriptor removal keeps the live zero-weight connection for its final reply');
+    router1.close();
+    await waitUntil(() => disconnected, 2_000);
+    sockets.replaceAutomaticClientServerDescriptors('orders', []);
+    assert.equal(connected(), false, 'the next reconciliation removes the registration after Core disconnects');
+    assert.equal(
+      sockets
+        .clientServerClientChannel('orders')
+        .dealer.connectionAttemptsSnapshot()
+        .some((attempt) => attempt.endpoint === endpoint),
+      false,
+      'the removed endpoint has no retry registration'
+    );
+    router2 = zlink.createRouterSocket(context);
+    router2.options.linger = 0;
+    router2.setRoutingId(zlink.RoutingId.from('restart-server-2'));
+    router2.bind(endpoint);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(connected(), false, 'same-port listener restart must not restore a removed endpoint');
+    assert.equal(
+      sockets
+        .clientServerClientChannel('orders')
+        .dealer.connectionAttemptsSnapshot()
+        .some((attempt) => attempt.endpoint === endpoint),
+      false,
+      'the removed endpoint remains absent from retry registration after the restart window'
+    );
+  } finally {
+    await monitor.dispose();
+    await sockets.dispose();
+    router2?.close();
+    router1.close();
+    backendContext.shutdown();
+    context.close();
+  }
+});
+
+test('owner lease release removes only that automatic Server and subsequent requests use the other Ready Server', async () => {
+  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const makeServer = (routingId, serverName, ownerLeaseTtlMs) => {
+    const registration = framework.createFrameworkRegistration({
+      channels: {
+        orders: {
+          server: { bind: 'tcp://127.0.0.1:0', routingId, weight: 100 },
+          requestHandlers: [{ packetName: 'Ping', handler: { handle: payload => ({ serverName, id: payload.id }) } }]
+        }
+      },
+      locations: {
+        storeInstance: providerStore,
+        options: { ownerLeaseTtlMs }
+      }
+    });
+    return new framework.ZLinkFrameworkRuntimeHost({ registration });
+  };
+  const serverA = makeServer('srv-lease-a', 'A', 30_000);
+  const serverB = makeServer('srv-lease-b', 'B', 60_000);
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: {
+      storeInstance: providerStore,
+      options: { ownerLeaseTtlMs: 60_000, pollingIntervalMs: 25 }
+    }
+  });
+  const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
+  await serverA.start();
+  await serverB.start();
+  await clientHost.start();
+  const client = new framework.DefaultZLinkRouteClient(
+    clientRegistration,
+    clientHost.routeTransport,
+    undefined,
+    clientHost.channelTransport
+  );
+  try {
+    await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+    class Ping {
+      constructor(id) { this.id = id; }
+    }
+    const clientStore = clientHost.locationOwner.currentStores.clientServerStore;
+    const rows = (await clientStore.listClientServers('orders')).items;
+    assert.equal(rows.length, 2);
+    const rowA = rows.find(row => row.serverRid === 'srv-lease-a');
+    assert.ok(rowA);
+
+    const ownerLeaseStore = clientHost.locationOwner.currentStores.ownerLeaseStore;
+    const ownerLease = await ownerLeaseStore.readOwnerLease(rowA.ownerId);
+    assert.equal(ownerLease.kind, 'found');
+    assert.equal(await ownerLeaseStore.releaseOwnerLease(ownerLease.token), 'released');
+    assert.equal((await ownerLeaseStore.renewOwnerLease(ownerLease.token, 30_000)).kind, 'stale');
+    assert.equal((await ownerLeaseStore.readOwnerLease(rowA.ownerId)).kind, 'missing');
+    const stillStored = (await clientStore.listClientServers('orders')).items;
+    assert.ok(stillStored.some(row => row.serverRid === 'srv-lease-a'), 'lease release leaves its descriptor row in Store');
+    await waitUntil(() => {
+      const snapshot = clientHost.clientServerRuntime.snapshot('orders');
+      const readyTargets = snapshot.targets.filter(
+        (target) => target.state === framework.ZLinkPeerState.Ready
+      );
+      return (
+        snapshot.readyTargetCount === 1 &&
+        readyTargets.length === 1 &&
+        readyTargets[0].nodeRid === 'srv-lease-b' &&
+        !snapshot.targets.some((target) => target.nodeRid === 'srv-lease-a')
+      );
+    }, 5_000, () => JSON.stringify(clientHost.clientServerRuntime.snapshot('orders'), (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+    const converged = clientHost.clientServerRuntime.snapshot('orders');
+    assert.deepEqual(
+      converged.targets
+        .filter((target) => target.state === framework.ZLinkPeerState.Ready)
+        .map((target) => target.nodeRid),
+      ['srv-lease-b']
+    );
+    assert.equal(
+      converged.targets.some((target) => target.nodeRid === 'srv-lease-a'),
+      false,
+      'A is removed from the client registration'
+    );
+    assert.ok(
+      (await clientStore.listClientServers('orders')).items.some(
+        (row) => row.serverRid === 'srv-lease-a'
+      ),
+      'the original A row remains in Store after lease release'
+    );
+    for (let id = 0; id < 4; id += 1) {
+      assert.deepEqual(
+        await client.requestToChannel('orders', new Ping(id)).timeout(2_000).submit(),
+        { serverName: 'B', id }
+      );
+    }
+  } finally {
+    await clientHost.stop();
+    await serverA.stop();
+    await serverB.stop();
+  }
+});
+
+test('same-endpoint automatic descriptor replacement keeps the connection and the replacement Server receives a request', async () => {
+  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const makeServer = (routingId, generation) => {
+    const registration = framework.createFrameworkRegistration({
+      channels: {
+        orders: {
+          server: { bind: `tcp://127.0.0.1:${generation === 1 ? 0 : port}`, routingId, weight: 100 },
+          requestHandlers: [{ packetName: 'Ping', handler: { handle: payload => ({ generation, id: payload.id }) } }]
+        }
+      },
+      locations: { storeInstance: providerStore }
+    });
+    return new framework.ZLinkFrameworkRuntimeHost({ registration });
+  };
+  const serverA = makeServer('srv-same-endpoint-a', 1);
+  await serverA.start();
+  const endpoint = serverA.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
+  const port = Number(endpoint.slice(endpoint.lastIndexOf(':') + 1));
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { storeInstance: providerStore, options: { pollingIntervalMs: 10 } }
+  });
+  let disconnectCalls = 0;
+  class DisconnectTrackingFactory extends ZLinkNodeBackendAdapterFactory {
+    createChannelAdapter() {
+      const adapter = super.createChannelAdapter();
+      const createDealerSocket = adapter.createDealerSocket.bind(adapter);
+      adapter.createDealerSocket = (context) => {
+        const dealer = createDealerSocket(context);
+        const disconnect = dealer.disconnect.bind(dealer);
+        dealer.disconnect = (...args) => {
+          disconnectCalls += 1;
+          return disconnect(...args);
+        };
+        return dealer;
+      };
+      return adapter;
+    }
+  }
+  const clientHost = new framework.ZLinkFrameworkRuntimeHost(
+    { registration: clientRegistration },
+    { backendAdapterFactory: new DisconnectTrackingFactory() }
+  );
+  await clientHost.start();
+  const client = new framework.DefaultZLinkRouteClient(
+    clientRegistration,
+    clientHost.routeTransport,
+    undefined,
+    clientHost.channelTransport
+  );
+  let serverB;
+  try {
+    class Ping {
+      constructor(id) { this.id = id; }
+    }
+    await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').isReady);
+    assert.deepEqual(await client.requestToChannel('orders', new Ping(1)).timeout(2_000).submit(), { generation: 1, id: 1 });
+    await serverA.stop();
+    serverB = makeServer('srv-same-endpoint-b', 2);
+    await serverB.start();
+    await waitUntil(async () => {
+      const stored = (
+        await clientHost.locationOwner.currentStores.clientServerStore.listClientServers('orders')
+      ).items;
+      return (
+        stored.some((row) => row.serverRid === 'srv-same-endpoint-b') &&
+        !stored.some((row) => row.serverRid === 'srv-same-endpoint-a')
+      );
+    }, 5_000);
+    await waitUntil(() => {
+      const snapshot = clientHost.clientServerRuntime.snapshot('orders');
+      return snapshot.readyTargetCount === 1 && snapshot.targets.some(target => target.nodeRid === 'srv-same-endpoint-b');
+    });
+    assert.equal(disconnectCalls, 0, 'same-endpoint Store replacement does not disconnect the dealer');
+    assert.deepEqual(await client.requestToChannel('orders', new Ping(2)).timeout(2_000).submit(), { generation: 2, id: 2 });
+  } finally {
+    await clientHost.stop();
+    await serverA.stop();
+    if (serverB !== undefined) await serverB.stop();
   }
 });
 
@@ -495,6 +772,53 @@ test('In-flight server disconnect finishes that request with Unavailable (not No
   }
 });
 
+test('PAUSED server is bypassed while both servers are ready', async (t) => {
+  const ctx = zlink.createContext();
+  const routerA = zlink.createRouterSocket(ctx);
+  t.after(() => {
+    routerA.close();
+    ctx.close();
+  });
+  routerA.setRoutingId(zlink.RoutingId.from('paused-A'));
+  routerA.bind('tcp://127.0.0.1:0');
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        client: { manualConnections: [routerA.options.lastEndpoint] },
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'healthy-B' },
+        requestHandlers: [{ packetName: 'Ping', handler: { handle: ({ n }) => ({ from: 'B', n }) } }]
+      }
+    }
+  });
+  let monitor;
+  const backendAdapterFactory = observeDealer((dealer) => {
+    // Read the DEALER's existing monitor without consuming its events.
+    const open = dealer.monitorOpen.bind(dealer);
+    dealer.monitorOpen = (...args) => {
+      monitor = open(...args);
+      return monitor;
+    };
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, { backendAdapterFactory });
+  await host.start();
+  t.after(() => host.stop());
+  const client = new framework.DefaultZLinkRouteClient(
+    registration, host.routeTransport, undefined, host.channelTransport
+  );
+  class Ping {
+    constructor(n) { this.n = n; }
+  }
+
+  await waitUntil(() => host.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+  routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
+  await waitUntil(() => monitor.status().flowPausedConnections === 1n);
+  for (let n = 1; n <= 10; n++) {
+    const reply = await client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+    assert.deepEqual(reply, { from: 'B', n });
+  }
+  assert.equal(host.clientServerRuntime.snapshot('orders').readyTargetCount, 2);
+});
+
 test('Blocked server is bypassed to healthy server and unsolicited server push logs protocol error without disconnecting', async () => {
   const ctx = zlink.createContext();
   const routerA = zlink.createRouterSocket(ctx);
@@ -503,6 +827,9 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   routerB.options.linger = 0;
   routerA.setRoutingId(zlink.RoutingId.from('srv-block-A'));
   routerB.setRoutingId(zlink.RoutingId.from('srv-block-B'));
+  routerA.options.recvHwm = 1n;
+  routerA.options.peerWeight = 100;
+  routerB.options.peerWeight = 0;
   routerA.bind('tcp://127.0.0.1:0');
   routerB.bind('tcp://127.0.0.1:0');
   const epA = routerA.options.lastEndpoint;
@@ -516,7 +843,11 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       }
     }
   });
-  const cliHost = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  let dealer;
+  const cliHost = new framework.ZLinkFrameworkRuntimeHost(
+    { registration },
+    { backendAdapterFactory: observeDealer(socket => { dealer = socket; }) }
+  );
   await cliHost.start();
   cliHost.errorSink.onRuntimeTaskException(({ error }) => {
     runtimeErrors.push(error);
@@ -535,34 +866,60 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   }
 
   try {
-    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').readyTargetCount === 2);
+    const readyWithB = (weight) => {
+      const status = cliHost.clientServerRuntime.snapshot('orders');
+      return status.readyTargetCount === 2 &&
+        status.targets.some(t => t.nodeRid === 'srv-block-A' && t.weight === 100) &&
+        status.targets.some(t => t.nodeRid === 'srv-block-B' && t.weight === weight);
+    };
+    await waitUntil(() => readyWithB(0));
 
-    // Pause Server A receive flow -> Core bypasses A and routes to healthy Server B.
-    routerA.setReceiveFlowState(zlink.ReceiveFlowState.PAUSED);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Only the unread A can accept sends. Ignore transient stalls as TCP drains.
+    const probe = Buffer.alloc(64 * 1024);
+    const deadline = Date.now() + 5_000;
+    let pending;
+    while (true) {
+      assert.ok(Date.now() < deadline, 'A never backpressured the DEALER');
+      const { result, admitted } = dealer.send().message(probe).submit();
+      if (result === zlink.SubmitResult.Ok) {
+        await admitted;
+        continue;
+      }
+      assert.equal(result, zlink.SubmitResult.Backpressured);
+      const stalled = await Promise.race([
+        admitted.then(() => false),
+        new Promise(resolve => setTimeout(() => resolve(true), 100))
+      ]);
+      if (stalled) {
+        pending = admitted;
+        break;
+      }
+    }
 
     const received = new zlink.Received();
-    let clientRidFromB;
     try {
-      const reqPromise = client.requestToChannel('orders', new Ping(1)).timeout(3_000).submit();
-      reqPromise.catch(() => undefined);
-      const deadline = Date.now() + 2_000;
-      while (Date.now() < deadline) {
-        if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
-          clientRidFromB = received.routingId;
-          const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
-          const replyParts = encodeChannelReplyParts(
-            env.header,
-            { from: 'B', n: 1 },
-            undefined,
-            'record'
-          );
-          routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5));
+      routerB.options.peerWeight = 100;
+      await waitUntil(() => readyWithB(100));
+      // The binding retries the pending probe when B gains weight. Drain it before requests.
+      await Promise.all([
+        pending,
+        waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000)
+      ]);
+      const clientRidFromB = received.routingId;
+
+      async function requestViaB(n) {
+        const request = client.requestToChannel('orders', new Ping(n)).timeout(3_000).submit();
+        request.catch(() => undefined);
+        await waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000);
+        const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
+        assert.equal(env.header.kind, 1);
+        const replyParts = encodeChannelReplyParts(env.header, { from: 'B', n }, undefined, 'record');
+        routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
+        assert.deepEqual(await request, { from: 'B', n });
       }
-      assert.deepEqual(await reqPromise, { from: 'B', n: 1 });
+
+      for (let n = 1; n <= 10; n++) await requestViaB(n);
+      assert.ok(readyWithB(100));
 
       // Push an unsolicited DATA frame from Server B to Client DEALER -> Client reports ProtocolError and stays connected.
       assert.ok(clientRidFromB !== undefined);
@@ -578,24 +935,11 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       );
 
       // Follow-up request on the SAME connection succeeds (connection was NOT closed).
-      const req2 = client.requestToChannel('orders', new Ping(2)).timeout(3_000).submit();
-      req2.catch(() => undefined);
-      const deadline2 = Date.now() + 2_000;
-      while (Date.now() < deadline2) {
-        if (routerB.recv(received, zlink.RecvFlags.DontWait)) {
-          const env = decodeChannelEnvelope([], undefined, false, true, received.parts[0].data());
-          const replyParts = encodeChannelReplyParts(
-            env.header,
-            { from: 'B', n: 2 },
-            undefined,
-            'record'
-          );
-          routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5));
+      await requestViaB(11);
+      while (routerA.recv(received, zlink.RecvFlags.DontWait)) {
+        assert.equal(received.parts.length, 1);
+        assert.deepEqual(received.parts[0].data(), probe);
       }
-      assert.deepEqual(await req2, { from: 'B', n: 2 });
     } finally {
       received.close();
     }

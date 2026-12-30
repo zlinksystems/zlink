@@ -108,23 +108,16 @@ public sealed partial class EntrySpotActorDispatchTests
             await using (var session = ZLinkBoundSessionDispatchScope.Enter(actor.ActorId))
             {
                 using var handler = ZLinkDeferredActorJoinHandlerScope.Open();
-                ZLinkFrameworkException error;
                 if (first == "join")
                 {
                     Join();
-                    error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                         source.LeaveActorFromContextAsync(actor).AsTask()
                     );
+                    Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
                 }
                 else
                 {
-                    await source.LeaveActorFromContextAsync(actor);
-                    if (first == "drain")
-                    {
-                        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                            session.DrainAsync(new CancellationToken(true)).AsTask()
-                        );
-                    }
                     if (first == "retry")
                     {
                         var pending = new InvalidOperationException();
@@ -136,15 +129,23 @@ public sealed partial class EntrySpotActorDispatchTests
                         Assert.Same(
                             pending,
                             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                                session.DrainAsync(CancellationToken.None).AsTask()
+                                source.LeaveActorFromContextAsync(actor).AsTask()
                             )
                         );
                         Assert.Equal(1, attempts);
                         Assert.Equal(1, source.JoinedActorCount);
                     }
-                    error = Assert.Throws<ZLinkFrameworkException>(Join);
+                    await source.LeaveActorFromContextAsync(actor);
+                    Assert.Equal(0, source.JoinedActorCount);
+                    if (first == "drain")
+                    {
+                        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                            session.DrainAsync(new CancellationToken(true)).AsTask()
+                        );
+                    }
+                    // The commit releases the transition before session drain.
+                    Join();
                 }
-                Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
             }
 
             if (first == "retry")

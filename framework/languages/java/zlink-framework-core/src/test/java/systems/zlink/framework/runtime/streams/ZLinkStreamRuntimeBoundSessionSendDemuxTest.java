@@ -55,7 +55,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
             var index = new ZLinkStreamBindingIndex(lane);
             var session = RoutingId.from("incoming");
             var stream = new ZLinkStreamRuntimeIngressTest.FakeStream();
-            var owner = new ZLinkSessionActorsRuntime(stream, session, null, null);
+            var owner = new ZLinkSessionActorsRuntime(stream, session, null, null, ignored -> {});
             var routes = index.forSession(owner, () -> true, stream, session);
             var attempt = routes.attempt();
             attempt.prepare(COMMAND.actor().actor(), 37).toCompletableFuture().join();
@@ -177,7 +177,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                         return CompletableFuture.completedFuture(null);
                     }
                 };
-        var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
+        var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null, ignored -> {});
         var routes = index.forSession(owner, () -> true, stream, sessionRid);
         routes.publish("actor-a", 3, 37, 1, 17).toCompletableFuture().join();
         assertTrue(
@@ -366,7 +366,8 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                                             new ZlinkSubmitException(result));
                         }
                     };
-            var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
+            var owner =
+                    new ZLinkSessionActorsRuntime(stream, sessionRid, null, null, ignored -> {});
             fixture.index
                     .forSession(owner, () -> true, stream, sessionRid)
                     .publish(command.actor().actor().actorId(), 3, generation, 1, UDP_GENERATION)

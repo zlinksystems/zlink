@@ -9,6 +9,7 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/mesh_node_vertical_location_resolvers.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -144,8 +145,11 @@ void verify_spot_source_creation (mesh_node_descriptor_t candidate)
     auto &location = provider.get_required<runtime::location_runtime_t> ();
     location.start (*state->routing_id);
     serializer_registry_t serializers;
+    detail::app_state_t app_state;
+    app_state.runtime_state.store (framework_runtime_state_t::serving, std::memory_order_release);
     runtime::mesh_node_host_service_t service (
-      std::make_shared<runtime::runtime_failure_collector_t> (), {state}, serializers);
+      std::make_shared<runtime::runtime_failure_collector_t> (), {state}, serializers, {}, {}, {},
+      app_state.status_access);
     service.start (provider).result ().value ();
     auto source = service.nodes ().front ();
     auto spots = detail::spot_node_runtime_t (state->spot_state).manager ();
@@ -1605,6 +1609,25 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
+    if (ready_replay.header.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK
+        || ready_replay.header.failure_code != 0) {
+        const auto replay_authority =
+          store->read_authority (zlink::framework::runtime::spot_authority_key (spot_id))
+            .result ()
+            .value ();
+        std::cerr << "ready replay terminal_result=" << ready_replay.header.terminal_result
+                  << " failure_code=" << ready_replay.header.failure_code;
+        if (const auto *snapshot = std::get_if<authority_snapshot_t> (&replay_authority)) {
+            std::cerr << " authority_state=" << static_cast<unsigned> (snapshot->allocation.state)
+                      << " object_generation=" << snapshot->object_generation
+                      << " authority_owner_generation=" << snapshot->authority_owner_generation
+                      << " owner_id=" << snapshot->owner.owner_id
+                      << " owner_lease_generation=" << snapshot->owner.lease_generation;
+        } else {
+            std::cerr << " authority_snapshot=unavailable";
+        }
+        std::cerr << '\n';
+    }
     assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             && ready_replay.header.failure_code == 0);
     assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);

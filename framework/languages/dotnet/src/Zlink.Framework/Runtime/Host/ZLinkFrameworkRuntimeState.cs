@@ -47,6 +47,9 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 context.GetCoreHwmBudgetSnapshot().ResolvedMemoryLimitBytes
             )
         );
+        OutboundStop = CancellationTokenSource
+            .CreateLinkedTokenSource(StopTokenSource.Token, ForceStopTokenSource.Token)
+            .Token;
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(
             context,
@@ -74,6 +77,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     internal ZLinkHostCapacityProjection Capacity { get; }
 
     public CancellationTokenSource StopTokenSource { get; } = new();
+
+    internal CancellationToken OutboundStop { get; }
 
     internal CancellationTokenSource ForceStopTokenSource { get; } = new();
 
@@ -170,10 +175,13 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     internal ValueTask RunStateAsync(Action work) => _stateLane.RunAsync(work);
 
-    public ZLinkSpotNodeRuntime? FindSpotNodeByRoutingId(RoutingId nodeRid)
+    public ZLinkSpotNodeRuntime? FindSpotNodeByRoutingId(string meshName, RoutingId nodeRid)
     {
         return RunStateAsync(() =>
-                SpotNodes.Values.FirstOrDefault(candidate => candidate.Node.RoutingId == nodeRid)
+                SpotNodes.Values.FirstOrDefault(candidate =>
+                    ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(candidate) == meshName
+                    && candidate.Node.RoutingId == nodeRid
+                )
             )
             .GetAwaiter()
             .GetResult();
@@ -314,8 +322,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 .ConfigureAwait(false);
 
         // A receive loop closes its own socket when it returns, and Core refuses the options of
-        // that close after the signal below. These disposals wait for the loops; the runner stop
-        // does not once the forced stop is at its deadline.
+        // that close after the signal below. Join the loops before closing the context.
         foreach (var runtime in resources.AutomaticFanoutSubscriberRuntimes)
             await CaptureAsync(() => DisposeSafelyAsync(runtime.DisposeAsync))
                 .ConfigureAwait(false);
@@ -326,7 +333,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         foreach (var bundle in resources.SubscriberBundles)
             await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
 
-        await CaptureAsync(() => TaskRunner.StopAsync(forceStopToken)).ConfigureAwait(false);
+        await CaptureAsync(TaskRunner.StopAsync).ConfigureAwait(false);
 
         // A forced stop returns the publishes that wait in Core; each bundle waits for its own.
         if (forceStopToken.CanBeCanceled)

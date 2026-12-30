@@ -414,7 +414,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
                     }
                 });
         ZLinkActorSpotAdmission admission = new ZLinkActorSpotAdmission();
-        admission.attach(runtime, () -> false, null);
+        admission.attach(runtime, () -> false);
         return admission;
     }
 

@@ -6,6 +6,7 @@ import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
@@ -380,6 +381,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                             boolean accepted =
                                     ZLinkHandlerDispatch.tryEnqueue(
                                             namespace.queue,
+                                            packetName,
                                             () -> {
                                                 CompletionStage<Void> invocation;
                                                 try {
@@ -480,6 +482,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         try {
             ZLinkHandlerDispatch.enqueue(
                     namespace.queue,
+                    packetName,
                     () -> {
                         traceFlow(ZLinkMessageFlowOutcome.ADMITTED, record, packetName);
                         ByteBuffer payload = ZLinkFrameworkMultipartView.buffer(record.parts(), 1);
@@ -619,6 +622,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         try {
             ZLinkHandlerDispatch.enqueue(
                     namespace.queue,
+                    packetName,
                     () -> {
                         traceFlow(ZLinkMessageFlowOutcome.ADMITTED, record, packetName);
                         try {
@@ -698,7 +702,14 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                     },
                     null,
                     claim,
-                    error -> closeRecord(record, null));
+                    error -> {
+                        if (error instanceof ZLinkFrameworkException failure
+                                && failure.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN) {
+                            reject(record, envelope, failure.kind(), failure.getMessage(), null);
+                        } else {
+                            closeRecord(record, null);
+                        }
+                    });
         } catch (RuntimeException error) {
             closeRecord(record, claim);
             throw error;
@@ -792,6 +803,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
     private void replyAndClose(
             ZLinkMeshDispatchRecord record, ReplyToken token, List<Message> parts) {
         try {
+            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
             if (record.canReply()) {
                 record.reply(parts);
             } else {
@@ -1005,6 +1017,15 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
             throw new ZLinkConfigurationException(
                     "duplicate MeshNode handler packet name: " + packetName);
         }
+    }
+
+    public void expire() {
+        namespaces.values().forEach(namespace -> namespace.queue.expire());
+    }
+
+    public void collectRunning(java.util.List<String> items) {
+        namespaces.forEach(
+                (name, namespace) -> namespace.queue.collectRunning(items, meshName + "/" + name));
     }
 
     private static final class Namespace {

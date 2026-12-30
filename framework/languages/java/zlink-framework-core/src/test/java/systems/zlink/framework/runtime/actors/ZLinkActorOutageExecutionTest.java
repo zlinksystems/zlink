@@ -261,13 +261,14 @@ final class ZLinkActorOutageExecutionTest {
                 actors.setLocationLifecycle(new ZLinkLocationLifecycle(f.runtime));
                 var prepared =
                         actors.prepareRelocatedActor(
+                                        actors.meshName,
                                         "settled",
                                         "probe",
                                         new byte[0],
                                         false,
                                         null,
                                         () -> false,
-                                        null)
+                                        ZLinkActorRelocationStagingTest.targetRef("settled"))
                                 .toCompletableFuture()
                                 .join();
                 actors.publishPreparedTransferredActor(prepared).toCompletableFuture().join();
@@ -321,6 +322,7 @@ final class ZLinkActorOutageExecutionTest {
             var owner = f.runtime.currentOwnerToken();
             var prepared =
                     actors.prepareRelocatedActor(
+                                    "mesh",
                                     "failed-ready",
                                     "probe",
                                     new byte[0],
@@ -371,6 +373,7 @@ final class ZLinkActorOutageExecutionTest {
             var owner = f.runtime.currentOwnerToken();
             var prepared =
                     actors.prepareRelocatedActor(
+                                    "mesh",
                                     "failed-register",
                                     "probe",
                                     new byte[0],

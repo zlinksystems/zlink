@@ -54,7 +54,7 @@ import { ZLinkTransferredActorRollbackCoordinator } from './transferred-actor-ro
 const ACTOR_CREATION_RETRY_INTERVAL_MS = 5;
 
 export { DefaultZLinkActorClient, type ZLinkActorClientOptions } from './actor-client';
-export { DefaultZLinkActorContext, ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME } from './actor-context';
+export { DefaultZLinkActorContext, ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY } from './actor-context';
 export { ZLinkActorSerialExecutor } from './actor-mailbox';
 export {
   DEFAULT_MESSAGE_FOLLOW_DURATION_MS,
@@ -941,8 +941,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       if (request !== undefined && createRequest.nativeRequest !== undefined) {
         state.setCreateRequestPayload(createRequest.nativeRequest.data());
       }
+      const createdInTerm = this.options.admission?.captureExecutionTerm();
       const operation = state.getOrStartCreation(actorType, failIfExists, async () => {
         const meshName = state.meshName ?? this.options.actorMeshNameProvider?.(actorType);
+        await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
         const release =
           meshName === undefined
             ? undefined
@@ -959,7 +961,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             state,
             createRequest,
             claimLocation,
-            signal
+            signal,
+            createdInTerm
           );
         } finally {
           release?.();
@@ -1063,7 +1066,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         if (state.actor !== undefined)
           this.options.locationLifecycle?.discardExecution(state.actor);
       },
-      this.options.projectBoundSession
+      this.options.projectBoundSession,
+      this.options.sessionBindingNode
     );
     const lifecycle = this.options.locationLifecycle as
       { captureExecutionTerm?(): number | undefined } | undefined;

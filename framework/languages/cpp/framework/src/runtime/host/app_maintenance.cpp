@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/host/shutdown_observation.hpp"
+#include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -35,6 +37,42 @@
 
 namespace zlink::framework::detail
 {
+
+void app_state_t::relocation_operation_t::start_worker_locked (std::function<void ()> run)
+{
+    // Allocate the slot before starting the worker so an allocation failure
+    // cannot destroy a running future while the caller holds the mutex.
+    auto &slot = workers.emplace_back ();
+    try {
+        slot = std::async (std::launch::async, [this, own = &slot, run = std::move (run)] {
+            run ();
+            std::list<std::future<void>> finished;
+            std::lock_guard lock (mutex);
+            for (auto it = workers.begin (); it != workers.end ();) {
+                auto current = it++;
+                if (&*current != own
+                    && current->wait_for (std::chrono::seconds::zero ())
+                         == std::future_status::ready)
+                    finished.splice (finished.end (), workers, current);
+            }
+        });
+    }
+    catch (...) {
+        workers.pop_back ();
+        throw;
+    }
+}
+
+void app_state_t::relocation_operation_t::join_workers ()
+{
+    std::list<std::future<void>> remaining;
+    {
+        std::lock_guard lock (mutex);
+        remaining.swap (workers);
+    }
+    for (auto &worker : remaining)
+        worker.wait ();
+}
 
 void app_state_t::wait_relocation_cleanup ()
 {
@@ -161,6 +199,47 @@ bool matches_relocation_generation (const Source &source,
            && (!owner_generation || source.authority_owner_generation == *owner_generation);
 }
 
+// Both the open preflight and the sealed inventory use the factory policy
+// of this activation. A Closing decision can remove the whole unit.
+task_t<bool>
+has_disabled_relocation_unit (const detail::spot_node_runtime_t &local,
+                              const detail::spot_node_runtime_t::relocation_units_t &units,
+                              std::chrono::steady_clock::time_point deadline)
+{
+    const auto node = local.weak_state ().lock ();
+    if (!node)
+        co_return false;
+    const auto [actors, spots] = co_await node->lane.run_task ([&] {
+        const auto disabled_actor = [&] (const auto &unit) {
+            const auto type = detail::actor_ref_access_t::actor_type (unit.actor);
+            const auto found = node->actor_factories.find (std::string (type));
+            return found != node->actor_factories.end ()
+                   && found->second.relocation.kind == detail::factory_relocation_kind_t::disabled;
+        };
+        std::vector<std::size_t> actors, spots;
+        for (std::size_t i = 0; i != units.standalone_actors.size (); ++i)
+            if (disabled_actor (units.standalone_actors[i]))
+                actors.push_back (i);
+        for (std::size_t i = 0; i != units.spots.size (); ++i) {
+            const auto &spot = units.spots[i];
+            const auto found = node->spot_factory_relocations.find (spot.spot_type);
+            if ((found != node->spot_factory_relocations.end ()
+                 && found->second.kind == detail::factory_relocation_kind_t::disabled)
+                || std::ranges::any_of (spot.actors, disabled_actor))
+                spots.push_back (i);
+        }
+        return std::pair{std::move (actors), std::move (spots)};
+    });
+    for (const auto index : actors)
+        if (!co_await local.closed_before_relocation (units.standalone_actors[index].actor,
+                                                      deadline))
+            co_return true;
+    for (const auto index : spots)
+        if (!co_await local.closed_before_relocation (units.spots[index], deadline))
+            co_return true;
+    co_return false;
+}
+
 task_t<relocation_preflight_t> relocation_topology_preflight_once (
   detail::app_state_t &state,
   relocation_options_t options,
@@ -180,6 +259,17 @@ task_t<relocation_preflight_t> relocation_topology_preflight_once (
             co_return relocation_preflight_t{
               std::nullopt, relocation_target_application_version (options, source_version),
               source_version};
+        }
+        for (const auto &[mesh, units] : inventory) {
+            if (units.empty ())
+                continue;
+            const auto local = detail::spot_node_runtime_t::from (state.zlink, mesh);
+            if (!local)
+                co_return relocation_preflight_t{relocation_reason_t::runtime_not_ready, 0};
+            if (co_await has_disabled_relocation_unit (*local, units, deadline))
+                co_return relocation_preflight_t{relocation_reason_t::relocation_disabled,
+                                                 options.target_application_version.value_or (
+                                                   mesh_node_descriptor_t{}.application_version)};
         }
         if (!state.services.contains (std::type_index (typeid (location_repository_t)))) {
             co_return relocation_preflight_t{relocation_reason_t::store_unavailable, 0};
@@ -638,17 +728,6 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
     const auto preflight_deadline_at = std::chrono::steady_clock::now () + *options.deadline;
 
     auto &operation = _state->relocation_operation;
-    std::thread completed_worker;
-    {
-        std::lock_guard lock (operation.mutex);
-        if (!operation.started && operation.worker.joinable ()) {
-            completed_worker = std::move (operation.worker);
-        }
-    }
-    if (completed_worker.joinable ()) {
-        completed_worker.join ();
-    }
-
     relocation_preflight_t preflight;
     if (runtime_state () != framework_runtime_state_t::serving) {
         preflight.blocker = relocation_reason_t::runtime_not_ready;
@@ -711,10 +790,15 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
             operation.result.effective_target_application_version =
               preflight.effective_target_application_version;
             auto *state = _state.get ();
-            operation.worker = std::thread ([state] {
-                auto running = std::make_shared<task_t<void>> (run_shared_relocation (*state));
-                detail::observe_task_completion (*running, [running] (const result_t<void> &) {});
-            });
+            try {
+                operation.start_worker_locked (
+                  [state] { (void) run_shared_relocation (*state).result (); });
+            }
+            catch (...) {
+                operation.started = false;
+                operation.deadline_at.reset ();
+                throw;
+            }
         }
         task = operation.register_terminal_waiter_locked (waiter);
     }
@@ -1038,6 +1122,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (runtime::actor_settlement_probe)
                     runtime::actor_settlement_probe (moved);
 #endif
+                if (moved.terminal
+                    == runtime::stateful::relocation_terminal_t::closed_before_relocation)
+                    continue;
                 if (!record_settlement (moved))
                     co_return;
                 const std::vector<runtime::stateful::object_ref_t> source_unit{source.value ()};
@@ -1232,6 +1319,23 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     auto monitoring = detail::monitoring_runtime_t (state.monitoring);
     monitoring.publish_drain (detail::drain_state_t::draining);
 
+    std::vector<detail::spot_node_runtime_t> nodes;
+    for (const auto &snapshot : detail::spot_node_runtime_t::snapshots (state.zlink)) {
+        if (auto node = detail::spot_node_runtime_t::from (state.zlink, snapshot.name))
+            nodes.push_back (*node);
+    }
+    detail::shutdown_observation_t observation (
+      state.termination_operation.cleanup_cancellation.get_token (), [&] {
+          std::string record;
+          for (auto &node : nodes)
+              record += node.running_application ();
+          for (const auto &service : state.hosted_services) {
+              if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                  record += lifecycle->running_application ();
+          }
+          if (!record.empty ())
+              state.monitoring->diagnostics_logger.error ("shutdown_pending" + record);
+      });
     const auto deadline_expired = [&] {
         return state.termination_operation.cleanup_cancellation.stop_requested ()
                || std::chrono::steady_clock::now () >= deadline_at;
@@ -1362,33 +1466,78 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     if (std::holds_alternative<shutdown_completed_t> (result) && !accepted_work_settled ())
         force ();
 
-    if (std::holds_alternative<shutdown_completed_t> (result)) {
-        bool spots_closed = true;
-        try {
-            for (const auto &snapshot : detail::spot_node_runtime_t::snapshots (state.zlink)) {
-                auto runtime = detail::spot_node_runtime_t::from (state.zlink, snapshot.name);
-                if (runtime
-                    && !runtime->close_all_spots (
-                      deadline_at, state.termination_operation.deadline_at.value (),
-                      state.termination_operation.cleanup_cancellation)) {
-                    spots_closed = false;
-                    state.monitoring->diagnostics_logger.error (
-                      "Host shutdown Spot teardown did not complete");
-                    // A failed callback leaves the other MeshNodes' Spots to close.
-                    if (deadline_expired ())
-                        break;
-                }
+    bool waits_cancelled = false;
+    const auto cancel_waits = [&] {
+        if (std::exchange (waits_cancelled, true))
+            return;
+        for (auto &node : nodes)
+            node.cancel_application_waits ();
+        detail::cancel_handler_waits (state.handlers);
+        for (const auto &service : state.hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
+                lifecycle->cancel_execution_waits ();
+                lifecycle->visit_relocation_nodes ([] (const auto &node) {
+                    if (node)
+                        node->cancel_pending_dispatch_waits ();
+                });
             }
         }
-        catch (const std::exception &error) {
-            spots_closed = false;
-            state.monitoring->diagnostics_logger.error (
-              std::string ("Host shutdown Spot teardown failed: ") + error.what ());
-        }
-        if (!spots_closed)
+    };
+    if (deadline_expired ())
+        force ();
+    if (std::holds_alternative<shutdown_forced_t> (result))
+        cancel_waits ();
+
+    {
+        std::vector<std::function<bool ()>> closes;
+        const auto force_and_cancel = [&] {
             force ();
+            cancel_waits ();
+        };
+        // A failed Spot changes the result, but other closing callbacks can
+        // still submit work until the shared deadline.
+        const auto close_failed = [&] {
+            force ();
+            if (deadline_expired ())
+                cancel_waits ();
+        };
+        for (auto &node : nodes) {
+            try {
+                closes.push_back (node.begin_close_all_spots (
+                  deadline_at, state.termination_operation.deadline_at.value (),
+                  state.termination_operation.cleanup_cancellation, force_and_cancel));
+            }
+            catch (const std::exception &error) {
+                close_failed ();
+                state.monitoring->diagnostics_logger.error (
+                  std::string ("Host shutdown Spot teardown failed: ") + error.what ());
+            }
+        }
+        for (auto &wait : closes) {
+            if (!wait ()) {
+                close_failed ();
+                state.monitoring->diagnostics_logger.error (
+                  "Host shutdown Spot teardown did not complete");
+            }
+        }
+        for (auto &node : nodes) {
+            if (!node.wait_for_workers_until (deadline_at)) {
+                force_and_cancel ();
+                node.wait_for_workers_until (std::chrono::steady_clock::time_point::max ());
+            }
+        }
     }
 
+    if (std::holds_alternative<shutdown_forced_t> (result)) {
+        cancel_waits ();
+        for (const auto &service : state.hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                lifecycle->wait_for_application_return ();
+        }
+    }
+
+    observation.stop ();
+    state.termination_operation.renewal_cancellation.request_stop ();
     {
         try {
             auto provider = state.services.build_provider ();
@@ -1405,18 +1554,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
 
     const bool force_stopped = std::holds_alternative<shutdown_forced_t> (result);
     if (force_stopped) {
-        // User cleanup returns cooperatively: framework/doc/framework/common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#2-execution-gate--owner-처리-순서
-        detail::cancel_handler_waits (state.handlers);
-        for (const auto &service : state.hosted_services) {
-            if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
-                lifecycle->cancel_execution_waits ();
-                lifecycle->visit_relocation_nodes ([] (const auto &node) {
-                    if (node)
-                        node->cancel_pending_dispatch_waits ();
-                });
-                (void) lifecycle->wait_for_accepted_callbacks_until (deadline_at);
-            }
-        }
+        cancel_waits ();
         /* graceful-drain-handoff §7: active sessions receive the reason code
          * before forced teardown; the notification is bounded and never
          * blocks the terminal result indefinitely. */

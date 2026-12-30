@@ -626,10 +626,9 @@ class raw_mesh_node_owner_t
                                     std::string security_identity,
                                     bool automatic,
                                     std::vector<std::function<void ()>> &notifications);
-    void disconnect_peer_intent_owned (const zlink::routing_id_t &expected_routing_id,
-                                       const std::string &endpoint,
-                                       bool automatic,
-                                       std::vector<std::function<void ()>> &notifications);
+    void disconnect_peer_intent_owned (const std::string &endpoint,
+                                       const zlink::routing_id_t *expected_routing_id,
+                                       bool automatic);
     static bool valid_expected_peer (const service_node_descriptor_t &descriptor);
     std::function<void ()> forget_peer_owned (const std::vector<std::uint8_t> &node_routing_id,
                                               const std::string &endpoint);
@@ -680,10 +679,12 @@ class raw_mesh_node_owner_t
                                     std::span<zlink::message_t> parts,
                                     bool needs_public_completion,
                                     detail::backend::raw_send_stage_trace_t trace = {});
-    send_start_result_t start_send_on_lane (std::span<const std::uint8_t> target_routing_id,
-                                            std::span<zlink::message_t> parts,
-                                            bool needs_public_completion,
-                                            detail::backend::raw_send_stage_trace_t trace);
+    send_start_result_t
+    start_send_on_lane (std::span<const std::uint8_t> target_routing_id,
+                        std::span<zlink::message_t> parts,
+                        bool needs_public_completion,
+                        detail::backend::raw_send_stage_trace_t trace,
+                        std::shared_ptr<detail::backend::raw_send_receipt_t> receipt = {});
     task_t<zlink::submit_result_t>
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
@@ -783,6 +784,7 @@ class raw_mesh_node_owner_t
     raw_mesh_pump_result_t
     dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
                                std::uint64_t route_generation,
+                               std::uint64_t read,
                                protocol::service_command_t kind,
                                std::optional<service_node_descriptor_t> descriptor,
                                service_liveness_registry_t::clock_t::time_point now);
@@ -839,6 +841,7 @@ class raw_mesh_node_owner_t
         std::uint64_t generation;
         // The admission exchange retains its first HELLO until ADMIT or route end.
         std::optional<service_node_descriptor_t> hello;
+        std::shared_ptr<detail::backend::raw_send_receipt_t> hello_receipt{};
     };
     std::map<std::vector<std::uint8_t>, selected_route_t, raw_mesh_byte_vector_less_t> _routes;
     std::map<std::string,
@@ -851,6 +854,8 @@ class raw_mesh_node_owner_t
     bool _closed = false;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<void (zlink::router_socket_t &)> _before_router_close;
+    std::function<std::shared_ptr<task_t<zlink::submit_result_t>> (std::span<const std::uint8_t>)>
+      _hello_submit_probe;
     std::atomic_size_t _peer_disconnect_calls{0};
 #endif
 };

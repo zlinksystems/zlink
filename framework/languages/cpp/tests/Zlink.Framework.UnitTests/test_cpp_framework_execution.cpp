@@ -519,6 +519,10 @@ int main (int argc, char **argv)
     if (!verify_suspended_lifecycle_keeps_fifo_and_allows_application ()) {
         return 132;
     }
+    if (!verify_lifecycle_resume_delivery ()) {
+        std::cerr << "lifecycle resume delivery failed\n";
+        return 133;
+    }
     if (!verify_suspended_lifecycle_resumes_at_original_fifo_head ()) {
         return 133;
     }

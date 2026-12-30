@@ -10,8 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -137,15 +135,21 @@ final class ZLinkBoundSessionSendCallContractTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
-        "false,false,false",
-        "false,true,false",
-        "true,false,false",
-        "true,true,false",
-        "true,true,true"
+        "false,,false",
+        "false,UNAVAILABLE,false",
+        "true,,false",
+        "true,UNAVAILABLE,false",
+        "true,UNAVAILABLE,true",
+        "true,DEADLINE_EXCEEDED,false",
+        "true,SHUTTING_DOWN,false"
     })
     void destroyWaitsOnlyForACurrentBindingAndPreservesCloseFailure(
-            boolean hasCurrentBinding, boolean closeFails, boolean retiresDuringClose)
+            boolean hasCurrentBinding,
+            ZLinkFrameworkErrorKind failureKind,
+            boolean retiresDuringClose)
             throws Exception {
+        // This fixture has no local Session owner. A missing remote route ends the
+        // destroy notification even while the Actor still holds the binding (§5).
         var available = new AtomicBoolean(true);
         var closeRequests = new AtomicInteger();
         var closeStarted = new CompletableFuture<Void>();
@@ -195,12 +199,6 @@ final class ZLinkBoundSessionSendCallContractTest {
             destroyed.get(5, TimeUnit.SECONDS);
             assertEquals(0, closeRequests.get());
         }
-        var failure =
-                ZLinkRequestFailureMapping.receivedFailure(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        "session owner rejected close",
-                        FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
-                        Map.of());
         if (retiresDuringClose) {
             actors.applyRemoteSessionBinding(
                             node,
@@ -213,9 +211,19 @@ final class ZLinkBoundSessionSendCallContractTest {
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
         }
-        if (closeFails) closeTerminal.completeExceptionally(failure);
+        var failure =
+                failureKind == null
+                        ? null
+                        : ZLinkRequestFailureMapping.receivedFailure(
+                                failureKind,
+                                "session owner rejected close",
+                                ZLinkRequestFailureMapping.outgoing(failureKind)[1],
+                                Map.of());
+        if (failure != null) closeTerminal.completeExceptionally(failure);
         else closeTerminal.complete(null);
-        if (hasCurrentBinding && closeFails && !retiresDuringClose) {
+        if (hasCurrentBinding
+                && (failureKind == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
+                        || failureKind == ZLinkFrameworkErrorKind.SHUTTING_DOWN)) {
             assertSame(
                     failure, assertThrows(CompletionException.class, destroyed::join).getCause());
             assertFalse(destroyStarted.isDone());
@@ -664,6 +672,8 @@ final class ZLinkBoundSessionSendCallContractTest {
 
     @Test
     void recreatedActorDoesNotRestoreAnEarlierBoundSessionHandle() throws Exception {
+        // The fixture has no local Session runtime, so it exercises the unchanged remote-owner
+        // close fallback described by Session–Actor binding §5 (actor-destroy-unbound).
         var sends = new AtomicInteger();
         var closeRequests = new AtomicInteger();
         var node =

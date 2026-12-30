@@ -905,24 +905,28 @@ public_host_runtime_t::observe_relocation_target (
 {
     if (!_relocation_authority)
         return relocation_target_settlement_t::retry;
+    auto outcome = relocation_target_settlement_t::retry;
     try {
-        switch (_relocation_authority->observe_relocation (fence)) {
-            case stateful::relocation_authority_t::target_committed:
-                return relocation_target_settlement_t::committed;
-            case stateful::relocation_authority_t::source_preserved:
-                return relocation_target_settlement_t::discard;
-            default:
-                break;
-        }
-        // An earlier read naming the source alone never ends staging; the
-        // target lease loss does (01 §10).
-        const auto target_live = _relocation_authority->owner_lease_live (fence.target_owner);
-        return target_live && !*target_live ? relocation_target_settlement_t::discard
-                                            : relocation_target_settlement_t::retry;
+        const auto observed = _relocation_authority->observe_relocation (fence);
+        if (observed == stateful::relocation_authority_t::target_committed)
+            return relocation_target_settlement_t::committed;
+        if (observed == stateful::relocation_authority_t::source_preserved)
+            return relocation_target_settlement_t::discard;
+        if (observed == stateful::relocation_authority_t::source_lease_expired)
+            outcome = relocation_target_settlement_t::authority_missing;
     }
     catch (...) {
-        return relocation_target_settlement_t::retry;
+        // An indeterminate read does not preclude independent lease loss.
     }
+    try {
+        const auto live = _relocation_authority->owner_lease_live (fence.target_owner);
+        if (live && !*live)
+            return relocation_target_settlement_t::discard;
+    }
+    catch (...) {
+        // Keep the authority evidence when the lease is unknown.
+    }
+    return outcome;
 }
 
 task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
@@ -966,6 +970,7 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             _relocation_target_metrics.cutover_timeout ();
     }
     std::vector<relocation_attempt_key_t> observed;
+    // Missing alone cannot end staging before verification (§4.4).
     for (const auto &[key, fence] : unverified)
         if (observe_relocation_target (fence) == relocation_target_settlement_t::discard)
             observed.push_back (key);
@@ -1501,7 +1506,7 @@ public_host_runtime_t::cut_relocation_source (
                 if (restored && resume) {
                     (void) co_await self->dispatch_stateful_owner (owner, resume, gate, binding);
                 } else if (!restored) {
-                    (void) co_await gate->release_relocation_seal (binding);
+                    (void) co_await gate->commit_relocation_source (binding);
                 }
             }
         };

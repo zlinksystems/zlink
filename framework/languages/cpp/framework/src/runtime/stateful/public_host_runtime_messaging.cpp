@@ -284,36 +284,36 @@ zlink::submit_result_t submitted (bool accepted)
 task_t<zlink::submit_result_t>
 spot_handle_t::send_to_spot (const zlink::routing_id_t &target_node_rid,
                              const std::string &target_spot_id,
-                             std::uint64_t target_spot_generation,
+                             detail::spot_route_version_t target_version,
                              const std::vector<zlink::message_t> &parts,
                              zlink::send_flags_t flags,
                              std::span<const std::uint8_t> metadata)
 {
     if (!_host)
         return local_enqueue_result (zlink::submit_result_t::invalid_handle);
-    return _host->send_to_spot_from (spot_id (), target_node_rid, target_spot_id,
-                                     target_spot_generation, parts, flags, metadata);
+    return _host->send_to_spot_from (spot_id (), target_node_rid, target_spot_id, target_version,
+                                     parts, flags, metadata);
 }
 
 task_t<zlink::submit_result_t>
 public_host_runtime_t::send_to_spot_from (std::string source_spot_id,
                                           const zlink::routing_id_t &target_node_rid,
                                           const std::string &target_spot_id,
-                                          std::uint64_t target_spot_generation,
+                                          detail::spot_route_version_t target_version,
                                           const std::vector<zlink::message_t> &parts,
                                           zlink::send_flags_t,
                                           std::span<const std::uint8_t> metadata)
 {
     auto host = shared_from_this ();
     return continue_task<zlink::submit_result_t> (
-      host->resolve_spot_route_fence (target_node_rid, target_spot_id, target_spot_generation),
+      host->resolve_spot_route_fence (target_node_rid, target_spot_id, target_version),
       [host, source_spot_id = std::move (source_spot_id), &target_node_rid, &target_spot_id,
-       target_spot_generation, &parts, metadata] (
+       target_version, &parts, metadata] (
         std::optional<route_fence_t> route_fence) mutable -> task_t<zlink::submit_result_t> {
           if (!route_fence)
               return local_enqueue_result (zlink::submit_result_t::not_found);
           const auto target = protocol::spot_route_fence_t{target_spot_id,
-                                                           target_spot_generation,
+                                                           target_version.object_generation,
                                                            target_node_rid.to_bytes (),
                                                            route_fence->target_node_generation,
                                                            route_fence->authority_owner_generation,
@@ -337,7 +337,7 @@ public_host_runtime_t::send_to_spot_from (std::string source_spot_id,
 task_t<zlink::submit_result_t>
 spot_handle_t::request_to_spot (const zlink::routing_id_t &target_node_rid,
                                 const std::string &target_spot_id,
-                                std::uint64_t target_spot_generation,
+                                detail::spot_route_version_t target_version,
                                 const std::vector<zlink::message_t> &parts,
                                 pending_operation_t &operation,
                                 zlink::send_flags_t flags,
@@ -348,7 +348,7 @@ spot_handle_t::request_to_spot (const zlink::routing_id_t &target_node_rid,
     if (!_host)
         co_return zlink::submit_result_t::invalid_handle;
     co_return co_await _host->request_to_spot_from (spot_id (), target_node_rid, target_spot_id,
-                                                    target_spot_generation, parts, operation, flags,
+                                                    target_version, parts, operation, flags,
                                                     timeout, metadata, std::move (completion));
 }
 
@@ -356,7 +356,7 @@ task_t<zlink::submit_result_t>
 public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
                                              const zlink::routing_id_t &target_node_rid,
                                              const std::string &target_spot_id,
-                                             std::uint64_t target_spot_generation,
+                                             detail::spot_route_version_t target_version,
                                              const std::vector<zlink::message_t> &parts,
                                              pending_operation_t &operation,
                                              zlink::send_flags_t,
@@ -369,13 +369,13 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
         throw std::invalid_argument ("framework SPOT request timeout must be positive");
     }
     try {
-        const auto route_fence = co_await host->resolve_spot_route_fence (
-          target_node_rid, target_spot_id, target_spot_generation);
+        const auto route_fence =
+          co_await host->resolve_spot_route_fence (target_node_rid, target_spot_id, target_version);
         if (!route_fence) {
             co_return zlink::submit_result_t::not_found;
         }
         const auto target = protocol::spot_route_fence_t{target_spot_id,
-                                                         target_spot_generation,
+                                                         target_version.object_generation,
                                                          target_node_rid.to_bytes (),
                                                          route_fence->target_node_generation,
                                                          route_fence->authority_owner_generation,
@@ -571,8 +571,15 @@ actor_handle_t::request_to (const actor_ref_t &target,
 task_t<std::optional<route_fence_t>>
 public_host_runtime_t::resolve_spot_route_fence (zlink::routing_id_t target_node_rid,
                                                  std::string target_spot_id,
-                                                 std::uint64_t target_spot_generation)
+                                                 detail::spot_route_version_t target_version)
 {
+    if (target_version.fence) {
+        const auto &fence = *target_version.fence;
+        if (!fence.target_node_generation || !fence.authority_owner_generation
+            || !fence.owner_lease_generation)
+            co_return std::nullopt;
+        co_return fence;
+    }
     spot_route_fence_resolver_t resolver;
     std::shared_ptr<zlink::framework::location_repository_t> store;
     _lifecycle_configuration_lane.run_sync ([&] {
@@ -582,14 +589,14 @@ public_host_runtime_t::resolve_spot_route_fence (zlink::routing_id_t target_node
     std::optional<route_fence_t> fence;
     if (resolver) {
         auto resolved = co_await await_result (
-          resolver (target_node_rid, target_spot_id, target_spot_generation));
+          resolver (target_node_rid, target_spot_id, target_version.object_generation));
         if (resolved)
             fence = resolved.value ();
     } else {
         const auto measured_at = std::chrono::steady_clock::now ();
-        const auto read =
-          co_await read_route_owner_fence (store, '2', target_spot_id, target_spot_generation, 0, 0,
-                                           _options.owner_lease_fencing_margin);
+        const auto read = co_await read_route_owner_fence (store, '2', target_spot_id,
+                                                           target_version.object_generation, 0, 0,
+                                                           _options.owner_lease_fencing_margin);
         if (read
             && (!read->admission_lifetime
                 || std::chrono::steady_clock::now () < measured_at + *read->admission_lifetime))
@@ -697,7 +704,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::uint64_t owner_lease_generation,
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::uint64_t node_generation,
-  foundation::operation_scope_t scope)
+  foundation::operation_scope_t scope,
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -708,7 +716,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
     if (target_routing_id.to_bytes () == status ().routing_id ().to_bytes ()) {
         const auto accepted = co_await enqueue_local_actor_message (
           target, record_kind_t::actor_request, parts, &operation, std::move (bound_session_source),
-          timeout, authority_owner_generation, owner_lease_generation);
+          timeout, authority_owner_generation, owner_lease_generation,
+          std::move (stream_reply_submission));
         co_return accepted;
     }
     if (!operation.registry) {
@@ -1318,7 +1327,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::chrono::milliseconds timeout,
   std::uint64_t authority_owner_generation,
-  std::uint64_t owner_lease_generation)
+  std::uint64_t owner_lease_generation,
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
 {
     if (!is_actor_application (kind))
         return local_enqueue_result (zlink::submit_result_t::invalid_argument);
@@ -1327,7 +1337,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
       resolve_actor_async (std::string (target.actor_id ().value ())),
       [this, &target, kind, &parts, operation,
        bound_session_source = std::move (bound_session_source), timeout, authority_owner_generation,
-       owner_lease_generation] (
+       owner_lease_generation, stream_reply_submission = std::move (stream_reply_submission)] (
         std::optional<stateful::object_ref_t> current) mutable -> task_t<zlink::submit_result_t> {
           if (!current)
               return local_enqueue_result (zlink::submit_result_t::not_found);
@@ -1353,8 +1363,10 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                                               : current->object_generation;
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
-             owner_lease_generation, requested_generation, current = std::move (*current),
-             actor = std::move (actor), source_node_rid = std::move (source_node_rid),
+             owner_lease_generation, requested_generation,
+             stream_reply_submission = std::move (stream_reply_submission),
+             current = std::move (*current), actor = std::move (actor),
+             source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
              source_session_sequence, waiter = std::move (waiter)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t> reservation,
@@ -1366,6 +1378,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                   return _lifecycle_configuration_lane.run_task (
                     [this, &parts, operation, kind, reservation = std::move (reservation), timeout,
                      authority_owner_generation, owner_lease_generation, requested_generation,
+                     stream_reply_submission = std::move (stream_reply_submission),
                      current = std::move (current), actor = std::move (actor),
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
@@ -1385,6 +1398,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
+                            reply_token.stream_reply_submission = stream_reply_submission;
                             reply_token.local_reply =
                               [weak, operation =
                                        *operation] (const std::vector<zlink::message_t> &reply) {

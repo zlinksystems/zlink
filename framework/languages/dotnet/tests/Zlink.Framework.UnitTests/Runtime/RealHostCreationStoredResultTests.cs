@@ -1079,6 +1079,7 @@ public sealed class RealHostCreationStoredResultTests
                         encodedReq.ContentType,
                         encodedReq.Payload.Bytes,
                         deadlineMs,
+                        0,
                         CancellationToken.None
                     );
                 else
@@ -1132,6 +1133,7 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
+                    0,
                     CancellationToken.None
                 );
                 Assert.Equal(ActorCreateResult.Created, localRetry.Completion.Result);
@@ -1218,6 +1220,7 @@ public sealed class RealHostCreationStoredResultTests
                         encodedReq.ContentType,
                         encodedReq.Payload.Bytes,
                         deadlineMs,
+                        0,
                         CancellationToken.None
                     );
                 else
@@ -1269,6 +1272,7 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
+                    0,
                     CancellationToken.None
                 )
                 : await callerNode.CreateUserSpotAsync(
@@ -1445,6 +1449,7 @@ public sealed class RealHostCreationStoredResultTests
                 request.ContentType,
                 request.Payload.Bytes,
                 checked((ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()),
+                0,
                 CancellationToken.None
             );
             Assert.Equal(ActorCreateResult.Created, created.Completion!.Result);
@@ -1489,6 +1494,7 @@ public sealed class RealHostCreationStoredResultTests
                 request.ContentType,
                 request.Payload.Bytes,
                 checked((ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()),
+                0,
                 CancellationToken.None
             );
             Assert.Equal(UserSpotCreateResult.Created, created.Completion!.Result);

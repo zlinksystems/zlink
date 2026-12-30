@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/actor_destroy_end.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
@@ -46,6 +48,64 @@ TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
     EXPECT_EQ (explicit_not_found, fw::framework_error_kind_t::not_found);
     EXPECT_EQ (fw::detail::classify_remote_actor_join_target_failure (std::nullopt),
                fw::framework_error_kind_t::internal_failure);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
+{
+    using namespace fw::runtime::stateful;
+    enum class release_t
+    {
+        inventory,
+        abort,
+        stop,
+        commit
+    };
+    for (const auto outcome :
+         {release_t::inventory, release_t::abort, release_t::stop, release_t::commit}) {
+        stateful_object_runtime_t objects;
+        const object_ref_t actor{object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
+        const auto reserved = begin_reserved_object (objects, actor, actor_type, {});
+        ASSERT_EQ (reserved.error, stateful_error_t::none);
+        ASSERT_EQ (objects.commit_create (reserved.attempt), stateful_error_t::none);
+        objects.replace_placement_candidates (
+          {{.mesh_name = mesh_name, .node_id = first_rid, .active_count = 1}});
+        std::uint64_t token = 0;
+        if (outcome == release_t::inventory) {
+            ASSERT_TRUE (objects.try_begin_maintenance_inventory ().result ().value ());
+        } else {
+            const auto sealed = objects.try_seal_relocation_aggregate ({actor}).result ().value ();
+            ASSERT_EQ (sealed.error, stateful_error_t::none);
+            token = sealed.seal.token;
+        }
+        std::stop_source deadline;
+        auto closing = objects.destroy_actor_async (
+          actor, stateful_object_runtime_t::destroy_mode_t::finish_closing, deadline.get_token ());
+        ASSERT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+        EXPECT_FALSE (closing.await_ready ());
+        if (outcome == release_t::inventory)
+            objects.end_maintenance_inventory ().result ().value ();
+        else if (outcome == release_t::stop) {
+            deadline.request_stop ();
+            const auto interrupted = closing.result_for (wait_budget);
+            ASSERT_TRUE (interrupted && *interrupted);
+            EXPECT_EQ (interrupted->value (), stateful_error_t::moving);
+            EXPECT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+            continue;
+        } else if (outcome == release_t::abort)
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        else {
+            ASSERT_EQ (objects.begin_relocation_boundary (token).first, stateful_error_t::none);
+            ASSERT_EQ (objects.finalize_relocation_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        }
+        const auto result = closing.result_for (wait_budget);
+        ASSERT_TRUE (result && *result);
+        EXPECT_EQ (result->value (), outcome == release_t::commit ? stateful_error_t::moving
+                                                                  : stateful_error_t::none);
+    }
 }
 
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
@@ -276,19 +336,18 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.observe_relocation (value);
     }
-    fw::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const fence &value,
-      const std::vector<object> &participants,
+    fw::task_t<fw::runtime::stateful::source_relocation_settlement_t> settle_source_relocation (
+      fence value,
+      std::vector<object> participants,
       bool preserve,
       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _control->cleanup_started.complete (fw::result_t<void>::success ());
-        fw::runtime::infrastructure_result ([control = _control] {
-            return control->release.task ();
-        }).value ();
+        co_await _control->release.task ();
         if (preserve)
             _control->preserve_started.complete (fw::result_t<void>::success ());
-        return _inner.settle_source_relocation (value, participants, preserve, cancellation);
+        co_return co_await _inner.settle_source_relocation (value, participants, preserve,
+                                                            cancellation);
     }
     std::optional<bool>
     owner_lease_live (const fw::location_owner_token_t &owner,
@@ -302,11 +361,11 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     }
     bool fail_lease_read = false;
     int lease_reads = 0;
-    fw::runtime::stateful::owner_lease_observation_t
-    observe_owner_lease (const fw::location_owner_token_t &owner,
+    fw::task_t<fw::runtime::stateful::owner_lease_observation_t>
+    observe_owner_lease (fw::location_owner_token_t owner,
                          zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
-        return _inner.observe_owner_lease (owner, cancellation);
+        co_return co_await _inner.observe_owner_lease (owner, cancellation);
     }
     std::optional<std::vector<fw::runtime::stateful::relocation_participant_identity_t>>
     list_participant_identities () override
@@ -575,6 +634,7 @@ void settlement_after_target_destroy (bool drain)
         ASSERT_EQ (spot_state->actor_transfer_coordinator->try_append_backlog (actor_key,
                                                                                std::move (request)),
                    fw::detail::handoff_append_result_t::appended);
+        fw::test::stop_mesh_observation (source.app);
         stopping.emplace (source.app.shutdown (400ms));
     }
     source_store->release.complete (fw::result_t<void>::success ());
@@ -625,7 +685,9 @@ void settlement_after_target_destroy (bool drain)
     }
     if (!stopping)
         stopping.emplace (source.app.shutdown (wait_budget));
-    const auto stopped = stopping->result ();
+    const auto terminal = stopping->result_for (wait_budget);
+    ASSERT_TRUE (terminal);
+    const auto &stopped = *terminal;
     ASSERT_TRUE (stopped);
     EXPECT_EQ (stopped.value ().outcome, drain ? fw::termination_outcome_t::force_stopped
                                                : fw::termination_outcome_t::stopped);
@@ -636,6 +698,7 @@ void settlement_after_target_destroy (bool drain)
         std::lock_guard lock (evidence.mutex);
         EXPECT_EQ (evidence.entry_left, 1);
     }
+    std::string diagnostic_operation;
     const fw::log_record_t *drain_log = nullptr;
     if (drain) {
         source.thread.join ();
@@ -656,8 +719,12 @@ void settlement_after_target_destroy (bool drain)
                 && has_field (record, "outcome", "failed")) {
                 ++failed_joins;
                 if (has_field (record, "error_message",
-                               "Actor Join authority unsettled at stop deadline"))
+                               "Actor Join authority unsettled at stop deadline")) {
                     ++deadline_diagnostics;
+                    for (const auto &field : record.fields)
+                        if (field.key == "corr")
+                            diagnostic_operation = field.value;
+                }
             }
             if (record.message == "zlink.runtime.spot.join_drain_unfinished") {
                 EXPECT_EQ (drain_log, nullptr);
@@ -671,47 +738,22 @@ void settlement_after_target_destroy (bool drain)
     EXPECT_EQ (std::ranges::count (evidence.completion_owners, second_rid), 2);
     if (drain) {
         EXPECT_EQ (source_store->authority_calls_after_deadline.load (), 0u);
-        // Host relocation §14 (05-host-relocation-flow.ko.md:820): the Unavailable Join terminal
-        // leaves one diagnostic record carrying the unit and the reason.
-        ASSERT_TRUE (infrastructure_failure->task ().await_ready ());
-        const auto diagnostic = infrastructure_failure->task ().result_for (wait_budget);
-        ASSERT_TRUE (diagnostic);
-        ASSERT_TRUE (*diagnostic);
-        ASSERT_NE (diagnostic->value (), nullptr);
-        try {
-            std::rethrow_exception (diagnostic->value ());
-        }
-        catch (const fw::framework_exception_t &error) {
-            const std::string_view what = error.what ();
-            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << what;
-            EXPECT_NE (what.find ("authority unsettled at stop deadline"), std::string_view::npos)
-              << what;
-            EXPECT_NE (what.find (actor_id), std::string_view::npos) << what;
-        }
-        catch (...) {
-            ADD_FAILURE () << "stop-deadline diagnostic is not a framework exception";
-        }
-        ASSERT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 1)
-          << "Source Actor did not receive exactly one deferred Join completion";
-        const auto source_completion = std::ranges::find (evidence.completion_owners, first_rid);
-        const auto index =
-          static_cast<std::size_t> (source_completion - evidence.completion_owners.begin ());
-        const auto *failed = std::get_if<fw::actor_join_failed_t> (&evidence.completions[index]);
-        ASSERT_NE (failed, nullptr);
-        EXPECT_EQ (failed->error_kind, fw::framework_error_kind_t::unavailable);
+        // Host relocation §14 and membership §4, §11 allow one diagnostic and
+        // no second completion on the source for the target's operation.
+        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        EXPECT_EQ (std::ranges::count (evidence.completion_owners, first_rid), 0);
         const auto &accepted = std::get<fw::actor_join_accepted_t> (evidence.completions.front ());
-        EXPECT_EQ ((std::pair{failed->operation_id_high, failed->operation_id_low}),
-                   (std::pair{accepted.operation_id_high, accepted.operation_id_low}));
+        const auto operation = std::to_string (accepted.operation_id_high) + ":"
+                               + std::to_string (accepted.operation_id_low);
+        EXPECT_EQ (diagnostic_operation, operation);
         if (drain_log) {
             ASSERT_EQ (drain_log->fields.size (), 2u);
             EXPECT_EQ (drain_log->fields[0].value, "1");
-            const auto expected_delivery =
-              "operation_id=" + std::to_string (failed->operation_id_high) + ":"
-              + std::to_string (failed->operation_id_low) + " waiting=";
+            const auto expected_delivery = "operation_id=" + operation + " waiting=";
             EXPECT_TRUE (drain_log->fields[1].value.starts_with (expected_delivery));
         }
     }
-    EXPECT_EQ (evidence.completions.size (), drain ? 3u : 2u);
+    EXPECT_EQ (evidence.completions.size (), 2u);
 }
 
 TEST (ActorMaintenanceJoin, ActorLeftConfirmsMissingAfterTargetCommitAndDestroy)

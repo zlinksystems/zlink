@@ -109,7 +109,7 @@ final class ZLinkProviderOwnerLeaseRepository {
         Objects.requireNonNull(token, "token");
         requireRetention(leaseTtl);
         ZLinkStoreKey key = ownerKey(token.ownerId());
-        return provider.read(key, active())
+        return provider.read(key, ZLinkStoreLifetime.RENEWAL)
                 .thenCompose(
                         current -> {
                             if (!(current instanceof ZLinkStoreReadFound found)
@@ -125,7 +125,7 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                     new ZLinkStorePut(
                                                             key, found.value().bytes(), leaseTtl)));
                             return isolation
-                                    .writeLease(request, token, discard, active())
+                                    .writeLease(request, token, discard, ZLinkStoreLifetime.RENEWAL)
                                     .thenCompose(
                                             result -> {
                                                 if (result

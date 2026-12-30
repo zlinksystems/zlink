@@ -48,6 +48,45 @@ struct public_host_runtime_test_access_t
           -> task_t<serial_execution_queue_t::ready_confirmation_t> { co_return confirm; };
     }
 
+    static void hold_spot_admission (public_host_runtime_t &host,
+                                     std::shared_ptr<task_completion_source_t<void>> prepared,
+                                     std::shared_ptr<task_completion_source_t<void>> release)
+    {
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &target = host._native_spot_target;
+            target = [prepare = target, prepared, release] (auto key, auto route) mutable
+              -> task_t<std::shared_ptr<runtime::serial_application_target_t>> {
+                auto result = co_await prepare (std::move (key), std::move (route));
+                (void) prepared->complete (result_t<void>::success ());
+                co_await release->task ();
+                co_return result;
+            };
+        });
+    }
+
+    static auto count_spot_fence_lookups (public_host_runtime_t &host)
+    {
+        auto count = std::make_shared<std::atomic_uint> (0);
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            auto &resolver = host._spot_route_fence_resolver;
+            resolver = [resolve = resolver, count] (auto node, auto id, auto generation) {
+                ++*count;
+                return resolve (std::move (node), std::move (id), generation);
+            };
+        });
+        return count;
+    }
+
+    using target_outcome_t = public_host_runtime_t::relocation_target_settlement_t;
+    static target_outcome_t
+    observe_target (public_host_runtime_t &host,
+                    std::shared_ptr<stateful::authority_relocation_port_t> authority,
+                    const stateful::relocation_authority_fence_t &fence)
+    {
+        host._relocation_authority = std::move (authority);
+        return host.observe_relocation_target (fence);
+    }
+
     static bool holds_publication (public_host_runtime_t &host)
     {
         return host.has_finishing_relocation_target ().result ().value ();
@@ -572,7 +611,8 @@ struct public_host_runtime_test_access_t
                                     relocation_completion::row_t identity,
                                     const protocol::request_source_fence_t &source,
                                     protocol::reply_relay_t relay,
-                                    const std::optional<protocol::application_payload_t> &reply);
+                                    const std::optional<protocol::application_payload_t> &reply,
+                                    std::function<bool ()> binding_turn = {});
 
     static bool dispatch_saved (public_host_runtime_t &host,
                                 stateful::stateful_delivery_t delivery,

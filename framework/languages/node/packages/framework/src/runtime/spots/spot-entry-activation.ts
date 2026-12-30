@@ -121,7 +121,7 @@ export class ZLinkEntrySpotActivation {
   private readonly actorHandlers = new ZLinkSpotActorHandlerRegistryRuntime();
   private readonly handlers: DefaultZLinkSpotHandlerRegistry;
   private readonly outbound: DefaultZLinkSpotOutbound;
-  private readonly workerRuntime: ZLinkWorkerRuntime;
+  readonly workerRuntime: ZLinkWorkerRuntime;
   private readonly packetDispatch: ZLinkRoutedSpotPacketDispatch;
   private readonly actorPacketDispatch: ZLinkSpotActorPacketDispatch;
   private initialized = false;
@@ -349,6 +349,24 @@ export class ZLinkEntrySpotActivation {
     this.options.metrics?.recordSpotCount(this.options.spotNodeName, 'entry', 1);
   }
 
+  private closing?: Promise<void>;
+
+  notifyClosing(deadline?: SpotClosingDeadline): Promise<void> {
+    if (!this.initialized) return Promise.resolve();
+    return (this.closing ??= this.spotSerialExecutor.waitForApplication().then(() =>
+      this.spotSerialExecutor.executeLifecycle(async () => {
+        await this.serial.workers.drain();
+        const close = (closingDeadline: SpotClosingDeadline) =>
+          invokeSpotClosing(
+            this.entrySpot.onClosing?.bind(this.entrySpot),
+            ZLinkSpotCloseReason.HostShutdown,
+            closingDeadline
+          );
+        return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
+      })
+    ));
+  }
+
   async dispose(deadline?: SpotClosingDeadline): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
@@ -360,19 +378,7 @@ export class ZLinkEntrySpotActivation {
         errors.push(error);
       }
     };
-    if (this.initialized) {
-      await cleanup(() =>
-        this.spotSerialExecutor.executeLifecycle(() => {
-          const close = (closingDeadline: SpotClosingDeadline) =>
-            invokeSpotClosing(
-              this.entrySpot.onClosing?.bind(this.entrySpot),
-              ZLinkSpotCloseReason.HostShutdown,
-              closingDeadline
-            );
-          return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
-        })
-      );
-    }
+    await cleanup(() => this.notifyClosing(deadline));
     await cleanup(() => this.actorDispatch?.dispose());
     await cleanup(() => this.timers.dispose());
     await cleanup(() => this.spotSerialExecutor.close());
@@ -413,7 +419,7 @@ export class ZLinkEntrySpotActivation {
     onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     throwIfAborted(signal);
-    return this.serial.execute(async () => {
+    const joined = this.serial.execute(async () => {
       try {
         await notifyEntryActorJoined(this.entrySpot, actor);
       } catch (error) {
@@ -421,6 +427,17 @@ export class ZLinkEntrySpotActivation {
         onCallbackFailure(error);
       }
     });
+    // The Entry Spot and its Actor have separate gates. Put the same callback
+    // ahead of the Actor's next dispatch and teardown without taking its gate
+    // from the Join that is still running.
+    void this.spotSerialExecutor
+      .executeActor(actor.context.actorId, () => joined, {
+        lane: 'lifecycle'
+      })
+      .catch(() => {
+        // The caller observes joined. A closed mailbox has no next dispatch.
+      });
+    return joined;
   }
 
   /**

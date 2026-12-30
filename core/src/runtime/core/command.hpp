@@ -179,6 +179,11 @@ struct command_t
             uint64_t generation;
         } hiccup;
 
+        struct
+        {
+            bool wait_for_eof;
+        } pipe_drain;
+
         //  Sent by pipe reader to pipe writer to ask it to terminate
         //  its end of the pipe.
         struct

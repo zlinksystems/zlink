@@ -50,6 +50,7 @@ export interface ZLinkActorManagerOptions {
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly nativeActorNode?: ZLinkBackendMeshNode;
   readonly nativeActorNodeProvider?: () => ZLinkBackendMeshNode | undefined;
+  readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined;
   readonly projectBoundSession?: (
     actor: ZLinkBackendActorRef,
     meshName: string | undefined
@@ -115,6 +116,11 @@ export type ZLinkActorBoundSessionFactory = (
   owner: ZLinkBoundSessionActorOwner
 ) => ZLinkBoundSession;
 
+export interface ZLinkActorLeave {
+  ensureSource(): void;
+  committed(): void;
+}
+
 export interface ZLinkActorJoinCoordinator {
   /**
    * The message flow tracer, when the host wired one. A deferred Join that ends
@@ -141,7 +147,8 @@ export interface ZLinkActorJoinCoordinator {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
   joinEntrySpot(
     actor: ZLinkActor,
@@ -151,6 +158,8 @@ export interface ZLinkActorJoinCoordinator {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void,
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
 }

@@ -47,6 +47,15 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
     }
 
+    default boolean disconnectPending(RoutingId rid) {
+        return false;
+    }
+
+    default CompletionStage<Void> drainMonitor(
+            RoutingId rid, java.util.function.BooleanSupplier waiting) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     /** The connection's unreliable route once Core reported it; empty before that. */
     default Optional<ZLinkStreamRoute> route(RoutingId rid) {
         return Optional.empty();
@@ -104,7 +113,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return 0;
     }
 
-    /** Returns the exact generation of the current bound-Actor route. */
+    /** Returns the exact generation of the current bound-Actor route, or zero when absent. */
     default long boundActorBindingGeneration(RoutingId sessionRid, String actorId) {
         return 0;
     }
@@ -234,7 +243,41 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     ZLinkBackendActorBindOperation bindActor(
             RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration);
 
+    default ZLinkBackendActorBindOperation bindActor(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            int actorSlot,
+            int udpGeneration,
+            ZLinkInternalSpotNode actorSpotNode) {
+        return bindActor(sessionRid, actor, actorSlot, udpGeneration);
+    }
+
+    /** Releases only the Session owner's slot. The Actor turn owns its own binding. */
+    CompletionStage<Void> releaseDisconnectedActor(
+            RoutingId sessionRid, String actorId, long generation, Duration timeout);
+
     ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId);
+
+    default ZLinkBackendActorUnbindOperation unbindActor(
+            RoutingId sessionRid, String actorId, long expectedBindingGeneration) {
+        return new ZLinkBackendActorUnbindOperation() {
+            @Override
+            public CompletionStage<Void> submit(Duration timeout) {
+                return submit(timeout, null);
+            }
+
+            @Override
+            public CompletionStage<Void> submit(
+                    Duration timeout,
+                    java.util.concurrent.CompletableFuture<Void> requestAdmission) {
+                if (boundActorBindingGeneration(sessionRid, actorId) != expectedBindingGeneration) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return java.util.concurrent.CompletableFuture.completedFuture(null);
+                }
+                return unbindActor(sessionRid, actorId).submit(timeout, requestAdmission);
+            }
+        };
+    }
 
     boolean sendBoundActor(
             RoutingId sessionRid, String actorId, List<Message> parts, SendFlags flags);
@@ -310,6 +353,7 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
             String actorId,
             long bindingGeneration,
             ZLinkBackendActorRef targetActor,
+            ZLinkInternalSpotNode targetSpotNode,
             Duration timeout) {
         return unbindActor(sessionRid, actorId)
                 .submit(timeout)
@@ -373,5 +417,16 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
                     });
         }
         return reply;
+    }
+
+    /** Sends an internal request through the SpotNode that owns the Actor's Mesh. */
+    default CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            Duration timeout,
+            ZLinkInternalSpotNode actorSpotNode,
+            CompletableFuture<Void> requestAdmission) {
+        return requestExactActor(actor, header, parts, timeout, requestAdmission);
     }
 }

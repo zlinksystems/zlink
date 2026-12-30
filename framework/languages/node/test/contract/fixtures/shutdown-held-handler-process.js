@@ -1,7 +1,7 @@
 'use strict';
 
 // One host stops while its handler ignores cancellation. argv[2]: the handler kind.
-// argv[3]: what the handler does after its host has stopped, 'reply' or 'throw'.
+// argv[3]: what the handler does after the deadline, 'reply' or 'throw'.
 // Prints one line of JSON.
 require('reflect-metadata');
 const net = require('node:net');
@@ -321,13 +321,19 @@ async function main() {
     await delay(500);
   }
   const runtime = serverApp.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
-  const shutdown = await within(
-    Promise.resolve(runtime.shutdown({ deadlineMs: DEADLINE_MS })),
-    DEADLINE_MS + AFTER_DEADLINE_MS
-  );
+  const stopping = Promise.resolve(runtime.shutdown({ deadlineMs: DEADLINE_MS })).then(result => {
+    facts.endedAtReturn = ended;
+    return result;
+  });
+  const signal = runtime.shutdownDeadline.controller.signal;
+  const expired = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  await Promise.race([expired, stopping]);
+  facts.expired = signal.aborted;
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  const shutdown = await within(stopping, AFTER_DEADLINE_MS);
   facts.returned = shutdown.done;
   facts.result = shutdown.value ?? shutdown.error;
-  facts.endedAtReturn = ended;
   if (!shutdown.done) return;
   const next = await within(
     server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
@@ -336,8 +342,7 @@ async function main() {
   facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';
 
   stopped = true;
-  release();
-  // The caller may keep waiting for its own timeout; only an answer would be wrong.
+
   facts.requests = kind.startsWith('fanout')
     ? []
     : (await Promise.all(requests.map((request) => within(request, 1_000)))).map(

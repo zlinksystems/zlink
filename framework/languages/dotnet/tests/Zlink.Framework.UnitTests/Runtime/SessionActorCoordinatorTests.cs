@@ -1819,6 +1819,60 @@ public sealed partial class SessionActorCoordinatorTests
     }
 
     [Fact]
+    public async Task LogicalDisconnectEndsOnlyTheSessionOwnerBinding()
+    {
+        var runtime = CreateRuntime();
+        var context = CreateSessionContext(runtime, "logical-session");
+        var actor = new ActorRef("logical-actor", 1, "actors", RoutingId.From("logical-node"));
+        var bound = await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None);
+        // The descriptor fixture has no MeshNode to deliver a notification.
+        await Assert.ThrowsAnyAsync<Exception>(() => bound.NotifyDisconnectedAsync().AsTask());
+        Assert.Empty(context.Actors.Bound);
+        Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out _));
+    }
+
+    [Fact]
+    public async Task SessionBindingPublicationFollowsTheAcceptedIdentity()
+    {
+        var runtime = CreateRuntime();
+        var context = CreateSessionContext(runtime, "session-publication");
+        var actor = new ActorRef("actor-publication", 1, "actors", RoutingId.From("actor-node"));
+        using var cancellation = new CancellationTokenSource();
+        var retirements = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            context
+                .ActorCoordinator.BindOrGetActorAsync(
+                    context,
+                    actor,
+                    async (session, target, attempt, started, token) =>
+                    {
+                        var accepted = await ConfirmWithDescriptorFixture(
+                            session,
+                            target,
+                            attempt,
+                            started,
+                            token
+                        );
+                        Assert.True(runtime.TryGetActorBoundSession(actor.ActorId, out _));
+                        attempt.OnUnpublished(() =>
+                        {
+                            retirements++;
+                            runtime.UnbindActorSession(actor.ActorId, accepted.BindingToken);
+                            return ValueTask.CompletedTask;
+                        });
+                        cancellation.Cancel();
+                        return accepted;
+                    },
+                    cancellation.Token
+                )
+                .AsTask()
+        );
+        Assert.Equal(1, retirements);
+        Assert.False(runtime.TryGetActorBoundSession(actor.ActorId, out _));
+        Assert.Empty(context.Actors.Bound);
+    }
+
+    [Fact]
     public async Task Concurrent_Find_Never_Observes_A_Release_To_Bind_Gap()
     {
         var runtime = CreateRuntime();
@@ -2657,6 +2711,46 @@ public sealed partial class SessionActorCoordinatorTests
 
         Assert.Equal(1, Volatile.Read(ref closeCount));
         Assert.True(await routeWait.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.Equal(0, time.ActiveTimerCount);
+        Assert.False(await AbortAsync());
+        var lost = await table.AdmitOutboundAsync(targetTenure, ActorFrame([7, 8, 9]));
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lost.Kind);
+        var lostPush = await table.AdmitBoundSessionPushAsync(
+            new ZLinkSessionPushIdentity(route.Ref.ActorId, route.Ref.ObjectGeneration, 5),
+            ActorFrame([7, 8, 9]),
+            unreliableChannel: null
+        );
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lostPush.Kind);
+        Assert.False((await table.AcceptAsync(route.Ref.ActorId, actor.BindingToken)).Accepted);
+        var oneWay = await table.AcceptOneWayAsync(
+            route.Ref.ActorId,
+            actor.BindingToken,
+            sequence => new ZLinkHeldSessionRelay(
+                sequence,
+                static _ => ValueTask.CompletedTask,
+                static _ => { },
+                static _ => { }
+            )
+        );
+        Assert.False(oneWay.Accepted);
+        var closingEntry = await table.GetEntryForSessionAsync(route.Ref.ActorId, context);
+        Assert.NotNull(closingEntry);
+        var lostReply = await table.DeliverReplyAsync(
+            route.Ref.ActorId,
+            closingEntry,
+            ActorFrame([7, 8, 9])
+        );
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lostReply.Kind);
+        Assert.Null(await table.ReserveReplyAsync(route.Ref.ActorId, closingEntry));
+        Assert.Single(stream.Writes);
+
+        // This fixture owns the physical close callback. Drain the same snapshot as CleanupAsync.
+        var snapshot = await table.SnapshotActorsAsync(context);
+        Assert.Equal(2, snapshot.Count);
+        Assert.Contains(actor, snapshot);
+        Assert.Contains(sibling, snapshot);
+        foreach (ZLinkSessionActor bound in snapshot)
+            await table.UnbindAsync(bound.ActorId, context, bound.BindingToken);
         Assert.Null(await table.GetBindingAsync(route.Ref.ActorId, actor.BindingToken));
         Assert.Null(await table.GetBindingAsync(siblingRoute.Ref.ActorId, sibling.BindingToken));
         Assert.NotNull(
@@ -2674,11 +2768,6 @@ public sealed partial class SessionActorCoordinatorTests
             )
         );
 
-        Assert.Equal(0, time.ActiveTimerCount);
-        Assert.False(await AbortAsync());
-        var lost = await table.AdmitOutboundAsync(targetTenure, ActorFrame([7, 8, 9]));
-        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lost.Kind);
-        Assert.Single(stream.Writes);
         time.Advance(TimeSpan.FromMilliseconds(17));
         await Task.Yield();
         Assert.Equal(1, Volatile.Read(ref closeCount));

@@ -189,6 +189,39 @@ public final class ZLinkMeshPeerAuthorityResolver
         pruneAbsentEntries(currentState, meshName, readIdentity, seen, isConnected);
     }
 
+    /** Only a successful, complete discovery scan can establish absence (§10). */
+    public void completeScan(String meshName, ReadIdentity identity) {
+        StoreState current = state;
+        if (identity.storeEpoch() != current.epoch()) return;
+        current.peers()
+                .forEach(
+                        (key, entry) -> {
+                            if (!key.meshName().equals(meshName)) return;
+                            synchronized (entry) {
+                                if (isCurrentEntry(current, entry)
+                                        && entry.appliedDescriptorSeq < identity.sequence()) {
+                                    entry.appliedDescriptorSeq = identity.sequence();
+                                    entry.missing = true;
+                                }
+                            }
+                        });
+    }
+
+    @Override
+    public boolean excludesChannelTarget(String meshName, RoutingId rid, long generation) {
+        StoreState current = state;
+        PeerEntry entry = current.peers().get(new Key(meshName, rid, generation));
+        if (entry == null) return false;
+        VerifiedOwner verified;
+        synchronized (entry) {
+            if (!isCurrentEntry(current, entry)) return false;
+            if (entry.missing) return true;
+            verified = entry.verified;
+            if (verified == null) return entry.appliedLeaseSeq != 0;
+        }
+        return storeTimeReached.test(verified.expiresAt());
+    }
+
     /** Applies descriptors read from any Store path to already-tracked entries only (§4.1). */
     @Override
     public void onMeshNodesRead(
@@ -458,12 +491,17 @@ public final class ZLinkMeshPeerAuthorityResolver
         ZLinkMeshNodeDescriptor previous = entry.descriptor;
         entry.appliedDescriptorSeq = sequence;
         entry.descriptor = descriptor;
+        entry.missing = false;
         if (previous == null || !previous.ownerId().equals(descriptor.ownerId())) {
             if (previous != null) unindexOwner(currentState, previous.ownerId(), key);
             indexOwner(currentState, descriptor.ownerId(), key);
         }
-        VerifiedOwner current = usableVerified(entry);
-        if (current != null && !current.token().equals(tokenOf(descriptor))) entry.verified = null;
+        // A repeated descriptor does not supersede an in-flight lease read (§4.1).
+        if (previous == null || !tokenOf(previous).equals(tokenOf(descriptor))) {
+            entry.tokenSinceSeq = sequence;
+            entry.appliedLeaseSeq = 0;
+            entry.verified = null;
+        }
     }
 
     private VerifiedOwner applyLease(
@@ -473,6 +511,7 @@ public final class ZLinkMeshPeerAuthorityResolver
             ZLinkOwnerLeaseReadResult result) {
         if (entry.descriptor == null
                 || !tokenOf(entry.descriptor).equals(expectedToken)
+                || sequence < entry.tokenSinceSeq
                 || !ZLinkOwnerLeaseReadOrder.shouldApply(entry.appliedLeaseSeq, sequence)) {
             return null;
         }
@@ -532,7 +571,8 @@ public final class ZLinkMeshPeerAuthorityResolver
                                 synchronized (existing) {
                                     if (existing.appliedDescriptorSeq > readIdentity.sequence()
                                             || existing.appliedLeaseSeq > readIdentity.sequence()
-                                            || usableVerified(existing) != null
+                                            || (!existing.missing
+                                                    && usableVerified(existing) != null)
                                             || existing.inFlight != null) {
                                         return existing;
                                     }
@@ -628,6 +668,8 @@ public final class ZLinkMeshPeerAuthorityResolver
     private static final class PeerEntry {
         private volatile ZLinkMeshNodeDescriptor descriptor;
         private long appliedDescriptorSeq;
+        private long tokenSinceSeq;
+        private boolean missing;
         private volatile VerifiedOwner verified;
         private long appliedLeaseSeq;
         private CompletableFuture<Optional<PeerAuthorityFence>> inFlight;

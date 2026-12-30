@@ -377,6 +377,7 @@ export interface StreamSessionService {
     close?: () => Promise<void>,
     activation?: SessionBindingActivation
   ): MeshOperationId;
+  releaseSessionDelivery(binding: ServiceStreamSessionBinding): void;
   unbindActor(
     sessionRid: RoutingId,
     actor: ServiceActorRef,

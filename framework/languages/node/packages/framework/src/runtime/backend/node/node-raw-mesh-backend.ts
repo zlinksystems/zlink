@@ -261,7 +261,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private defaultRequestTimeoutMs?: number;
   private requestSourceAcceptance?: import('../contracts').ZLinkBackendRequestSourceAcceptance;
   private sessionOwnerDescriptors?: ServiceSessionOwnerDescriptors;
-  private readonly peerDisconnectedHandlers = new Set<(endpoint: string) => void>();
+  private readonly peerDisconnectedHandlers = new Set<
+    (nodeRoutingId: string, endpoint: string | undefined, lifecycleGeneration: bigint) => void
+  >();
   constructor(
     private readonly meshName: string,
     routingId: string | undefined,
@@ -366,7 +368,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.protocolError = handler;
   }
 
-  onPeerDisconnected(handler: (endpoint: string) => void): void {
+  onPeerDisconnected(
+    handler: (
+      nodeRoutingId: string,
+      endpoint: string | undefined,
+      lifecycleGeneration: bigint
+    ) => void
+  ): void {
     this.peerDisconnectedHandlers.add(handler);
   }
 
@@ -472,6 +480,16 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.requests = requests;
   }
 
+  setTargetCandidateEligibility(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void {
+    this.runtime?.setTargetCandidateEligibility(eligible);
+  }
+
+  refreshTargetCandidates(): void {
+    this.runtime?.refreshTargetCandidates();
+  }
+
   start(serviceState: 'preparing' | 'serving' = 'serving'): void {
     if (this.runtime !== undefined) return;
     if (this.closed) throw new Error('MeshNode is closed.');
@@ -513,9 +531,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           }
         }
       },
-      onPeerDisconnected: (nodeRoutingId, endpoint) => {
+      onPeerDisconnected: (nodeRoutingId, endpoint, lifecycleGeneration) => {
         this.stateful?.sessionOrder.disconnected(nodeRoutingId);
-        for (const handler of this.peerDisconnectedHandlers) handler(endpoint);
+        for (const handler of this.peerDisconnectedHandlers) {
+          handler(nodeRoutingId, endpoint, lifecycleGeneration);
+        }
       }
     });
     if (this.storeContacts !== undefined) {
@@ -732,12 +752,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   removePeerConnection(intentId: bigint): void {
     const intent = this.peerIntents.get(intentId);
     if (intent === undefined) return;
-    this.peerIntents.delete(intentId);
     this.runtime?.disconnectPeerEndpoint(
       intent.endpoint,
       intent.nodeRoutingId,
       intent.lifecycleGeneration
     );
+    this.peerIntents.delete(intentId);
   }
 
   disconnectPeer(peerRid: unknown, lifecycleGeneration: bigint): void {
@@ -1516,6 +1536,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
 
   actorSessionBinding(actor: ZLinkBackendActorRef) {
     return this.requireStateful().actorSessionBinding(actor);
+  }
+
+  retireActorSessionBinding(binding: ServiceSessionBinding): void {
+    this.requireStateful().retireActorSessionBinding(binding);
   }
 
   restoreActorSessionBinding(
@@ -2678,6 +2702,10 @@ class RawStreamSessionService implements StreamSessionService {
         activation
       )
     );
+  }
+
+  releaseSessionDelivery(binding: ServiceStreamSessionBinding): void {
+    this.stateful.releaseSessionDelivery(binding);
   }
 
   unbindActor(

@@ -13,15 +13,24 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 )
 {
     public async ValueTask<ZLinkActorJoinResult> JoinAsync(
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TaskCompletionSource? leaveCommitted = null
     )
     {
         var actorState = actorSessionManager.GetOrCreateState(actor.Context.ActorId);
         if (actorState.OwnsCurrentDispatch)
-            return await JoinCoreAsync(spotNodeRid, actor, request, cancellationToken)
+            return await JoinCoreAsync(
+                    meshName,
+                    spotNodeRid,
+                    actor,
+                    request,
+                    cancellationToken,
+                    leaveCommitted
+                )
                 .ConfigureAwait(false);
 
         ZLinkActorJoinResult result = null!;
@@ -30,7 +39,14 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
                 async ct =>
                 {
                     using var dispatch = actorState.EnterDeferredJoinExecution();
-                    result = await JoinCoreAsync(spotNodeRid, actor, request, ct)
+                    result = await JoinCoreAsync(
+                            meshName,
+                            spotNodeRid,
+                            actor,
+                            request,
+                            ct,
+                            leaveCommitted
+                        )
                         .ConfigureAwait(false);
                 },
                 cancellationToken
@@ -40,10 +56,12 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
     }
 
     private async ValueTask<ZLinkActorJoinResult> JoinCoreAsync(
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TaskCompletionSource? leaveCommitted = null
     )
     {
         var actorState = actorSessionManager.GetOrCreateState(actor.Context.ActorId);
@@ -65,7 +83,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         // for targets that are genuinely outside this process; otherwise a
         // local operation can wait for a route callback that this process does
         // not produce.
-        if (getState().FindSpotNodeByRoutingId(spotNodeRid) is { } localTarget)
+        if (getState().FindSpotNodeByRoutingId(meshName, spotNodeRid) is { } localTarget)
         {
             Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"entry_join_local_managed actor={actor.Context.ActorId} target_node={spotNodeRid}"
@@ -76,7 +94,8 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
                     actorState,
                     actorRef,
                     previousActivation,
-                    cancellationToken
+                    cancellationToken,
+                    leaveCommitted
                 )
                 .ConfigureAwait(false);
         }
@@ -132,6 +151,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
             // the canonical remote route; that route owns the observable trace.
             return await JoinRemoteAsync(
                     getState(),
+                    meshName,
                     spotNodeRid,
                     actor,
                     actorState,
@@ -201,6 +221,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 
     private async ValueTask<ZLinkActorJoinResult> JoinRemoteAsync(
         ZLinkFrameworkComponentState state,
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkActorRuntimeState actorState,
@@ -210,7 +231,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         CancellationToken cancellationToken
     )
     {
-        if (state.FindSpotNodeByRoutingId(spotNodeRid) is { } targetNode)
+        if (state.FindSpotNodeByRoutingId(meshName, spotNodeRid) is { } targetNode)
             return await JoinLocalEntrySpotAsync(
                     targetNode,
                     actor,
@@ -316,7 +337,8 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         ZLinkActorRuntimeState actorState,
         ZLinkBackendActorRef sourceActorRef,
         ZLinkSpotActivation? previousActivation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TaskCompletionSource? leaveCommitted = null
     )
     {
         _ =
@@ -349,7 +371,8 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
                 actor,
                 previousActivation,
                 targetRef.NodeRid,
-                cancellationToken
+                cancellationToken,
+                leaveCommitted
             )
             .ConfigureAwait(false);
         if (targetRef.NodeRid != sourceActorRef.NodeRid)
@@ -376,14 +399,51 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         IZLinkActor actor,
         ZLinkSpotActivation? previousActivation,
         RoutingId targetNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TaskCompletionSource? leaveCommitted = null
     )
     {
-        if (previousActivation is not null)
-            await previousActivation
-                .CommitActorLeaveAsync(actor, cancellationToken)
-                .ConfigureAwait(false);
+        // Reserve the Actor queue while the move still owns its current turn.
+        // A closed mailbox can reject the reservation only before the commit.
+        var barrier = leaveCommitted is null
+            ? null
+            : actorSessionManager
+                .GetOrCreateState(actor.Context.ActorId)
+                .ReserveEntryJoinedBarrier();
+        try
+        {
+            if (previousActivation is not null)
+                await previousActivation
+                    .CommitActorLeaveAsync(actor, cancellationToken)
+                    .ConfigureAwait(false);
 
+            var joined = NotifyEntryJoinedAsync(actor, targetNodeRid);
+            if (leaveCommitted is null)
+            {
+                await joined.ConfigureAwait(false);
+                previousActivation?.SubmitActorLeft(actor);
+                return;
+            }
+
+            var callback = joined.AsTask();
+            try
+            {
+                previousActivation?.SubmitActorLeft(actor, callback);
+            }
+            finally
+            {
+                leaveCommitted.TrySetResult();
+            }
+            await callback.ConfigureAwait(false);
+        }
+        finally
+        {
+            barrier?.Discard();
+        }
+    }
+
+    private async ValueTask NotifyEntryJoinedAsync(IZLinkActor actor, RoutingId targetNodeRid)
+    {
         try
         {
             await spots
@@ -404,7 +464,6 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
             // The stop ended the callback or closed the Entry Spot before it. The move has
             // committed, so it goes on. A failure of the callback itself is recorded inside.
         }
-        previousActivation?.SubmitActorLeft(actor);
     }
 
     private ZLinkMessage DecodeEntrySpotJoinReply(

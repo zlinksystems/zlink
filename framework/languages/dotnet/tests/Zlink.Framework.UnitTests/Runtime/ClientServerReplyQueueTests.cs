@@ -625,7 +625,7 @@ public sealed class ClientServerReplyQueueTests
     }
 
     [Fact]
-    public void No_reply_is_submitted_after_the_time_for_replies_has_passed()
+    public void Host_relocation_section_14_reply_order()
     {
         var h = new Harness();
         h.Router.Answer = static (_, _) => NoRoom;
@@ -642,12 +642,15 @@ public sealed class ClientServerReplyQueueTests
         h.Router.Answer = static (_, _) => Sent;
 
         h.Clock.AdvanceMonotonic(Millisecond);
-        Assert.NotNull(h.Submit("b", 3));
+        Assert.Null(h.Submit("b", 3));
+        Assert.Equal(["corr-3"], h.Router.Taken);
+        h.Router.Answer = static (_, _) => NoRoom;
+        Assert.NotNull(h.Submit("c", 4));
         h.Queue.Retry();
 
-        Assert.Equal(submits, h.Router.Submits);
+        Assert.Equal(submits + 2, h.Router.Submits);
         Assert.Equal(
-            ["shutdown/drop:corr-1", "shutdown/drop:corr-2", "shutdown/drop:corr-3"],
+            ["shutdown/drop:corr-1", "shutdown/drop:corr-2", "shutdown/drop:corr-4"],
             h.Log.Errors.Order()
         );
         Assert.False(h.Queue.HasWaiting);

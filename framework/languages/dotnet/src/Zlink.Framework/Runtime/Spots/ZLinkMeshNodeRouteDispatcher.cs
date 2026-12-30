@@ -248,6 +248,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                 return;
             }
 
+            received.StartHandler(header.MessageName);
             using var flow = ZLinkFlowContext.Enter(
                 header.FlowId,
                 header.FlowOrigin,
@@ -648,6 +649,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         Type? bodyType
     )
     {
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         if (EncodeAndSubmit(received, header, body, bodyType) is { } failure)
             ExceptionDispatchInfo.Throw(failure);
     }

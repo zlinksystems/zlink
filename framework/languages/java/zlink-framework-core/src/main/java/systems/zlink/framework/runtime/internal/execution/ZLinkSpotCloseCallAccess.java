@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.execution;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
@@ -25,7 +26,26 @@ public final class ZLinkSpotCloseCallAccess {
     }
 
     /** Implemented by the execution queue, which owns the package-private controls. */
+    public static void collectRunning(
+            ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+        selectedAccess().collectRunning(queue, items, owner);
+    }
+
+    public static void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+        selectedAccess().collectWorkers(pool, items);
+    }
+
+    public static CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+        return selectedAccess().awaitWorkers(pool);
+    }
+
     public interface SpotCloseCallAccess {
+        CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool);
+
+        void collectWorkers(ZLinkWorkerPool pool, List<String> items);
+
+        void collectRunning(ZLinkSerialExecutionQueue queue, List<String> items, String owner);
+
         CompletionStage<Void> enqueueMessage(
                 ZLinkSerialExecutionQueue queue,
                 Object message,
@@ -110,6 +130,11 @@ public final class ZLinkSpotCloseCallAccess {
 
         boolean relocating(ZLinkSerialExecutionQueue queue);
 
+        boolean relocated(ZLinkSerialExecutionQueue queue);
+
+        void closeInfrastructure(
+                ZLinkSerialExecutionQueue infrastructure, ZLinkSerialExecutionQueue owner);
+
         boolean sealActorDestroyAdmission(
                 ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt);
 
@@ -177,6 +202,16 @@ public final class ZLinkSpotCloseCallAccess {
     public static CompletionStage<Void> enqueueClosing(
             ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation) {
         return selectedAccess().enqueueClosing(queue, operation);
+    }
+
+    public static void closeInfrastructure(
+            ZLinkSerialExecutionQueue infrastructure, ZLinkSerialExecutionQueue owner) {
+        selectedAccess().closeInfrastructure(infrastructure, owner);
+    }
+
+    /** Whether this source has handed off its entries. */
+    public static boolean relocated(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().relocated(Objects.requireNonNull(queue, "queue"));
     }
 
     /** Whether a relocation holds the queue or took its entries; an abort returns both. */

@@ -25,21 +25,21 @@ void app_state_t::framework_assembly_t::bind_mesh_transport (
         const auto source_spot_id = detail::new_user_spot_id ();
         auto send_to_spot = [mesh, source_spot_id] (
                               const zlink::routing_id_t &target_node,
-                              const std::string &target_spot, std::uint64_t target_spot_generation,
+                              const std::string &target_spot,
+                              detail::spot_route_version_t target_version,
                               runtime::messaging::message_parts_t parts) -> task_t<result_t<void>> {
             const auto submitted = co_await mesh->send_to_spot (
-              source_spot_id, target_node, target_spot, target_spot_generation, parts.items ());
+              source_spot_id, target_node, target_spot, target_version, parts.items ());
             co_return one_way_native_submit_result (submitted, "MeshNode Spot send");
         };
         auto request_to_spot = [mesh, source_spot_id] (const zlink::routing_id_t &target_node,
                                                        const std::string &target_spot,
-                                                       std::uint64_t target_spot_generation,
+                                                       detail::spot_route_version_t target_version,
                                                        runtime::messaging::message_parts_t parts,
                                                        std::chrono::milliseconds timeout)
           -> request_task_t<result_t<runtime::messaging::message_parts_t>> {
             return request_mesh_spot_from_app_task (mesh, source_spot_id, target_node, target_spot,
-                                                    target_spot_generation, std::move (parts),
-                                                    timeout);
+                                                    target_version, std::move (parts), timeout);
         };
         const auto mesh_name = mesh->mesh_name ();
         const auto claimed_as_route_alias =

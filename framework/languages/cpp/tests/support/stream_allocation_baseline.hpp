@@ -15,7 +15,8 @@ using detail::stream_header_t;
 using detail::stream_message_kind_t;
 using detail::stream_relay_dispatch_scope_t;
 // Raw baseline from main 3841c24541. The fixture preserves its three owning
-// dispatch objects and native relay result while sharing current transport APIs.
+// dispatch objects and native relay result while sharing current transport
+// APIs.
 class stream_allocation_test_access_t
 {
   public:
@@ -641,4 +642,4 @@ class stream_allocation_test_access_t
         }
     };
 };
-}
+} // namespace zlink::framework::detail

@@ -149,7 +149,22 @@ public static class ZlinkStreamTypedConnectorExtensions
     )
     {
         if (codec is not null)
-            return codec.Encode(payload);
+        {
+            try
+            {
+                return codec.Encode(payload);
+            }
+            catch (InvalidOperationException failure)
+            {
+                throw new ZlinkStreamException(
+                    new ZlinkStreamError(
+                        ZlinkStreamErrorCode.ValidationFailed,
+                        failure.Message,
+                        failure
+                    )
+                );
+            }
+        }
 
         try
         {

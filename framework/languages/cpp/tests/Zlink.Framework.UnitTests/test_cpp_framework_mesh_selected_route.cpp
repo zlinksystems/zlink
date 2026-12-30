@@ -120,6 +120,80 @@ TEST (CppFrameworkMeshSelectedRoute, AdmissionFollowsCoreSelectedRouteAcrossHand
     first->close ();
 }
 
+TEST (CppFrameworkMeshSelectedRoute, PeerIntentLifetime)
+{
+    for (bool remove_selected : {false, true}) {
+        for (bool by_rid : {false, true}) {
+            SCOPED_TRACE (testing::Message () << remove_selected << "/" << by_rid);
+            mesh::raw_mesh_node_owner_t left (options ("left", 101));
+            mesh::raw_mesh_node_owner_t right (options ("right", 201));
+            left.start ();
+            right.start ();
+            const auto l = bytes ("left");
+            const auto r = bytes ("right");
+            auto ready = [&] {
+                const auto a = left.topology ().peer (r);
+                const auto b = right.topology ().peer (l);
+                return a && a->ready && b && b->ready;
+            };
+            auto connect = [by_rid] (auto &node, auto &other, const auto &rid) {
+                std::optional<zlink::routing_id_t> expected;
+                if (by_rid)
+                    expected = zlink::routing_id_t::from (rid);
+                node.connect_peer_intent (other.endpoint (), expected, 0, "default", false);
+            };
+            connect (right, left, l);
+            ASSERT_TRUE (pump_until ({&left, &right}, ready));
+            const auto first = left.topology ().peer (r)->connection_id;
+            connect (left, right, r);
+            ASSERT_TRUE (pump_until ({&left, &right}, [&] {
+                return ready () && left.topology ().peer (r)->connection_id != first;
+            }));
+            const auto selected = left.topology ().peer (r)->connection_id;
+            const auto opposite = right.topology ().peer (l)->connection_id;
+            auto &node = remove_selected ? left : right;
+            auto &other = remove_selected ? right : left;
+            if (by_rid)
+                node.disconnect_peer_intent (zlink::routing_id_t::from (remove_selected ? r : l),
+                                             other.endpoint (), false);
+            else
+                node.disconnect_peer_intent (other.endpoint ());
+            if (remove_selected) {
+                // MeshNode §7.1: run the first HELLO retry on the promoted routes
+                // without changing the real-time deadline or the other handshake tests.
+                bool ticked = false;
+                auto promoted = [&] {
+                    const auto a = left.peer_route (r).first;
+                    const auto b = right.peer_route (l).first;
+                    return a && b && !backend::is_route_connection (selected, a)
+                           && !backend::is_route_connection (opposite, b);
+                };
+                ASSERT_TRUE (pump_until ({&left, &right}, [&] {
+                    if (!ticked && promoted ()) {
+                        using liveness = mesh::service_liveness_registry_t;
+                        const auto now =
+                          liveness::clock_t::now () + liveness::default_probe_interval;
+                        (void) left.tick_liveness (now).result ().value ();
+                        (void) right.tick_liveness (now).result ().value ();
+                        ticked = true;
+                    }
+                    return ready () && left.topology ().peer (r)->connection_id != selected
+                           && right.topology ().peer (l)->connection_id != opposite;
+                }));
+            } else {
+                ASSERT_TRUE (ready ());
+                progress (left);
+                progress (right);
+                ASSERT_TRUE (ready ());
+                EXPECT_EQ (selected, left.topology ().peer (r)->connection_id);
+                EXPECT_EQ (opposite, right.topology ().peer (l)->connection_id);
+            }
+            left.close ();
+            right.close ();
+        }
+    }
+}
+
 TEST (CppFrameworkMeshSelectedRoute, EntryJoinRejectsRetiredLifecycleBeforeSubmission)
 {
     mesh::raw_mesh_node_owner_t source (options ("entry-source", 101));
@@ -309,6 +383,57 @@ TEST (CppFrameworkMeshSelectedRoute, ReplacedIntentFailsWaitingRequestBeforeHeal
     EXPECT_EQ (zlink::framework::runtime::foundation::operation_terminal_t::route_unavailable,
                terminal.result ().value ());
     EXPECT_EQ (0u, received);
+    source.close ();
+    target.close ();
+}
+
+TEST (CppFrameworkMeshSelectedRoute, RequestResultsFollowRouteObservation)
+{
+    mesh::raw_mesh_node_owner_t source (options ("results-source", 101));
+    mesh::raw_mesh_node_owner_t target (options ("results-target", 201));
+    source.start ();
+    target.start ();
+    const auto descriptor = target.topology ().local_descriptor ();
+    const auto &rid = descriptor.node_routing_id;
+    ASSERT_TRUE (source.connect_peer (target.endpoint (), descriptor));
+    ASSERT_TRUE (pump_until ({&source, &target}, [&] { return source.peer_route (rid).second; }));
+    source.disconnect_peer_intent (target.endpoint ());
+    // Poll without taking the snapshot. The first request still sees the last observation.
+    const auto deadline = std::chrono::steady_clock::now () + 3s;
+    for (;;) {
+        auto ready = source.wait_for_activity (100ms);
+        ASSERT_TRUE (ready);
+        if (static_cast<short> (*ready) & static_cast<short> (zlink::poll_event_flag_t::pollroute))
+            break;
+        ASSERT_LT (std::chrono::steady_clock::now (), deadline);
+    }
+    ASSERT_TRUE (source.peer_route (rid).second);
+    using terminal_t = zlink::framework::runtime::foundation::operation_terminal_t;
+    auto request = [&] (auto timeout, auto completion) {
+        return source.request_to_node (
+          rid, protocol::application_payload_t{"admission.probe", "application/json", {123, 125}},
+          timeout, [completion] (auto result, auto) {
+              completion->complete (zlink::framework::result_t<terminal_t>::success (result));
+          });
+    };
+    using result_source_t = zlink::framework::task_completion_source_t<terminal_t>;
+    auto first = std::make_shared<result_source_t> ();
+    auto rejected = first->task ();
+    auto submitted = request (3s, first);
+    ASSERT_TRUE (pump_until ({&source}, [&] { return rejected.await_ready (); }));
+    EXPECT_EQ (terminal_t::transport_failed, rejected.result ().value ());
+    ASSERT_TRUE (submitted.await_ready ());
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::unavailable,
+               submitted.result ().error_kind ());
+    ASSERT_TRUE (pump_until ({&source}, [&] { return !source.peer_route (rid).first; }));
+    auto second = std::make_shared<result_source_t> ();
+    auto expired = second->task ();
+    auto waiting = request (250ms, second);
+    EXPECT_FALSE (waiting.await_ready ());
+    ASSERT_TRUE (pump_until ({&source}, [&] { return expired.await_ready (); }));
+    EXPECT_EQ (terminal_t::timed_out, expired.result ().value ());
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded,
+               waiting.result ().error_kind ());
     source.close ();
     target.close ();
 }

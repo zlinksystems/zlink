@@ -154,6 +154,8 @@ class client_server_reply_queue_t
     // Drops every waiting reply. A later reply is dropped without a submit.
     void finish ();
 
+    friend struct client_server_location_runtime_test_access_t;
+
     std::size_t waiting () const noexcept { return _waiting.load (std::memory_order_acquire); }
     // Waiting replies that still have a deadline: all that an expiry pass can look at.
     std::size_t waiting_with_deadline ();

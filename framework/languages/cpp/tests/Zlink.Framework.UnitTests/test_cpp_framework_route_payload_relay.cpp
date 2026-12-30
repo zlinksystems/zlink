@@ -125,7 +125,7 @@ void expect_queued_push_unavailable (binding_loss_t loss)
               actor, owner, zlink::routing_id_t::from ("replacement-session"), 1, 1, 1, 2));
             break;
         case binding_loss_t::retire:
-            ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, session_rid, 1));
+            ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, 1, session_rid, 1));
             break;
     }
     if (loss != binding_loss_t::replace) {

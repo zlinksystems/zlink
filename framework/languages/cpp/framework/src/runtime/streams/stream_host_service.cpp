@@ -356,7 +356,7 @@ const std::string &stream_host_service_t::listener_t::name () const noexcept
     return _stream.name;
 }
 
-void stream_host_service_t::listener_t::request_stop () noexcept
+void stream_host_service_t::listener_t::wake_reader () noexcept
 {
     _core_wake_timer.signal ();
 }
@@ -639,7 +639,11 @@ void stream_host_service_t::begin_drain (std::chrono::steady_clock::time_point d
 
 void stream_host_service_t::seal_application_dispatch () noexcept
 {
-    with_listeners ([this] (const listeners_t &) { set_admission_locked (admission_t::sealed); });
+    with_listeners ([this] (const listeners_t &listeners) {
+        set_admission_locked (admission_t::sealed);
+        for (const auto &listener : listeners)
+            listener->wake_reader ();
+    });
 }
 
 void stream_host_service_t::notify_sessions_closing (stream_close_reason_t reason,
@@ -693,6 +697,23 @@ bool stream_host_service_t::wait_for_accepted_callbacks_until (
     });
 }
 
+std::string stream_host_service_t::running_application ()
+{
+    std::string record;
+    for (auto &listener : listener_snapshot ())
+        if (listener)
+            record += listener->running_application ();
+    return record;
+}
+
+void stream_host_service_t::wait_for_application_return () noexcept
+{
+    for (const auto &listener : listener_snapshot ()) {
+        if (listener)
+            _runtime_failures->capture ([&] { listener->wait_for_application_return (); });
+    }
+}
+
 bool stream_host_service_t::drain_sessions_until (
   std::chrono::steady_clock::time_point deadline) noexcept
 {
@@ -743,7 +764,7 @@ stream_host_service_t::listeners_t stream_host_service_t::request_listener_stop 
     if (_application_jobs)
         _application_jobs->stop ();
     for (const auto &listener : listeners)
-        listener->request_stop ();
+        listener->wake_reader ();
     return listeners;
 }
 

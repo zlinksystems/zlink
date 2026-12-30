@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { requireOneWayCompletion, ZLinkSubmitStatus } from '../messaging/submission-result';
@@ -30,7 +31,7 @@ import {
   isPromiseLike,
   throwIfAborted
 } from '../abort';
-import { type ZLinkApplicationWorkClaim, shouldCompactBackingArray } from '../admission';
+import { type ZLinkApplicationWorkClaim } from '../admission';
 
 import {
   releaseApplicationJobPermitBeforeHandler,
@@ -64,7 +65,10 @@ import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
 import { TELEMETRY_INSTRUMENTATION_NAME } from '../diagnostics/message-flow-record';
 
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
-import { ZLinkSocketNativeEventType } from '../diagnostics/internal-event-contracts';
+import {
+  ZLinkSocketEventKind,
+  ZLinkSocketNativeEventType
+} from '../diagnostics/internal-event-contracts';
 import { METRIC_NAMES } from '../diagnostics/runtime-metrics';
 import type { StreamSessionService } from '../foundation/service-runtime-contracts';
 import type { ServiceActorRef } from '../foundation/service-stateful-registry';
@@ -132,7 +136,14 @@ interface ZLinkRetainedStreamOwner {
 }
 
 interface ZLinkStreamSessionAdmission {
-  readonly triggeringHeader?: ZLinkStreamFrameHeader;
+  triggeringHeader?: ZLinkStreamFrameHeader;
+  pending?: boolean;
+}
+
+interface WaitingPacket {
+  readonly packet: ZLinkBackendStreamPacket;
+  readonly permit: ApplicationJobPermitPort;
+  readonly header: ZLinkStreamFrameHeader;
 }
 
 interface ZLinkStreamSessionCreation {
@@ -457,6 +468,20 @@ export class ZLinkStreamSessionRuntime {
     return this.creation.rejected;
   }
 
+  private callbackName?: string;
+  private callbackStarted = 0;
+
+  collectRunning(items: RunningApplication[]): void {
+    if (this.callbackName !== undefined) {
+      items.push({
+        owner: this.stream.sessionId,
+        kind: 'session',
+        name: this.callbackName,
+        started: this.callbackStarted
+      });
+    }
+  }
+
   shutdownSnapshot(): Record<string, unknown> {
     return {
       sessionId: this.stream.sessionId,
@@ -512,6 +537,7 @@ export class ZLinkStreamSessionRuntime {
         rejected: false
       };
     }
+    admission.pending = true;
     const result = Promise.resolve(session)
       .then(complete)
       .catch((error) => {
@@ -558,7 +584,7 @@ export class ZLinkStreamSessionRuntime {
           }
         });
       } finally {
-        if (header !== undefined) {
+        if (header !== undefined && !this.isDisconnected && !this.disposed) {
           const request = header.kind === ZLinkStreamMessageKind.Request;
           const flowEnabled = this.options.dispatchErrors?.flow.flowCreationEnabled() ?? false;
           await runWithFlow(
@@ -591,7 +617,7 @@ export class ZLinkStreamSessionRuntime {
       diag.error('STREAM session creation failure reporting failed.', diagnosticError);
     } finally {
       try {
-        if (!this.stream.shutdownTransportClosed) {
+        if (!this.isDisconnected && !this.disposed && !this.stream.shutdownTransportClosed) {
           await this.stream.closeForReason(ZLinkStreamCloseReasonCode.TransportError, diagnostic);
         }
       } catch (closeError) {
@@ -612,7 +638,7 @@ export class ZLinkStreamSessionRuntime {
     connectedAt = this.livenessClock.now()
   ): void {
     if (this.stream.shutdownTransportClosed) return;
-    // Publish from the monitor so the first job can resume even with packets queued behind it.
+    // The monitor supplies the transport before the first session turn.
     const firstReady = this.stream.route === undefined;
     try {
       this.stream.updateAddresses(localAddr, remoteAddr);
@@ -825,7 +851,13 @@ export class ZLinkStreamSessionRuntime {
       }, this.options.replacementCallbackTimeoutMs ?? DEFAULT_SESSION_REPLACEMENT_CALLBACK_TIMEOUT_MS);
 
       try {
-        await session.onActorBindingReplaced?.(this.context, actor.actorId);
+        this.callbackName = 'onActorBindingReplaced';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onActorBindingReplaced?.(this.context, actor.actorId);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         this.options.onError?.(error);
       } finally {
@@ -907,7 +939,7 @@ export class ZLinkStreamSessionRuntime {
             )
               return;
             this.stopLivenessChecks();
-            await this.stream.closeForDrain();
+            await this.stream.closeForDrain(this.stream.shutdownSignal);
             if (!this.disconnected && !this.stream.isShutdownForced()) {
               this.markDisconnected();
               await this.complete(undefined);
@@ -961,24 +993,13 @@ export class ZLinkStreamSessionRuntime {
       });
     } catch (error) {
       if (!this.stream.isShutdownForced() || !isAbortError(error)) throw error;
+      // Discarding the final control turn must not detach a running application turn.
+      await this.serial.dispose();
     }
   }
 
   private async runFirstJob(): Promise<void> {
-    if (this.stream.route === undefined && !this.stream.shutdownTransportClosed) {
-      // Use the heartbeat timeout even if queued packets have exhausted the reader's permits.
-      this.livenessTimer = this.livenessClock.setTimer(() => {
-        if (this.stream.route === undefined && !this.stream.shutdownTransportClosed) {
-          this.closeForUnknownTransport(new Error('Timed out waiting for STREAM ConnectionReady.'));
-        }
-      }, this.liveness.heartbeatTimeoutMs);
-      try {
-        await this.stream.waitForRoute();
-      } finally {
-        this.stopLivenessChecks();
-      }
-    }
-    if (this.stream.shutdownTransportClosed) return;
+    if (this.stream.route === undefined || this.stream.shutdownTransportClosed) return;
     const session = await this.session;
     if (session === undefined || this.stream.isShutdownForced()) return;
     this.connected = true;
@@ -986,7 +1007,13 @@ export class ZLinkStreamSessionRuntime {
     this.scheduleLivenessCheck();
     this.options.metrics?.change(METRIC_NAMES.StreamConnectionsActive, 1, { transport: 'tcp' });
     this.options.metrics?.count(METRIC_NAMES.StreamConnectionsOpened, 1, { transport: 'tcp' });
-    await session.onConnected?.(this.context);
+    this.callbackName = 'onConnected';
+    this.callbackStarted = performance.now();
+    try {
+      await session.onConnected?.(this.context);
+    } finally {
+      this.callbackName = undefined;
+    }
   }
 
   private async dispatchPacket(
@@ -1141,6 +1168,8 @@ export class ZLinkStreamSessionRuntime {
             );
             releaseApplicationJobPermitBeforeHandler();
             ticketUsed?.();
+            this.callbackName = 'onDispatch';
+            this.callbackStarted = performance.now();
             try {
               const onDispatch = session.onDispatch;
               if (
@@ -1154,6 +1183,7 @@ export class ZLinkStreamSessionRuntime {
                 await onDispatch.call(session, sessionDispatchContext, frameworkPayload);
               }
             } finally {
+              this.callbackName = undefined;
               releasePermit?.();
             }
           }
@@ -1431,11 +1461,17 @@ export class ZLinkStreamSessionRuntime {
       creationFailed = session === undefined;
       if (session === undefined || this.stream.isShutdownForced()) return;
       if (error !== undefined) {
-        await session.onError?.(this.context, {
-          error: ZLinkStreamSessionError.TransportError,
-          message: error instanceof Error ? error.message : String(error),
-          ...(disconnectReason === undefined ? {} : { disconnectReason })
-        });
+        this.callbackName = 'onError';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onError?.(this.context, {
+            error: ZLinkStreamSessionError.TransportError,
+            message: error instanceof Error ? error.message : String(error),
+            ...(disconnectReason === undefined ? {} : { disconnectReason })
+          });
+        } finally {
+          this.callbackName = undefined;
+        }
         if (this.stream.isShutdownForced()) return;
       }
 
@@ -1446,7 +1482,13 @@ export class ZLinkStreamSessionRuntime {
       );
       let failure: { error: unknown } | undefined;
       try {
-        await session.onDisconnected?.(this.context);
+        this.callbackName = 'onDisconnected';
+        this.callbackStarted = performance.now();
+        try {
+          await session.onDisconnected?.(this.context);
+        } finally {
+          this.callbackName = undefined;
+        }
       } catch (error) {
         failure = { error };
         throw error;
@@ -1629,24 +1671,20 @@ type ZLinkStreamUnreliableInfo = Pick<
   'channel' | 'bindingGeneration'
 > & { readonly fromUnreliableKind?: true };
 
-interface StreamConnectionMetadata {
-  readonly localAddr?: string;
-  readonly remoteAddr?: string;
-  readonly connectedAt: number;
-}
-
 export class ZLinkStreamSessionNodeRuntime {
   // PACKET readiness identifies the listener. recvPacket identifies the peer.
   private readonly readerLiveness = new ZLinkStreamReaderLiveness();
-  // A rejected routing ID occupies its admission slot until bounded retirement.
-  private readonly sessions = new Map<string, ZLinkStreamSessionRuntime | null>();
+  // Live sessions and retired admission tombstones have separate lifetimes.
+  private readonly sessions = new Map<string, ZLinkStreamSessionRuntime>();
+  private readonly retiredAdmissions = new Map<string, 'rejected' | 'disconnected' | 'expired'>();
+  private readonly deadlines = new Map<string, number>();
+  private readonly confirming = new Map<string, number>();
+  private readonly waiting = new Map<string, WaitingPacket[]>();
+  private readonly creating = new Map<string, ZLinkStreamSessionAdmission>();
+  private readonly clock: ZLinkStreamLivenessClock;
+  private readonly readyTimeout: number;
+  private readyTimer?: unknown;
   private readonly availablePackets: ZLinkBackendStreamPacket[] = [];
-  private readonly pendingConnectionMetadata: Array<StreamConnectionMetadata | undefined> = [];
-  private pendingConnectionMetadataHead = 0;
-  private pendingConnectionMetadataCount = 0;
-  private readonly unaddressedMonitorSessions: Array<string | undefined> = [];
-  private unaddressedMonitorSessionHead = 0;
-  private unaddressedMonitorSessionCount = 0;
   private pendingEndpointlessDisconnect:
     | {
         readonly session: ZLinkStreamSessionRuntime;
@@ -1663,7 +1701,10 @@ export class ZLinkStreamSessionNodeRuntime {
   private monitorLoop: Promise<void> | undefined;
   constructor(
     private readonly options: ZLinkStreamSessionNodeRuntimeOptions & ZLinkStreamLivenessOptions
-  ) {}
+  ) {
+    this.clock = options.livenessClock ?? systemLivenessClock;
+    this.readyTimeout = normalizeStreamLiveness(options).heartbeatTimeoutMs;
+  }
 
   start(): void {
     if (this.stopped || this.receiveLoop !== undefined) {
@@ -1678,52 +1719,204 @@ export class ZLinkStreamSessionNodeRuntime {
     });
     this.receiveLoop = running;
     if (monitor !== undefined) {
-      this.monitorLoop = this.runMonitorLoop(monitor, this.receiveAbortController.signal).catch(
-        (error) => {
-          if (!this.stopped) {
-            this.options.onError?.(error);
-          }
+      this.monitorLoop = this.runMonitorLoop(this.receiveAbortController.signal).catch((error) => {
+        if (!this.stopped) {
+          this.options.onError?.(error);
         }
-      );
+      });
     }
   }
 
-  markConnected(routingId: unknown, localAddr?: string, remoteAddr?: string): void {
-    const session = this.getOrCreateSession(routingId);
-    session?.enqueueConnected(localAddr, remoteAddr);
+  markConnected(
+    routingId: unknown,
+    localAddr?: string,
+    remoteAddr?: string,
+    connectedAt = this.clock.now()
+  ): void {
+    if (this.stopped) return;
+    const id = streamSessionIdFromRoutingId(routingId);
+    this.reopenAdmission(routingId);
+    const admission: ZLinkStreamSessionAdmission = {
+      triggeringHeader: this.waiting.get(id)?.[0].header
+    };
+    const session = this.getOrCreateSession(routingId, admission);
+    if (session === undefined) {
+      this.discardWaiting(id);
+      return;
+    }
+    session.enqueueConnected(localAddr, remoteAddr, connectedAt);
+    if (admission.pending === true) {
+      this.deadlines.delete(id);
+      this.confirming.delete(id);
+      this.creating.set(id, admission);
+      void session.session.then((created) => {
+        if (this.creating.get(id) !== admission) return;
+        this.creating.delete(id);
+        if (created === undefined || session.isDisconnected || this.stopped)
+          this.discardWaiting(id);
+        else this.deliverWaiting(id);
+      });
+    } else if (!this.creating.has(id)) {
+      if (session.isCreationRejected) this.discardWaiting(id);
+      else this.deliverWaiting(id);
+    }
+  }
+
+  private takeWaiting(id: string): WaitingPacket[] | undefined {
+    const packets = this.waiting.get(id);
+    if (packets === undefined) return;
+    this.deadlines.delete(id);
+    this.confirming.delete(id);
+    this.waiting.delete(id);
+    if (this.waiting.size === 0 && this.readyTimer !== undefined) {
+      this.clock.clearTimer(this.readyTimer);
+      this.readyTimer = undefined;
+    }
+    return packets;
+  }
+
+  private deliverWaiting(id: string): void {
+    const packets = this.takeWaiting(id);
+    if (packets === undefined) return;
+    for (const { packet, permit, header } of packets) {
+      try {
+        this.acceptPacket(packet, permit, header);
+      } catch {
+        // acceptPacket has already reported the failure and released ownership.
+      }
+    }
+  }
+
+  private discardWaiting(id: string): void {
+    this.creating.delete(id);
+    const packets = this.takeWaiting(id);
+    if (packets === undefined) return;
+    for (const { packet, permit } of packets) {
+      permit.releaseAfterInternalProcessing();
+      this.recyclePacket(packet);
+    }
+  }
+
+  private discardAllWaiting(): void {
+    if (this.readyTimer !== undefined) this.clock.clearTimer(this.readyTimer);
+    this.readyTimer = undefined;
+    for (const id of this.waiting.keys()) this.discardWaiting(id);
+    this.creating.clear();
+  }
+
+  private scheduleReadyCheck(deadline: number): void {
+    if (this.readyTimer !== undefined) return;
+    this.readyTimer = this.clock.setTimer(
+      () => {
+        this.readyTimer = undefined;
+        if (this.stopped) return;
+        this.drainMonitorTurn(true);
+        const first = this.deadlines.values().next().value ?? Infinity;
+        const limit = this.confirming.values().next().value ?? Infinity;
+        const next = Math.min(first, limit);
+        if (next !== Infinity) this.scheduleReadyCheck(next);
+      },
+      Math.max(0, deadline - this.clock.now())
+    );
+  }
+
+  // The timer and normal monitor loop share one bounded read. Only an empty
+  // read covers all decisions that started before that read.
+  private drainMonitorTurn(timer = false): number {
+    const monitor = this.options.monitor;
+    let count: number;
+    try {
+      if (this.deadlines.size === 0 && this.confirming.size === 0)
+        return monitor?.drain(withinMonitorBatch) ?? 0;
+      this.observeDeadlines();
+      if (timer && this.confirming.size === 0) return 0;
+      count =
+        monitor?.drain((read) => {
+          if (!withinMonitorBatch(read)) return false;
+          if (this.deadlines.size > 0 || this.confirming.size > 0) this.observeDeadlines();
+          return !timer || this.confirming.size > 0;
+        }) ?? 0;
+    } catch (error) {
+      // Retry through the normal monitor loop. A failed read proves nothing
+      // about queued Ready edges, so leave the decision deadlines intact.
+      this.options.onError?.(error);
+      return 0;
+    }
+    if (withinMonitorBatch(count)) this.finishDecisions(Infinity);
+    return count;
+  }
+
+  private observeDeadlines(): void {
+    const now = this.clock.now();
+    for (const [id, deadline] of this.deadlines) {
+      if (deadline > now) break;
+      this.deadlines.delete(id);
+      this.confirming.set(id, now + this.readyTimeout);
+    }
+    this.finishDecisions(now);
+  }
+
+  private finishDecisions(now: number): void {
+    for (const [id, limit] of this.confirming) {
+      if (limit > now) break;
+      const first = this.waiting.get(id)![0];
+      const routingId = first.packet.routingId!;
+      this.retiredAdmissions.set(id, 'expired');
+      this.trimRetiredAdmissions();
+      this.discardWaiting(id);
+      try {
+        this.options.socket.disconnectPeer(routingId);
+      } catch (error) {
+        diag.debug('STREAM admission disconnect failed.', error);
+      }
+      STREAM_RUNTIME_LOGGER.emit({
+        severityNumber: SeverityNumber.DEBUG,
+        severityText: 'DEBUG',
+        body: 'Timed out waiting for STREAM ConnectionReady.',
+        attributes: {
+          node_name: this.options.nodeName,
+          state: ZLinkSocketEventKind.HandshakeFailed,
+          peer_session_rid: id
+        }
+      });
+    }
   }
 
   markDisconnected(routingId: unknown, error?: unknown): void {
     const sessionId = streamSessionIdFromRoutingId(routingId);
-    this.sessions.get(sessionId)?.enqueueDisconnected(error);
+    this.discardWaiting(sessionId);
+    const session = this.sessions.get(sessionId);
+    if (session === undefined) this.retireDisconnected(sessionId);
+    session?.enqueueDisconnected(error);
   }
 
   findSession(routingId: unknown): ZLinkStreamSessionRuntime | undefined {
-    return this.sessions.get(streamSessionIdFromRoutingId(routingId)) ?? undefined;
+    return this.sessions.get(streamSessionIdFromRoutingId(routingId));
   }
 
   async dispose(shutdownSignal?: AbortSignal): Promise<void> {
     this.stopped = true;
+    this.discardAllWaiting();
     this.receiveAbortController.abort();
     this.wakeReceiveLoop();
     try {
       await this.receiveLoop;
       await this.monitorLoop;
       const sessions = [...this.liveSessions()];
-      this.sessions.clear();
       for (const packet of this.availablePackets.splice(0)) packet.close();
-      this.unaddressedMonitorSessions.length = 0;
-      this.unaddressedMonitorSessionHead = 0;
-      this.unaddressedMonitorSessionCount = 0;
-      this.pendingConnectionMetadata.length = 0;
-      this.pendingConnectionMetadataHead = 0;
-      this.pendingConnectionMetadataCount = 0;
-      for (const session of sessions) {
-        await session.dispose(shutdownSignal);
-      }
+      const results = await Promise.allSettled(
+        sessions.map((session) => session.dispose(shutdownSignal))
+      );
+      this.sessions.clear();
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure !== undefined) throw failure.reason;
     } finally {
       this.options.readablePoller.dispose();
     }
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    for (const session of this.liveSessions()) session.collectRunning(items);
   }
 
   shutdownSnapshot(): readonly Record<string, unknown>[] {
@@ -1731,6 +1924,7 @@ export class ZLinkStreamSessionNodeRuntime {
   }
 
   async drainCloseSessions(shutdownSignal?: AbortSignal): Promise<void> {
+    this.discardAllWaiting();
     if (isRelocationDebugEnabled())
       relocationDebug(
         'shutdown.sessions.enter',
@@ -1764,13 +1958,10 @@ export class ZLinkStreamSessionNodeRuntime {
   // push-only console - would stay unknown to the node until it happened to
   // write something. The .NET runtime already drains the monitor in its own
   // loop (ZLinkStreamNodeRuntime.RunMonitorLoopAsync); this is the same rule.
-  private async runMonitorLoop(
-    monitor: ZLinkBackendSocketMonitor,
-    signal: AbortSignal
-  ): Promise<void> {
+  private async runMonitorLoop(signal: AbortSignal): Promise<void> {
     let misses = 0;
     while (!this.isReceiveStopped(signal)) {
-      if (monitor.drain() > 0) {
+      if (this.drainMonitorTurn() > 0) {
         misses = 0;
         // Yield so a burst of monitor events cannot starve the event loop.
         await this.monitorIdleDelay(0, signal);
@@ -1804,8 +1995,10 @@ export class ZLinkStreamSessionNodeRuntime {
     header: ZLinkStreamFrameHeader,
     payload: Message
   ): Promise<void> {
-    const session = this.sessions.get(streamSessionIdFromRoutingId(routingId));
-    if (session === null || session?.isCreationRejected === true) return;
+    const sessionId = streamSessionIdFromRoutingId(routingId);
+    const session = this.sessions.get(sessionId);
+    if (session === undefined && this.retiredAdmissions.has(sessionId)) return;
+    if (session?.isCreationRejected === true) return;
     session?.recordInbound();
     const stream =
       session?.stream ??
@@ -1967,7 +2160,11 @@ export class ZLinkStreamSessionNodeRuntime {
     }
   }
 
-  private acceptPacket(packet: ZLinkBackendStreamPacket, permit: ApplicationJobPermitPort): number {
+  private acceptPacket(
+    packet: ZLinkBackendStreamPacket,
+    permit: ApplicationJobPermitPort,
+    queuedHeader?: ZLinkStreamFrameHeader
+  ): number {
     const routingId = packet.routingId;
     const header = packet.header;
     const body = packet.body;
@@ -1982,19 +2179,15 @@ export class ZLinkStreamSessionNodeRuntime {
       }
 
       const bytes = header.size() + body.size();
-      this.activityVersion += 1;
-      let decodedHeader: ZLinkStreamFrameHeader;
-      try {
-        decodedHeader = decodeStreamHeader(
+      if (queuedHeader === undefined) this.activityVersion += 1;
+      const decodedHeader =
+        queuedHeader ??
+        decodeStreamHeader(
           header.data(),
           this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
         );
-        // A packet with the Core unreliable prefix came over UDP, where kind 6 is a decode error.
-        if (packet.unreliable !== undefined) rejectUnreliableOnDatagram(decodedHeader.kind);
-      } catch (error) {
-        session = this.getOrCreateSession(routingId);
-        throw error;
-      }
+      // A packet with the Core unreliable prefix came over UDP, where kind 6 is a decode error.
+      if (packet.unreliable !== undefined) rejectUnreliableOnDatagram(decodedHeader.kind);
       // Kind 6 carries channel and generation in its header; the UDP prefix carries them otherwise.
       // Both take the same Send handler path and the same binding generation decision.
       const unreliable: ZLinkStreamUnreliableInfo | undefined =
@@ -2018,12 +2211,35 @@ export class ZLinkStreamSessionNodeRuntime {
         });
         return bytes;
       }
+      if (decodedHeader.kind !== ZLinkStreamMessageKind.Control) {
+        const id = streamSessionIdFromRoutingId(routingId);
+        if (this.retiredAdmissions.has(id)) return bytes;
+        session = this.sessions.get(id);
+        if (session?.isDisconnected === true || session?.isCreationRejected === true) return bytes;
+        const creating = this.creating.get(id);
+        if (session === undefined || creating !== undefined) {
+          if (queuedHeader !== undefined || this.options.acceptNewSession?.() === false)
+            return bytes;
+          permit.markApplicationQueued(bytes);
+          const entry = { packet, permit, header: decodedHeader };
+          const waiting = this.waiting.get(id);
+          if (waiting === undefined) this.waiting.set(id, [entry]);
+          else waiting.push(entry);
+          packetTransferred = true;
+          if (creating !== undefined) creating.triggeringHeader ??= decodedHeader;
+          else if (waiting === undefined) {
+            const deadline = this.clock.now() + this.readyTimeout;
+            this.deadlines.set(id, deadline);
+            this.scheduleReadyCheck(deadline);
+          }
+          return bytes;
+        }
+      }
       const queue = this.options.admissionQueue;
       const socket = this.options.socket;
       let queueAdmission: Parameters<ZLinkStreamSessionRuntime['enqueuePacket']>[5];
       if (queue !== undefined && decodedHeader.name === enqueuePacketName) {
         if (decodedHeader.kind === ZLinkStreamMessageKind.Request) {
-          session = this.getOrCreateSession(routingId, decodedHeader);
           if (session !== undefined && !session.stream.shutdownTransportClosed) {
             session.recordInbound();
             void this.enqueueAdmission(session, routingId, decodedHeader).catch((error) =>
@@ -2080,9 +2296,7 @@ export class ZLinkStreamSessionNodeRuntime {
         packetTransferred = true;
         return bytes;
       }
-      session = this.getOrCreateSession(routingId, decodedHeader);
       if (session === undefined || session.stream.shutdownTransportClosed) return bytes;
-      this.applyPendingConnectionMetadata(session);
       const terminalCompletion =
         decodedHeader.kind === ZLinkStreamMessageKind.Response ||
         decodedHeader.kind === ZLinkStreamMessageKind.Error;
@@ -2090,14 +2304,8 @@ export class ZLinkStreamSessionNodeRuntime {
       if (terminalCompletion) {
         permit.releaseAfterInternalProcessing();
         releasePermitOnFailure = false;
-      } else {
-        if (
-          decodedHeader.kind === ZLinkStreamMessageKind.Send ||
-          decodedHeader.kind === ZLinkStreamMessageKind.Unreliable ||
-          decodedHeader.kind === ZLinkStreamMessageKind.Request
-        ) {
-          permit.markApplicationQueued(bytes);
-        }
+      } else if (queuedHeader === undefined) {
+        permit.markApplicationQueued(bytes);
       }
       const owner: ZLinkRetainedStreamOwner = {
         close: () => this.recyclePacket(packet)
@@ -2223,39 +2431,16 @@ export class ZLinkStreamSessionNodeRuntime {
     }
     switch (event.nativeEvent) {
       case ZLinkSocketNativeEventType.ConnectionReady: {
-        if (!event.readyEdge) return;
+        if (!event.readyEdge || event.routingId === undefined) return;
         const connectedAt = (this.options.livenessClock ?? systemLivenessClock).now();
         this.activityVersion += 1;
-        if (event.routingId === undefined) {
-          const endpointKey = streamMonitorEndpointKey(event.localAddr, event.remoteAddr);
-          const unaddressed = this.firstUnaddressedSession();
-          if (unaddressed !== undefined) {
-            unaddressed.enqueueConnected(event.localAddr, event.remoteAddr, connectedAt);
-            this.enqueueUnaddressedMonitorSession(unaddressed.stream.sessionId);
-            return;
-          }
-          if (this.hasPendingConnectionMetadata(endpointKey)) {
-            return;
-          }
-          this.pendingConnectionMetadata.push({
-            localAddr: event.localAddr,
-            remoteAddr: event.remoteAddr,
-            connectedAt
-          });
-          this.pendingConnectionMetadataCount += 1;
-          return;
-        }
-        this.getOrCreateSession(event.routingId)?.enqueueConnected(
-          event.localAddr,
-          event.remoteAddr,
-          connectedAt
-        );
+        this.markConnected(event.routingId, event.localAddr, event.remoteAddr, connectedAt);
         return;
       }
       case ZLinkSocketNativeEventType.Disconnected:
         {
-          const endpointKey = streamMonitorEndpointKey(event.localAddr, event.remoteAddr);
-          this.removePendingConnectionMetadata(endpointKey);
+          if (event.routingId !== undefined)
+            this.discardWaiting(streamSessionIdFromRoutingId(event.routingId));
           const session = this.resolveMonitorSession(event);
           const error = new Error(`Stream disconnected: ${event.nativeEvent}/${event.value}`);
           const disconnectReason = Number(event.value) as ZLinkDisconnectReason;
@@ -2263,7 +2448,11 @@ export class ZLinkStreamSessionNodeRuntime {
             session.enqueueDisconnected(error, undefined, disconnectReason);
             return;
           }
-          if (event.routingId === undefined && !streamMonitorHasEndpoint(event)) {
+          if (event.routingId !== undefined) {
+            this.retireAdmission(streamSessionIdFromRoutingId(event.routingId));
+            return;
+          }
+          if (!streamMonitorHasEndpoint(event)) {
             this.enqueueEndpointlessDisconnect(error, disconnectReason);
           }
         }
@@ -2273,154 +2462,23 @@ export class ZLinkStreamSessionNodeRuntime {
     }
   }
 
-  private applyPendingConnectionMetadata(session: ZLinkStreamSessionRuntime): void {
-    if (
-      session.stream.localAddr !== undefined ||
-      session.stream.remoteAddr !== undefined ||
-      this.pendingConnectionMetadataCount === 0
-    ) {
-      return;
-    }
-    const metadata = this.takePendingConnectionMetadata();
-    if (metadata === undefined) return;
-    this.removePendingConnectionMetadata(
-      streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr)
-    );
-    session.enqueueConnected(metadata.localAddr, metadata.remoteAddr, metadata.connectedAt);
-    this.enqueueUnaddressedMonitorSession(session.stream.sessionId);
-  }
-
-  private hasPendingConnectionMetadata(endpointKey: string): boolean {
-    for (
-      let index = this.pendingConnectionMetadataHead;
-      index < this.pendingConnectionMetadata.length;
-      index += 1
-    ) {
-      const metadata = this.pendingConnectionMetadata[index];
-      if (
-        metadata !== undefined &&
-        streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr) === endpointKey
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private takePendingConnectionMetadata(): StreamConnectionMetadata | undefined {
-    while (
-      this.pendingConnectionMetadataHead < this.pendingConnectionMetadata.length &&
-      this.pendingConnectionMetadata[this.pendingConnectionMetadataHead] === undefined
-    ) {
-      this.pendingConnectionMetadataHead += 1;
-    }
-    const metadata = this.pendingConnectionMetadata[this.pendingConnectionMetadataHead];
-    if (metadata === undefined) return undefined;
-    this.pendingConnectionMetadata[this.pendingConnectionMetadataHead] = undefined;
-    this.pendingConnectionMetadataHead += 1;
-    this.pendingConnectionMetadataCount -= 1;
-    this.compactPendingConnectionMetadata();
-    return metadata;
-  }
-
-  private compactPendingConnectionMetadata(): void {
-    if (this.pendingConnectionMetadataCount === 0) {
-      this.pendingConnectionMetadata.length = 0;
-      this.pendingConnectionMetadataHead = 0;
-    } else if (
-      shouldCompactBackingArray(
-        this.pendingConnectionMetadataHead,
-        this.pendingConnectionMetadata.length
-      )
-    ) {
-      this.pendingConnectionMetadata.splice(0, this.pendingConnectionMetadataHead);
-      this.pendingConnectionMetadataHead = 0;
-    }
-  }
-
-  private enqueueUnaddressedMonitorSession(sessionId: string): void {
-    this.unaddressedMonitorSessions.push(sessionId);
-    this.unaddressedMonitorSessionCount += 1;
-  }
-
-  private takeUnaddressedMonitorSession(): string | undefined {
-    while (
-      this.unaddressedMonitorSessionHead < this.unaddressedMonitorSessions.length &&
-      this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead] === undefined
-    ) {
-      this.unaddressedMonitorSessionHead += 1;
-    }
-    const sessionId = this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead];
-    if (sessionId === undefined) return undefined;
-    this.unaddressedMonitorSessions[this.unaddressedMonitorSessionHead] = undefined;
-    this.unaddressedMonitorSessionHead += 1;
-    this.unaddressedMonitorSessionCount -= 1;
-    if (this.unaddressedMonitorSessionCount === 0) {
-      this.unaddressedMonitorSessions.length = 0;
-      this.unaddressedMonitorSessionHead = 0;
-    } else if (
-      shouldCompactBackingArray(
-        this.unaddressedMonitorSessionHead,
-        this.unaddressedMonitorSessions.length
-      )
-    ) {
-      this.unaddressedMonitorSessions.splice(0, this.unaddressedMonitorSessionHead);
-      this.unaddressedMonitorSessionHead = 0;
-    }
-    return sessionId;
-  }
-
-  private firstUnaddressedSession(): ZLinkStreamSessionRuntime | undefined {
-    for (const session of this.liveSessions()) {
-      if (
-        !session.isDisconnected &&
-        session.stream.localAddr === undefined &&
-        session.stream.remoteAddr === undefined
-      ) {
-        return session;
-      }
-    }
-    return undefined;
-  }
-
   private getActiveSession(sessionId: string): ZLinkStreamSessionRuntime | undefined {
     const session = this.sessions.get(sessionId);
-    if (session == null || session.isDisconnected) {
+    if (session === undefined || session.isDisconnected) {
       return undefined;
     }
     return session;
   }
 
   private *liveSessions(): Iterable<ZLinkStreamSessionRuntime> {
-    for (const session of this.sessions.values()) {
-      if (session !== null) yield session;
-    }
-  }
-
-  private removePendingConnectionMetadata(endpointKey: string): void {
-    for (
-      let index = this.pendingConnectionMetadataHead;
-      index < this.pendingConnectionMetadata.length;
-      index += 1
-    ) {
-      const metadata = this.pendingConnectionMetadata[index];
-      if (metadata === undefined) continue;
-      if (streamMonitorEndpointKey(metadata.localAddr, metadata.remoteAddr) === endpointKey) {
-        this.pendingConnectionMetadata[index] = undefined;
-        this.pendingConnectionMetadataCount -= 1;
-      }
-    }
-    this.compactPendingConnectionMetadata();
+    yield* this.sessions.values();
   }
 
   private resolveMonitorSession(
     event: ZLinkBackendSocketMonitorEvent
   ): ZLinkStreamSessionRuntime | undefined {
     if (event.routingId !== undefined) {
-      const session = this.getActiveSession(streamSessionIdFromRoutingId(event.routingId));
-      if (session !== undefined) {
-        return session;
-      }
+      return this.getActiveSession(streamSessionIdFromRoutingId(event.routingId));
     }
     if (streamMonitorHasEndpoint(event)) {
       let match: ZLinkStreamSessionRuntime | undefined;
@@ -2446,11 +2504,6 @@ export class ZLinkStreamSessionNodeRuntime {
     error: Error,
     disconnectReason: ZLinkDisconnectReason
   ): void {
-    const sessionId = this.takeUnaddressedMonitorSession();
-    if (sessionId !== undefined) {
-      this.getActiveSession(sessionId)?.enqueueDisconnected(error, undefined, disconnectReason);
-      return;
-    }
     let session: ZLinkStreamSessionRuntime | undefined;
     let activeCount = 0;
     for (const candidate of this.liveSessions()) {
@@ -2501,13 +2554,12 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private getOrCreateSession(
     routingId: unknown,
-    triggeringHeader?: ZLinkStreamFrameHeader
+    admission: ZLinkStreamSessionAdmission
   ): ZLinkStreamSessionRuntime | undefined {
     const sessionId = streamSessionIdFromRoutingId(routingId);
     const existing = this.sessions.get(sessionId);
-    if (existing !== undefined) {
-      return existing ?? undefined;
-    }
+    if (existing !== undefined) return existing.isDisconnected ? undefined : existing;
+    if (this.retiredAdmissions.has(sessionId)) return undefined;
     if (this.options.acceptNewSession?.() === false) {
       const rejected = new ZLinkManagedStream(
         this.options.socket,
@@ -2528,7 +2580,7 @@ export class ZLinkStreamSessionNodeRuntime {
       routingId,
       (sessionId, session, creationFailed) =>
         this.retireAdmission(sessionId, session, creationFailed),
-      { triggeringHeader },
+      admission,
       this.readerLiveness,
       () => {
         this.wakeReceiveLoop();
@@ -2542,44 +2594,60 @@ export class ZLinkStreamSessionNodeRuntime {
 
   private retireAdmission(
     sessionId: string,
-    session: ZLinkStreamSessionRuntime,
-    creationFailed: boolean
+    session?: ZLinkStreamSessionRuntime,
+    creationFailed = false
   ): void {
-    if (this.sessions.get(sessionId) !== session) return;
-    this.sessions.delete(sessionId);
-    if (session.admissionQueueConnection !== undefined) {
-      this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
-    }
-    if (!creationFailed) return;
+    const current = this.sessions.get(sessionId);
+    if (session !== undefined) {
+      if (current !== session) return;
+      this.sessions.delete(sessionId);
+      if (session.admissionQueueConnection !== undefined) {
+        this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
+      }
+    } else if (current !== undefined) return;
 
-    // Keep failed attempts after close because ready events and packets can
-    // already have arrived at their separate Core observation boundaries.
-    this.sessions.set(sessionId, null);
-    if (this.sessions.size <= ZLINK_REJECTED_STREAM_ADMISSION_LIMIT) return;
+    if (creationFailed) this.retireRejected(sessionId);
+    else this.retireDisconnected(sessionId);
+  }
 
-    let oldestRejection: string | undefined;
-    let rejections = 0;
-    for (const [id, entry] of this.sessions) {
-      if (entry !== null) continue;
-      oldestRejection ??= id;
-      if (++rejections > ZLINK_REJECTED_STREAM_ADMISSION_LIMIT) {
-        this.sessions.delete(oldestRejection);
-        return;
+  private retireRejected(sessionId: string): void {
+    if (this.retiredAdmissions.get(sessionId) === 'rejected') return;
+    this.retiredAdmissions.delete(sessionId);
+    this.retiredAdmissions.set(sessionId, 'rejected');
+    this.trimRetiredAdmissions();
+  }
+
+  private retireDisconnected(sessionId: string): void {
+    if (this.retiredAdmissions.has(sessionId)) return;
+    this.retiredAdmissions.set(sessionId, 'disconnected');
+    this.trimRetiredAdmissions();
+  }
+
+  private trimRetiredAdmissions(): void {
+    if (this.retiredAdmissions.size <= ZLINK_REJECTED_STREAM_ADMISSION_LIMIT) return;
+    const oldest = this.retiredAdmissions.keys().next().value as string | undefined;
+    if (oldest !== undefined) this.retiredAdmissions.delete(oldest);
+  }
+
+  private reopenAdmission(routingId: unknown): void {
+    const sessionId = streamSessionIdFromRoutingId(routingId);
+    const session = this.sessions.get(sessionId);
+    if (session?.isDisconnected === true) {
+      this.sessions.delete(sessionId);
+      if (session.admissionQueueConnection !== undefined) {
+        this.options.admissionQueue?.sessionEnded(session.admissionQueueConnection);
       }
     }
   }
 }
 
+function withinMonitorBatch(count: number): boolean {
+  return count < RECEIVE_BATCH_MESSAGE_LIMIT;
+}
+
 function monitorIdleDelayMs(misses: number): number {
   const scaled = ZLINK_STREAM_MONITOR_IDLE_MIN_DELAY_MS * 2 ** (misses - 1);
   return Math.min(scaled, ZLINK_STREAM_MONITOR_IDLE_MAX_DELAY_MS);
-}
-
-function streamMonitorEndpointKey(
-  localAddr: string | undefined,
-  remoteAddr: string | undefined
-): string {
-  return `${localAddr ?? ''}\n${remoteAddr ?? ''}`;
 }
 
 function streamMonitorHasEndpoint(event: ZLinkBackendSocketMonitorEvent): boolean {

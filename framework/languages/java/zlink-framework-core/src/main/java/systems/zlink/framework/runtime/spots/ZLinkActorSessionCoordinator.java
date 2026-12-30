@@ -100,16 +100,18 @@ final class ZLinkActorSessionCoordinator {
     }
 
     void stageRelocationMessageFollow(
+            String targetMeshName,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .ActorRouteFence
                     source,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .ActorRouteFence
                     target) {
-        requireActors().stageRelocationMessageFollow(source, target);
+        requireActors().stageRelocationMessageFollow(targetMeshName, source, target);
     }
 
     CompletionStage<Void> stageRelocationMessageFollowAsync(
+            String targetMeshName,
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .ActorRouteFence
                     source,
@@ -118,7 +120,9 @@ final class ZLinkActorSessionCoordinator {
                             systems.zlink.framework.runtime.internal.service
                                     .ZLinkServiceM6BWireCodec.ActorRouteFence>
                     targetFence) {
-        return requireActors().stageRelocationMessageFollowAsync(source, targetActor, targetFence);
+        return requireActors()
+                .stageRelocationMessageFollowAsync(
+                        targetMeshName, source, targetActor, targetFence);
     }
 
     CompletionStage<Void> commitRelocationMessageFollowAsync(
@@ -194,6 +198,7 @@ final class ZLinkActorSessionCoordinator {
     }
 
     CompletionStage<ZLinkActorRuntime.PreparedTransferredActor> prepareRelocatedActor(
+            String targetMeshName,
             String actorId,
             String actorType,
             byte[] state,
@@ -204,6 +209,7 @@ final class ZLinkActorSessionCoordinator {
             ZLinkBackendActorRef actorRef) {
         return requireActors()
                 .prepareRelocatedActor(
+                        targetMeshName,
                         actorId,
                         actorType,
                         state,
@@ -539,7 +545,8 @@ final class ZLinkActorSessionCoordinator {
     Object spotSurface(
             ZLinkActor actor, Function<String, Object> resolver, Supplier<Object> fallback) {
         if (actors != null) {
-            Object resolved = actor.context().spotId().map(resolver).orElse(null);
+            String spotId = actor.context().spotId().orElseGet(() -> actors.entrySpotId(actor));
+            Object resolved = resolver.apply(spotId);
             if (resolved != null) {
                 return resolved;
             }

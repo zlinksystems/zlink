@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/owner_lease_options.hpp"
+#include "../support/scope_exit.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
@@ -12,6 +14,7 @@
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -315,6 +318,78 @@ TEST (ActorMaintenanceJoin, PreservesEarlierIdentityWhenRestoreIsRejected)
     ASSERT_TRUE (current);
     EXPECT_EQ (*current, previous);
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (ActorMaintenanceJoin, RemoteJoinContinuesAcrossNodes)
+{
+    // Keep the first target uncommitted until the source has suspended on
+    // successive settlement retries. No client traffic is needed to drive it.
+    fw::task_completion_source_t<void> commit;
+    std::atomic_int turns{0};
+    scope_exit_t reset ([] {
+        fw::runtime::before_target_authority_commit = {};
+        fw::runtime::settlement_wait_owner_source = {};
+    });
+    fw::runtime::before_target_authority_commit = [&] { return commit.task (); };
+    fw::runtime::settlement_wait_owner_source = [&] {
+        // Reaching a fourth live turn proves three releases and reacquisitions.
+        const auto turn = fw::detail::capture_current_serial_turn ();
+        if (turn && !turn->released () && ++turns == 4)
+            commit.complete (fw::result_t<void>::success ());
+        return fw::detail::current_wait_owner ();
+    };
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t first, second;
+    release_callbacks_t release{*evidence};
+    scope_exit_t unblock ([&] {
+        if (!commit.task ().await_ready ())
+            commit.complete (fw::result_t<void>::success ());
+    });
+    // Use the fixture's uncached routes so each send addresses the current owner.
+    configure (first, evidence, first_rid, store, source_follow_duration);
+    first.start ();
+    ASSERT_TRUE (ready (first));
+    auto a = first.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (a.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .async ()
+                   .result ());
+    ASSERT_TRUE (a.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    auto &sender = a.get_required<fw::actor_client_t> ();
+    ASSERT_TRUE (move_to (sender, *evidence, local_spot, 1));
+    configure (second, evidence, second_rid, store, source_follow_duration);
+    second.start ();
+    ASSERT_TRUE (ready (second));
+    auto b = second.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (a.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (set_published_placement_weight (a, 0, &b));
+    ASSERT_TRUE (b.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (current_spot), room_type)
+                   .async ()
+                   .result ());
+    // Return only after the previous source has discarded its instance.
+    const auto left = [&] (std::size_t count) {
+        std::unique_lock lock (evidence->mutex);
+        return evidence->changed.wait_for (lock, wait_budget,
+                                           [&] { return evidence->destroyed.size () >= count; });
+    };
+    ASSERT_TRUE (move_to (sender, *evidence, current_spot, 2));
+    ASSERT_GE (turns.load (), 4);
+    ASSERT_TRUE (left (1));
+    ASSERT_TRUE (move_to (b.get_required<fw::actor_client_t> (), *evidence, local_spot, 3));
+    ASSERT_TRUE (left (2));
+    ASSERT_TRUE (move_to (sender, *evidence, current_spot, 4));
+    std::lock_guard lock (evidence->mutex);
+    for (const auto &result : evidence->completions)
+        EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (result));
+    EXPECT_EQ (evidence->completion_owners,
+               (std::vector<std::string>{first_rid, second_rid, first_rid, second_rid}));
+}
+#endif
 
 TEST (ActorMaintenanceJoin, RemoteJoinReturnsToPreviousSourceNode)
 {

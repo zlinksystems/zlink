@@ -9,6 +9,7 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -64,7 +65,12 @@ final class ZLinkAggregateActorMembershipPublicationTest {
                             ZLinkSpotTimerRelocationEnvelope.encodeCanonical(List.of()),
                             List.of(
                                     new ZLinkUserSpotAggregateStagingOwner.ActorParticipant(
-                                            ACTOR_ID, "player", new byte[0], false, null)),
+                                            ACTOR_ID,
+                                            "player",
+                                            new byte[0],
+                                            false,
+                                            new ZLinkBackendActorRef(
+                                                    spots.primaryNode().routingId(), ACTOR_ID, 1))),
                             Map.of());
             var staged = owner.stage(request, () -> false).toCompletableFuture().join();
             var backlog =

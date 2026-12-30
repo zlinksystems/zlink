@@ -1596,7 +1596,10 @@ task_t<void> public_host_runtime_t::admit_spot_application (
     };
     auto restoring = co_await gate->admit_native_application (publish_before_cut);
     while (restoring) {
-        (void) co_await dispatch_stateful_owner (object, dispatch, gate, std::move (restoring));
+        // Each restored record needs its own callback admission. Only the new
+        // arrival owns the current mailbox claim. Standalone hosts have no resume hook.
+        const auto &resume = _relocation_resume ? _relocation_resume : dispatch;
+        (void) co_await dispatch_stateful_owner (object, resume, gate, std::move (restoring));
         restoring = co_await gate->admit_native_application (publish_before_cut);
     }
 }

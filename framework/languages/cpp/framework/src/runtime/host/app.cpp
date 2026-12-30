@@ -33,6 +33,13 @@ namespace zlink::framework::detail
 
 void shutdown_handler_invocation_executor () noexcept;
 
+framework_runtime_state_t app_state_access_t::runtime_state () const noexcept
+{
+    std::shared_lock lock (mutex);
+    return state ? state->runtime_state.load (std::memory_order_acquire)
+                 : framework_runtime_state_t::stopped;
+}
+
 runtime::hosted_service_lifecycle_t *lifecycle_of (hosted_service_t *service) noexcept
 {
     return dynamic_cast<runtime::hosted_service_lifecycle_t *> (service);
@@ -60,8 +67,7 @@ app_state_t::~app_state_t ()
     wait_relocation_cleanup ();
     if (application_job_queue)
         application_job_queue->stop ();
-    if (relocation_operation.worker.joinable ())
-        relocation_operation.worker.join ();
+    relocation_operation.join_workers ();
     if (termination_operation.worker.joinable ())
         termination_operation.worker.join ();
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");

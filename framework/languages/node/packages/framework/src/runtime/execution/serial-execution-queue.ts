@@ -95,6 +95,11 @@ export class ZLinkSerialExecutionQueue {
   readonly lifecycle: ZLinkSerialAdmissionLane;
   activeLifecycle?: ZLinkSerialWorkRecord<unknown>;
   private activeRecord?: ZLinkSerialWorkRecord<unknown>;
+  private mailboxStarted = 0;
+
+  get runningMailboxStart(): number | undefined {
+    return this.activeRecord === undefined ? undefined : this.mailboxStarted;
+  }
   /** The admitted node itself owns ready membership; no second readiness flag. */
   private ownerMembership?: SerialWorkRecord<unknown>;
   private readonly ownerTimeBudget: number;
@@ -533,6 +538,7 @@ export class ZLinkSerialExecutionQueue {
       this.scheduleDrain();
       return;
     }
+    this.mailboxStarted = performance.now();
     this.activeRecord = record;
     // The operation can submit Spot turns, including Yield continuations. Its
     // Actor claim remains held until terminal settlement returns to this gate.

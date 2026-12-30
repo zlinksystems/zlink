@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/shutdown_mesh_observation.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 
 #include <zlink/json.hpp>
 
@@ -493,8 +495,30 @@ bool verify_relocation_reject_reports_requested_target ()
     return passed;
 }
 
-bool verify_application_signaled_relocation (bool shutdown_during_move)
+bool verify_application_signaled_relocation (bool shutdown_during_move,
+                                             bool order_cutover,
+                                             bool hold_callback)
 {
+    task_completion_source_t<void> verified;
+    task_completion_source_t<void> released;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    struct reset_probes_t
+    {
+        ~reset_probes_t ()
+        {
+            runtime::after_cutover_submission = {};
+            runtime::before_target_authority_commit = {};
+        }
+    } reset;
+    if (order_cutover) {
+        runtime::after_cutover_submission = [&] { return verified.task (); };
+        runtime::before_target_authority_commit = [&] {
+            if (!verified.task ().await_ready ())
+                verified.complete (result_t<void>::success ());
+            return released.task ();
+        };
+    }
+#endif
     constexpr auto ready_timeout = std::chrono::seconds (7);
     constexpr auto shutdown_timeout = std::chrono::seconds (5);
     relocation_ready_spot_t::readiness_entered =
@@ -609,9 +633,62 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
         const bool held = !stopping.await_ready ();
         relocation_ready_adapter_t::capture_release->complete (
           zlink::framework::result_t<void>::success ());
+        const bool cutover =
+          !order_cutover || verified.task ().result_for (ready_timeout).has_value ();
+        if (!cutover)
+            verified.complete (result_t<void>::success ());
         const auto moved = relocation.result ().value ();
         const auto stopped = stopping.result ().value ();
-        const auto target_stopped = target.shutdown (shutdown_timeout).result ().value ();
+        std::shared_ptr<detail::spot_node_builder_state_t> node;
+        std::shared_ptr<detail::spot_context_state_t> staged;
+        if (hold_callback && cutover) {
+            const auto local = detail::spot_node_runtime_t::from (target.advanced ().zlink (),
+                                                                  host_relocation_mesh_name);
+            if (local)
+                node = local->weak_state ().lock ();
+            if (node)
+                staged = node->lane.run_sync ([&] {
+                    const auto it = node->spot_contexts_by_id.find ("host-relocation-spot");
+                    return it == node->spot_contexts_by_id.end ()
+                             ? nullptr
+                             : detail::spot_context_access_t::state (it->second);
+                });
+            if (staged)
+                staged->enter_callback ();
+        }
+        released.complete (result_t<void>::success ());
+        const bool discarding =
+          staged
+          && wait_until (
+            [&] { return node->lane.run_sync ([&] { return staged->closed.has_value (); }); },
+            ready_timeout);
+        const auto started = std::chrono::steady_clock::now ();
+        constexpr auto budget = std::chrono::seconds (1);
+        if (hold_callback)
+            zlink::framework::test::stop_mesh_observation (target);
+        auto stopping_target = target.shutdown (hold_callback ? budget : shutdown_timeout);
+        bool observed = false;
+        if (staged) {
+            observed = wait_until ([&] { return node->worker_cancellation.stop_requested (); },
+                                   shutdown_timeout)
+                       && std::chrono::steady_clock::now () >= started + budget;
+            staged->leave_callback ();
+        }
+        const auto target_stopped = stopping_target.result ().value ();
+        const bool cleaned =
+          staged
+          && wait_until (
+            [&] {
+                return node->activation_admission->active () == 0 && node->lane.run_sync ([&] {
+                    return !node->spot_contexts_by_id.contains ("host-relocation-spot");
+                });
+            },
+            ready_timeout);
+        const bool target_ok =
+          hold_callback ? discarding && observed && cleaned
+                            && target_stopped.outcome == termination_outcome_t::force_stopped
+                            && target_stopped.reason == termination_reason_t::deadline_exceeded
+                        : target_stopped.outcome == termination_outcome_t::stopped;
         source_thread.join ();
         target_thread.join ();
         relocation_ready_spot_t::readiness_entered.reset ();
@@ -619,13 +696,13 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
         relocation_ready_adapter_t::capture_entered.reset ();
         relocation_ready_adapter_t::capture_release.reset ();
         const bool passed =
-          readiness_accepted && relocating && accepted && held
+          readiness_accepted && relocating && accepted && held && cutover
           && moved.outcome == zlink::framework::relocation_outcome_t::blocked
           && moved.reason == zlink::framework::relocation_reason_t::shutdown_requested
           && stopped.outcome == zlink::framework::termination_outcome_t::stopped
           && stopped.reason == zlink::framework::termination_reason_t::none
           && source.runtime_state () == zlink::framework::framework_runtime_state_t::stopped
-          && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+          && target_ok
           && relocation_ready_spot_t::source_relocated_count.load (std::memory_order_acquire) == 0
           && source_exit_code == 0 && target_exit_code == 0;
         std::cout << "accepted-source-shutdown readiness-accepted=" << readiness_accepted
@@ -634,6 +711,14 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
                   << " reason=" << static_cast<int> (moved.reason)
                   << " stopped=" << static_cast<int> (stopped.outcome)
                   << " termination-reason=" << static_cast<int> (stopped.reason)
+                  << " callback=" << hold_callback << " discarding=" << discarding
+                  << " observed=" << observed << " cleaned=" << cleaned
+                  << " ordered=" << order_cutover << " cutover=" << cutover
+                  << " source-state=" << static_cast<int> (source.runtime_state ())
+                  << " target-stopped=" << static_cast<int> (target_stopped.outcome)
+                  << " target-reason=" << static_cast<int> (target_stopped.reason)
+                  << " target-state=" << static_cast<int> (target.runtime_state ())
+                  << " source-exit=" << source_exit_code << " target-exit=" << target_exit_code
                   << " ready-sent=" << source_service_view->ready_sent.load ()
                   << " source-relocated=" << relocation_ready_spot_t::source_relocated_count.load ()
                   << " service-error=" << source_service_view->error << " passed=" << passed

@@ -1159,11 +1159,12 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         var routingId = RoutingId.From("disconnect-contract");
         node.Start();
+        var failedPeer = RoutingId.From("failed-handshake");
         // A handshake failure and disconnect before session creation have no callback target.
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.HandshakeFailedProtocol,
-                routingId,
+                failedPeer,
                 "tcp://local",
                 "remote",
                 3
@@ -1172,7 +1173,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.Disconnected,
-                routingId,
+                failedPeer,
                 "tcp://local",
                 "remote",
                 reason
@@ -1351,22 +1352,23 @@ public sealed partial class StreamSessionForcedCleanupTests
         await lifetime.WaitConnectedAsync(edge);
         Assert.Empty(lifetime.Events(snapshot));
         Assert.Equal(1, node.SessionCount);
+        var edgeAfterSnapshotDisconnect = RoutingId.From("actual-ready-edge-after-snapshot");
         monitor.Emit(
             new ZLinkBackendSocketMonitorEvent(
                 ZLinkSocketNativeEventType.ConnectionReady,
-                snapshot,
-                "tcp://local-snapshot",
-                "remote-snapshot",
+                edgeAfterSnapshotDisconnect,
+                "tcp://local-edge-after-snapshot",
+                "remote-edge-after-snapshot",
                 2,
                 MonitorEventFlags.ConnectionReadyEdge
             )
         );
-        await lifetime.WaitConnectedAsync(snapshot);
-        EmitJson(socket, snapshot, new SessionOrderingMessage());
-        await lifetime.WaitDispatchCompletedAsync(snapshot);
+        await lifetime.WaitConnectedAsync(edgeAfterSnapshotDisconnect);
+        EmitJson(socket, edgeAfterSnapshotDisconnect, new SessionOrderingMessage());
+        await lifetime.WaitDispatchCompletedAsync(edgeAfterSnapshotDisconnect);
         Assert.Equal(
             new[] { "connected", "dispatch-start", "dispatch-end" },
-            lifetime.Events(snapshot)
+            lifetime.Events(edgeAfterSnapshotDisconnect)
         );
         Assert.Equal(2, node.SessionCount);
     }
@@ -4194,10 +4196,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             errorSink: runtime.ErrorSink
         );
         var session = Assert.IsType<ZLinkStreamSessionRuntime>(
-            await table.GetOrCreateAsync(
-                RoutingId.From("server-drain-submit-failure"),
-                CancellationToken.None
-            )
+            await OpenSessionAsync(table, RoutingId.From("server-drain-submit-failure"))
         );
 
         try
@@ -4243,8 +4242,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         try
         {
-            var rejection = table
-                .GetOrCreateAsync(RoutingId.From("shutdown-seal-rejection"), CancellationToken.None)
+            var rejection = OpenSessionAsync(table, RoutingId.From("shutdown-seal-rejection"))
                 .AsTask();
             await socket.SendAsyncStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.False(rejection.IsCompleted);
@@ -5507,6 +5505,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         private int _emptyPollCount;
         private int _receivedCount;
 
+        public Action? EventRead;
+
         public int WaitCount => Volatile.Read(ref _waitCount);
 
         public int EmptyPollCount => Volatile.Read(ref _emptyPollCount);
@@ -5517,10 +5517,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                 () => Interlocked.Increment(ref _waitCount)
             );
 
-        public void Emit(ZLinkBackendSocketMonitorEvent monitorEvent)
+        public void Emit(ZLinkBackendSocketMonitorEvent monitorEvent, bool wake = true)
         {
             _events.Enqueue(monitorEvent);
-            _poller?.Wake();
+            if (wake)
+                _poller?.Wake();
         }
 
         public async Task WaitReceivedAsync(int count)
@@ -5538,6 +5539,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             Interlocked.Increment(ref _waitCount);
             if (_events.TryDequeue(out monitorEvent))
             {
+                Interlocked.Exchange(ref EventRead, null)?.Invoke();
                 Interlocked.Increment(ref _receivedCount);
                 return true;
             }

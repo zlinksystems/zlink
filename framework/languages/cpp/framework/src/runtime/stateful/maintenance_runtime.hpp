@@ -200,9 +200,9 @@ class authority_relocation_port_t
     }
     /* Source-side historical commit and current first-target Follow decision
      * (Location runtime §10), shared by observation and Preserve conflicts. */
-    virtual source_relocation_settlement_t
-    settle_source_relocation (const relocation_authority_fence_t &fence,
-                              const std::vector<object_ref_t> &participants,
+    virtual task_t<source_relocation_settlement_t>
+    settle_source_relocation (relocation_authority_fence_t fence,
+                              std::vector<object_ref_t> participants,
                               bool preserve,
                               location_store_cancellation_t cancellation = {}) = 0;
     /* True/false when the Store confirmed the lease state; nullopt when the
@@ -214,16 +214,17 @@ class authority_relocation_port_t
     }
     /* Returns the owner lease state and, when live, the local monotonic
      * expiry deadline derived from the read's (lease_expires_at - store_now). */
-    virtual owner_lease_observation_t
-    observe_owner_lease (const location_owner_token_t &owner,
+    virtual task_t<owner_lease_observation_t>
+    observe_owner_lease (location_owner_token_t owner,
                          location_store_cancellation_t cancellation = {})
     {
         const auto live = owner_lease_live (owner, std::move (cancellation));
         if (!live)
-            return {};
-        return {*live ? owner_lease_state_t::live : owner_lease_state_t::expired,
-                *live ? std::chrono::steady_clock::time_point::max ()
-                      : std::chrono::steady_clock::time_point::min ()};
+            co_return owner_lease_observation_t{};
+        co_return owner_lease_observation_t{*live ? owner_lease_state_t::live
+                                                  : owner_lease_state_t::expired,
+                                            *live ? std::chrono::steady_clock::time_point::max ()
+                                                  : std::chrono::steady_clock::time_point::min ()};
     }
     /* Enumerates every live authority row (the repository scans the
      * "authority\0…" preimage prefix). The target reconstructs the

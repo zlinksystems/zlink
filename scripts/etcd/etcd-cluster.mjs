@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { args, background, command, commandToLog, delay, integer, main, readJson, reservePorts, releasePorts, rpc, writeJson, revision } from './common.mjs';
+import { setupContainer } from '../test-container.cjs';
 import { LIMITS, VERSION } from './constants.mjs';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
@@ -209,12 +210,12 @@ async function up(options, run) {
         // On a Linux host the data bind mount keeps the container's file owner; run as the
         // caller so the run directory can be removed without root.
         const user = process.getuid ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
-        member.containerId = await command('docker', ['create', '--name', member.name, '--label', `${LIMITS.label}=${runId}`, ...user,
+        member.containerId = await setupContainer(['create', '--name', member.name, '--label', `${LIMITS.label}=${runId}`, ...user,
           '--network', state.networks[0], '-p', `127.0.0.1::${LIMITS.containerClientPort}`,
           '--mount', `type=bind,source=${member.dataDir},target=/data`, '--entrypoint', '/usr/local/bin/etcd', VERSION.image, ...memberArgs(state, member)]);
         await writeJson(configFile(run), state);
         await command('docker', ['network', 'connect', '--ip', member.peerIp, state.networks[1], member.containerId]);
-        await command('docker', ['start', member.containerId]);
+        await setupContainer(['start', member.containerId]);
         await dockerEndpoint(member);
       } else await startNative(member, state.executable, memberArgs(state, member));
       await writeJson(configFile(run), state);
@@ -285,7 +286,7 @@ main(async () => {
         } else if (options.command === 'pause') await command('docker', ['pause', member.containerId]);
         else if (container.State.Paused) await command('docker', ['unpause', member.containerId]);
         else if (!container.State.Running) {
-          await command('docker', ['start', member.containerId]);
+          await setupContainer(['start', member.containerId]);
           await dockerEndpoint(member);
           state.endpoints = state.members.map((m) => m.endpoint);
         }

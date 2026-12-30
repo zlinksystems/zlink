@@ -1601,6 +1601,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             operations.add("prepare-actor");
             return actorRuntime
                     .prepareRelocatedActor(
+                            rawSession.node().spotNode().routingId().toString(),
                             request.actorId(),
                             request.stableType(),
                             new byte[0],

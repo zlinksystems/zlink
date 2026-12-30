@@ -1,3 +1,4 @@
+const deferred = require('./helpers/deferred.cjs');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -122,6 +123,100 @@ test('an empty transferred prefix retains arrivals from target restore until dis
     coordinator.cancel('actor-1');
     requestParts.forEach((part) => part.close());
     sendParts.forEach((part) => part.close());
+  }
+});
+
+test('a followed Session disconnect completes in the published Actor turn', async () => {
+  const { DefaultZLinkActorContext } = require('../../packages/framework/dist/runtime/actors/actor-context');
+  const { encodeSessionDisconnected } = require('../../packages/framework/dist/runtime/actors/session-disconnected-wire');
+  const { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+  const { coordinator } = harness();
+  const state = new framework.ZLinkActorRuntimeState('actor-1');
+  const actor = { context: new DefaultZLinkActorContext(state) };
+  let callbacks = 0;
+  const dispatch = new ZLinkSpotActorPacketDispatch({
+    spot: {},
+    spotId: () => 'room',
+    registry: {},
+    resolveActor: () => actor,
+    onDisconnectActor: async () => {
+      assert.equal(state.boundSession.bindingGeneration, 7n);
+      callbacks++;
+    }
+  });
+  const parts = [
+    zlink.Message.from(streamProtocol.encodeStreamHeader({
+      kind: streamProtocol.ZLinkStreamMessageKind.Request,
+      codec: streamProtocol.ZLinkStreamCodec.Raw,
+      flags: streamProtocol.ZLinkStreamHeaderFlags.HasRequestSeq,
+      requestSeq: 1n,
+      name: ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
+      metadata: new Map()
+    })),
+    zlink.Message.from(encodeSessionDisconnected('session-owner', 4n, 7n))
+  ];
+  const publication = deferred();
+  const confirmed = deferred();
+  coordinator.beginProvisional('actor-1', 1n);
+  try {
+    const reply = coordinator.capture(
+      'remote', 'actor-1', parts, true, undefined,
+      contextRef(parts, {
+        request: true,
+        hopCount: 1,
+        sourceOwner: ownerFence('previous', 9n),
+        targetOwner: sourceOwnerFence(),
+        visitedOwners: [
+          messageFollow.messageFollowOwnerFenceKey(ownerFence('previous', 9n)),
+          messageFollow.messageFollowOwnerFenceKey(sourceOwnerFence())
+        ]
+      }), undefined,
+      {
+        sourceNodeRid: 'source-node',
+        originalOperation: { high: 7n, low: 13n },
+        originalReplyRouteId: 1n,
+        target: {
+          actor: { actorId: 'actor-1', nodeRid: 'source-node', generation: 1n },
+          targetNodeGeneration: 1n,
+          authorityOwnerGeneration: 2n,
+          ownerLeaseGeneration: 1n
+        }
+      },
+      undefined, confirmed.resolve, undefined, async () => {}
+    );
+    assert.notEqual(reply, undefined);
+    await confirmed.promise;
+    const admission = coordinator.admitTransferredPrefix(
+      'actor-1', 1n, [],
+      (records) => ({
+        terminal: (async () => {
+          for (const record of records) {
+            record.onWithdrawable(() => false);
+            await record.preparation.prepare(new AbortController().signal);
+            await record.drain((packet) =>
+              dispatch.dispatch(undefined, 'remote', 'actor-1', packet, true)
+            );
+          }
+        })()
+      }),
+      undefined, publication.promise, () => assert.fail('the requester owns the reply')
+    );
+    assert.equal(coordinator.snapshot('actor-1').length, 1);
+    assert.equal(callbacks, 0);
+    state.installBoundSessionBinding({
+      routerChannelId: 'route', targetNodeRid: 'session-owner', spotId: 'room',
+      sessionRid: 'session', sessionOwnerId: 'session-owner-id', sessionOwnerLeaseGeneration: 8n,
+      sessionNodeRid: 'session-owner', sessionOwnerNodeGeneration: 4n, bindingGeneration: 7n
+    });
+    publication.resolve();
+    assert.notEqual(await reply, undefined);
+    await admission.terminal;
+    assert.equal(callbacks, 1);
+    assert.equal(state.boundSession, undefined);
+  } finally {
+    publication.resolve();
+    coordinator.cancel('actor-1');
+    parts.forEach((part) => part.close());
   }
 });
 
@@ -493,6 +588,7 @@ function ownerFence(name, authorityOwnerGeneration) {
 
 function sourceOwnerFence(authorityOwnerGeneration = 1n) {
   return messageFollow.ownerFence({
+    meshName: 'mesh',
     ownerId: 'source-owner',
     ownerLeaseGeneration: 1n,
     nodeRid: 'source-node',

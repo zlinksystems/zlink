@@ -664,6 +664,18 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
+        var context = await ReadStageContextAsync(prepare, envelope, cancellationToken)
+            .ConfigureAwait(false);
+        await StageCanonicalInboundAsync(context, envelope, sourceNodeRid, cancellationToken, null)
+            .ConfigureAwait(false);
+    }
+
+    internal async ValueTask<ZLinkCanonicalSpotStageContext> ReadStageContextAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        ZLinkRelocationEnvelope envelope,
+        CancellationToken cancellationToken
+    )
+    {
         if (prepare.Object.Kind == 1)
             throw new InvalidOperationException(
                 "Standalone Actor relocation must be handled by the Actor maintenance owner."
@@ -685,7 +697,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             ? []
             : await ReadCanonicalActorInventoryAsync(prepare, cancellationToken)
                 .ConfigureAwait(false);
-        var context = new ZLinkCanonicalSpotStageContext(
+        return new ZLinkCanonicalSpotStageContext(
             envelope.AggregateId,
             envelope.AggregateGeneration,
             prepare.TargetAttemptGeneration,
@@ -706,7 +718,23 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             actors,
             prepare.Coordinator.ExpectedAuthorityStoreVersion
         );
-        var staged = await StageInboundAsync(context, envelope, sourceNodeRid, cancellationToken)
+    }
+
+    internal async ValueTask StageCanonicalInboundAsync(
+        ZLinkCanonicalSpotStageContext context,
+        ZLinkRelocationEnvelope envelope,
+        RoutingId sourceNodeRid,
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim
+    )
+    {
+        var staged = await StageInboundAsync(
+                context,
+                envelope,
+                sourceNodeRid,
+                cancellationToken,
+                claim
+            )
             .ConfigureAwait(false);
         if (!staged)
             throw new ZLinkFrameworkException(
@@ -829,7 +857,53 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             )
         )
             return;
-        await AbortTargetStageAsync(stage).ConfigureAwait(false);
+        try
+        {
+            await AbortTargetStageAsync(stage).ConfigureAwait(false);
+            stage.Terminal.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            stage.Terminal.TrySetException(error);
+            throw;
+        }
+    }
+
+    private async Task ObservePreviousAsync(ZLinkAggregateFence fence, TargetStage stage)
+    {
+        var token = runtime.ForceStopToken;
+        await stage.PublishGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (
+                stage.Terminal.Task.IsCompleted
+                || Volatile.Read(ref stage.AuthorityPublished) != 0
+                || !ReferenceEquals(_staged.GetValueOrDefault(fence), stage)
+            )
+                return;
+            var store = registration.Locations.ResolveStore()!;
+            foreach (var participant in stage.Envelope.Participants)
+            {
+                var reading = await ReadStageFenceAsync(stage, store, token, participant)
+                    .ConfigureAwait(false);
+                if (reading == ZLinkRelocationTargetFenceReading.TargetCommitted)
+                    return;
+                if (reading == ZLinkRelocationTargetFenceReading.FenceChanged)
+                {
+                    await EndUnverifiedTargetAsync(fence, stage, fenceSettled: true)
+                        .ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (Exception error) when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-target-fence", error);
+        }
+        finally
+        {
+            stage.PublishGate.Release();
+        }
     }
 
     /// <summary>
@@ -1340,10 +1414,11 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     private ValueTask<ZLinkRelocationTargetFenceReading> ReadStageFenceAsync(
         TargetStage stage,
         IZLinkLocationRepository authorityStore,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRelocationParticipantEnvelope? participant = null
     )
     {
-        var spot = stage.SpotParticipant;
+        var spot = participant ?? stage.SpotParticipant;
         var expectedVersion = ZLinkCanonicalParticipantRecoveryCodec
             .Decode(stage.SourceRecoveries[spot.AuthorityKey].Span)
             .ExpectedStoreVersion;
@@ -1446,7 +1521,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkCanonicalSpotStageContext request,
         ZLinkRelocationEnvelope transferredEnvelope,
         RoutingId sourceNodeRid,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkTargetPreparation? claim = null
     )
     {
         await CleanupExpiredAsync().ConfigureAwait(false);
@@ -1580,6 +1656,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 return _staged.TryGetValue(fence, out var winner)
                     && winner is TargetStage winningStage
                     && winningStage.Matches(request, sourceNodeRid);
+            claim?.Attach(
+                stage.Terminal.Task,
+                () => ObservePreviousAsync(fence, stage),
+                () =>
+                    Volatile.Read(ref stage.Published) == 0
+                    && ReferenceEquals(_staged.GetValueOrDefault(fence), stage)
+            );
             ScheduleReconciliation();
             return true;
         }

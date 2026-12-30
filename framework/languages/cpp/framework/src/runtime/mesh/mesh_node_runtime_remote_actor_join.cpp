@@ -13,6 +13,8 @@
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/join_settlement_test_probe.hpp"
+#include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <algorithm>
@@ -174,14 +176,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     }
     spot_node_runtime_t spot (_state->spot_state);
     const auto source_spot_generation =
-      co_await spot.resolve_spot_generation (_node->status ().routing_id (), *s->source_spot);
+      co_await spot.resolve_spot_version (_node->status ().routing_id (), *s->source_spot);
     if (!source_spot_generation) {
         const auto failed = result_t<actor_join_reply_t>::failure (
           framework_error_kind_t::not_found, "source Spot generation is unavailable");
         co_return co_await fail_remote_actor_join (*s, failed,
                                                    "source Spot generation is unavailable");
     }
-    s->source_spot_generation = *source_spot_generation;
+    s->source_spot_generation = source_spot_generation->object_generation;
     const auto source = co_await _node->resolve_actor_async (s->actor);
     if (!source || source->authority_owner_generation == 0) {
         const auto failed = result_t<actor_join_reply_t>::failure (
@@ -420,7 +422,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     const auto correlation = (s->completion_operation_id_low << 1) | 1ULL;
     spot_node_runtime_t spot (_state->spot_state);
     const auto source_spot_generation =
-      co_await spot.resolve_spot_generation (local.routing_id (), *s->source_spot);
+      co_await spot.resolve_spot_version (local.routing_id (), *s->source_spot);
     if (!source_spot_generation) {
         co_return co_await fail_remote_actor_join (
           *s,
@@ -428,7 +430,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                                                  "source Spot generation is unavailable"),
           "source Spot generation is unavailable");
     }
-    s->source_spot_generation = *source_spot_generation;
+    s->source_spot_generation = source_spot_generation->object_generation;
     s->source_actor = *source;
     s->actor_authority_owner_generation = source->authority_owner_generation;
     s->transfer_id = canonical_actor_join_handoff_id (
@@ -948,13 +950,19 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           const auto failures = _state->spot_state->runtime_failures ();
           try {
               spot_node_runtime_t spot (_state->spot_state);
-              const actor_join_failed_t completion{s->completion_operation_id_high,
-                                                   s->completion_operation_id_low,
+              const auto source = s;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+              if (before_preserved_join_delivery)
+                  co_await before_preserved_join_delivery ();
+#endif
+              const actor_join_failed_t completion{source->completion_operation_id_high,
+                                                   source->completion_operation_id_low,
                                                    framework_error_kind_t::deadline_exceeded};
-              if (spot.actor_uses_spot_execution_gate (s->actor)) {
+              if (spot.actor_uses_spot_execution_gate (source->actor)) {
                   // Post ahead of the retained replay prefix without waiting on the sealed gate.
                   auto delivery = spot.deliver_actor_join_completion (
-                    s->actor, completion, "Actor Join stopped after source preserved ownership");
+                    source->actor, completion,
+                    "Actor Join stopped after source preserved ownership");
                   detail::observe_task_terminal (
                     delivery, [failures] (const result_t<result_t<void>> &result) {
                         if (auto failure =
@@ -964,7 +972,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   co_return;
               }
               auto delivered = co_await spot.deliver_actor_join_completion (
-                s->actor, completion, "Actor Join stopped after source preserved ownership");
+                source->actor, completion, "Actor Join stopped after source preserved ownership");
               if (!delivered)
                   failures->report (delivered.exception ());
           }
@@ -1022,22 +1030,28 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                         std::move (source), std::move (relocated), std::move (target));
                       co_return;
                   }
-                  // Host relocation §14: complete the waiting Join and leave authority sealed.
+                  // Membership §4 and §11: the target may have already delivered
+                  // Accepted. Leave the source sealed and report only the diagnostic.
                   spot_node_runtime_t spot (self->_state->spot_state);
                   co_await spot.discard_source_actor_leaves (source->actor);
-                  if (source->completion_requested) {
-                      const actor_join_failed_t completion{source->completion_operation_id_high,
-                                                           source->completion_operation_id_low,
-                                                           unsettled_error};
-                      auto delivery = spot.deliver_actor_join_completion (source->actor, completion,
-                                                                          unsettled_message);
-                      detail::observe_task_terminal (
-                        delivery, [failures] (const result_t<result_t<void>> &result) {
-                            if (auto failure =
-                                  result ? result.value ().exception () : result.exception ())
-                                failures->report (std::move (failure));
-                        });
-                  }
+                  detail::message_flow_tracer_t (self->_state->spot_state->dispatch)
+                    .trace (message_flow_outcome_t::dropped, message_flow_result_t::failed, [&] {
+                        return message_flow_event_t{
+                          .outcome = message_flow_outcome_t::dropped,
+                          .surface = dispatch_error_surface_t::spot_actor,
+                          .message_kind = dispatch_message_kind_t::actor_request,
+                          .packet_name = "JoinSpot",
+                          .correlation_id = std::to_string (source->completion_operation_id_high)
+                                            + ":"
+                                            + std::to_string (source->completion_operation_id_low),
+                          .actor_id = std::string (source->actor.actor_id ().value ()),
+                          .error_reason = dispatch_error_reason_t::handler_exception,
+                          .error_action = dispatch_error_action_t::drop,
+                          .exception = std::make_exception_ptr (
+                            framework_exception_t (unsettled_error, unsettled_message)),
+                          .result = message_flow_result_t::failed,
+                          .reason = message_flow_reason_t::shutdown};
+                    });
               }
               catch (...) {
                   failures->report (std::current_exception ());
@@ -1047,7 +1061,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               const auto failure = std::make_exception_ptr (framework_exception_t (
                 unsettled_error, "Actor Join authority unsettled at stop deadline for "
                                    + actor_submit_target (source->actor)));
-              failures->report_diagnostic (failure);
               std::rethrow_exception (failure);
           }(this, s, cleanup, target_actor);
       }};

@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 
@@ -20,6 +21,8 @@ public final class ZLinkStoreLifetime {
 
     private final Object provider;
     private final Set<Call<?>> active = new HashSet<>();
+    static final ZLinkStoreCancellation RENEWAL = () -> false;
+    private boolean renewalStopped;
     private boolean expired;
     private boolean handedOff;
     private CompletableFuture<Void> closeObserver;
@@ -34,7 +37,7 @@ public final class ZLinkStoreLifetime {
         var result = new CompletableFuture<T>();
         Call<T> call;
         synchronized (this) {
-            if (expired || closeObserver != null) {
+            if ((cancellation == RENEWAL ? renewalStopped : expired) || closeObserver != null) {
                 return CompletableFuture.failedFuture(new Handoff());
             }
             call = new Call<>(cancellation, result, operation);
@@ -44,14 +47,26 @@ public final class ZLinkStoreLifetime {
         return result;
     }
 
+    public void stopRenewals() {
+        expire(true);
+    }
+
     public void expire() {
+        expire(false);
+    }
+
+    private void expire(boolean stopRenewals) {
         ArrayList<CompletableFuture<?>> observers = new ArrayList<>();
         CompletableFuture<Void> closing;
         synchronized (this) {
-            if (expired) return;
+            if (stopRenewals) renewalStopped = true;
+            else if (expired) return;
+            if (!expired && stopRenewals) return;
             expired = true;
-            handedOff = !active.isEmpty();
             for (Call<?> call : active) {
+                if (call.observer == null || (!stopRenewals && call.cancellation == RENEWAL))
+                    continue;
+                handedOff = true;
                 call.cancellation = null;
                 observers.add(call.observer);
                 call.observer = null;
@@ -62,6 +77,23 @@ public final class ZLinkStoreLifetime {
             observer.completeExceptionally(new Handoff());
         }
         if (closing != null) closing.complete(null);
+    }
+
+    /**
+     * A Store call that follows a failed operation. If the stop ended the Store before it could
+     * answer, the operation keeps its own failure.
+     */
+    public static <T> CompletionStage<T> afterFailure(
+            Throwable failure, CompletionStage<T> storeCall) {
+        return storeCall.exceptionallyCompose(
+                error -> {
+                    Throwable cause = error;
+                    while (cause instanceof CompletionException && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    return CompletableFuture.failedFuture(
+                            cause instanceof Handoff ? failure : error);
+                });
     }
 
     public synchronized boolean handedOff() {
@@ -118,9 +150,8 @@ public final class ZLinkStoreLifetime {
         }
 
         private boolean cancelled() {
-            if (handedOff()) return true;
             var current = cancellation;
-            return current != null && current.isCancellationRequested();
+            return current == null || current.isCancellationRequested();
         }
 
         private void complete(T value, Throwable failure) {

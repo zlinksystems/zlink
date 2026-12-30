@@ -26,8 +26,14 @@ function deferred() {
 }
 
 // `npm test` bounds each test file, so a condition that never holds ends there.
-async function waitUntil(predicate) {
-  while (!(await predicate())) await new Promise((resolve) => setTimeout(resolve, 10));
+async function waitUntil(predicate, timeoutMs) {
+  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (deadline !== undefined && Date.now() >= deadline) {
+      assert.fail(`condition was not met within ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 // Bounds that these tests end before by reply, abort or completed drain. A shorter bound
@@ -274,6 +280,109 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
     client.abort();
     await firstReplyPromise?.catch(() => undefined);
     await host.stop();
+  }
+});
+
+test('Automatic Client receives the accepted final reply after it reconciles a missing descriptor', async () => {
+  const started = deferred();
+  const release = deferred();
+  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const serverRegistration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-auto-final-reply', weight: 100 },
+        requestHandlers: [{
+          packetName: 'SlowOrder',
+          handler: { async handle(payload) { started.resolve(); await release.promise; return { echoed: payload.id }; } }
+        }]
+      }
+    },
+    locations: { storeInstance: providerStore }
+  });
+  let observeEmptyScans = false;
+  let emptyClientScans = 0;
+  const clientProviderStore = {
+    read: (key, signal) => providerStore.read(key, signal),
+    write: (request, signal) => providerStore.write(request, signal),
+    async scan(request, signal) {
+      const result = await providerStore.scan(request, signal);
+      if (
+        observeEmptyScans &&
+        request.prefix.startsWith('client-server\0orders\0') &&
+        result.kind === 'page' &&
+        result.value.items.length === 0
+      ) {
+        emptyClientScans += 1;
+      }
+      return result;
+    }
+  };
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { storeInstance: clientProviderStore, options: { pollingIntervalMs: 10 } }
+  });
+  const serverHost = new framework.ZLinkFrameworkRuntimeHost({ registration: serverRegistration });
+  const clientHost = new framework.ZLinkFrameworkRuntimeHost({ registration: clientRegistration });
+  await serverHost.start();
+  await clientHost.start();
+  const client = new framework.DefaultZLinkRouteClient(
+    clientRegistration,
+    clientHost.routeTransport,
+    undefined,
+    clientHost.channelTransport
+  );
+  let shutdownPromise;
+  let replyPromise;
+  try {
+    const readyDeadline = Date.now() + 5_000;
+    while (!clientHost.clientServerRuntime.snapshot('orders').isReady && Date.now() < readyDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(clientHost.clientServerRuntime.snapshot('orders').isReady, true);
+    class SlowOrder {
+      constructor(id) { this.id = id; }
+    }
+    replyPromise = client.requestToChannel('orders', new SlowOrder(17)).timeout(5_000).submit();
+    replyPromise.catch(() => undefined);
+    await Promise.race([
+      started.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('automatic SlowOrder handler did not start')), 5_000))
+    ]);
+    shutdownPromise = serverHost.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
+    const router = serverHost.channelRuntime.clientServerServerSocket('orders');
+    await waitUntil(() => router.peerWeight === 0);
+    await waitUntil(() => clientHost.clientServerRuntime.snapshot('orders').targets.some((target) => target.weight === 0));
+
+    const serverStores = serverHost.locationOwner.currentStores;
+    const row = (await serverStores.clientServerStore.listClientServers('orders')).items[0];
+    const owner = await serverStores.ownerLeaseStore.readOwnerLease(row.ownerId);
+    assert.equal(owner.kind, 'found');
+    assert.equal(
+      await serverStores.clientServerStore.removeClientServer(
+        { channelName: 'orders', serverRid: row.serverRid },
+        owner.token
+      ),
+      framework.ZLinkLocationWriteStatus.Stored
+    );
+    assert.equal((await serverStores.clientServerStore.listClientServers('orders')).items.length, 0);
+    observeEmptyScans = true;
+    await waitUntil(() => emptyClientScans >= 2, 5_000);
+    assert.equal(
+      clientHost.clientServerRuntime.snapshot('orders').targets[0]?.weight,
+      0,
+      'the live zero-weight connection remains after empty automatic reconcile'
+    );
+
+    release.resolve();
+    assert.deepEqual(await replyPromise, { echoed: 17 });
+    const termination = await shutdownPromise;
+    assert.equal(termination.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+  } finally {
+    release.resolve();
+    await replyPromise?.catch(() => undefined);
+    await shutdownPromise?.catch(() => undefined);
+    await clientHost.stop();
+    await serverHost.stop();
   }
 });
 
@@ -756,5 +865,65 @@ test('requests already queued before drain/fencing complete normally while post-
     await loop.stop();
     await loopDone;
     await sockets.dispose();
+  }
+});
+
+test('Host relocation section 14 channel filter turn', { timeout: 10000 }, async () => {
+  const entered = deferred();
+  const proceed = deferred();
+  let handled = 0;
+  class HeldFilter {
+    async invoke(_context, next, signal) {
+      signal.addEventListener('abort', () => proceed.resolve(), { once: true });
+      entered.resolve(signal);
+      await proceed.promise;
+      return next();
+    }
+  }
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-filter', weight: 100 },
+        requestHandlers: [
+          {
+            packetName: 'Filtered',
+            handler: {
+              handle() {
+                handled++;
+                return { accepted: true };
+              }
+            }
+          }
+        ]
+      }
+    },
+    filters: [HeldFilter]
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  await host.start();
+  const client = new AbortController();
+  const request = sendDirectRawRequest(
+    host.channelRuntime.clientServerServerSocket('orders').lastEndpoint,
+    'orders',
+    'Filtered',
+    {},
+    'filtered',
+    client.signal
+  );
+  try {
+    const signal = await Promise.race([entered.promise, request]);
+    assert.equal(signal.aborted, false);
+    assert.equal(handled, 0);
+    const shutdown = host.shutdown({ deadlineMs: 100 });
+    const [reply, result] = await Promise.all([request, shutdown]);
+    assert.equal(signal.aborted, true);
+    assert.equal(handled, 1);
+    assert.deepEqual(reply, { accepted: true });
+    assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
+  } finally {
+    proceed.resolve();
+    client.abort();
+    await request.catch(() => undefined);
+    await host.stop();
   }
 });

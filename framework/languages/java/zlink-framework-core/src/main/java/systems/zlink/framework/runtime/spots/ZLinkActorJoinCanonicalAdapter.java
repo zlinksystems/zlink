@@ -70,7 +70,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     private final ZLinkActorRuntime actors;
     private final ZLinkSpotRuntime spots;
-    private final ConcurrentMap<RoutingId, Lane> lanes = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Lane> lanes = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, AdmissionEntry<Admission>> admissions =
             new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, AdmissionEntry<CanonicalAdmission>> canonicalAdmissions =
@@ -109,25 +109,25 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     void register(
-            RoutingId localNodeRid,
+            String meshName,
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
             ZLinkRelocationTransitionClient client,
             InstantSource sourceClock) {
-        register(localNodeRid, node, source, client, sourceClock, System::nanoTime);
+        register(meshName, node, source, client, sourceClock, System::nanoTime);
     }
 
     void register(
-            RoutingId localNodeRid,
+            String meshName,
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
             ZLinkRelocationTransitionClient client,
             InstantSource sourceClock,
             java.util.function.LongSupplier nanoTime) {
         Lane lane = new Lane(node, source, client, sourceClock, nanoTime);
-        if (lanes.putIfAbsent(localNodeRid, lane) != null) {
+        if (lanes.putIfAbsent(meshName, lane) != null) {
             throw new IllegalStateException(
-                    "canonical Actor Join lane is already registered: " + localNodeRid);
+                    "canonical Actor Join lane is already registered: " + meshName);
         }
         node.setActorLeftHandler(this::handleActorLeft);
     }
@@ -136,7 +136,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     public CompletionStage<Submission> relocate(Goal goal, Duration timeout) {
         Objects.requireNonNull(goal, "goal");
         Objects.requireNonNull(timeout, "timeout");
-        Lane lane = lanes.get(goal.sourceActor().nodeRid());
+        Lane lane = lanes.get(goal.sourceMeshName());
         if (lane == null) {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("canonical Actor Join source lane is unavailable"));
@@ -154,8 +154,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     @Override
     public CompletionStage<Void> awaitTargetPublication(
-            ZLinkBackendActorRef actor, long deadlineNanos) {
-        Lane lane = lanes.get(actor.nodeRid());
+            String meshName, ZLinkBackendActorRef actor, long deadlineNanos) {
+        Lane lane = lanes.get(meshName);
         if (lane == null) return CompletableFuture.completedFuture(null);
         return lane.client()
                 .actorPublication(actor.actorId(), actor.generation())
@@ -262,14 +262,20 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         "JoinSpot",
                         null,
                         null,
-                        fence.aggregateId() + "/attempt/" + fence.aggregateGeneration(),
+                        fence.aggregateId()
+                                + "/attempt/"
+                                + fence.aggregateGeneration()
+                                + "/join/"
+                                + Long.toUnsignedString(goal.operationId().high())
+                                + ":"
+                                + Long.toUnsignedString(goal.operationId().low()),
                         request.sourceNodeRid().toString(),
                         goal.targetSpotId().toString(),
                         goal.sourceActor().actorId(),
                         request.meshName(),
                         request.targetNodeRid().toString(),
                         ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
-                        ZLinkDispatchErrorAction.REPLY_ERROR,
+                        ZLinkDispatchErrorAction.DROP,
                         failure.kind().name(),
                         failure.getMessage()));
     }
@@ -867,7 +873,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             ZLinkSpotRetireControl.StageRequest request,
             PreviousMembership previous,
             long targetAuthorityOwnerGeneration) {
-        Lane lane = lanes.get(request.targetNodeRid());
+        Lane lane = lanes.get(request.meshName());
         if (lane == null) {
             ZLinkTelemetryOwner.log(
                     spots.telemetryHost(),

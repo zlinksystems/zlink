@@ -418,6 +418,7 @@ inline bool stall_telemetry_worker_once (std::chrono::milliseconds hold)
 class fault_injectable_store_t final : public fw::location_store_t
 {
   public:
+    std::function<void ()> removing_server;
     std::atomic_bool fail_writes{false};
     std::atomic_bool fail_reads{false};
 
@@ -431,6 +432,11 @@ class fault_injectable_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
+        if (removing_server)
+            for (const auto &mutation : request.mutations)
+                if (const auto *removed = std::get_if<fw::store_delete_t> (&mutation);
+                    removed && removed->key.value.starts_with ("client-server"))
+                    removing_server ();
         if (fail_writes.load (std::memory_order_acquire))
             throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
                                              "injected store outage");

@@ -2,6 +2,28 @@ using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.Runtime.Spots;
 
+internal sealed class ZLinkAcceptedSessionFrameCompletion(Action complete)
+{
+    private Action? _complete = complete;
+    private int _inHandoff;
+
+    internal void MarkCaptured() => Volatile.Write(ref _inHandoff, 1);
+
+    internal ZLinkAcceptedSessionFrameCompletion MarkRestored()
+    {
+        Volatile.Write(ref _inHandoff, 0);
+        return this;
+    }
+
+    internal void CompleteIfInHandoff()
+    {
+        if (Volatile.Read(ref _inHandoff) != 0)
+            Complete();
+    }
+
+    internal void Complete() => Interlocked.Exchange(ref _complete, null)?.Invoke();
+}
+
 internal sealed class ZLinkSpotActorFrame(
     ZLinkApplicationJobOrigin origin,
     ZLinkBackendActorRef actor,
@@ -17,10 +39,13 @@ internal sealed class ZLinkSpotActorFrame(
     ZLinkServiceWireCodec.RequestSourceFence? requestSource = null,
     Func<IReadOnlyList<Message>, SubmitResult>? directReply = null,
     ReadOnlyMemory<byte> applicationMetadata = default,
-    long? handoffArrivalIndex = null
+    long? handoffArrivalIndex = null,
+    ZLinkAcceptedSessionFrameCompletion? acceptedSessionCompletion = null
 ) : IDisposable
 {
     private Message? _body = body;
+    private ZLinkAcceptedSessionFrameCompletion? _acceptedSessionCompletion =
+        acceptedSessionCompletion;
 
     public ZLinkApplicationJobOrigin Origin { get; } = origin;
 
@@ -54,6 +79,12 @@ internal sealed class ZLinkSpotActorFrame(
 
     internal ZLinkActorRuntimeState? AcceptedState { get; set; }
     internal Task<bool>? TargetAdmission { get; set; }
+
+    internal void PreserveFollowedDisconnect()
+    {
+        RouteContext = RouteContext with { IsBoundSessionRoute = false, BoundSession = null };
+        ApplicationMetadata = default;
+    }
 
     internal void BindSessionIngress(ZLinkActorBoundSession binding, ulong sequence)
     {
@@ -111,9 +142,13 @@ internal sealed class ZLinkSpotActorFrame(
 
     public Message Body => _body ?? throw new ObjectDisposedException(nameof(ZLinkSpotActorFrame));
 
+    internal ZLinkAcceptedSessionFrameCompletion? DetachAcceptedSessionCompletion() =>
+        Interlocked.Exchange(ref _acceptedSessionCompletion, null);
+
     public void Dispose()
     {
         Interlocked.Exchange(ref _body, null)?.Dispose();
+        Interlocked.Exchange(ref _acceptedSessionCompletion, null)?.Complete();
     }
 }
 

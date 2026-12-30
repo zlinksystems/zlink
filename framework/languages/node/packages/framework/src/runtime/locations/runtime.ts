@@ -1,3 +1,4 @@
+import { StoreProviderLifetime } from './store-provider-lifetime';
 import type { IsolationHost } from './authority-isolation';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
@@ -220,6 +221,15 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private startupStop?: AbortController;
   private nodeRidValue?: RoutingId;
   private started = false;
+  private renewalOnly = false;
+
+  limitToRenewal(): void {
+    this.renewalOnly = true;
+  }
+
+  stopRenewal(): void {
+    this.endLeaseLifecycle();
+  }
   private ownerCleanupRequired = false;
   private ownerCleanupOperation?:
     Promise<void> | { operation: Promise<void>; join: (signal?: AbortSignal) => void };
@@ -254,12 +264,36 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private readonly ownerAdmissionChangedHandlers = new Set<(open: boolean) => void>();
   private readonly executionWakes = new Set<() => void>();
 
-  captureExecutionTerm(): number {
-    return this.executionRight.state().term;
+  captureExecutionTerm(): number | undefined {
+    return this.started ? this.executionRight.state().term : undefined;
   }
 
   checkExecutionTerm(createdIn: number): ZLinkExecutionDecision {
     return this.started ? this.executionRight.check(createdIn) : 'lost';
+  }
+
+  async waitForExecutionTerm(createdIn: number, signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      signal?.throwIfAborted();
+      const decision = this.checkExecutionTerm(createdIn);
+      if (decision === 'allowed') return;
+      if (decision === 'lost') throw this.executionFailure();
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          this.executionWakes.delete(wake);
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        };
+        const abort = () => {
+          this.executionWakes.delete(wake);
+          reject(signal?.reason);
+        };
+        this.executionWakes.add(wake);
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted === true) abort();
+        else if (this.checkExecutionTerm(createdIn) !== 'paused') wake();
+      });
+    }
   }
 
   directNews(): ZLinkStoreNews | undefined {
@@ -840,6 +874,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       return;
     }
 
+    this.renewalOnly = false;
     this.started = true;
     this.ownerCleanupRequired = true;
     this.ownerCleanupOperation = undefined;
@@ -1024,6 +1059,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.inFlightRenewals++;
     try {
       if (this.ownerToken === undefined) {
+        if (this.renewalOnly) return false;
         return await this.claimFreshOwnerLease(signal, shutdownSignal);
       }
 
@@ -1035,15 +1071,17 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       const deadlineMs = this.elapsedClock.monotonicMs() + this.options.ownerLeaseRenewTimeoutMs;
       try {
         const result = await withTimeout(
-          (renewSignal) =>
-            this.stores.ownerLeaseStore.renewOwnerLease(
+          (renewSignal) => {
+            if (renewSignal !== undefined) StoreProviderLifetime.markRenewal(renewSignal);
+            return this.stores.ownerLeaseStore.renewOwnerLease(
               renewingOwner,
               this.options.ownerLeaseTtlMs,
               renewSignal,
               this.isolationHost,
               attempt.number,
               deadlineMs
-            ),
+            );
+          },
           this.options.ownerLeaseRenewTimeoutMs,
           signal
         );
@@ -1067,6 +1105,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.recordFailure('Owner lease token is stale.');
           this.notifyOwnerLeaseEnded();
           for (const handler of this.ownerLeaseRenewalFailedHandlers) handler();
+          if (this.renewalOnly) return false;
           return await this.claimFreshOwnerLease(signal, shutdownSignal);
         }
         const wasOwnerLeaseUsable = this.ownerAdmissionOpen;
@@ -1082,6 +1121,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         const previousStoreNow = this.ownerLeaseRenewedAt;
         this.ownerLeaseRenewedAt = result.storeNow;
         this.lastError = undefined;
+        if (this.renewalOnly) return true;
         this.scheduleOtherObjectHostsScan(signal);
         this.notifyOwnerLeaseRenewed(result, wasOwnerLeaseUsable, previousStoreNow);
         return true;

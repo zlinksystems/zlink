@@ -52,6 +52,8 @@ let workDir;
 
 const children = [];
 const portLeases = new Map();
+// Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+const containerSetupSeconds = 60;
 const dockerCommandTimeoutMs = 10_000;
 const locationPullTimeoutMs = 300_000;
 const locationReadyTimeoutMs = 60_000;
@@ -475,7 +477,14 @@ async function startRedis() {
     } catch (error) {
       if (error === failedRemoval) throw error;
       releasePortLease(port);
-      const removal = removeRedisAttempt(redisContainer, name);
+      // The daemon can publish the ID after the create client timed out.
+      const deadline = Date.now() + dockerCommandTimeoutMs;
+      let removal = removeRedisAttempt(redisContainer, name);
+      while (!removal.removed &&
+             error.cause?.code === 'ETIMEDOUT' && Date.now() < deadline) {
+        await sleep(250);
+        removal = removeRedisAttempt(redisContainer, name);
+      }
       if (!removal.removed) {
         if (removal.id) redisContainer = removal.id;
         console.error(removal.error);
@@ -793,14 +802,19 @@ function run(executable, args, options = {}) {
 
 function command(executable, args) {
   const invocation = platformCommand(executable, args);
+  const setup = executable === 'docker' && ['create', 'start'].includes(args[0]);
   const result = spawnSync(invocation.executable, invocation.args, {
     encoding: 'utf8',
-    timeout: executable === 'docker' ? dockerCommandTimeoutMs : undefined,
+    timeout: setup ? containerSetupSeconds * 1000 : executable === 'docker' ? dockerCommandTimeoutMs : undefined,
+    killSignal: 'SIGKILL',
     windowsHide: true
   });
+  if (setup && result.error?.code === 'ETIMEDOUT') {
+    throw new Error(`Container ${args[0]} did not finish within ${containerSetupSeconds} seconds (exit=124)`, { cause: result.error });
+  }
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${executable} ${args.join(' ')} failed: ${result.stderr.trim()}`);
+    throw new Error(`${executable} ${args.join(' ')} failed (exit=${result.status}): ${result.stderr.trim()}`);
   }
   return result.stdout;
 }

@@ -372,6 +372,69 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Theory]
+    [InlineData(100)]
+    [InlineData(0)]
+    public async Task SameProcessLocalManualAlias_ReplacesAutomaticEndpoint(int weight)
+    {
+        var (port, provider, runtime) = await StartOnAvailablePortAsync(
+            IPAddress.Loopback,
+            (candidatePort, services) =>
+            {
+                services.AddSingleton(new NamedTag("local-alias"));
+                services.AddZLinkFramework(options =>
+                {
+                    options.DisableImplicitHandlerAutoRegistration();
+                    var channel = options.AddClientServerChannel("work");
+                    channel
+                        .Server()
+                        .Listen(candidatePort)
+                        .SetBindHost("127.0.0.1")
+                        .SetWeight(weight)
+                        .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+                    channel.Client();
+                });
+            }
+        );
+        var manualAlias = $"tcp://localhost:{port}";
+        await using var _ = provider;
+        try
+        {
+            var transport = runtime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                () =>
+                    transport.ReadyCount == 1
+                    && transport.SnapshotConnections().Single().Weight == weight,
+                TimeSpan.FromSeconds(5)
+            );
+
+            transport.AddManual(manualAlias);
+            await WaitUntilAsync(
+                () =>
+                    transport.ConnectedEndpointCount == 1
+                    && transport.SnapshotConnections().Count == 1
+                    && transport.SnapshotConnections()[0].Endpoint == manualAlias,
+                TimeSpan.FromSeconds(5)
+            );
+
+            Assert.Equal(1, transport.ConnectedEndpointCount);
+            Assert.Equal(manualAlias, Assert.Single(transport.SnapshotConnections()).Endpoint);
+            if (weight > 0)
+            {
+                var reply = await provider
+                    .GetRequiredService<IZLinkRouteClient>()
+                    .RequestToChannel("work", new EchoReq("alias"))
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<EchoRep>();
+                Assert.Equal("local-alias:alias", reply.Value);
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task ZeroWeightAllServers_WaitsUntilPositiveWeightOrDeadline()
     {
@@ -473,7 +536,7 @@ public sealed class SingleDealerClientTests
                 .Server()
                 .Listen(0)
                 .SetBindHost("127.0.0.1")
-                .SetWeight(100)
+                .SetWeight(0)
                 .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
         });
         await using var healthyServer = healthyServices.BuildServiceProvider();
@@ -501,39 +564,58 @@ public sealed class SingleDealerClientTests
         try
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(() => transport.ReadyCount == 2, TimeSpan.FromSeconds(5));
+            bool BothReady(int healthyWeight)
+            {
+                var peers = transport.SnapshotConnections();
+                return peers.Any(t => t.Ready && t.Endpoint == blockedEndpoint && t.Weight == 100)
+                    && peers.Any(t =>
+                        t.Ready && t.Endpoint == healthyEndpoint && t.Weight == healthyWeight
+                    );
+            }
 
-            // Flood one-way sends to saturate blockedRouter's HWM=1 pipe, then pause it via weight=0
-            // or rely on HWM bypass; verify requests complete promptly on healthy-b!
-            blockedRouter.Options.SendHighWaterMark = 1;
+            // Only A can accept probes. A transient full pipe can drain into TCP buffers.
+            await WaitUntilAsync(() => BothReady(0), TimeSpan.FromSeconds(5));
+            var dealer = (IDealerSocket)transport.GetMonitoringSocket();
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var payload = new byte[64 * 1024];
+            while (true)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                using var probe = Message.From(payload);
+                var send = dealer.Send().Message(probe).Async(budget.Token);
+                if (
+                    send.Result == SubmitResult.Backpressured
+                    && await Task.WhenAny(send.Admitted, Task.Delay(100, budget.Token))
+                        != send.Admitted
+                )
+                {
+                    budget.Token.ThrowIfCancellationRequested();
+                    await budget.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.Admitted);
+                    break;
+                }
+                await send.Admitted;
+            }
+
+            healthyServer
+                .GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+                .Channel("work")
+                .Weight = 100;
+            await WaitUntilAsync(() => BothReady(100), TimeSpan.FromSeconds(5));
             var route = client.GetRequiredService<IZLinkRouteClient>();
-            var bigNotice = new NoticeMsg(new string('p', 64 * 1024));
-            for (var i = 0; i < 64; i++)
-                await route.SendToChannel("work", bigNotice).Async();
-
-            // Even with blockedRouter completely unread and HWM saturated, healthy-b replies!
-            var healthyReplies = 0;
             for (var i = 0; i < 10; i++)
             {
-                try
-                {
-                    var rep = await route
-                        .RequestToChannel("work", new EchoReq($"r{i}"))
-                        .Timeout(TimeSpan.FromMilliseconds(500))
-                        .Async<EchoRep>();
-                    if (rep.Value.StartsWith("healthy-b:", StringComparison.Ordinal))
-                        healthyReplies++;
-                }
-                catch (ZLinkFrameworkException ex)
-                    when (ex.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded)
-                {
-                    // Any single request that slipped into blockedRouter before its HWM filled.
-                }
+                var rep = await route
+                    .RequestToChannel("work", new EchoReq($"r{i}"))
+                    .Timeout(TimeSpan.FromMilliseconds(500))
+                    .Async<EchoRep>();
+                Assert.Equal($"healthy-b:r{i}", rep.Value);
             }
-            Assert.True(
-                healthyReplies >= 5,
-                $"Expected healthy-b bypass replies, got {healthyReplies}."
-            );
+            Assert.True(BothReady(100));
+
+            using var observed = Received.Create();
+            while (blockedRouter.Recv(observed, RecvFlags.DontWait))
+                Assert.True(Assert.Single(observed.Parts).AsReadOnlySpan().SequenceEqual(payload));
         }
         finally
         {
@@ -988,7 +1070,8 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task Monitoring_ManualUnknownRidOmitted_DefaultWeight100_AndRecoversOnLocalhostRestart()
     {
-        // Reserve an ephemeral port so we can restart the server on localhost:<port>.
+        // This test needs a known, closed endpoint before the client starts, then reuses that
+        // exact endpoint for both server starts to verify recovery after a localhost restart.
         var port = NextFreePort();
         var localhostEndpoint = $"tcp://localhost:{port}";
 
@@ -1226,6 +1309,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
     {
+        // The client must start against a known, initially closed endpoint before the server.
         var port = NextFreePort();
         var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var serverServices = new ServiceCollection();
@@ -2588,6 +2672,8 @@ public sealed class SingleDealerClientTests
         ZLinkFrameworkRuntime Runtime
     )> StartOnAvailablePortAsync(IPAddress bindAddress, Action<int, IServiceCollection> configure)
     {
+        // Server and manual client endpoints must share a known port in one host configuration;
+        // StartAsync also retries if another process claims this intentionally closed candidate.
         for (var attempt = 1; ; attempt++)
         {
             var port = NextFreePort(bindAddress);
@@ -2615,6 +2701,8 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    // This helper is for client-first/restart scenarios with a configured endpoint, or for
+    // same-host manual endpoints that must share a port before either listener starts.
     private static int NextFreePort(IPAddress? bindAddress = null)
     {
         using var listener = new TcpListener(bindAddress ?? IPAddress.Loopback, 0);

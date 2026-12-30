@@ -3,9 +3,13 @@
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/disconnect_rid.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+#include "runtime/host/app_test_access.hpp"
+#endif
 #include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/streams/stream_startup_test_probe.hpp"
@@ -67,7 +71,6 @@ struct stream_host_service_t::listener_t::core_session_t
     std::shared_ptr<replacement_session_state_t> replacement;
     std::shared_ptr<session_liveness_t> liveness;
     std::optional<asio::steady_timer> liveness_timer;
-    detail::lane_completion_waiter_t route_ready;
     std::mutex gate;
     bool connected = false;
     bool closing = false;
@@ -466,7 +469,28 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 // A full batch need not leave another readiness event.
                 _core_expiry.begin_turn ();
                 const auto started = clock::now ();
-                const auto timeout = _core_expiry.poll_timeout (pollin_armed, started);
+                auto timeout = _core_expiry.poll_timeout (pollin_armed, started);
+                if (_monitor_more)
+                    timeout = std::chrono::milliseconds::zero ();
+                else if (!_core_waiting.empty () || !_core_confirming.empty ()) {
+                    const auto now = admission_now ();
+                    auto due = _core_waiting.empty () ? clock::time_point::max ()
+                                                      : _core_waiting.front ().due;
+                    if (!_core_confirming.empty ()) {
+                        // A failed monitor read leaves decisions open. Wait for activity
+                        // or a bounded retry without passing either admission deadline.
+                        due = std::min ({due, _core_confirming.front ().due,
+                                         now + dispatch_limits::management_retry_interval});
+                    }
+                    const auto delay =
+                      std::chrono::ceil<std::chrono::milliseconds> (std::max (due, now) - now);
+                    if (timeout.count () < 0 || delay < timeout)
+                        timeout = delay;
+                }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                if (!_core_confirming.empty () && _shutdown_test_hooks.admission_poll)
+                    _shutdown_test_hooks.admission_poll (timeout);
+#endif
                 const bool probe = timeout == std::chrono::milliseconds::zero ();
                 auto cut = probe ? started : clock::time_point::min ();
                 auto revents = poll_stream (timeout);
@@ -557,6 +581,10 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 _core_expiry.finish_turn (cut, settle);
                 _core_expiry.advance (clock::now (), settle);
                 drain_pending_core_work ();
+                if (_monitor_more || !_core_confirming.empty ()
+                    || (!_core_waiting.empty ()
+                        && (draining () || _core_waiting.front ().due <= admission_now ())))
+                    drain_core_monitor_events ();
             }
         }
         catch (...) {
@@ -616,12 +644,77 @@ void stream_host_service_t::listener_t::close_core_resources (
     }
 }
 
+std::vector<stream_host_service_t::listener_t::pending_packet_t>
+stream_host_service_t::listener_t::take_pending_locked (core_admission_t &admission)
+{
+    if (!admission.waiting)
+        return {};
+    auto waiting = *admission.waiting;
+    auto packets = std::move (waiting->packets);
+    (waiting->confirming ? _core_confirming : _core_waiting).erase (waiting);
+    admission.waiting.reset ();
+    return packets;
+}
+
+std::chrono::steady_clock::time_point stream_host_service_t::listener_t::admission_now () const
+{
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (_shutdown_test_hooks.admission_now)
+        return _shutdown_test_hooks.admission_now ();
+#endif
+    return session_liveness_t::clock_t::now ();
+}
+
+void stream_host_service_t::listener_t::expire_pending_connections (
+  session_liveness_t::clock_t::time_point cut)
+{
+    while (!_core_confirming.empty () && (draining () || _core_confirming.front ().due <= cut)) {
+        const bool sealed = draining ();
+        const auto rid = _core_confirming.front ().rid;
+        if (!sealed && _monitoring)
+            detail::monitoring_runtime_t (_monitoring)
+              .publish_socket ({_stream.name, detail::socket_event_kind_t::handshake_failed});
+        disconnect_core_peer (rid, sealed ? "server_drain" : "heartbeat_timeout");
+    }
+}
+
 void stream_host_service_t::listener_t::drain_core_monitor_events ()
 {
-    for (;;) {
-        auto monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
-        if (!monitor_event)
+    _monitor_more = false;
+    for (std::size_t count = 0; count < dispatch_limits::receive_batch_messages; ++count) {
+        // Each connection starts its second interval when this reader observes it due.
+        // Splicing preserves the admission iterator across monitor turns.
+        if (!_core_waiting.empty () || !_core_confirming.empty ()) {
+            const auto now = admission_now ();
+            while (!_core_waiting.empty () && (draining () || _core_waiting.front ().due <= now)) {
+                auto &entry = _core_waiting.front ();
+                entry.confirming = true;
+                entry.due = session_liveness_t::due_at (now, _stream.liveness.heartbeat_timeout);
+                _core_confirming.splice (_core_confirming.end (), _core_waiting,
+                                         _core_waiting.begin ());
+            }
+            expire_pending_connections (now);
+        }
+        std::optional<zlink::monitor_event_t> monitor_event;
+        try {
+            monitor_event = _core_monitor->recv (zlink::recv_flags_t::dontwait);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (!monitor_event && _shutdown_test_hooks.admission_monitor)
+                monitor_event = _shutdown_test_hooks.admission_monitor ();
+#endif
+        }
+        catch (const std::exception &) {
+            // A failed read leaves the outstanding decisions for the next turn.
             break;
+        }
+        if (_stop->load (std::memory_order_acquire))
+            return;
+        if (!monitor_event) {
+            if (!_core_confirming.empty ())
+                expire_pending_connections (session_liveness_t::clock_t::time_point::max ());
+            break;
+        }
+        _monitor_more = count + 1 == dispatch_limits::receive_batch_messages;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (stream_host_connection_ready (*monitor_event)
             && _shutdown_test_hooks.defer_connection_ready
@@ -630,6 +723,8 @@ void stream_host_service_t::listener_t::drain_core_monitor_events ()
 #endif
         handle_core_monitor_event (*monitor_event);
     }
+    if (!_core_creation_failures.empty ())
+        finish_creation_failures ();
 }
 
 void stream_host_service_t::listener_t::handle_core_monitor_event (
@@ -639,6 +734,7 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
         const auto rid = *monitor_event.routing_id;
         const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
         const auto transport = core_transport (monitor_event.local_addr);
+        std::vector<pending_packet_t> pending;
         bool valid = false;
         {
             const std::lock_guard lock (_core_sessions_mutex);
@@ -648,22 +744,26 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
             valid = transport && (!admission.transport || admission.transport == transport);
             if (valid && admission.transport)
                 return;
-            if (valid)
+            if (valid) {
                 admission.transport = transport;
+                pending = take_pending_locked (admission);
+            }
         }
         if (!valid) {
             disconnect_core_peer (rid, "transport_error");
             return;
         }
         try {
-            if (const auto session = get_or_create_core_session (rid)) {
-                _runtime.set_session_addresses (
-                  session->stream,
-                  monitor_event.local_addr.empty () ? std::nullopt
-                                                    : std::optional (monitor_event.local_addr),
-                  monitor_event.remote_addr.empty () ? std::nullopt
-                                                     : std::optional (monitor_event.remote_addr));
-                session->route_ready.complete ();
+            const auto session = create_core_session (
+              rid, &monitor_event, pending.empty () ? nullptr : &pending.front ().header);
+            if (!session)
+                return;
+            // Only this reader submits frames, so the detached batch cannot be overtaken.
+            for (auto &packet : pending) {
+                if (!submit_core_packet (rid, session, std::move (packet.header),
+                                         std::move (packet.payload), std::move (packet.permit),
+                                         packet.received_at, packet.unreliable_kind))
+                    break;
             }
         }
         catch (const std::exception &) {
@@ -678,10 +778,9 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
 }
 
 std::shared_ptr<stream_host_service_t::listener_t::core_session_t>
-stream_host_service_t::listener_t::get_or_create_core_session (
-  const zlink::routing_id_t &rid,
-  session_liveness_t::clock_t::time_point established,
-  const stream_header_t *first_packet)
+stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_t &rid,
+                                                        const zlink::monitor_event_t *ready,
+                                                        const stream_header_t *first_packet)
 {
     const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
     {
@@ -701,18 +800,12 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
 
-    // The Core reader creates the session from Ready or the first session packet.
+    const auto established = session_liveness_t::clock_t::now ();
     auto scope =
       detail::service_scope_t::create (*_services, detail::service_scope_kind_t::stream_session);
-    auto *session = create_session (scope.provider (), first_packet);
-    if (!session) {
-        {
-            const std::lock_guard lock (_core_sessions_mutex);
-            retire_core_rejection_locked (_core_sessions[key]);
-        }
-        reject_core_session (rid, first_packet);
+    auto *session = create_session (scope.provider (), rid, first_packet);
+    if (!session)
         return {};
-    }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
     auto stream =
       _runtime.open_session (_stream.name, _shutdown_cancellation, _connect_token_verification);
@@ -722,6 +815,10 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     });
     _runtime.mark_connection_open (stream);
     _runtime.set_session_identity (stream, rid);
+    if (ready)
+        _runtime.set_session_addresses (
+          stream, ready->local_addr.empty () ? std::nullopt : std::optional (ready->local_addr),
+          ready->remote_addr.empty () ? std::nullopt : std::optional (ready->remote_addr));
     detail::session_actor_manager_access_t::attach (actors, stream);
     _runtime.attach_transport_writer (
       stream, [this, rid] (const stream_header_t &header, const zlink::message_t &payload,
@@ -777,7 +874,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
               return bind_actor_session (transport_connection, rid, actor, replacement,
                                          binding_generation, std::move (publish));
           });
-        configure_disconnect (actors, *created->transport_connection, rid);
+        configure_disconnect (actors, *created->transport_connection);
     }
     // The first job in the session lane gates Connected and every packet behind it.
     auto connected = _runtime.dispatch_infrastructure_async (
@@ -786,7 +883,6 @@ stream_host_service_t::listener_t::get_or_create_core_session (
           // CP.51: the coroutine owns copies of its inputs; the capturing
           // lambda may be destroyed while the coroutine is suspended.
           return [] (std::shared_ptr<core_session_t> session, stream_t stream) -> task_t<void> {
-              co_await session->route_ready.task ();
               {
                   const std::lock_guard lock (session->gate);
                   if (session->closing)
@@ -841,9 +937,12 @@ void stream_host_service_t::listener_t::close_core_session (
     const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
     std::shared_ptr<core_session_t> current;
     std::string retirement_id;
+    std::vector<pending_packet_t> pending;
     {
         std::lock_guard lock (_core_sessions_mutex);
         auto &admission = _core_sessions[key];
+        _core_creation_failures.erase (key);
+        pending = take_pending_locked (admission);
         current = std::move (admission.session);
         retire_core_rejection_locked (admission);
         if (!current)
@@ -865,12 +964,26 @@ void stream_host_service_t::listener_t::finalize_core_session (
     if (current->finalized)
         return;
     current->finalized = true;
-    auto scope = std::move (current->scope);
     lock.unlock ();
-    // Same as the Asio connection state: the actor manager detaches before its scope closes.
-    detail::session_actor_manager_access_t::disconnect (*current->actors, reason);
-    scope.close ();
-    forget_retiring_session (retirement_id, current.get ());
+    auto finalize = [this, current, retirement_id, reason] {
+        auto scope = std::move (current->scope);
+        detail::session_actor_manager_access_t::disconnect (*current->actors, reason);
+        scope.close ();
+        forget_retiring_session (retirement_id, current.get ());
+    };
+    // A discarded final turn can complete before the suspended callback
+    // resumes. Only the retirement drain may release its scope in that case.
+    if (_shutdown_cancellation.stop_requested ()) {
+        std::lock_guard guard (_core_sessions_mutex);
+        auto found = _retiring_sessions.find (retirement_id);
+        if (found != _retiring_sessions.end () && found->second.owner.get () == current.get ()) {
+            found->second.after_callbacks = std::move (finalize);
+            ++_core_sessions_revision;
+            _core_sessions_changed.notify_all ();
+            return;
+        }
+    }
+    finalize ();
 }
 
 void stream_host_service_t::listener_t::begin_core_session_close (
@@ -892,7 +1005,6 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             current->replacement->deactivate ();
         }
     }
-    current->route_ready.complete ();
     _runtime.mark_connection_closed (current->stream);
     current->liveness_timer.reset ();
     track_retiring_session (retirement_id, current, current->stream);
@@ -915,12 +1027,14 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         if (dispatch_disconnected)
             _runtime.mark_disconnected (current->stream, stop_reason);
 
-        const auto session_rid = current->stream.routing_id ().value_or (
-          zlink::routing_id_t::from (current->stream.session_id ()));
         auto after_retirement = [this, retirement_id, current, dispatch_disconnected,
                                  disconnect_reason, stop_reason] {
             auto finalize = [this, retirement_id, current, stop_reason] (const result_t<void> &) {
                 finalize_core_session (retirement_id, current, stop_reason);
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+                if (auto *probe = detail::app_test_access_t::stream_retirement.exchange (nullptr))
+                    probe->set_value ();
+#endif
             };
             if (dispatch_disconnected) {
                 auto disconnected = [this, current, finalize] (const result_t<void> &) {
@@ -945,9 +1059,8 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             }
         };
         if (current->transport_connection)
-            retire_actor_session_bindings_async (*current->transport_connection, session_rid,
-                                                 *current->actors, stop_reason,
-                                                 std::move (after_retirement));
+            retire_actor_session_bindings_async (*current->transport_connection, *current->actors,
+                                                 stop_reason, std::move (after_retirement));
         else
             after_retirement ();
         {
@@ -969,10 +1082,12 @@ void stream_host_service_t::listener_t::disconnect_core_peer (const zlink::routi
 {
     try {
         std::shared_ptr<core_session_t> current;
+        std::vector<pending_packet_t> pending;
         const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
         {
             const std::lock_guard lock (_core_sessions_mutex);
             auto &admission = _core_sessions[key];
+            pending = take_pending_locked (admission);
             current = admission.session;
             if (!current)
                 retire_core_rejection_locked (admission);
@@ -1032,6 +1147,8 @@ void stream_host_service_t::listener_t::drain_pending_core_work () noexcept
         if (const auto *event = std::get_if<zlink::monitor_event_t> (&work)) {
             try {
                 handle_core_monitor_event (*event);
+                if (!_core_creation_failures.empty ())
+                    drain_core_monitor_events ();
             }
             catch (const std::exception &) {
                 report_control_failure ([] { return std::current_exception (); });
@@ -1222,59 +1339,89 @@ bool stream_host_service_t::listener_t::process_core_packet (
     }
 
     try {
-        const auto flow_scope = _runtime.receive_packet (header, rid);
-        if (!current)
-            current = get_or_create_core_session (rid, received_at, &header);
-        if (!current)
+        if (!current && draining ())
             return false;
-
-        const bool application = header.kind () == stream_message_kind_t::send
-                                 || header.kind () == stream_message_kind_t::request;
-        if (application && draining ())
-            return false;
-
-        // The count and host seal share the sequentially consistent order.
-        // If the seal races reservation, either drain sees the reservation
-        // or we reject it before dispatch. Pending replies retain their route.
-        auto accepted_packet =
-          std::make_shared<accepted_stream_packet_t> (shared_from_this (), std::move (permit));
-        if (application && draining ())
-            return false;
-        current->liveness->record_inbound (received_at, true);
-        const auto packet_bytes = packet.header ().size () + packet.body ().size ();
-        accepted_packet->permit.mark_queued (packet_bytes);
+        permit.mark_queued (packet.header ().size () + packet.body ().size ());
         if (_application_jobs)
             _application_jobs->publish_pressure ();
-        auto submitted = _runtime.dispatch_infrastructure_async (
-          current->stream,
-          [self = shared_from_this (), current, rid, header = std::move (header),
-           payload = std::move (packet.body ()), accepted_packet = std::move (accepted_packet),
-           unreliable_kind, flow = flow_context_t::current ()] () mutable {
-              if (unreliable_kind) {
-                  const auto *transport = self->find_core_transport (rid);
-                  if (transport && transport->route == core_route_t::datagram) {
-                      self->request_core_peer_disconnect (rid, "protocol_error");
-                      return task_t<void> (result_t<void>::success ());
-                  }
-                  if (self->_ingress.reserved_packet_name (header.packet_name ())) {
-                      self->record_unreliable_drop ("invalid_kind");
-                      return task_t<void> (result_t<void>::success ());
-                  }
-              }
-              const flow_context_t::scope_t flow_scope (std::move (flow));
-              self->dispatch_core_packet (rid, current, std::move (payload), std::move (header),
-                                          std::move (accepted_packet));
-              return task_t<void> (result_t<void>::success ());
-          },
-          {});
-        if (submitted)
-            return true;
-        disconnect_core_peer (rid, "transport_error");
+        if (current)
+            return submit_core_packet (rid, current, std::move (header), std::move (packet.body ()),
+                                       std::move (permit), received_at, unreliable_kind);
+
+        const std::lock_guard lock (_core_sessions_mutex);
+        auto &admission = _core_sessions[key];
+        if (admission.rejection_retirement || draining ())
+            return false;
+        if (!admission.waiting) {
+            auto first_read = received_at;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (_shutdown_test_hooks.admission_now)
+                first_read = admission_now ();
+#endif
+            const auto due =
+              session_liveness_t::due_at (first_read, _stream.liveness.heartbeat_timeout);
+            admission.waiting = _core_waiting.insert (_core_waiting.end (), {rid, due, {}});
+        }
+        (*admission.waiting)
+          ->packets.push_back ({std::move (header), std::move (packet.body ()), std::move (permit),
+                                received_at, unreliable_kind});
+        return true;
     }
     catch (const std::exception &) {
         report_control_failure ([] { return std::current_exception (); });
         disconnect_core_peer (rid, "protocol_error");
     }
+    return false;
+}
+
+bool stream_host_service_t::listener_t::submit_core_packet (
+  const zlink::routing_id_t &rid,
+  const std::shared_ptr<core_session_t> &current,
+  stream_header_t &&header,
+  zlink::message_t &&payload,
+  application_job_queue_t::permit_t &&permit,
+  session_liveness_t::clock_t::time_point received_at,
+  bool unreliable_kind)
+{
+    const auto flow_scope = _runtime.receive_packet (header, rid);
+    const bool application = header.kind () == stream_message_kind_t::send
+                             || header.kind () == stream_message_kind_t::request;
+    if (application && draining ())
+        return false;
+
+    // The count and host seal share the sequentially consistent order.
+    // If the seal races reservation, either drain sees the reservation
+    // or we reject it before dispatch. Pending replies retain their route.
+    auto accepted_packet =
+      std::make_shared<accepted_stream_packet_t> (shared_from_this (), std::move (permit));
+    if (application && draining ())
+        return false;
+    current->liveness->record_inbound (received_at, true);
+    auto submitted = _runtime.dispatch_infrastructure_async (
+      current->stream,
+      [self = shared_from_this (), current, rid, header = std::move (header),
+       payload = std::move (payload), accepted_packet = std::move (accepted_packet),
+       unreliable_kind, flow = flow_context_t::current ()] () mutable {
+          if (unreliable_kind) {
+              const auto *transport = self->find_core_transport (rid);
+              if (transport && transport->route == core_route_t::datagram) {
+                  self->request_core_peer_disconnect (rid, "protocol_error");
+                  return task_t<void> (result_t<void>::success ());
+              }
+              if (self->_ingress.reserved_packet_name (header.packet_name ())) {
+                  self->record_unreliable_drop ("invalid_kind");
+                  return task_t<void> (result_t<void>::success ());
+              }
+          }
+          const flow_context_t::scope_t flow_scope (std::move (flow));
+          self->dispatch_core_packet (rid, current, std::move (payload), std::move (header),
+                                      std::move (accepted_packet));
+          return task_t<void> (result_t<void>::success ());
+      },
+      {});
+    if (submitted)
+        return true;
+    disconnect_core_peer (rid, "transport_error");
     return false;
 }
 
@@ -1303,6 +1450,8 @@ void stream_host_service_t::listener_t::close_core_sessions (
         _core_sessions.clear ();
         ++_core_sessions_revision;
     }
+    _core_waiting.clear ();
+    _core_confirming.clear ();
     _core_sessions_changed.notify_all ();
     for (auto &retiring : sessions) {
         begin_core_session_close (std::move (retiring.retirement_id), std::move (retiring.session),
@@ -1335,8 +1484,7 @@ void stream_host_service_test_access_t::create_core_sessions (
         if (!listener->_core_socket)
             continue;
         for (const auto &rid : rids)
-            if (const auto session = listener->get_or_create_core_session (rid))
-                session->route_ready.complete ();
+            (void) listener->create_core_session (rid);
         return;
     }
     throw std::logic_error ("test access could not find the Core STREAM listener");

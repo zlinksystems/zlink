@@ -417,7 +417,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         try
         {
-            if (state.FindSpotNodeByRoutingId(selected.Rid) is { } localTarget)
+            if (state.FindSpotNodeByRoutingId(address.MeshName, selected.Rid) is { } localTarget)
             {
                 var operationId = source.Node.AllocateOperationId();
                 var local = await localTarget

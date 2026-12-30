@@ -329,10 +329,11 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         std::uint64_t prior_spot_generation = 0;
         std::exception_ptr source_leave_resolution_failure;
         try {
-            const auto resolved = co_await self.resolve_spot_generation (
+            const auto resolved = co_await self.resolve_spot_version (
               zlink::routing_id_t::from (source.source_node_rid ()),
               spot_id_t (metadata.source_spot_id ()));
-            prior_spot_generation = resolved.value_or (0);
+            if (resolved)
+                prior_spot_generation = resolved->object_generation;
         }
         catch (...) {
             source_leave_resolution_failure = std::current_exception ();
@@ -559,13 +560,15 @@ task_t<void> spot_node_runtime_t::abort_relocation_materialization_async (
 {
     const auto abort = [] (spot_node_runtime_t self,
                            std::vector<runtime::stateful::object_ref_t> targets) -> task_t<void> {
-        std::function<void ()> finish = [state = self._state, targets] {
-            spot_node_runtime_t (state).end_relocation_activation_admissions (targets);
+        std::exception_ptr failure;
+        const auto remember_failure = [&] {
+            if (!failure)
+                failure = std::current_exception ();
         };
         std::vector<std::shared_ptr<spot_context_state_t>> spots;
         std::vector<detail::handoff_packet_t> discarded_backlog;
-        try {
-            for (const auto &target : targets) {
+        for (const auto &target : targets) {
+            try {
                 if (target.kind != runtime::stateful::object_kind_t::actor)
                     continue;
                 const auto stable_type =
@@ -614,6 +617,11 @@ task_t<void> spot_node_runtime_t::abort_relocation_materialization_async (
                                               std::make_move_iterator (discarded->begin ()),
                                               std::make_move_iterator (discarded->end ()));
             }
+            catch (...) {
+                remember_failure ();
+            }
+        }
+        try {
             co_await self._state->lane.run_task ([&] {
                 for (const auto &target : targets) {
                     if (target.kind != runtime::stateful::object_kind_t::user_spot
@@ -628,20 +636,33 @@ task_t<void> spot_node_runtime_t::abort_relocation_materialization_async (
             fail_handoff_backlog (self._state, std::move (discarded_backlog));
         }
         catch (...) {
-            finish ();
-            co_return;
+            remember_failure ();
         }
-        // The aborted target never owned the authority, so only the local
-        // activation is released, on its lifecycle lane.
-        for (auto spot = spots.rbegin (); spot != spots.rend (); ++spot) {
-            finish = [spot = *spot, next = std::move (finish)] () mutable {
-                spot->complete_preparation (false);
-                spot->request_close (
-                  spot_context_state_t::local_close_step (),
-                  [next = std::move (next)] (result_t<bool>) mutable { next (); });
-            };
+        // Start all local discards before observing any of them. Preparation
+        // owns the queue and scope until its terminal. A staged Spot has no
+        // Ready activation to close.
+        std::vector<task_t<void>> discards;
+        for (const auto &spot : spots) {
+            try {
+                discards.push_back (spot->complete_preparation (false));
+            }
+            catch (...) {
+                remember_failure ();
+            }
         }
-        finish ();
+        for (auto &discard : discards) {
+            try {
+                co_await discard;
+            }
+            catch (...) {
+                remember_failure ();
+            }
+        }
+        self.end_relocation_activation_admissions (targets);
+        if (failure) {
+            self._state->runtime_failures ()->report (failure);
+            std::rethrow_exception (failure);
+        }
     };
     return abort (spot_node_runtime_t (_state), std::move (targets));
 }

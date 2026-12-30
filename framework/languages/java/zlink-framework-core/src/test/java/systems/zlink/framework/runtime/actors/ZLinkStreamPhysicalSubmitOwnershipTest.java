@@ -680,7 +680,14 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 new RawSerializer(),
                 null,
                 true,
-                ZLinkStreamCodec.RAW);
+                ZLinkStreamCodec.RAW,
+                null,
+                Duration.ofSeconds(30),
+                () -> 1L,
+                null,
+                () -> true,
+                Map.of("game", owner),
+                ignored -> {});
     }
 
     private static ZLinkBackendStreamSocket relocationStream(
@@ -715,6 +722,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                             case "requestBoundActor" ->
                                     CompletableFuture.completedFuture(
                                             List.of(Message.from(new byte[0])));
+                            case "releaseDisconnectedActor" ->
+                                    CompletableFuture.completedFuture(null);
                             case "unbindActor" ->
                                     (ZLinkBackendActorUnbindOperation)
                                             timeout -> CompletableFuture.completedFuture(null);

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/locations/legacy_location_rows.hpp"
+#include "runtime/locations/location_rows.hpp"
 
 #include <zlink/framework/contracts/locations/keys.hpp>
 #include <zlink/framework/contracts/spots/spot_identity.hpp>

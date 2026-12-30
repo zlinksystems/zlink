@@ -585,6 +585,10 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         }
     }
 
+    /** Called in the binding owner's turn, after the disconnect callback terminates. */
+    default void retireDisconnectedSession(
+            ZLinkBackendActorRef actor, BoundSessionRoute expected) {}
+
     default void setRemoteSessionBindingOwner(RemoteSessionBindingOwner owner) {}
 
     default void setRemoteSessionBindingOwner(

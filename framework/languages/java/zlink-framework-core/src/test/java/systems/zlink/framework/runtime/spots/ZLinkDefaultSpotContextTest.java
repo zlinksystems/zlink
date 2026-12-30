@@ -91,6 +91,7 @@ final class ZLinkDefaultSpotContextTest {
                         host,
                         null,
                         null,
+                        "mesh-a",
                         RoutingId.from("node-a"),
                         host.backendSpot,
                         queue,
@@ -1159,6 +1160,7 @@ final class ZLinkDefaultSpotContextTest {
                     this,
                     null,
                     null,
+                    "mesh-a",
                     RoutingId.from("node-a"),
                     backendSpot,
                     new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot()),
@@ -1169,7 +1171,7 @@ final class ZLinkDefaultSpotContextTest {
 
         DefaultEntrySpotContext entryContext() {
             return new DefaultEntrySpotContext(
-                    this, null, null, RoutingId.from("node-a"), backendSpot);
+                    this, null, null, "mesh-a", RoutingId.from("node-a"), backendSpot);
         }
 
         DefaultInstanceSpotContext instanceContext(ZLinkWorkerPool workerPool) {
@@ -1243,7 +1245,8 @@ final class ZLinkDefaultSpotContextTest {
         }
 
         @Override
-        DefaultSpotOutbound createContextOutbound(ZLinkBackendSpot backendSpot, RoutingId nodeRid) {
+        DefaultSpotOutbound createContextOutbound(
+                String meshName, ZLinkBackendSpot backendSpot, RoutingId nodeRid) {
             return null;
         }
 
@@ -1266,7 +1269,7 @@ final class ZLinkDefaultSpotContextTest {
         }
 
         @Override
-        CompletionStage<Void> leaveActor(ZLinkActor actor) {
+        CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining) {
             return CompletableFuture.completedFuture(null);
         }
 

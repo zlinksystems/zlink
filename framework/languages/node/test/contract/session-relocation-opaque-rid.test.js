@@ -913,6 +913,156 @@ test('bindingAbsent expires at the configured boundary and late 44 cannot touch 
   }
 });
 
+test('successor Actor capture carries the same Session to the next target after command 44', async () => {
+  const { fixture } = require('./helpers/relocation-session-target');
+  const h = await relocationHarness(
+    {
+      source: 'source',
+      owner: 'session-owner',
+      session: 'session',
+      target: 'target'
+    },
+    false,
+    { actorId: 'a' }
+  );
+  try {
+    const sealed = await h.seal();
+    const next = {
+      ...h.sent[0],
+      relocation: { high: 8n, low: 9n },
+      targetNodeRid: 'source',
+      targetNodeGeneration: 2n,
+      coordinator: {
+        ...h.sent[0].coordinator,
+        nodeRid: 'target',
+        nodeGeneration: 3n,
+        leaseGeneration: 14n
+      },
+      actor: {
+        ...h.sent[0].actor,
+        actor: { ...h.sent[0].actor.actor, nodeRid: 'target' },
+        targetNodeGeneration: 3n,
+        authorityOwnerGeneration: 12n,
+        ownerLeaseGeneration: 14n
+      }
+    };
+    const owner = h.relay.boundSessions;
+    await assert.rejects(
+      owner.receiveServiceWireSessionRelocationSeal(next),
+      framework.ZLinkRemoteBoundSessionFenceError
+    );
+    const authority = {
+      payload: require('./helpers/location-aggregate-fixture').actorAuthorityPayload(
+        'a',
+        {
+          owner: { ownerId: 'actor-owner', leaseGeneration: 14n },
+          meshName: 'mesh',
+          nodeRid: 'target',
+          nodeLifecycleGeneration: 3n
+        },
+        'ready',
+        'Player'
+      ),
+      kind: 'snapshot',
+      objectGeneration: 5n,
+      authorityOwnerGeneration: 12n,
+      ownerId: 'actor-owner',
+      ownerLeaseGeneration: 14n,
+      storeVersion: { value: 'v1' },
+      allocation: {
+        stableType: 'Player',
+        state: 'active',
+        objectKind: 'actor',
+        descriptor: { rid: 'target' },
+        descriptorLifecycleGeneration: 3n
+      }
+    };
+    const transfer = new ZLinkActorTransferRuntime({
+      currentOwner: () => ({ ownerId: 'actor-owner', leaseGeneration: 14n }),
+      primaryMeshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
+      authorityStore: () => ({ readAuthority: async () => authority }),
+      actorHandoff: { isActive: () => true, sealConnectionBoundIngress() {}, snapshot: () => [] },
+      sessionRelocationWire: () => ({
+        requestSessionRelocationSeal: async (_mesh, _rid, request) => {
+          assert.deepEqual(request, next);
+          return owner.receiveServiceWireSessionRelocationSeal(request);
+        }
+      })
+    });
+    const runtime = new ZLinkHostServiceRelocationRuntime({
+      registration: {
+        spotNodes: new Map([
+          ['mesh', { actorFactoryRegistrations: { Player: { relocation: { kind: 'recreate' } } } }]
+        ])
+      },
+      meshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
+      locationStore: relocationAuthorityStore(async () => authority),
+      spotManager: () => undefined,
+      actorTransfer: transfer
+    });
+    const { session } = sealed.serviceWireRelocation;
+    const first = fixture({
+      key: 'actor:a',
+      objectKind: 'actor',
+      stableType: 'Player',
+      objectGeneration: 5n,
+      authorityOwnerGeneration: 11n,
+      applicationState: Buffer.alloc(0),
+      boundSessionState: Buffer.alloc(0),
+      sessionBinding: {
+        ...session,
+        participantId: 1n,
+        sessionOwnerNodeRid: Buffer.from(session.sessionOwnerNodeRid),
+        sessionRid: Buffer.from(session.sessionRid),
+        membershipEpoch: 1n
+      },
+      queuedMessages: [],
+      timers: []
+    });
+    first.connect();
+    assert.equal((await first.prepareTarget()).kind, 'ready');
+    await h.commit(sealed);
+    const state = first.state;
+    state.setLocationGeneration(12n);
+    assert.equal(state.nativeActorRef.nodeRid, 'target');
+    assert.equal(state.boundSession?.bindingGeneration, 6n);
+    let work;
+    runtime.runCoordinator = async (_mesh, _target, _authority, captured) => {
+      [work] = captured.envelope.participants;
+    };
+    await runtime.relocateStandaloneActor(
+      'mesh',
+      state,
+      { rid: 'source', lifecycleGeneration: 2n, applicationVersion: 1n },
+      1n,
+      h.abort.signal,
+      undefined,
+      '00000000-0000-0008-0000-000000000009',
+      { sourceActorRef: next.actor.actor, targetNodeRid: 'source', targetNodeGeneration: 2n }
+    );
+    assert.ok(work.sessionBinding);
+    const target = fixture(work, true);
+    target.connect();
+    assert.equal((await target.prepareTarget()).kind, 'ready');
+    assert.equal(target.state.nativeActorRef.nodeRid, 'source');
+    const carried = target.state.boundSession;
+    assert.ok(carried);
+    assert.equal(String(carried.sessionRid), 'session');
+    assert.equal(String(carried.sessionNodeRid), 'session-owner');
+    assert.equal(carried.bindingGeneration, 6n);
+    assert.equal(carried.sessionOwnerId, 'session-owner-id');
+    assert.equal(carried.sessionOwnerNodeGeneration, 4n);
+    assert.equal(carried.sessionOwnerLeaseGeneration, 8n);
+    first.runtime.targetStages.clear();
+    await first.runtime.dispose();
+    target.runtime.targetStages.clear();
+    await target.runtime.dispose();
+    await runtime.dispose();
+  } finally {
+    await h.close();
+  }
+});
+
 test('command 42 with a stale owner lease is rejected after the previous closed record is replaced', async () => {
   const h = await relocationHarness({
     source: 'source',
@@ -992,8 +1142,10 @@ test('coordinator uses the first 43 per participant and never resends a terminal
   }
 });
 
-for (const binding of ['absent', 'same', 'successor']) {
-  test(`in-flight disconnect runs once with ${binding} Actor binding`, async () => {
+for (const binding of ['absent', 'same', 'successor', 'sealed']) {
+  test(`in-flight disconnect runs once with ${binding} Actor binding`, async (t) => {
+    const { zlinkDefaultLocationOptions } = require('../../packages/framework/dist/contracts/Locations/Options');
+    if (binding === 'sealed') t.mock.timers.enable({ apis: ['setTimeout'] });
     const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
     const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const packets = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
@@ -1008,12 +1160,14 @@ for (const binding of ['absent', 'same', 'successor']) {
       ZLinkSpotActorPacketDispatch
     } = require('../../packages/framework/dist/runtime/spots/spot-actor-packet-dispatch');
     const entered = barrier();
+    const delivered = barrier();
     const allowNotification = barrier();
     let currentBinding = {
       sessionNodeRid: 'session-owner',
       sessionOwnerNodeGeneration: 4n,
       bindingGeneration: 6n
     };
+    let receiver;
     let callbacks = 0;
     let submissions = 0;
     const { host: actorHost, admission: actorAdmission } = createRelayHost({
@@ -1024,6 +1178,7 @@ for (const binding of ['absent', 'same', 'successor']) {
       detachedTaskRunner: {},
       async dispatchEntryActorDelivery({ origin, actorId, parts }) {
         const state = new framework.ZLinkActorRuntimeState(actorId);
+        receiver = state;
         if (currentBinding !== undefined)
           state.installBoundSessionBinding({
             routerChannelId: 'route',
@@ -1077,6 +1232,7 @@ for (const binding of ['absent', 'same', 'successor']) {
             });
           } finally {
             parts.forEach(part => part.close());
+            delivered.release();
           }
         }
       }
@@ -1086,19 +1242,25 @@ for (const binding of ['absent', 'same', 'successor']) {
       // Capture the original request while the Session still exists, then
       // abort that seal so physical cleanup can race the next relocation.
       const sealed = await h.seal();
-      await h.transfer.abortBoundSessionRouteSeal(h.actor, h.state, sealed);
-      await h.stream.close();
-      cleanup = h.host.streamBindingRuntime.cleanup(h.context);
-      await Promise.race([
-        entered.joined,
-        cleanup.then(() => {
-          throw new Error('cleanup completed before notification admission');
-        })
-      ]);
+      if (binding === 'sealed') {
+        t.mock.timers.tick(zlinkDefaultLocationOptions.sessionRelocationSealTimeoutMs);
+        await entered.joined;
+      } else {
+        await h.transfer.abortBoundSessionRouteSeal(h.actor, h.state, sealed);
+        await h.stream.close();
+        cleanup = h.host.streamBindingRuntime.cleanup(h.context);
+        await Promise.race([
+          entered.joined,
+          cleanup.then(() => {
+            throw new Error('cleanup completed before notification admission');
+          })
+        ]);
+      }
+      assert.equal(h.stream.shutdownTransportClosed, true);
       currentBinding =
         binding === 'absent'
           ? undefined
-          : binding === 'same'
+          : binding === 'same' || binding === 'sealed'
             ? currentBinding
             : {
                 sessionNodeRid: 'session-owner',
@@ -1107,13 +1269,16 @@ for (const binding of ['absent', 'same', 'successor']) {
               };
       const absent = await h.relay.boundSessions.receiveServiceWireSessionRelocationSeal(h.sent[0]);
       assert.equal(absent.sealResult, 'bindingAbsent');
-      await h.host.streamBindingRuntime.cleanup(h.context);
+      const joinedCleanup = h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(callbacks, 0, 'notification is still held after absence was acknowledged');
       allowNotification.release();
+      await delivered.joined;
+      await joinedCleanup;
       await cleanup;
       await h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(submissions, 1, 'Session owner submits at most once per retired binding');
       assert.equal(callbacks, binding === 'successor' ? 0 : 1);
+      assert.equal(receiver.boundSession?.bindingGeneration, binding === 'successor' ? 7n : undefined);
     } finally {
       allowNotification.release();
       await cleanup;

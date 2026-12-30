@@ -191,6 +191,7 @@ final class ZLinkBlockedCarrierShutdownTest {
     }
 
     private static void assertForcedResult(Map<String, String> report) {
+        assertEquals("true", report.get("HANDLER_AT_FORCE"), report::toString);
         assertEquals("STOPPED", report.get("STATE"), report::toString);
         assertEquals(FORCED_AT_DEADLINE, report.get("RESULT"), report::toString);
         assertEquals("true", report.get("REPEATED_RESULT_SAME"), report::toString);

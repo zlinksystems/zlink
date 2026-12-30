@@ -1,3 +1,4 @@
+import { createJoinDeadline } from './actor-context';
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkMessageSerializer } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
@@ -12,6 +13,7 @@ import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 import type {
   ZLinkActorJoinCoordinator,
+  ZLinkActorLeave,
   ZLinkActorJoinRuntimeResult
 } from './actor-runtime-contracts';
 import type { ZLinkActorSourceTransfer } from './actor-source-transfer';
@@ -106,7 +108,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinSpot');
@@ -132,7 +135,8 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         timeoutMs ?? this.options.actorTransferTimeoutMs,
         signal,
         completionOperationId,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,
@@ -169,10 +173,21 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
-    deadlineAtMs?: number
+    deadlineAtMs?: number,
+    releaseClaim?: () => void,
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     throwIfAborted(signal);
     const release = this.options.admission?.claimMembershipOperation('Actor JoinEntrySpot');
+    timeoutMs ??= this.options.actorTransferTimeoutMs;
+    const deadline =
+      deadlineAtMs === undefined && timeoutMs !== undefined
+        ? createJoinDeadline(timeoutMs)
+        : undefined;
+    if (deadline !== undefined) {
+      signal = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
+      deadlineAtMs = deadline.atMs;
+    }
     let retained = false;
     try {
       const node = this.node();
@@ -182,6 +197,22 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         node.createActor(actor.context.actorId);
       state.setNativeActorRef(actorRef as never);
       const meshName = state.meshName ?? actor.context.meshName;
+      if (leave !== undefined) {
+        // Leave always returns to this node. The Store uses the registered Entry
+        // id even when the native Entry routing id differs.
+        return await this.localJoin.joinLocalEntry(
+          node,
+          actor,
+          state,
+          actorRef,
+          request,
+          signal,
+          nodeRid ?? toFrameworkRoutingId(node.status().routingId),
+          this.options.entrySpotIdProvider?.(meshName),
+          meshName,
+          leave
+        );
+      }
       let entrySpotId: string | undefined;
       if (
         nodeRid === undefined &&
@@ -219,10 +250,11 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
         selectedNodeRid,
         target,
         request,
-        timeoutMs ?? this.options.actorTransferTimeoutMs,
+        timeoutMs,
         signal,
         completionOperationId,
-        deadlineAtMs
+        deadlineAtMs,
+        releaseClaim
       );
       const wrapped = this.withDeferredJoinFinalizer(
         actor,
@@ -247,6 +279,7 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
       }
       return wrapped;
     } finally {
+      deadline?.close();
       if (!retained) release?.();
     }
   }

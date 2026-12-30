@@ -1730,7 +1730,9 @@ public sealed partial class HostRelocationSealStageTests
         TimeSpan? sealTimeout = null,
         bool standalone = false,
         ConcurrentQueue<ZlinkStreamMessageKind>? receiveOrder = null,
-        Task? beforeReopen = null
+        Task? beforeReopen = null,
+        CanonicalRelocationTransportProbe? canonicalTransportProbe = null,
+        SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider? targetBacklog = null
     )
     {
         using var debug = new SealStageDebugCapture();
@@ -1799,7 +1801,11 @@ public sealed partial class HostRelocationSealStageTests
             trace,
             targetStore?.Invoke(store, actorId, source.LocalNodeRid) ?? store,
             true,
-            relocateSpots: true
+            relocateSpots: true,
+            canonicalTransportProbe: canonicalTransportProbe,
+            configureServices: targetBacklog is null
+                ? null
+                : services => services.AddLogging(logging => logging.AddProvider(targetBacklog))
         );
         var builder = Host.CreateApplicationBuilder();
         var handler = new SealStageHandler();

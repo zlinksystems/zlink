@@ -545,6 +545,10 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime.hostStop.deadline.getAndSet(deadline);
     }
 
+    public static CompletionStage<?> forcedStopStarted(ZLinkFrameworkRuntime runtime) {
+        return runtime.hostStop.forced();
+    }
+
     public static void forceStopForTest(ZLinkFrameworkRuntime runtime) {
         runtime.hostStop.forced().complete(new IllegalStateException("forced stop test"));
     }

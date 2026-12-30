@@ -311,7 +311,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     requestBeforeRemovalIsReported(
                             pair,
                             () -> pair.source.removePeerConnection(intent),
-                            () -> pair.request("after-removal", packet, body, 1000));
+                            () -> {
+                                pair.observeRouteEnd();
+                                return pair.request("after-removal", packet, body, 1000);
+                            });
             var failure =
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
@@ -938,7 +941,12 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                     removal.run();
                                     transport
                                             .runNowOrQueue(request::get)
-                                            .thenAccept(started::complete);
+                                            .whenComplete(
+                                                    (stage, error) -> {
+                                                        if (error != null)
+                                                            started.completeExceptionally(error);
+                                                        else started.complete(stage);
+                                                    });
                                 } finally {
                                     releaseTransport.complete(null);
                                 }
@@ -1038,6 +1046,15 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                     peer ->
                                                             peer.state()
                                                                     == MeshPeerState.ADMITTED));
+        }
+
+        // This transport turn precedes the request, while descriptor notifications are held.
+        void observeRouteEnd() {
+            await(
+                    () -> {
+                        source.observeTransportState(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+                        return !source.isPeerTransportConnected(target.routingId());
+                    });
         }
 
         ZLinkJavaRawServicePort port() throws Exception {

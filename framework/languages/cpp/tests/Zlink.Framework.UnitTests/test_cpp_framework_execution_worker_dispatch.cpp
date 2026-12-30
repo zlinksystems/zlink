@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/execution_cases.hpp"
+#include "runtime/host/shutdown_observation.hpp"
 #include "../support/execution_signal.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
@@ -47,6 +48,14 @@ class controlled_worker_scheduler_t final : public zlink::framework::detail::wor
         return true;
     }
 
+    std::weak_ptr<void> retained;
+    std::shared_ptr<void> retain_io () override
+    {
+        auto claim = std::make_shared<int> (0);
+        retained = claim;
+        return claim;
+    }
+
     void run_worker_job ()
     {
         std::function<void (std::stop_token)> job;
@@ -86,6 +95,33 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     runtime::offload_executor_t executor (1);
     runtime::serial_execution_queue_t queue (executor, {}, {},
                                              runtime::serial_lane_policy_t::spot_wide ());
+    runtime::serial_execution_queue_t::async_completion_t finish;
+    std::promise<std::shared_ptr<detail::serial_turn_t>> yielded;
+    queue.post_async ("waiting", [&] (auto done) {
+        finish = std::move (done);
+        yielded.set_value (detail::capture_current_serial_turn ());
+    });
+    auto waiting = yielded.get_future ().get ();
+    if (!waiting || !waiting->release ()) {
+        finish ([] {});
+        return false;
+    }
+    std::promise<void> entered, release;
+    auto released = release.get_future ().share ();
+    if (!queue.try_post ("synchronous", [&] {
+            entered.set_value ();
+            released.wait ();
+        }))
+        return false;
+    entered.get_future ().wait ();
+    auto snapshot = queue.running_application ("spot=one");
+    release.set_value ();
+    finish ([] {});
+    queue.drain ();
+    if (snapshot.find ("spot=one handler waiting") == std::string::npos
+        || !queue.running_application ("spot=one").empty ()
+        || snapshot.find ("spot=one handler synchronous") == std::string::npos)
+        return false;
     auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto context = context_with_scheduler (scheduler);
     serial_test_signal_t submitted;
@@ -131,8 +167,171 @@ bool verify_cpu_worker_completes_in_ordinary_turn ()
     return succeeded.load () && follower_ran.load ();
 }
 
+bool verify_spot_worker_closing (bool io)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto first = std::make_shared<detail::spot_context_state_t> ();
+    auto other = std::make_shared<detail::spot_context_state_t> ();
+    first->worker_scheduler = scheduler;
+    other->worker_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto context = detail::spot_context_access_t::create (first);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    task_completion_source_t<int> pending;
+    auto handler = io ? context
+                          .run_io_worker ([&] {
+                              entered.set_value ();
+                              return pending.task ();
+                          })
+                          .async ()
+                      : context
+                          .run_cpu_worker ([&] {
+                              entered.set_value ();
+                              released.wait ();
+                              return 42;
+                          })
+                          .async ();
+    std::jthread worker ([&] { scheduler->run_worker_job (); });
+    entered.get_future ().wait ();
+    scheduler->request_stop ();
+    std::atomic_int a{0}, b{0};
+    auto close = [&] (auto &state, std::atomic_int &count) {
+        return state->invoke_spot_closing (
+          [] (void *instance, const spot_closing_context_t &, std::stop_token) {
+              ++*static_cast<std::atomic_int *> (instance);
+              return task_t<void> (result_t<void>::success ());
+          },
+          &count, {spot_close_reason_t::host_shutdown, std::chrono::system_clock::now ()},
+          scheduler->stop_token ());
+    };
+    auto closing = close (first, a);
+    auto independent = close (other, b);
+    const bool ordered = handler.await_ready () && !handler.result () && !closing.await_ready ()
+                         && independent.await_ready () && independent.result () && a == 0 && b == 1;
+    release.set_value ();
+    pending.complete (result_t<int>::success (42));
+    worker.join ();
+    auto terminal = closing.result_for (std::chrono::seconds (5));
+    return ordered && terminal && *terminal && a == 1 && b == 1;
+}
+
+enum class queued_end_t
+{
+    run,
+    timeout,
+    shutdown
+};
+
+bool verify_queued_worker_closing (bool io, queued_end_t end)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto state = std::make_shared<detail::spot_context_state_t> ();
+    state->worker_scheduler = scheduler;
+    auto context = detail::spot_context_access_t::create (state);
+    std::atomic_int ran{0}, closed{0};
+    auto call =
+      io ? context.run_io_worker ([&] { return task_t<int> (result_t<int>::success (++ran)); })
+         : context.run_cpu_worker ([&] { return ++ran; });
+    if (end == queued_end_t::timeout)
+        call.timeout (std::chrono::milliseconds (100));
+    auto queued = call.async ();
+    auto closing = state->invoke_spot_closing (
+      [&] (void *, const spot_closing_context_t &, std::stop_token) {
+          ++closed;
+          return task_t<void> (result_t<void>::success ());
+      },
+      &closed,
+      {spot_close_reason_t::host_shutdown,
+       std::chrono::system_clock::now () + std::chrono::seconds (5)},
+      {});
+    if (end != queued_end_t::timeout && (closed || closing.await_ready ()))
+        return false;
+    if (end == queued_end_t::run)
+        scheduler->run_worker_job ();
+    if (end == queued_end_t::shutdown)
+        scheduler->request_stop ();
+    auto result = queued.result_for (std::chrono::seconds (5));
+    auto done = closing.result_for (std::chrono::seconds (5));
+    if (!result || !done || !*done || closed != 1)
+        return false;
+    if (end == queued_end_t::run)
+        return *result && ran == 1;
+    scheduler->run_worker_job ();
+    return !*result
+           && result->error_kind ()
+                == (end == queued_end_t::timeout ? framework_error_kind_t::deadline_exceeded
+                                                 : framework_error_kind_t::shutting_down)
+           && ran == 0 && closed == 1;
+}
+
+bool verify_closing_worker (bool io)
+{
+    using namespace zlink::framework;
+    auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+    auto state = std::make_shared<detail::spot_context_state_t> ();
+    state->worker_scheduler = scheduler;
+    auto context = detail::spot_context_access_t::create (state);
+    int ran = 0;
+    auto closing = state->invoke_spot_closing (
+      [&] (void *, const spot_closing_context_t &, std::stop_token) {
+          if (io)
+              return context
+                .run_io_worker ([&] {
+                    ++ran;
+                    return task_t<void> (result_t<void>::success ());
+                })
+                .async ();
+          return context.run_cpu_worker ([&] { ++ran; }).async ();
+      },
+      &ran,
+      {spot_close_reason_t::host_shutdown,
+       std::chrono::system_clock::now () + std::chrono::seconds (5)},
+      {});
+    if (scheduler->worker_job_count () != 1)
+        return false;
+    scheduler->run_worker_job ();
+    auto done = closing.result_for (std::chrono::seconds (5));
+    return done && *done && ran == 1;
+}
+
 int verify_workers_and_spot_gate ()
 {
+    for (bool io : {false, true}) {
+        if (!verify_closing_worker (io))
+            return 37;
+        for (auto end : {queued_end_t::run, queued_end_t::timeout, queued_end_t::shutdown})
+            if (!verify_queued_worker_closing (io, end))
+                return 38;
+    }
+    if (!verify_spot_worker_closing (false) || !verify_spot_worker_closing (true))
+        return 36;
+    zlink::framework::runtime::running_calls_t slots;
+    const std::string first = "first";
+    const std::string next = "next";
+    const auto old = slots.start (&first);
+    slots.finish (old);
+    const auto current = slots.start (&next);
+    slots.finish (old);
+    if (current.index != old.index || slots.collect ("handler").find ("next") == std::string::npos)
+        return 34;
+    slots.finish (current);
+    if (!slots.collect ("handler").empty ())
+        return 35;
+    std::vector<std::chrono::seconds> observations;
+    auto elapsed = std::chrono::seconds::zero ();
+    zlink::framework::detail::shutdown_observation_t::observe (
+      [&] { observations.push_back (elapsed); },
+      [&] (auto interval) {
+          elapsed += interval;
+          return observations.size () < 3;
+      });
+    if (observations
+        != std::vector{std::chrono::seconds (0), std::chrono::seconds (30),
+                       std::chrono::seconds (60)})
+        return 33;
     std::atomic_int unsupported_submit_count = 0;
     zlink::framework::request_call_t<int> unsupported_yield (
       "UnsupportedYield", [&unsupported_submit_count] (const auto &, auto, const auto &) {
@@ -267,9 +466,9 @@ int verify_workers_and_spot_gate ()
 
     auto timeout_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto timeout_context = context_with_scheduler (timeout_scheduler);
-    std::atomic_bool timeout_saw_cancellation = false;
+    std::atomic_bool timeout_started = false;
     auto timeout_call = timeout_context.run_cpu_worker ([&] (std::stop_token cancellation) {
-        timeout_saw_cancellation.store (cancellation.stop_requested ());
+        timeout_started.store (true);
         return 9;
     });
     auto timeout_task = timeout_call.timeout (std::chrono::milliseconds (5)).async ();
@@ -286,7 +485,7 @@ int verify_workers_and_spot_gate ()
         return 19;
     }
     timeout_scheduler->run_worker_job ();
-    if (!timeout_saw_cancellation.load ()
+    if (timeout_started.load ()
         || timeout_task.result ().error_kind ()
              != zlink::framework::framework_error_kind_t::deadline_exceeded) {
         return 20;
@@ -294,9 +493,9 @@ int verify_workers_and_spot_gate ()
 
     auto shutdown_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto shutdown_context = context_with_scheduler (shutdown_scheduler);
-    std::atomic_bool shutdown_saw_cancellation = false;
+    std::atomic_bool shutdown_started = false;
     auto shutdown_call = shutdown_context.run_cpu_worker ([&] (std::stop_token cancellation) {
-        shutdown_saw_cancellation.store (cancellation.stop_requested ());
+        shutdown_started.store (true);
         return 11;
     });
     auto shutdown_task = shutdown_call.async ();
@@ -311,7 +510,7 @@ int verify_workers_and_spot_gate ()
         return 22;
     }
     shutdown_scheduler->run_worker_job ();
-    if (!shutdown_saw_cancellation.load ()
+    if (shutdown_started.load ()
         || shutdown_task.result ().error_kind ()
              != zlink::framework::framework_error_kind_t::shutting_down) {
         return 23;
@@ -383,6 +582,20 @@ int verify_workers_and_spot_gate ()
                   << " ready=" << io_timeout_task.await_ready () << '\n';
         return 30;
     }
+
+    if (io_scheduler->retained.expired ())
+        return 31;
+    io_timeout_source->complete (zlink::framework::result_t<int>::success (42));
+    if (!io_scheduler->retained.expired ()) {
+        std::cerr << "I/O worker claim survived terminal delivery\n";
+        return 32;
+    }
+    auto failed_io = io_context.run_io_worker (
+      [] () -> zlink::framework::task_t<int> { throw std::runtime_error ("worker failure"); });
+    auto failed_task = failed_io.async ();
+    io_scheduler->run_worker_job ();
+    if (failed_task.result () || !io_scheduler->retained.expired ())
+        return 33;
 
     {
         zlink::framework::runtime::offload_executor_t deferred_executor (1);

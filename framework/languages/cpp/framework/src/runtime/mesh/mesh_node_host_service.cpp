@@ -135,14 +135,16 @@ mesh_node_host_service_t::mesh_node_host_service_t (
   serializer_registry_t &serializers,
   dispatch_options_t dispatch_options,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
-  std::shared_ptr<application_job_queue_t> application_jobs) :
+  std::shared_ptr<application_job_queue_t> application_jobs,
+  std::shared_ptr<detail::app_state_access_t> status_access) :
     mesh_node_host_service_t (std::move (failures),
                               std::move (registrations),
                               serializers,
                               empty_handler_filters (),
                               std::move (dispatch_options),
                               std::move (listener_statuses),
-                              std::move (application_jobs))
+                              std::move (application_jobs),
+                              std::move (status_access))
 {
 }
 
@@ -153,7 +155,8 @@ mesh_node_host_service_t::mesh_node_host_service_t (
   handler_registry_t &filters,
   dispatch_options_t dispatch_options,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
-  std::shared_ptr<application_job_queue_t> application_jobs) :
+  std::shared_ptr<application_job_queue_t> application_jobs,
+  std::shared_ptr<detail::app_state_access_t> status_access) :
     hosted_service_lifecycle_t (std::move (failures)),
     _registrations (std::move (registrations)),
     _serializers (&serializers),
@@ -173,7 +176,8 @@ mesh_node_host_service_t::mesh_node_host_service_t (
         : std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{
             application_job_queue_profile_t::balanced, std::nullopt, 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _listener_statuses (std::move (listener_statuses))
+    _listener_statuses (std::move (listener_statuses)),
+    _status_access (std::move (status_access))
 {
     _nodes.reserve (_registrations.size ());
     for (const auto &registration : _registrations) {
@@ -368,6 +372,27 @@ mesh_node_host_service_t::make_target_owner_getter (bool require_publication) co
     };
 }
 
+void mesh_node_host_service_t::cancel_execution_waits () noexcept
+{
+    if (_application_dispatch)
+        _application_dispatch->expire_application ();
+}
+
+std::string mesh_node_host_service_t::running_application ()
+{
+    return _application_dispatch ? _application_dispatch->running_application ("mesh") : "";
+}
+
+void mesh_node_host_service_t::wait_for_application_return () noexcept
+{
+    std::unique_lock lock (_dispatch_gate_mutex);
+    while (_active_direct_dispatch != 0 || std::ranges::any_of (_nodes, [] (const auto &node) {
+               return node->pending_application_callbacks () != 0
+                      || node->active_application_callbacks () != 0;
+           }))
+        _dispatch_gate_changed.wait_for (lock, std::chrono::milliseconds (1));
+}
+
 void mesh_node_host_service_t::stop () noexcept
 {
     if (_target_lease_lifetime) {
@@ -489,9 +514,10 @@ task_t<void> mesh_node_host_service_t::drain_application_owner (
         const mesh::service_mailbox_t::application_dispatch_t dispatch =
           [&] (const host::ready_record_t &ready, host::receive_record_t &record,
                std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
-              dispatch_application (owned_node, owned_registration, ready, record,
-                                    std::move (parts), reject_only, services, serializers, filters,
-                                    dispatch_options, {}, executor, std::move (permit));
+              dispatch_application (
+                owned_node, owned_registration, ready, record, std::move (parts),
+                reject_only || (executor && executor->application_expired ()), services,
+                serializers, filters, dispatch_options, {}, executor, std::move (permit));
           };
         const std::function<void ()> started = [&owned_node] {
             owned_node->application_work_started ();

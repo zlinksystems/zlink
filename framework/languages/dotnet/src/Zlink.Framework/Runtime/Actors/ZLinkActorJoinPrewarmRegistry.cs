@@ -183,7 +183,7 @@ internal sealed class ZLinkActorJoinPrewarmRegistry
             );
             throw;
         }
-        AwaitStateLane(
+        var parked = AwaitStateLane(
             _lane.RunAsync(() =>
             {
                 if (
@@ -191,9 +191,15 @@ internal sealed class ZLinkActorJoinPrewarmRegistry
                     && ReferenceEquals(current, claim.Value.Attempt)
                     && current.Parked.Contains(claim.Value.Message)
                 )
+                {
                     claim.Value.Message.SetFrame(captured);
+                    return true;
+                }
+                return false;
             })
         );
+        if (!parked)
+            captured.AcceptedSessionCompletion?.CompleteIfInHandoff();
         return IngressRoute.Parked;
     }
 
@@ -282,6 +288,9 @@ internal sealed class ZLinkActorJoinPrewarmRegistry
     private static void FailParked(List<ParkedMessage> parked)
     {
         foreach (var message in parked)
+        {
+            message.Frame?.AcceptedSessionCompletion?.CompleteIfInHandoff();
             message.OnFailed();
+        }
     }
 }

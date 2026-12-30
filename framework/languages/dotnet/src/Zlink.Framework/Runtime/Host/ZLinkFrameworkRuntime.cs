@@ -44,6 +44,9 @@ internal readonly record struct ZLinkInboundOperationAdmission(
 
 internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 {
+    // 진단에 350ms를 배정해 1초 안에 강제 종료를 검증할 때 정리 시간을 650ms 남긴다.
+    private static readonly TimeSpan OwnerSnapshotTimeout = TimeSpan.FromMilliseconds(350);
+
     private static readonly AsyncLocal<ZLinkRuntimeOperationLease?> AmbientOperation = new();
 
     internal static ZLinkRuntimeOperationLease? CurrentOperation => AmbientOperation.Value;
@@ -105,6 +108,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private TaskCompletionSource? _operationsDrained;
     private TaskCompletionSource? _operationsAtZero;
     private int _inboundReservations;
+    private TaskCompletionSource? _inboundDrained;
     private int _activeOperations;
     private long _operationEpoch;
     private int _activeRequests;
@@ -330,6 +334,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal IServiceProvider Services { get; }
 
+    internal ZLinkTargetPreparationRegistry TargetPreparations { get; } = new();
     internal ZLinkDrainAdmissionGate DrainAdmission => _drainAdmission;
 
     internal ZLinkRelocationInterruptionObserver RelocationInterruption => _relocationInterruption;
@@ -394,6 +399,28 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var hasNonCancelUnknownCommit = false;
         OperationCanceledException? cancellation = null;
         var spotNodes = AwaitStateLane(state.RunStateAsync(() => state.SpotNodes.Values.ToArray()));
+        if (hostShutdown && !relocate)
+        {
+            // Forced shutdown rejoins the Entry turn and the catalog's close transactions.
+            var closures = Task.WhenAll(
+                spotNodes.Select(node =>
+                    node.DrainShutdownAsync(absoluteDeadline, cancellationToken)
+                )
+            );
+            var retry = false;
+            try
+            {
+                var results = await closures.WaitAsync(cancellationToken).ConfigureAwait(false);
+                retry = results.Any(static complete => !complete);
+            }
+            finally
+            {
+                // A callback failure does not cancel work submitted by its peers.
+                if (!retry && !cancellationToken.IsCancellationRequested && _workerPool is { } pool)
+                    await pool.DrainAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return new ZLinkSpotDrainResult(!retry, 0, SourceTerminalized: true);
+        }
         foreach (var spotNode in spotNodes)
         {
             ZLinkSpotDrainResult result;
@@ -1010,9 +1037,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         .ConfigureAwait(false);
                 await Task.WhenAll(
                         members.Select(member =>
-                            _actorSessionManager
-                                .DiscardLocationExecutionAsync(member, generationShutdown)
-                                .AsTask()
+                            _actorSessionManager.DiscardLocationExecutionAsync(member).AsTask()
                         )
                     )
                     .ConfigureAwait(false);
@@ -1033,11 +1058,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
         }
         foreach (var actor in independent)
-            completions.Add(
-                _actorSessionManager
-                    .DiscardLocationExecutionAsync(actor, generationShutdown)
-                    .AsTask()
-            );
+            completions.Add(_actorSessionManager.DiscardLocationExecutionAsync(actor).AsTask());
         await Task.WhenAll(completions).ConfigureAwait(false);
     }
 
@@ -1076,111 +1097,152 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return new ZLinkDrainRemainderCounts(actors, spots, requests, sessions);
     }
 
-    internal ValueTask<IReadOnlyList<ZLinkUnfinishedOperation>> SnapshotUnfinishedOperationsAsync()
+    internal async ValueTask<
+        IReadOnlyList<ZLinkUnfinishedOperation>
+    > SnapshotUnfinishedOperationsAsync()
     {
         var unfinished = new List<ZLinkUnfinishedOperation>();
-        AddAvailableSnapshot(
-            unfinished,
-            _actorSessionManager.SnapshotStatesAsync(),
-            "actor-session-registry",
-            static (actors, result) =>
+        using var timer = new CancellationTokenSource();
+        var deadline = Task.Delay(OwnerSnapshotTimeout, timer.Token);
+        try
+        {
+            var actorTask = StartSnapshot(_actorSessionManager.SnapshotStatesAsync());
+            var requestTask = StartSnapshot(
+                _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests))
+            );
+            var state = _state;
+            if (state is not null)
             {
-                foreach (var actor in actors)
+                var nodes = await SnapshotOwnerAsync(
+                        StartSnapshot(
+                            state.RunStateAsync(() =>
+                                (
+                                    state.SpotNodes.Values.ToArray(),
+                                    state.StreamNodes.Values.ToArray()
+                                )
+                            )
+                        ),
+                        (
+                            Array.Empty<ZLinkSpotNodeRuntime>(),
+                            Array.Empty<ZLinkStreamNodeRuntime>()
+                        ),
+                        "runtime-state-lane"
+                    )
+                    .ConfigureAwait(false);
+                var catalogs = nodes
+                    .Item1.Select(node =>
+                        (
+                            node.Name,
+                            Snapshot: StartSnapshot(node.Catalog.SnapshotPendingCloseNamesAsync())
+                        )
+                    )
+                    .ToArray();
+                var streams = nodes
+                    .Item2.Select(node =>
+                        (
+                            node.NodeName,
+                            Snapshot: StartSnapshot(node.SnapshotPendingSessionsAsync())
+                        )
+                    )
+                    .ToArray();
+                foreach (var (name, snapshot) in catalogs)
                 {
-                    var pending = actor.PendingLifecycleCount;
-                    if (pending != 0)
-                        result.Add(
+                    var closeNames = await SnapshotOwnerAsync(
+                            snapshot,
+                            Array.Empty<string>(),
+                            $"spot-node-catalog:{name}"
+                        )
+                        .ConfigureAwait(false);
+                    foreach (var spot in closeNames)
+                        unfinished.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
+                }
+
+                foreach (var (name, snapshot) in streams)
+                {
+                    var owner = $"stream-node:{name}";
+                    var pending = await SnapshotOwnerAsync(
+                            snapshot,
+                            (TotalCount: 0, SampleIds: Array.Empty<string>()),
+                            owner
+                        )
+                        .ConfigureAwait(false);
+                    foreach (var sessionId in pending.SampleIds)
+                        unfinished.Add(new($"stream-session:{sessionId}", owner));
+                    if (pending.TotalCount > pending.SampleIds.Length)
+                        unfinished.Add(
                             new(
-                                $"actor-lifecycle-barrier count={pending}",
-                                $"actor:{actor.ActorId}"
+                                $"stream-session-overflow count={pending.TotalCount - pending.SampleIds.Length}",
+                                owner
                             )
                         );
                 }
             }
-        );
 
-        AddAvailableSnapshot(
-            unfinished,
-            _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests)),
-            "framework-runtime",
-            static (count, result) =>
+            var actors = await SnapshotOwnerAsync(
+                    actorTask,
+                    Array.Empty<ZLinkActorRuntimeState>(),
+                    "actor-session-manager"
+                )
+                .ConfigureAwait(false);
+            foreach (var actor in actors)
             {
-                if (count != 0)
-                    result.Add(new($"pending-request count={count}", "framework-runtime"));
+                var pending = actor.PendingLifecycleCount;
+                if (pending != 0)
+                    unfinished.Add(
+                        new($"actor-lifecycle-barrier count={pending}", $"actor:{actor.ActorId}")
+                    );
             }
-        );
 
-        var relocationUnits = _shutdownTracking.PendingCount;
-        if (relocationUnits != 0)
-            unfinished.Add(new($"relocation-unit count={relocationUnits}", "framework-runtime"));
-        foreach (var attempt in _standaloneActorRelocationRuntime.SnapshotPendingAttemptNames())
-            unfinished.Add(new($"relocation-attempt:{attempt}", "standalone-actor-relocation"));
+            var activeRequests = await SnapshotOwnerAsync(
+                    requestTask,
+                    0,
+                    "state-lane:active-requests"
+                )
+                .ConfigureAwait(false);
+            if (activeRequests != 0)
+                unfinished.Add(new($"pending-request count={activeRequests}", "framework-runtime"));
 
-        var state = _state;
-        if (state is not null)
-            AddAvailableSnapshot(
-                unfinished,
-                state.RunStateAsync(() =>
-                    (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
-                ),
-                "runtime-state",
-                static (nodes, result) =>
-                {
-                    foreach (var node in nodes.Item1)
-                        AddAvailableSnapshot(
-                            result,
-                            node.Catalog.SnapshotPendingCloseNamesAsync(),
-                            "spot-node-catalog",
-                            static (spots, list) =>
-                            {
-                                foreach (var spot in spots)
-                                    list.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
-                            }
-                        );
-                    foreach (var streamNode in nodes.Item2)
-                    {
-                        var owner = $"stream-node:{streamNode.NodeName}";
-                        AddAvailableSnapshot(
-                            result,
-                            streamNode.SnapshotPendingSessionsAsync(),
-                            owner,
-                            (pending, list) =>
-                            {
-                                foreach (var sessionId in pending.SampleIds)
-                                    list.Add(new($"stream-session:{sessionId}", owner));
-                                if (pending.TotalCount > pending.SampleIds.Length)
-                                    list.Add(
-                                        new(
-                                            $"stream-session-overflow count={pending.TotalCount - pending.SampleIds.Length}",
-                                            owner
-                                        )
-                                    );
-                            }
-                        );
-                    }
-                }
-            );
+            var relocationUnits = _shutdownTracking.PendingCount;
+            if (relocationUnits != 0)
+                unfinished.Add(
+                    new($"relocation-unit count={relocationUnits}", "framework-runtime")
+                );
+            foreach (var attempt in _standaloneActorRelocationRuntime.SnapshotPendingAttemptNames())
+                unfinished.Add(new($"relocation-attempt:{attempt}", "standalone-actor-relocation"));
 
-        return ValueTask.FromResult<IReadOnlyList<ZLinkUnfinishedOperation>>(unfinished);
-    }
-
-    private static void AddAvailableSnapshot<T>(
-        List<ZLinkUnfinishedOperation> unfinished,
-        ValueTask<T> snapshot,
-        string owner,
-        Action<T, List<ZLinkUnfinishedOperation>> add
-    )
-    {
-        if (snapshot.IsCompletedSuccessfully)
+            return unfinished;
+        }
+        finally
         {
-            add(snapshot.Result, unfinished);
-            return;
+            timer.Cancel();
         }
 
-        _ = snapshot
-            .AsTask()
-            .ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
-        unfinished.Add(new("owner snapshot pending", owner));
+        static Task<T> StartSnapshot<T>(ValueTask<T> snapshot)
+        {
+            var task = snapshot.AsTask();
+            _ = task.ContinueWith(
+                static failed =>
+                {
+                    _ = failed.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            return task;
+        }
+
+        async ValueTask<T> SnapshotOwnerAsync<T>(Task<T> task, T timeoutValue, string owner)
+        {
+            if (!task.IsCompleted)
+                await Task.WhenAny(task, deadline).ConfigureAwait(false);
+            if (task.IsCompleted)
+                return await task.ConfigureAwait(false);
+
+            unfinished.Add(new("owner snapshot pending", owner));
+            return timeoutValue;
+        }
     }
 
     internal void TraceUnfinishedDrain(string message)
@@ -1340,7 +1402,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkRuntime? runtime,
         ZLinkFrameworkComponentState? state,
         bool countsRequest,
-        bool refused = false
+        bool refused = false,
+        bool inbound = false
     )
     {
         internal static readonly ZLinkRuntimeOperationAdmission Refused = new(
@@ -1363,7 +1426,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 };
             return runtime is null ? ZLinkRuntimeOperationLease.None
                 : state is null ? new ZLinkRuntimeOperationLease(runtime, countsRequest)
-                : runtime.AttachOperation(state, countsRequest);
+                : runtime.AttachOperation(state, countsRequest, inbound);
         }
 
         internal ZLinkInboundOperationAdmission EnterInbound() =>
@@ -1471,6 +1534,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         // Dekker ordering: reserve with a full fence before reading the seal; shutdown
         // publishes its seal with a full fence before reading reservations and active.
+        var transferred = false;
         Interlocked.Increment(ref _inboundReservations);
         try
         {
@@ -1487,13 +1551,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Debug.Assert(state is not null, "A running runtime must publish its component state.");
             CountOperation(countAsRequest);
             ZLinkStateLane.ObserveWork("inbound-operation-counted");
-            return new ZLinkRuntimeOperationAdmission(this, state, countAsRequest);
+            // The inbound lease owns the reservation through reply submission.
+            // An external API call only owns an operation, never this reservation.
+            transferred = true;
+            return new ZLinkRuntimeOperationAdmission(this, state, countAsRequest, inbound: true);
         }
         finally
         {
-            // Publish the accepted count before dropping its reservation. Rejected and
-            // neutral arrivals release only the reservation, leaving the epoch unchanged.
-            if (Interlocked.Decrement(ref _inboundReservations) == 0 && OperationsAreQuiescent)
+            if (
+                !transferred
+                && Interlocked.Decrement(ref _inboundReservations) == 0
+                && (Volatile.Read(ref _inboundDrained) is not null || OperationsAreQuiescent)
+            )
                 _stateLane.TryPost(
                     static runtime => runtime.SignalOperationQuiescenceOnLane(),
                     this
@@ -1637,6 +1706,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
         return token;
     }
+
+    internal CancellationToken OutboundStopToken =>
+        _state?.OutboundStop ?? new CancellationToken(canceled: true);
 
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
@@ -1917,11 +1989,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal ZLinkListenerRecords ListenerRecords => Volatile.Read(ref _listenerRecords);
 
     /// <summary>
-    /// Stops a runtime whose drain expired or failed; a failed drain may leave
-    /// deadline time. Unlike the normal stop path, this does not wait for
-    /// active operations before disposing their owners: stream-session and
-    /// worker disposal cancel the corresponding execution tokens and bound
-    /// their cleanup. ClientServer replies not submitted yet are dropped.
+    /// Cancels application waits and observes inbound work through reply submission.
+    /// Transport teardown releases external API callers blocked inside Core.
     /// </summary>
     internal async ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
@@ -1929,8 +1998,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
-        if (_clientServerRuntime is { } clientServerRuntime)
-            await clientServerRuntime.StopAsync().ConfigureAwait(false);
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -1949,14 +2016,86 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
                 ClearMeshLinger(stateToDispose);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
-                stateToDispose?.FenceOperations();
-                stateToDispose?.CancelActiveSpotOperations();
+                var applicationFailures = new ZLinkFailureCollector();
                 if (stateToDispose is not null)
                 {
-                    await stateToDispose
+                    var closingDeadline = new ZLinkSpotClosingDeadline(
+                        Registration.TimeProvider.GetUtcNow(),
+                        MonotonicNow,
+                        cancellationToken
+                    );
+                    stateToDispose.FenceOperations();
+                    stateToDispose.ForceStopTokenSource.Cancel();
+                    stateToDispose.CancelActiveSpotOperations();
+                    var workers = StopWorkersAsync(_workerPool).AsTask();
+                    var nodes = await stateToDispose
+                        .RunStateAsync(() => stateToDispose.SpotNodes.Values.ToArray())
+                        .ConfigureAwait(false);
+                    foreach (var node in nodes)
+                        applicationFailures.Capture(node.Node.CancelApplicationWork);
+
+                    var streams = await stateToDispose
+                        .RunStateAsync(() => stateToDispose.StreamNodes.Values.ToArray())
+                        .ConfigureAwait(false);
+                    var logger = Services
+                        .GetService<ILoggerFactory>()
+                        ?.CreateLogger("Zlink.Framework.Shutdown");
+                    await using var observation = ZLinkShutdownObservation.Start(
+                        Registration.TimeProvider,
+                        items =>
+                        {
+                            ZLinkProcessExecutionPool.CollectRunning(
+                                stateToDispose.ErrorSink,
+                                items
+                            );
+                            _workerPool?.CollectRunning(items);
+                            foreach (var stream in streams)
+                                stream.CollectRunning(items);
+                            foreach (var node in nodes)
+                            {
+                                if (node.EntrySpotActivation is { } entry)
+                                    entry._serial.CollectRunning(items, entry.SpotId, "entry");
+                                foreach (var spot in node.Spots)
+                                    spot._serial.CollectRunning(items);
+                            }
+                        },
+                        running => logger?.LogWarning("Shutdown pending {Running}", running)
+                    );
+                    foreach (var node in nodes)
+                        await applicationFailures
+                            .CaptureAsync(node.Catalog.CloseCreationAdmissionAsync)
+                            .ConfigureAwait(false);
+                    var closing = Task.WhenAll(
+                        nodes.Select(node => node.CloseLifecycleAsync(closingDeadline))
+                    );
+                    var sessions = stateToDispose
                         .ForceStopStreamSessionsAsync(cancellationToken)
+                        .AsTask();
+                    // Outbound calls made outside the host are fenced above. Their sockets
+                    // release blocked callers during teardown, after the last handler returns.
+                    var dispatch = await _stateLane
+                        .RunAsync(WaitForInboundOnLane)
+                        .ConfigureAwait(false);
+                    var handlers = stateToDispose.ClientServerServerBundles.Values.Select(bundle =>
+                        bundle.ClientServerServer?.WaitForAcceptedWorkAsync() ?? Task.CompletedTask
+                    );
+                    await applicationFailures
+                        .CaptureAsync(() =>
+                            new ValueTask(
+                                Task.WhenAll(
+                                    handlers
+                                        .Append(dispatch)
+                                        .Append(sessions)
+                                        .Append(closing)
+                                        .Append(workers)
+                                )
+                            )
+                        )
                         .ConfigureAwait(false);
                 }
+                Registration.Locations.StopRenewals();
+                if (_clientServerRuntime is { } clientServerRuntime)
+                    await clientServerRuntime.StopAsync().ConfigureAwait(false);
                 // ForceStop must remain forceful even when the caller does not
                 // supply an external cancellation deadline. The linked token
                 // selects the component state's non-graceful disposal path.
@@ -1971,6 +2110,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         forceStop.Token
                     )
                     .ConfigureAwait(false);
+                if (applicationFailures.BuildException() is { } applicationFailure)
+                    failures.Add(applicationFailure);
                 if (cancellationToken.IsCancellationRequested && failures.Count > 0)
                     throw new OperationCanceledException(
                         "Framework force-stop exceeded its cleanup deadline.",
@@ -2031,6 +2172,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
     }
 
+    private static ValueTask StopWorkersAsync(ZLinkWorkerPool? pool) =>
+        pool?.DisposeAsync() ?? ValueTask.CompletedTask;
+
     private async ValueTask<List<Exception>> CleanupRuntimeGenerationAsync(
         ZLinkFrameworkComponentState? state,
         DateTimeOffset deadline,
@@ -2054,8 +2198,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             })
             .ConfigureAwait(false);
 
-        if (workerPool is not null)
-            Capture(workerPool.RequestStop);
+        var stoppingWorkers = StopWorkersAsync(workerPool);
         if (logicalMulticastWorkerPool is not null)
             Capture(logicalMulticastWorkerPool.RequestStop);
         // ForceStop does not wait for the runtime operation drain. Stop the
@@ -2107,8 +2250,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Capture(_locationLifecycle.ResetGeneration);
         }
 
-        if (workerPool is not null)
-            await CaptureAsync(workerPool.DisposeAsync).ConfigureAwait(false);
+        await CaptureAsync(() => stoppingWorkers).ConfigureAwait(false);
         if (logicalMulticastWorkerPool is not null && !logicalMulticastPoolDisposed)
             await CaptureAsync(logicalMulticastWorkerPool.DisposeAsync).ConfigureAwait(false);
         await ListenerRecords.ClearAsync().ConfigureAwait(false);
@@ -2188,6 +2330,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
+        if (phase == ZLinkRuntimeLifecyclePhase.Stopping && _drainAdmission.IsTerminallySealed)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Host is stopping."
+            );
         if (phase is ZLinkRuntimeLifecyclePhase.Stopping or ZLinkRuntimeLifecyclePhase.Starting)
             throw new InvalidOperationException(
                 $"ZLink framework runtime is {phase.ToString().ToLowerInvariant()}."
@@ -2270,11 +2417,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     // completing before the lease is attached.
     private ZLinkRuntimeOperationLease AttachOperation(
         ZLinkFrameworkComponentState state,
-        bool countAsRequest
+        bool countAsRequest,
+        bool inbound = false
     )
     {
         var previous = AmbientOperation.Value;
-        var lease = new ZLinkRuntimeOperationLease(this, state, previous, countAsRequest);
+        var lease = new ZLinkRuntimeOperationLease(this, state, previous, countAsRequest, inbound);
         AmbientOperation.Value = lease;
         return lease;
     }
@@ -2286,6 +2434,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private void EnsureAmbientOperationCurrent(ZLinkRuntimeOperationLease ownership)
     {
+        if (
+            ownership.State is { IsOperationFenced: true }
+            && ReferenceEquals(ownership.State, _state)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "The framework runtime is shutting down."
+            );
         if (!IsAmbientOperationCurrent(ownership))
             throw new InvalidOperationException(
                 "The framework runtime operation belongs to a stopped generation."
@@ -2325,13 +2481,29 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         SignalOperationQuiescenceOnLane();
     }
 
-    // Read reservations first: an admission transfers to active before releasing its
-    // reservation. Reading active first could miss both sides of that transfer.
+    // Inbound reservations cover admission and remain held until the lease exits.
     private bool OperationsAreQuiescent =>
         Volatile.Read(ref _inboundReservations) == 0 && Volatile.Read(ref _activeOperations) == 0;
 
+    private Task WaitForInboundOnLane()
+    {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Publish before reading the count. A rejected admission can then skip the lane
+        // if it sees neither this waiter nor a quiescent runtime.
+        Interlocked.Exchange(ref _inboundDrained, drained);
+        if (Volatile.Read(ref _inboundReservations) != 0)
+            return drained.Task;
+        _inboundDrained = null;
+        return Task.CompletedTask;
+    }
+
     private void SignalOperationQuiescenceOnLane()
     {
+        if (_inboundDrained is not null && Volatile.Read(ref _inboundReservations) == 0)
+        {
+            _inboundDrained.TrySetResult();
+            _inboundDrained = null;
+        }
         if (!OperationsAreQuiescent)
             return;
         // Both signals run their continuations asynchronously (spec 06 §5).
@@ -2349,6 +2521,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         private readonly ZLinkFrameworkRuntime? _runtime;
         private readonly ZLinkRuntimeOperationLease? _previous;
+        private readonly bool _inbound;
         private readonly bool _countsOperation;
         private readonly bool _countsRequest;
         private int _active;
@@ -2374,9 +2547,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             ZLinkFrameworkRuntime runtime,
             ZLinkFrameworkComponentState state,
             ZLinkRuntimeOperationLease? previous,
-            bool countsRequest
+            bool countsRequest,
+            bool inbound = false
         )
         {
+            _inbound = inbound;
             _runtime = runtime;
             State = state;
             _previous = previous;
@@ -2401,6 +2576,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             Deactivate();
             if (ReferenceEquals(AmbientOperation.Value, this))
                 AmbientOperation.Value = _previous;
+            if (_inbound)
+                Interlocked.Decrement(ref _runtime!._inboundReservations);
             _runtime?.ExitOperation(_countsOperation, _countsRequest);
         }
     }

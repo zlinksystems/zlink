@@ -55,6 +55,15 @@ internal sealed class ZLinkLocationRegistration
         _closeStores = new(CloseRegisteredStoresAsync);
     }
 
+    internal void StopRenewals()
+    {
+        ZLinkStoreLifetime[] stores;
+        lock (_storeGate)
+            stores = [.. _lifetimes.Values];
+        foreach (var store in stores)
+            store.StopRenewals();
+    }
+
     internal ValueTask CloseStoresAsync() => new(_closeStores.Value);
 
     private Task CloseRegisteredStoresAsync()

@@ -61,6 +61,7 @@ class spot_node_builder_state_t;
 class spot_context_state_t;
 class spot_context_access_t;
 class actor_dispatch_admission_token_t;
+class stream_reply_submission_t;
 struct mesh_node_builder_state_t;
 void visit_spot_node_dispatch_queues (
   spot_node_builder_state_t &node,
@@ -999,10 +1000,15 @@ class spot_context_t
 
               auto completion = std::make_shared<task_completion_source_t<result_type>> ();
               auto task = completion->task ();
-              auto shared_work = std::make_shared<TWork> (std::move (work));
+              auto shared_work = std::make_shared<detail::queued_worker_t<TWork>> (
+                std::move (work), scheduler, cancellation);
               const auto scheduled = scheduler->try_schedule (
-                [shared_work, completion, cancellation] (std::stop_token) mutable {
-                    auto result = detail::run_worker_body<result_type> (*shared_work, cancellation);
+                [scheduler, shared_work, completion, cancellation] (std::stop_token) mutable {
+                    if (!shared_work->claim ())
+                        return;
+                    auto result =
+                      detail::run_worker_body<result_type> (shared_work->work, cancellation);
+                    scheduler->finish_work ();
                     if (cancellation.stop_requested ()) {
                         return;
                     }
@@ -1044,35 +1050,44 @@ class spot_context_t
               auto completion = std::make_shared<task_completion_source_t<result_type>> ();
               auto result = completion->task ();
               auto completed = std::make_shared<std::atomic_bool> (false);
-              auto shared_work = std::make_shared<TWork> (std::move (work));
-              const auto scheduled = scheduler->try_schedule (
-                [shared_work, completion, completed, cancellation] (std::stop_token) mutable {
+              auto shared_work = std::make_shared<detail::queued_worker_t<TWork>> (
+                std::move (work), scheduler, cancellation);
+              const auto scheduled =
+                scheduler->try_schedule ([scheduler, shared_work, completion, completed,
+                                          cancellation] (std::stop_token) mutable {
+                    if (!shared_work->claim ())
+                        return;
                     try {
-                        auto pending = detail::invoke_worker_async (*shared_work, cancellation);
+                        auto retained = scheduler->retain_io ();
+                        auto pending =
+                          detail::invoke_worker_async (shared_work->work, cancellation);
                         /* The inner task state owns this observer. Capturing
                          * pending in the observer would make an incomplete
                          * I/O task retain its own state after the wrapper has
                          * timed out. */
-                        detail::observe_task_completion (
-                          pending, [completion, completed,
+                        detail::observe_task_terminal (
+                          pending, [scheduler, completion, completed, shared_work,
+                                    retained = std::move (retained),
                                     cancellation] (const result_t<result_type> &value) mutable {
-                              if (cancellation.stop_requested ()) {
-                                  completed->store (true);
+                              if (completed->exchange (true))
                                   return;
-                              }
-                              if (!completed->exchange (true)) {
+                              scheduler->finish_work ();
+                              // Host cancellation must not overtake publication of the worker result.
+                              if (!cancellation.stop_requested ())
                                   completion->complete (value);
-                              }
+                              retained.reset ();
                           });
                     }
                     catch (const framework_exception_t &) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               std::current_exception ()));
                         }
                     }
                     catch (const std::exception &error) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, error.what ()))));
@@ -1080,6 +1095,7 @@ class spot_context_t
                     }
                     catch (...) {
                         if (!completed->exchange (true)) {
+                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, "I/O worker failed"))));
@@ -1725,7 +1741,8 @@ class spot_handler_registry_t
       std::shared_ptr<const void> retained_message = {},
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       std::function<void ()> on_application_export = {},
-      std::string_view actor_execution_id = {}) const;
+      std::string_view actor_execution_id = {},
+      std::shared_ptr<detail::stream_reply_submission_t> reply_submission = {}) const;
 
     void register_actor_admission_erased (std::type_index actor_type,
                                           detail::spot_actor_admission_callbacks_t callbacks);

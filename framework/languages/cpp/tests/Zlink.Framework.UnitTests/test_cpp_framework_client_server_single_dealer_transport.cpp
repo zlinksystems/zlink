@@ -468,6 +468,25 @@ TEST (ClientServerSingleDealer, WeightBoundsValidatedAtStartupAndRuntime)
                   std::invalid_argument);
 }
 
+bool pause_server_and_wait_for_dealer (zlink::router_socket_t &server,
+                                       fw::client_server_runtime_t &runtime,
+                                       const std::string &channel)
+{
+    // FLOWSTATE and WEIGHT share the DEALER connection's FIFO (ZMP). Both weights
+    // stay positive, so observing the new weight confirms the preceding pause.
+    server.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    server.options ().peer_weight (zlink::peer_weight_t::value (300));
+    return wait_until ([&] {
+        const auto snapshot = runtime.snapshot (channel);
+        if (snapshot.ready_target_count != 2u)
+            return false;
+        for (const auto &target : snapshot.targets)
+            if (target.state == fw::peer_state_t::ready && target.weight == 300)
+                return true;
+        return false;
+    });
+}
+
 // Design §5.2 #3 + Spec 03 §4, §9 (one-way send):
 // One server is PAUSED (receive_flow_state::paused), the other has room -> sends bypass paused server.
 TEST (ClientServerSingleDealer, SendBypassesPausedServer)
@@ -480,7 +499,7 @@ TEST (ClientServerSingleDealer, SendBypassesPausedServer)
     router_a.set_routing_id (zlink::routing_id_t::from ("pause-send-a"));
     router_b.set_routing_id (zlink::routing_id_t::from ("pause-send-b"));
     router_a.options ().peer_weight (zlink::peer_weight_t::value (100));
-    router_b.options ().peer_weight (zlink::peer_weight_t::value (300));
+    router_b.options ().peer_weight (zlink::peer_weight_t::value (299));
     router_a.bind ("tcp://127.0.0.1:0");
     router_b.bind ("tcp://127.0.0.1:0");
     const auto ep_a = router_a.options ().last_endpoint ();
@@ -497,9 +516,7 @@ TEST (ClientServerSingleDealer, SendBypassesPausedServer)
     ASSERT_TRUE (
       wait_until ([&] { return cs_runtime.snapshot ("bypass-send").ready_target_count == 2u; }));
 
-    // Pause router_b (weight 300).
-    router_b.set_receive_flow_state (zlink::receive_flow_state_t::paused);
-    std::this_thread::sleep_for (100ms);
+    ASSERT_TRUE (pause_server_and_wait_for_dealer (router_b, cs_runtime, "bypass-send"));
 
     auto &channels = prov.get_required<fw::channel_client_t> ();
     for (int i = 0; i < 20; ++i) {
@@ -537,7 +554,7 @@ TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
     router_a.set_routing_id (zlink::routing_id_t::from ("pause-req-a"));
     router_b.set_routing_id (zlink::routing_id_t::from ("pause-req-b"));
     router_a.options ().peer_weight (zlink::peer_weight_t::value (100));
-    router_b.options ().peer_weight (zlink::peer_weight_t::value (300));
+    router_b.options ().peer_weight (zlink::peer_weight_t::value (299));
     router_a.bind ("tcp://127.0.0.1:0");
     router_b.bind ("tcp://127.0.0.1:0");
     const auto ep_a = router_a.options ().last_endpoint ();
@@ -593,9 +610,7 @@ TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
     ASSERT_TRUE (
       wait_until ([&] { return cs_runtime.snapshot ("bypass-req").ready_target_count == 2u; }));
 
-    // Pause router_b (weight 300).
-    router_b.set_receive_flow_state (zlink::receive_flow_state_t::paused);
-    std::this_thread::sleep_for (100ms);
+    ASSERT_TRUE (pause_server_and_wait_for_dealer (router_b, cs_runtime, "bypass-req"));
 
     auto &channels = prov.get_required<fw::channel_client_t> ();
     for (int i = 0; i < 20; ++i) {
@@ -606,6 +621,7 @@ TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
         ASSERT_TRUE (res) << "request " << i << " failed instead of bypassing paused server B: "
                           << (res.error () ? res.error ()->what () : "unknown");
         EXPECT_EQ ("A", res.value ().server_tag);
+        EXPECT_EQ (i, res.value ().seq);
     }
     EXPECT_EQ (20, app_a.load ());
 

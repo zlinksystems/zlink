@@ -234,16 +234,16 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     zlink::framework::runtime::messaging::envelope_codec_t envelopes;
     runtime.bind_spot_mesh_transport (
       "commerce",
-      [&] (const zlink::routing_id_t &node, const std::string &spot, std::uint64_t generation,
+      [&] (const zlink::routing_id_t &node, const std::string &spot, auto version,
            zlink::framework::runtime::messaging::message_parts_t)
         -> zlink::framework::task_t<zlink::framework::result_t<void>> {
           EXPECT_EQ ("cart-node", node.to_string ());
           EXPECT_EQ ("cart-17", spot);
-          EXPECT_EQ (1u, generation);
+          EXPECT_EQ (1u, version.object_generation);
           ++sends;
           co_return zlink::framework::result_t<void>::success ();
       },
-      [&] (const zlink::routing_id_t &, const std::string &, std::uint64_t,
+      [&] (const zlink::routing_id_t &, const std::string &, auto,
            zlink::framework::runtime::messaging::message_parts_t parts, std::chrono::milliseconds)
         -> zlink::framework::request_task_t<
           zlink::framework::result_t<zlink::framework::runtime::messaging::message_parts_t>> {

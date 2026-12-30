@@ -9,9 +9,11 @@
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <limits>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace zlink::framework::detail
@@ -71,6 +73,22 @@ void mesh_node_runtime_t::configure_relocation_metric_context (
         if (factory != catalog.spot_factory_relocations.end ())
             wire.policy = factory->second.kind;
     }
+}
+
+bool mesh_node_runtime_t::retains_admission (const zlink::routing_id_t &rid,
+                                             std::uint64_t generation) const
+{
+    if (!_node || !generation)
+        return false;
+    const auto peer = _node->transport ().topology ().peer (rid.to_bytes ());
+    return peer && peer->ready && peer->descriptor.lifecycle_generation == generation;
+}
+
+void mesh_node_runtime_t::bind_channel_owners (
+  std::shared_ptr<runtime::peer_owner_tracker_t> owners)
+{
+    if (_node)
+        _node->transport ().topology ().bind_channel_owners (std::move (owners));
 }
 
 std::string mesh_node_runtime_t::mesh_name () const
@@ -281,7 +299,9 @@ void mesh_node_runtime_t::application_work_started () noexcept
 
 void mesh_node_runtime_t::application_work_finished () noexcept
 {
-    _active_application_callbacks.fetch_sub (1, std::memory_order_relaxed);
+    [[maybe_unused]] const auto previous =
+      _active_application_callbacks.fetch_sub (1, std::memory_order_relaxed);
+    assert (previous != 0);
 }
 
 void mesh_node_runtime_t::note_local_node_submit_attempt ()
@@ -384,25 +404,41 @@ void mesh_peer_connections_t::connect (zlink::routing_id_t expected_routing_id,
 
 void mesh_peer_connections_t::disconnect (std::string endpoint)
 {
-    std::vector<mesh_peer_connection_t> removed;
+    std::vector<mesh_peer_connection_t> matches;
     std::function<void (const mesh_peer_connection_t &)> deactivate;
     _state->lane
       .run ([&] {
-          for (auto it = _state->peer_connections.begin ();
-               it != _state->peer_connections.end ();) {
-              if (it->endpoint != endpoint) {
-                  ++it;
-                  continue;
-              }
-              removed.push_back (*it);
-              it = _state->peer_connections.erase (it);
-          }
+          for (const auto &connection : _state->peer_connections)
+              if (connection.endpoint == endpoint)
+                  matches.push_back (connection);
           deactivate = _state->runtime_peer_disconnect;
       })
       .get ();
-    if (deactivate)
-        for (const auto &connection : removed)
-            deactivate (connection);
+    if (matches.empty ())
+        return;
+
+    // Core owns one outbound registration per endpoint. Retain its public
+    // intent IDs on failure and leave any concurrently added IDs untouched.
+    if (deactivate) {
+        try {
+            for (const auto &connection : matches)
+                deactivate (connection);
+        }
+        catch (...) {
+            _state->spot_state->runtime_failures ()->report_diagnostic (std::current_exception ());
+            return;
+        }
+    }
+    std::unordered_set<std::uint64_t> removed;
+    for (const auto &connection : matches)
+        removed.insert (connection.intent_id);
+    _state->lane
+      .run ([&] {
+          std::erase_if (_state->peer_connections, [&] (const auto &connection) {
+              return removed.contains (connection.intent_id);
+          });
+      })
+      .get ();
 }
 
 std::vector<mesh_peer_connection_t> mesh_peer_connections_t::list_connections () const

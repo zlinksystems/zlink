@@ -40,6 +40,8 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final String contentType;
     private final Runnable terminalRelease;
     private final RelocationRedirect relocationRedirect;
+    private ZLinkBackendActorReceived redirectOwner = this;
+    private boolean redirectAttempted;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public ZLinkBackendActorReceived(
@@ -314,21 +316,34 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     }
 
     public ZLinkBackendActorReceived copy() {
-        return new ZLinkBackendActorReceived(
-                actor,
-                sourceNodeRid,
-                sourceSessionRid,
-                requestSeq,
-                requestId,
-                flags,
-                Message.from(message),
-                hasMore,
-                acceptedJournalRecordAvailable ? this::acceptedJournalRecord : null,
-                acceptedJournalRecordAvailable,
-                contentType,
-                () -> {},
-                relocationRedirect,
-                receivedAt);
+        var copy =
+                new ZLinkBackendActorReceived(
+                        actor,
+                        sourceNodeRid,
+                        sourceSessionRid,
+                        requestSeq,
+                        requestId,
+                        flags,
+                        Message.from(message),
+                        hasMore,
+                        acceptedJournalRecordAvailable ? this::acceptedJournalRecord : null,
+                        acceptedJournalRecordAvailable,
+                        contentType,
+                        () -> {},
+                        relocationRedirect,
+                        receivedAt);
+        if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
+        return copy;
+    }
+
+    /** All copies share one attempt, including a refusal. Never call the relay under the lock. */
+    public boolean tryRedirect(Message payload) {
+        if (relocationRedirect == null) return false;
+        synchronized (redirectOwner) {
+            if (redirectOwner.redirectAttempted) return false;
+            redirectOwner.redirectAttempted = true;
+        }
+        return relocationRedirect.redirect(message, payload);
     }
 
     /** Post-cut re-route hook installed by the mesh ingress, or {@code null}. */

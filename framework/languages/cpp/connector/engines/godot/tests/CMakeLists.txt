@@ -5,6 +5,7 @@ target_link_libraries(test_godot_stream_connector PRIVATE
   zlink::stream_connector
   zlink::stream_connector_codecs
   zlink::cpp)
+math(EXPR lobby_timeout "180 + ${_container_setup_budget}")
 zlink_framework_cpp_add_test(
   NAME test_godot_stream_connector
   COMMAND bash
@@ -13,6 +14,6 @@ zlink_framework_cpp_add_test(
     ${CMAKE_CURRENT_LIST_DIR}/../../../../../engines/Server
   LABELS "connector-godot-contract;connector-godot-e2e"
   TIER integration
-  TIMEOUT 180
+  TIMEOUT ${lobby_timeout}
   PROPERTIES
     RESOURCE_LOCK zlink_engine_lobby)

@@ -263,7 +263,7 @@ start_etcd_container() {
   ETCD_CONTAINERS+=("${container}")
   ETCD_LAST_CONTAINER="${container}"
   # Omit --rm so docker logs remains available when readiness fails.
-  if ! docker run -d --name "${container}" -p 127.0.0.1::2379 "${image}" etcd \
+  if ! "$REPO_ROOT/scripts/run-test-container.sh" -d --name "${container}" -p 127.0.0.1::2379 "${image}" etcd \
     --data-dir=/tmp/etcd-data \
     --listen-client-urls=http://0.0.0.0:2379 \
     --advertise-client-urls=http://127.0.0.1:2379 \

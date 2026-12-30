@@ -626,6 +626,66 @@ final class ZLinkAcceptedCreationWaitTest {
     }
 
     @Test
+    void cancellationAfterReserveRetryStartsCannotWriteAnotherReservation() throws Exception {
+        try (var fixture = startRuntime("late-conflict-retry-read")) {
+            String id = "late-conflict-retry-read";
+            var store = fixture.store();
+            store.conflictKey =
+                    ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.spot(id)).value();
+            var request =
+                    fixture.runtime()
+                            .spotManager()
+                            .getOrCreate(id, "user-spot")
+                            .timeout(Duration.ofSeconds(30))
+                            .submit()
+                            .toCompletableFuture();
+            store.conflicting.get(5, TimeUnit.SECONDS);
+            store.conflict.complete(
+                    new systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict(
+                            java.time.Instant.now()));
+            store.retryReadEntered.get(5, TimeUnit.SECONDS);
+
+            assertTrue(request.cancel(false));
+            store.retryReadRelease.complete(null);
+            store.retryReadFinished.get(5, TimeUnit.SECONDS);
+
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            assertEquals(1, store.reserves.get());
+        }
+    }
+
+    @Test
+    void actorCancellationAfterReserveRetryStartsCannotWriteAnotherReservation() throws Exception {
+        try (var fixture = startRuntime("late-actor-conflict-retry-read")) {
+            String id = "late-actor-conflict-retry-read";
+            var store = fixture.store();
+            store.conflictKey =
+                    ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(id)).value();
+            var request =
+                    fixture.runtime()
+                            .actorManager()
+                            .create(id, "member")
+                            .timeout(Duration.ofSeconds(30))
+                            .submit()
+                            .toCompletableFuture();
+            store.conflicting.get(5, TimeUnit.SECONDS);
+            store.conflict.complete(
+                    new systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict(
+                            java.time.Instant.now()));
+            store.retryReadEntered.get(5, TimeUnit.SECONDS);
+
+            assertTrue(request.cancel(false));
+            store.retryReadRelease.complete(null);
+            store.retryReadFinished.get(5, TimeUnit.SECONDS);
+
+            assertEquals(
+                    0, ZLinkLocationRuntimeTestAccess.pendingCreations(fixture.locationRuntime()));
+            assertEquals(1, store.reserves.get());
+        }
+    }
+
+    @Test
     void rejectedLargeUserSpotRequestReleasesCreationTracking() throws Exception {
         try (var fixture = startRuntime("unsubmitted-spot-owner")) {
             var submission =
@@ -912,6 +972,10 @@ final class ZLinkAcceptedCreationWaitTest {
         final AtomicInteger reserves = new AtomicInteger();
         private final java.util.concurrent.atomic.AtomicBoolean conflictReturned =
                 new java.util.concurrent.atomic.AtomicBoolean();
+        private final AtomicInteger conflictKeyReads = new AtomicInteger();
+        final CompletableFuture<Void> retryReadEntered = new CompletableFuture<>();
+        final CompletableFuture<Void> retryReadRelease = new CompletableFuture<>();
+        final CompletableFuture<Void> retryReadFinished = new CompletableFuture<>();
         final CompletableFuture<Void> conflicting = new CompletableFuture<>();
         final CompletableFuture<Void> conflictResolutionRead = new CompletableFuture<>();
         final CompletableFuture<Void> retriedReserve = new CompletableFuture<>();
@@ -926,8 +990,21 @@ final class ZLinkAcceptedCreationWaitTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
-            if (key.value().equals(conflictKey) && conflictReturned.get())
+            if (key.value().equals(conflictKey) && conflictReturned.get()) {
                 conflictResolutionRead.complete(null);
+                if (conflictKeyReads.incrementAndGet() == 2) {
+                    retryReadEntered.complete(null);
+                    return retryReadRelease
+                            .thenCompose(
+                                    ignored ->
+                                            available
+                                                    ? inner.read(key, cancellation)
+                                                    : CompletableFuture.failedFuture(
+                                                            new IllegalStateException(
+                                                                    "Store paused")))
+                            .whenComplete((ignored, failure) -> retryReadFinished.complete(null));
+                }
+            }
             return available
                     ? inner.read(key, cancellation)
                     : CompletableFuture.failedFuture(new IllegalStateException("Store paused"));

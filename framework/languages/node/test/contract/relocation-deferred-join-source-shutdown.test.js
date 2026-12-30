@@ -23,6 +23,9 @@ const {
   ZLinkStreamCodec,
   ZLinkStreamHeaderFlags
 } = require('../../packages/framework/dist/runtime/streams/protocol');
+const {
+  ServiceCapturedObjectRelocation
+} = require('../../packages/framework/dist/runtime/foundation/service-relocation-object-owner');
 const nest = require('../../packages/nestjs/dist');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
@@ -34,9 +37,15 @@ class RelocationMetricReader extends MetricReader {
   async onShutdown() {}
 }
 
-for (const [name, holdPreserve, holdInitialRead = false] of [
+for (const [name, holdPreserve, holdInitialRead = false, restore = false] of [
   [
-    'remote Deferred Join reports Unavailable to an unsettled source Actor at the stop deadline',
+    'source releases the failed Join before restoring the Actor for another deferred Join',
+    false,
+    false,
+    true
+  ],
+  [
+    'remote Deferred Join records one diagnostic without notifying an unsettled source Actor at the stop deadline',
     false
   ],
   ['public shutdown completes remote Deferred Join while its Preserve write is pending', true],
@@ -55,6 +64,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     const mesh = 'join-stop-' + randomUUID();
     const actorId = 'player';
     const roomId = 'target-room';
+    let destination = roomId;
     const key = encodeAuthorityKey('actor', actorId);
     const provider = new ZLinkInMemoryProviderLocationStore();
     const settlementStarted = deferred();
@@ -124,7 +134,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     }
     class Move {
       handle(_spot, actor) {
-        actor.context.joinSpot(roomId).defer();
+        actor.context.joinSpot(destination).defer();
         return { queued: true };
       }
     }
@@ -136,9 +146,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     })(Move);
 
     async function start(role) {
-      const builder = nest
-        .zlinkFramework()
-        .addLocationStore(provider);
+      const builder = nest.zlinkFramework().addLocationStore(provider);
       if (role === 'source') builder.options({ metrics: { meterProvider } });
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
@@ -190,6 +198,57 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
 
     const runtime = source.host.serviceRelocation;
     const relocate = t.mock.method(runtime, 'relocateActorJoin');
+    const relocateSource = t.mock.method(runtime, 'relocateStandaloneActor');
+    if (restore) {
+      const secondRoom = 'second-room';
+      await target.app
+        .get(nest.ZLINK_SPOT_MANAGER)
+        .getOrCreate(secondRoom, 'Room')
+        .inMesh(mesh)
+        .submit();
+      const receiver = target.host.serviceRelocation;
+      const releaseDiscard = deferred();
+      const inventory = receiver.resolveTargetParticipantInventory.bind(receiver);
+      t.mock.method(receiver, 'resolveTargetParticipantInventory', async (...args) => {
+        const result = await inventory(...args);
+        if (destination === secondRoom) nextTurn().then(releaseDiscard.resolve);
+        return result;
+      });
+      const discard = receiver.discardTargetStage.bind(receiver);
+      t.mock.method(receiver, 'discardTargetStage', async (...args) => {
+        await releaseDiscard.promise;
+        await discard(...args);
+      });
+      const submit = runtime.submitControlFrame.bind(runtime);
+      t.mock.method(runtime, 'submitControlFrame', async (...args) => {
+        if (args[3] === 'cutover' && destination === roomId) throw new Error('cutover unavailable');
+        return submit(...args);
+      });
+      const state = source.host.actorManager.getState(actorId);
+      const release = t.mock.method(state, 'endDeferredJoin');
+      const prototype = ServiceCapturedObjectRelocation.prototype;
+      const abort = prototype.abortSource;
+      const restored = deferred();
+      t.mock.method(prototype, 'abortSource', async function (...args) {
+        const released = release.mock.calls.map(({ arguments: [id] }) => id);
+        await abort.apply(this, args);
+        restored.resolve(released);
+      });
+      const move = () =>
+        source.app
+          .get(nest.ZLINK_ACTOR_CLIENT)
+          .requestToActor(actorId, {})
+          .packetName('Move')
+          .submit();
+      assert.deepEqual(await move(), { queued: true });
+      const failed = await sourceJoined.promise;
+      assert.equal(failed.status, 'failed');
+      assert.deepEqual(await restored.promise, [failed.operationId], 'release before abortSource');
+      destination = secondRoom;
+      assert.deepEqual(await move(), { queued: true });
+      assert.equal((await targetJoined.promise).completion.status, 'accepted');
+      return;
+    }
     const settle = runtime.settleSourceAuthority.bind(runtime);
     t.mock.method(runtime, 'settleSourceAuthority', async (...args) => {
       try {
@@ -447,23 +506,17 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
       );
     }
     assert.equal(relocate.mock.callCount(), 1);
+    const profile = relocateSource.mock.calls[0].arguments[7];
+    assert.equal(typeof profile.releaseClaim, 'function');
+    assert.equal(profile.releaseClaim, relocate.mock.calls[0].arguments[0].releaseClaim);
     const [
       {
         arguments: [{ operationId, completionRequested }]
       }
     ] = relocate.mock.calls;
     assert.equal(completionRequested, true);
-    assert.deepEqual(completionsAtReturn, [
-      { role: 'target', completion: accepted },
-      {
-        role: 'source',
-        completion: {
-          status: 'failed',
-          kind: framework.ZLinkFrameworkErrorKind.Unavailable,
-          operationId
-        }
-      }
-    ]);
+    assert.deepEqual(completionsAtReturn, [{ role: 'target', completion: accepted }]);
+    assert.deepEqual(accepted.operationId, operationId);
     assert.deepEqual(completions, completionsAtReturn);
     if (holdPreserve) {
       assert.notEqual(
@@ -491,6 +544,10 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
     );
     assert.equal(joinErrors.length, 1, 'expected one public JoinSpot stop-deadline diagnostic');
     assert.equal(joinErrors[0].actorId, actorId);
+    assert.equal(
+      joinErrors[0].correlationId,
+      `${operationId.high}:${operationId.low}`
+    );
     assert.equal(
       joinErrors[0].errorMessage,
       'Relocation authority was unsettled at the host stop deadline.'
@@ -531,7 +588,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
       'Spot drain must not be pending at the stop deadline'
     );
     t.diagnostic(
-      'source callbacks=1 (Failed/Unavailable), public JoinSpot deadline diagnostics=1 before lease retirement, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
+      'source callbacks=0, public JoinSpot deadline diagnostics=1 before lease retirement, post-deadline Store calls=0, backlog=1, Spot drain pending=0'
     );
     t.diagnostic('source relocation terminals=1 (shutdown)');
   });

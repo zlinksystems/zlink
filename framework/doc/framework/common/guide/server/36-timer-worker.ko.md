@@ -98,6 +98,14 @@ I/O worker에는 DB·파일·HTTP처럼 응답을 기다리는 비동기 호출 
 
 worker thread 풀 자체 — 최소·최대 thread, 유휴 시간, 대기열 길이 — 는 루트 옵션에서 정한다.
 
+### 2.1 Spot을 닫을 때
+
+**Framework는 그 Spot이 맡긴 worker 작업이 모두 끝난 뒤에 `OnClosing`을 호출한다.** 호출에 건 timeout이 지나 handler가 먼저
+돌아왔어도 같다. 그래서 `OnClosing`에서는 worker가 쓰던 연결이나 파일을 안전하게 닫을 수 있다.
+
+끝나지 않는 작업이 있으면 그 Spot은 닫히지 않는다. 계속 도는 작업을 worker에 맡기고 `OnClosing`에서 멈추게 하면 안 된다. 작업이
+끝나야 `OnClosing`이 불리기 때문이다. 이런 작업은 Spot을 닫기 전에 멈추고, 일정한 간격으로 되풀이하는 일은 timer로 만든다.
+
 ## 3. 실행권을 반납하는 종결자
 
 worker 호출을 어떤 종결자로 닫느냐가 **기다리는 동안 그 Spot의 실행권을 쥐고 있는지**를 정한다.

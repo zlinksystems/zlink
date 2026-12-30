@@ -1078,6 +1078,7 @@ result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
 result_t<void>
 actor_gateway_runtime_t::retire_bound_session_route (const actor_ref_t &actor_ref,
                                                      const zlink::routing_id_t &session_owner_node,
+                                                     std::uint64_t session_owner_generation,
                                                      const zlink::routing_id_t &session_rid,
                                                      std::uint64_t retired_binding_generation)
 {
@@ -1092,7 +1093,8 @@ actor_gateway_runtime_t::retire_bound_session_route (const actor_ref_t &actor_re
                                             "bound Session route is not current");
         }
         const auto &route = *found->second.bound_session_route;
-        if (route.node_rid.to_hex () != session_owner_node.to_hex () || !route.session_rid
+        if (route.node_generation != session_owner_generation
+            || route.node_rid.to_hex () != session_owner_node.to_hex () || !route.session_rid
             || route.session_rid->to_hex () != session_rid.to_hex ()
             || route.binding_generation != retired_binding_generation) {
             return result_t<void>::failure (framework_error_kind_t::invalid_operation,

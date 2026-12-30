@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.actors.ZLinkDeferredActorJoinHandlerScope
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -69,11 +70,19 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             received.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return dispatched.thenCompose(
-                ignored ->
-                        record.requestSequence().isPresent()
-                                ? reply
-                                : CompletableFuture.completedFuture(List.of()));
+        return dispatched
+                .handle(
+                        (ignored, error) -> {
+                            if (error != null && !reply.isDone()) {
+                                throw new CompletionException(unwrapCompletion(error));
+                            }
+                            return null;
+                        })
+                .thenCompose(
+                        ignored ->
+                                record.requestSequence().isPresent()
+                                        ? reply
+                                        : CompletableFuture.completedFuture(List.of()));
     }
 
     /**
@@ -317,6 +326,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     abstract CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail, Supplier<CompletionStage<Void>> operation);
 
+    abstract String meshName();
+
     CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail,
             Supplier<CompletionStage<Void>> operation,
@@ -410,6 +421,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                 pendingHeader ? headerPart : host.copyActorReceived(headerPart);
                         dispatches.add(
                                 host.replyActorDispatchError(
+                                        meshName(),
                                         context,
                                         packetHeader,
                                         headerCopy,
@@ -488,6 +500,11 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     Optional<ZLinkActor> localActor =
                             host.actorSessions().localActor(headerPart.actor().actorId());
                     if (localActor.isEmpty()) {
+                        // Cleanup may have removed the Actor while this ingress held its frames.
+                        if (followRelocatedActor(headerPart, bodyPart, requestAdmission)) {
+                            host.closePendingActorHeader(headerPart, pendingHeader);
+                            continue;
+                        }
                         // The closing runtime has ended the Actor of this notification.
                         boolean endedWithRuntime =
                                 ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
@@ -507,6 +524,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
                             if (endedWithRuntime) {
                                 host.replyDroppedActorDisconnect(
+                                        meshName(),
                                         context,
                                         packetHeader,
                                         headerCopy,
@@ -514,6 +532,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             } else {
                                 dispatches.add(
                                         host.replyActorDispatchError(
+                                                meshName(),
                                                 context,
                                                 packetHeader,
                                                 headerCopy,
@@ -586,10 +605,39 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         CompletableFuture.allOf(futures)
                 .whenComplete(
                         (done, failure) -> {
-                            if (failure == null) completion.complete(null);
-                            else completion.completeExceptionally(unwrapCompletion(failure));
+                            if (failure == null) {
+                                completion.complete(null);
+                                return;
+                            }
+                            // Only a single complete wire delivery has a relocation redirect.
+                            // Keep cancellation attached to the original dispatch stages.
+                            if (actorMessages.size() == 2
+                                    && ZLinkRelocatedOwnerFailure.matches(failure)) {
+                                try {
+                                    if (followRelocatedActor(
+                                            actorMessages.get(0),
+                                            actorMessages.get(1),
+                                            requestAdmission)) {
+                                        completion.complete(null);
+                                        return;
+                                    }
+                                } catch (RuntimeException relayFailure) {
+                                    completion.completeExceptionally(relayFailure);
+                                    return;
+                                }
+                            }
+                            completion.completeExceptionally(unwrapCompletion(failure));
                         });
         return completion;
+    }
+
+    private static boolean followRelocatedActor(
+            ZLinkBackendActorReceived header,
+            ZLinkBackendActorReceived body,
+            CompletableFuture<Void> requestAdmission) {
+        if (body == null || !header.tryRedirect(body.message())) return false;
+        if (requestAdmission != null) requestAdmission.complete(null);
+        return true;
     }
 
     final CompletionStage<Void> dispatchSpotRouteHandler(
@@ -864,6 +912,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             packet.actorRef().actorId(),
                             packet.handoffArrivalIndex());
         }
+        String meshName = meshName();
         CompletionStage<Optional<LocalActorReply>> dispatched =
                 packet.handoffArrivalIndex() == null
                         ? packet.acceptedJournalRecord() == null
@@ -895,6 +944,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 .thenCompose(
                         reply ->
                                 host.replyTransferredRequestDirect(
+                                                meshName,
                                                 packet.actorRef(),
                                                 packet.header(),
                                                 packet.replyRoute(),

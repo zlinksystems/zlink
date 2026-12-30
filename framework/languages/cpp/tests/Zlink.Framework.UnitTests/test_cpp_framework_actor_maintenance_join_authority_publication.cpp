@@ -165,8 +165,9 @@ TEST (ActorMaintenanceJoin, TargetRejectsChangedCoordinatorFence)
           std::string_view (changed) == "none" || std::string_view (changed) == "join";
         if (!join)
             EXPECT_EQ (adapter.observe_relocation (fence),
-                       accepted ? stateful::relocation_authority_t::unsettled
-                                : stateful::relocation_authority_t::source_preserved);
+                       baseline == original.store_version
+                         ? stateful::relocation_authority_t::unsettled
+                         : stateful::relocation_authority_t::source_preserved);
         const auto published =
           adapter.publish (source_ref, target_ref, target_owner, placement, "target-fence", 1, {},
                            baseline, join ? decltype (fence.relocation){} : fence.relocation,

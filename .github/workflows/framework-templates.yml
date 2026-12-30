@@ -458,6 +458,9 @@ jobs:
 
       # Fork code receives neither the trusted cache nor a save post step.
       # Register cache save before cache dance so extraction runs before saving.
+      # One cache entry per language: the key hashes every template of the language
+      # (framework/languages/<package>/templates/<lang>), not one template. The first
+      # job to finish saves the shared key; a later save of the same key only warns.
       - name: Restore main-owned Gradle caches
         if: matrix.package == 'java' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         id: gradle-cache
@@ -467,7 +470,7 @@ jobs:
             ${{ runner.temp }}/template-gradle/host/caches
             ${{ runner.temp }}/template-gradle/host/wrapper
             ${{ runner.temp }}/template-gradle/docker
-          key: template-gradle-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ matrix.lang }}-${{ hashFiles(format('{0}/**/*.gradle*', matrix.path), format('{0}/**/gradle-wrapper.properties', matrix.path), format('{0}/**/libs.versions.toml', matrix.path), 'scripts/ci/gradle/**') }}-v1
+          key: template-gradle-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ matrix.lang }}-${{ hashFiles(format('framework/languages/{0}/templates/{1}/**/*.gradle*', matrix.package, matrix.lang), format('framework/languages/{0}/templates/{1}/**/gradle-wrapper.properties', matrix.package, matrix.lang), format('framework/languages/{0}/templates/{1}/**/libs.versions.toml', matrix.package, matrix.lang), 'scripts/ci/gradle/**') }}-v2
           restore-keys: template-gradle-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ matrix.lang }}-
 
       - name: Create isolated template builder

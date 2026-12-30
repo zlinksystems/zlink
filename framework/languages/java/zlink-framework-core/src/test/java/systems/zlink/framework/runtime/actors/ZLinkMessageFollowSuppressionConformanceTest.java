@@ -102,9 +102,11 @@ final class ZLinkMessageFollowSuppressionConformanceTest {
                         ZLinkSpotKind.USER);
         handoff.retain(
                 "actor-17",
+                "first",
                 new ZLinkBackendActorRef(RoutingId.from("source"), "actor-17", 31),
                 new ZLinkBackendActorRef(RoutingId.from("target"), "actor-17", 31),
                 targetAddress,
+                "second",
                 sourceRoute,
                 targetRoute,
                 Duration.ofMinutes(1),
@@ -175,9 +177,11 @@ final class ZLinkMessageFollowSuppressionConformanceTest {
                         ZLinkSpotKind.USER);
         handoff.retain(
                 "actor-17",
+                "first",
                 new ZLinkBackendActorRef(RoutingId.from("source"), "actor-17", 31),
                 new ZLinkBackendActorRef(target.targetNodeRid(), "actor-17", 31),
                 address,
+                "second",
                 route("source", 2, 41, 51),
                 target,
                 duration,

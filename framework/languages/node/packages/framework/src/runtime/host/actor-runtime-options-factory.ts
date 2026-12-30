@@ -69,6 +69,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   ) => ZLinkRemoteBoundSessionTarget | undefined;
   readonly meshCompletions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly notifyEntrySpotActorCreated: (
+    meshName: string,
     nodeRid: RoutingId,
     actor: ZLinkActor,
     createRequest: ZLinkMessage,
@@ -116,6 +117,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'messageSerializers'
     | 'nativeActorNode'
     | 'nativeActorNodeProvider'
+    | 'sessionBindingNode'
     | 'projectBoundSession'
     | 'nativeActorCompletionTableProvider'
     | 'actorCreatedNodeRidProvider'
@@ -142,14 +144,15 @@ export class ZLinkActorRuntimeOptionsFactory {
         readonly projection: ZLinkRemoteBoundSessionTarget;
       }
     >();
+    const sessionBindingNode = (meshName?: string) =>
+      meshName === undefined
+        ? this.options.primaryMeshNodeOrUndefined()
+        : this.options.meshNode(meshName);
     const projectBoundSession = (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ): ZLinkRemoteBoundSessionTarget | null | undefined | typeof unresolvedSessionRoute => {
-      const node =
-        meshName === undefined
-          ? this.options.primaryMeshNodeOrUndefined()
-          : this.options.meshNode(meshName);
+      const node = sessionBindingNode(meshName);
       // An absent port identifies a backend without the native Session registry.
       if (node?.actorSessionBinding === undefined) return undefined;
       const binding = node.actorSessionBinding(actor);
@@ -211,12 +214,12 @@ export class ZLinkActorRuntimeOptionsFactory {
         },
         localEntryJoin: this.options.notifyEntrySpotActorJoined,
         reportSourceLeaveError: this.options.reportPostCommitError,
-        localSourceLeave: async (actor, spotId, signal) => {
+        localSourceLeave: async (actor, spotId, signal, joined) => {
           if (spotId === undefined) return this.options.notifyEntrySpotActorLeft(actor, signal);
           const manager = this.options.spotManager();
           if (manager === undefined)
             throw new Error('Actor Spot membership runtime is not started.');
-          return manager.notifyActorLeftAfterTransfer(spotId, actor, signal);
+          return manager.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
         },
         postCommitErrorReporter: this.options.reportPostCommitError,
         onAcceptedJoinCompletionFailure: (actor, error) => {
@@ -245,6 +248,7 @@ export class ZLinkActorRuntimeOptionsFactory {
       metrics: this.options.metrics,
       admission: this.options.admission,
       nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
+      sessionBindingNode,
       projectBoundSession: (actor, meshName) => {
         const projection = projectBoundSession(actor, meshName);
         return projection === unresolvedSessionRoute ? null : projection;
@@ -332,7 +336,13 @@ export class ZLinkActorRuntimeOptionsFactory {
       },
       actorCreatedNotifier: (nodeRid, actor, createRequest, signal) => {
         this.options.forgetDestroyedActorRef(actor.context.actorId);
-        return this.options.notifyEntrySpotActorCreated(nodeRid, actor, createRequest, signal);
+        return this.options.notifyEntrySpotActorCreated(
+          actor.context.meshName,
+          nodeRid,
+          actor,
+          createRequest,
+          signal
+        );
       },
       discardActorActivation: this.options.discardActorActivation,
       actorDestroyedCleanup: async (actorId) => {

@@ -1244,32 +1244,33 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Consumer<T> discardReply,
             Function<Throwable, Throwable> mapFailure,
             ZLinkServiceOperationRegistry.Operation<T> completion) {
+        var operationOwner = completion.registeredOwner();
+        if (operationOwner == null) return CompletableFuture.completedFuture(false);
         var decoder = completion.requestProgress().replyDecoder(decodeReply);
-        return operationRegistry()
-                .<T>submitRegistered(
-                        completion.id(),
-                        terminal -> {
-                            long requestId = nextActorRequestSequence.getAndIncrement();
-                            owner.registerActorRelocationReply(
-                                    completion, requestId, decoder, mapFailure);
-                            var physical =
-                                    dispatchLocalActorRequest(
-                                            dispatch, requestAdmission, completion, requestId);
-                            physical.whenComplete(
-                                    (messages, failure) -> {
-                                        if (failure != null)
-                                            terminal.accept(null, mapFailure.apply(failure));
-                                        else {
-                                            try {
-                                                terminal.accept(decoder.apply(messages), null);
-                                            } catch (RuntimeException | Error error) {
-                                                terminal.accept(null, mapFailure.apply(error));
-                                            }
-                                        }
-                                    });
-                            return physical;
-                        },
-                        discardReply);
+        return operationOwner.<T>submitRegistered(
+                completion.id(),
+                terminal -> {
+                    long requestId = nextActorRequestSequence.getAndIncrement();
+                    owner.registerActorRelocationReply(
+                            operationOwner, completion, requestId, decoder, mapFailure);
+                    var physical =
+                            dispatchLocalActorRequest(
+                                    dispatch, requestAdmission, completion, requestId);
+                    physical.whenComplete(
+                            (messages, failure) -> {
+                                if (failure != null)
+                                    terminal.accept(null, mapFailure.apply(failure));
+                                else {
+                                    try {
+                                        terminal.accept(decoder.apply(messages), null);
+                                    } catch (RuntimeException | Error error) {
+                                        terminal.accept(null, mapFailure.apply(error));
+                                    }
+                                }
+                            });
+                    return physical;
+                },
+                discardReply);
     }
 
     private CompletionStage<List<Message>> dispatchLocalActorRequest(
@@ -2164,18 +2165,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 new AuthorityFence(authorityOwnerGeneration, ownerLeaseGeneration));
     }
 
-    long spotAuthorityOwnerGeneration(
-            RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.authorityOwnerGeneration();
+    AuthorityFence spotAuthority(RoutingId targetNodeRid, String spotId, long objectGeneration) {
+        return spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
     }
 
-    long spotAuthorityOwnerLeaseGeneration(
+    long spotAuthorityOwnerGeneration(
             RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.ownerLeaseGeneration();
+        AuthorityFence fence = spotAuthority(targetNodeRid, spotId, objectGeneration);
+        return fence == null ? 0L : fence.authorityOwnerGeneration();
     }
 
     void forgetSpotAuthority(
@@ -3271,6 +3268,25 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
         StreamBinding current = streamBindings.get(actor.actorId());
+        if (current == null && isCurrentActor(actor)) {
+            CompletionStage<Void> local =
+                    retireLocalSession(sessionRid, actor, bindingGeneration)
+                            .thenCompose(
+                                    retired -> {
+                                        if (retired) return CompletableFuture.completedFuture(null);
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException(
+                                                        "STREAM session binding is stale"));
+                                    });
+            if (requestAdmission != null) {
+                local.whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) requestAdmission.complete(null);
+                            else requestAdmission.completeExceptionally(failure);
+                        });
+            }
+            return local;
+        }
         if (current == null
                 || !current.sessionRid().equals(sessionRid)
                 || !current.actor().equals(actor)
@@ -3423,6 +3439,19 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                     bindingGeneration)
                                     && removeActorBinding(actor.actorId(), current));
                 });
+    }
+
+    @Override
+    public void retireDisconnectedSession(ZLinkBackendActorRef actor, BoundSessionRoute expected) {
+        var entry = actorBindings.get(actor.actorId());
+        if (entry != null
+                && entry.binding().actor().equals(actor)
+                && entry.binding()
+                        .route()
+                        .sessionBindingIdentity()
+                        .equals(expected.sessionBindingIdentity())) {
+            removeActorBinding(actor.actorId(), entry);
+        }
     }
 
     private boolean removeActorBinding(String actorId, BindingEntry entry) {
@@ -3836,7 +3865,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private CompletionStage<Void> removeStreamBinding(
+    CompletionStage<Void> removeStreamBinding(
             RoutingId sessionRid,
             ZLinkBackendActorRef actor,
             long bindingGeneration,
@@ -5040,14 +5069,13 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
+        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         ZLinkJavaRawSpot target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
         if (target == null) {
-            return forwardOrResolveLocalSpotSend(
-                    source, targetSpotId, targetGeneration, metadata, parts);
+            return forwardOrResolveLocalSpotSend(header, targetSpotId, metadata, parts);
         }
         WireRecord acceptedRecord =
-                owner.encodeLocalSpotAccepted(
-                        source.spotId(), targetSpotId, targetGeneration, metadata, parts, null);
+                header == null ? null : owner.encodeLocalSpotAccepted(header, metadata, parts);
         var localReceived =
                 new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
@@ -5066,21 +5094,18 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         failure ->
                                 ZLinkRelocatedOwnerFailure.matches(failure)
                                         ? forwardOrResolveLocalSpotSend(
-                                                source,
+                                                header,
                                                 targetSpotId,
-                                                targetGeneration,
                                                 metadata,
                                                 localReceived.parts())
                                         : CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<Void> forwardOrResolveLocalSpotSend(
-            ZLinkJavaRawSpot source,
+            ZLinkServiceM6BWireCodec.SpotMessage header,
             String targetSpotId,
-            long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
-        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         CompletableFuture<Void> completion = new CompletableFuture<>();
         if (tryForwardSpot(
                 header,
@@ -5453,7 +5478,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
+    record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
             implements ActorAuthority {}
 
     private record RemoteActorAuthority(

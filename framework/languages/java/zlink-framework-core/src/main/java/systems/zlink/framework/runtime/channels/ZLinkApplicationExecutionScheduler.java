@@ -63,12 +63,37 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     final class Owner {
+        private final RunningCalls running = new RunningCalls();
+
+        void expire() {
+            RunningCalls.Call[] active;
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                running.expired = true;
+                active = running.slots.toArray(RunningCalls.Call[]::new);
+            }
+            sealClosingAdmission();
+            for (var call : active) call.cancelCoroutine();
+        }
+
+        void collectRunning(java.util.List<String> items, String name) {
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                running.collect(items, name);
+            }
+        }
+
         private final ArrayDeque<ScheduledRecord> pending = new ArrayDeque<>();
         private boolean closingAdmissionSealed;
 
         CompletionStage<Void> enqueue(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
-            var record = offer(operation, admission);
+            return enqueue(operation, admission, null);
+        }
+
+        CompletionStage<Void> enqueue(
+                Supplier<CompletionStage<Void>> operation,
+                CompletableFuture<Void> admission,
+                String packetName) {
+            var record = offer(operation, admission, packetName);
             if (record != null) return record.result;
             var failure = new RejectedExecutionException("application owner admission is sealed");
             if (admission != null) admission.completeExceptionally(failure);
@@ -76,7 +101,12 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         CompletionStage<Void> tryEnqueue(Supplier<CompletionStage<Void>> operation) {
-            var record = offer(operation, null);
+            return tryEnqueue(operation, null);
+        }
+
+        CompletionStage<Void> tryEnqueue(
+                Supplier<CompletionStage<Void>> operation, String packetName) {
+            var record = offer(operation, null, packetName);
             return record == null ? null : record.result;
         }
 
@@ -134,12 +164,15 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         private Record offer(
-                Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
+                Supplier<CompletionStage<Void>> operation,
+                CompletableFuture<Void> admission,
+                String packetName) {
             Record record;
             Slot wake;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return null;
                 record = new Record(operation, executor);
+                record.result.packetName = packetName;
                 if (pending.isEmpty()) ready.addLast(this);
                 pending.addLast(record);
                 wake = reserveOneLocked();
@@ -162,6 +195,7 @@ final class ZLinkApplicationExecutionScheduler {
         if (ready.isEmpty()) return null;
         Owner owner = ready.removeFirst();
         ScheduledRecord record = owner.pending.removeFirst();
+        owner.running.reserve(record);
         if (!owner.pending.isEmpty()) ready.addLast(owner);
         return record;
     }
@@ -185,8 +219,15 @@ final class ZLinkApplicationExecutionScheduler {
         @Override
         public void run() {
             long started = System.nanoTime();
+            long now = started;
             do {
-                record.run();
+                if (record.start(now)) record.run();
+                else
+                    record.finish(
+                            new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                            .SHUTTING_DOWN,
+                                    "Host is shutting down"));
                 synchronized (ZLinkApplicationExecutionScheduler.this) {
                     record = takeLocked();
                     if (record == null) {
@@ -194,7 +235,7 @@ final class ZLinkApplicationExecutionScheduler {
                         return;
                     }
                 }
-            } while (System.nanoTime() - started
+            } while ((now = System.nanoTime()) - started
                     < ZLinkSerialExecutionQueue.DEFAULT_OWNER_TIME_BUDGET.toNanos());
             submit();
         }
@@ -229,10 +270,133 @@ final class ZLinkApplicationExecutionScheduler {
     private static final java.util.logging.Logger CALLBACK_LOG =
             java.util.logging.Logger.getLogger(ZLinkSerialExecutionQueue.class.getName());
 
-    interface ScheduledRecord {
-        void run();
+    // Reservation and observation run under the scheduler monitor. Completion can
+    // happen on any thread. Only the current claim may release a reused slot.
+    private static final class RunningCalls {
+        private volatile boolean expired;
 
-        void finish(Throwable failure);
+        private final class Call extends AtomicReference<ScheduledRecord> {
+            boolean start(long now) {
+                if (expired) return false;
+                started = now;
+                return true;
+            }
+
+            // Only coroutine handlers install a cancellation action. The hook lives on the
+            // reusable slot, and is detached before the coroutine completes its stage.
+            private Runnable cancellation;
+
+            ZLinkSuspendInvocationContext.Scope onShutdown(ScheduledRecord owner, Runnable cancel) {
+                synchronized (this) {
+                    if (get() == owner && !expired) {
+                        cancellation = cancel;
+                        return () -> detach(cancel);
+                    }
+                }
+                cancel.run();
+                return () -> {};
+            }
+
+            private synchronized void detach(Runnable cancel) {
+                if (cancellation == cancel) cancellation = null;
+            }
+
+            void cancelCoroutine() {
+                Runnable cancel;
+                synchronized (this) {
+                    cancel = cancellation;
+                    cancellation = null;
+                }
+                if (cancel != null) Thread.startVirtualThread(cancel);
+            }
+
+            final Executor executor;
+            volatile long started;
+
+            Call(Executor executor) {
+                this.executor = executor;
+            }
+        }
+
+        private final java.util.ArrayList<Call> slots = new java.util.ArrayList<>();
+        private int cursor;
+
+        void reserve(ScheduledRecord record) {
+            for (int remaining = slots.size(); remaining > 0; --remaining) {
+                if (cursor == slots.size()) cursor = 0;
+                var slot = slots.get(cursor++);
+                if (slot.get() == null) {
+                    claim(slot, record);
+                    return;
+                }
+            }
+            var slot = new Call(record.executor());
+            slots.add(slot);
+            claim(slot, record);
+        }
+
+        private void claim(Call slot, ScheduledRecord record) {
+            slot.started = 0;
+            slot.setPlain(record);
+            record.execution = slot;
+        }
+
+        void collect(java.util.List<String> items, String name) {
+            for (var slot : slots) {
+                long start = slot.started;
+                var record = slot.get();
+                if (start == 0 || record == null) continue;
+                String packet =
+                        record instanceof ChannelRecord channel
+                                ? channel.packetName()
+                                : ((Record) record).result.packetName;
+                items.add(
+                        "host handler "
+                                + name
+                                + (packet == null ? "" : " " + packet)
+                                + " "
+                                + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                        System.nanoTime() - start)
+                                + "ms");
+            }
+        }
+    }
+
+    abstract static class ScheduledRecord {
+        // Before admission the record holds its executor. A claimed slot carries
+        // the same executor through any asynchronous continuations.
+        private Object execution;
+
+        ScheduledRecord(Executor executor) {
+            execution = executor;
+        }
+
+        public final ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
+            return execution instanceof RunningCalls.Call call
+                    ? call.onShutdown(this, cancel)
+                    : () -> {};
+        }
+
+        final Executor executor() {
+            return execution instanceof RunningCalls.Call call
+                    ? call.executor
+                    : (Executor) execution;
+        }
+
+        final boolean start(long now) {
+            return !(execution instanceof RunningCalls.Call call) || call.start(now);
+        }
+
+        final void returned() {
+            if (execution instanceof RunningCalls.Call call && call.compareAndSet(this, null))
+                execution = call.executor;
+        }
+
+        abstract void run();
+
+        abstract void finish(Throwable failure);
     }
 
     @FunctionalInterface
@@ -241,9 +405,8 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     /** Direct ClientServer record owning Received, Permit, and lock-free drain release. */
-    static final class ChannelRecord
-            implements ScheduledRecord,
-                    ZLinkSuspendInvocationContext.ApplicationTurn,
+    static final class ChannelRecord extends ScheduledRecord
+            implements ZLinkSuspendInvocationContext.ApplicationTurn,
                     ZLinkApplicationJobContext.DirectPermit,
                     ZLinkClientServerReplyQueue.Origin {
         private static final VarHandle RECEIVED;
@@ -272,14 +435,13 @@ final class ZLinkApplicationExecutionScheduler {
 
         private final Function<ChannelRecord, CompletionStage<Void>> operation;
         private final FailureHandler onFailure;
-        private final Executor executor;
         private final String drainMesh;
         private volatile Received received;
         private volatile ZLinkApplicationJobQueue.Permit permit;
         private volatile ZLinkMeshDrainCoordinator drains;
         private volatile boolean replyAttempted;
-        private volatile ZLinkChannelEnvelope.Header replyHeader;
         private volatile String packetName;
+        private volatile ZLinkChannelEnvelope.Header replyHeader;
         // Set by the receive owner before the record is offered.
         private ZLinkClientServerReplyQueue.Connection connection;
         private ZLinkClientServerReplyQueue.Arrival arrival;
@@ -293,11 +455,11 @@ final class ZLinkApplicationExecutionScheduler {
                 Executor executor,
                 Function<ChannelRecord, CompletionStage<Void>> operation,
                 FailureHandler onFailure) {
+            super(executor);
             this.received = received;
             this.permit = permit;
             this.drains = drains;
             this.drainMesh = drainMesh;
-            this.executor = executor;
             this.operation = operation;
             this.onFailure = onFailure;
         }
@@ -341,7 +503,11 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         boolean tryBeginReply() {
-            return REPLY_ATTEMPTED.compareAndSet(this, false, true);
+            if (!REPLY_ATTEMPTED.compareAndSet(this, false, true)) {
+                return false;
+            }
+            releasePermit();
+            return true;
         }
 
         @Override
@@ -385,6 +551,7 @@ final class ZLinkApplicationExecutionScheduler {
 
         @Override
         public void finish(Throwable failure) {
+            returned();
             try {
                 releasePermit();
             } finally {
@@ -429,7 +596,7 @@ final class ZLinkApplicationExecutionScheduler {
         public void execute(Runnable command) {
             java.util.Objects.requireNonNull(command, "command");
             ZLinkExecutionSubmission.submit(
-                    executor,
+                    executor(),
                     () -> {
                         try {
                             call(
@@ -460,7 +627,7 @@ final class ZLinkApplicationExecutionScheduler {
             stage.whenComplete(
                     (value, failure) ->
                             ZLinkExecutionSubmission.submit(
-                                    executor,
+                                    executor(),
                                     () -> {
                                         try {
                                             call(
@@ -479,19 +646,22 @@ final class ZLinkApplicationExecutionScheduler {
         }
     }
 
-    static final class Record
-            implements ScheduledRecord, ZLinkSuspendInvocationContext.ApplicationTurn {
+    static final class Record extends ScheduledRecord
+            implements ZLinkSuspendInvocationContext.ApplicationTurn {
         final Supplier<CompletionStage<Void>> operation;
-        private final CompletableFuture<Void> result = new CompletableFuture<>();
+
+        private static final class DispatchResult extends CompletableFuture<Void> {
+            String packetName;
+        }
+
+        private final DispatchResult result = new DispatchResult();
         private final ZLinkApplicationJobContext.QueuedOwnership ownership =
                 ZLinkApplicationJobContext.transferQueuedOwnership();
         private final ZLinkFlowContext.State flow = ZLinkFlowContext.current();
 
-        private final Executor executor;
-
         Record(Supplier<CompletionStage<Void>> operation, Executor executor) {
+            super(executor);
             this.operation = java.util.Objects.requireNonNull(operation);
-            this.executor = executor;
         }
 
         @Override
@@ -515,6 +685,8 @@ final class ZLinkApplicationExecutionScheduler {
 
         @Override
         public void finish(Throwable failure) {
+            returned();
+            result.packetName = null;
             if (ownership != null) ownership.close();
             if (failure == null) result.complete(null);
             else result.completeExceptionally(failure);
@@ -542,7 +714,7 @@ final class ZLinkApplicationExecutionScheduler {
         public void execute(Runnable command) {
             java.util.Objects.requireNonNull(command, "command");
             ZLinkExecutionSubmission.submit(
-                    executor,
+                    executor(),
                     () -> {
                         try {
                             call(
@@ -573,7 +745,7 @@ final class ZLinkApplicationExecutionScheduler {
             stage.whenComplete(
                     (value, failure) ->
                             ZLinkExecutionSubmission.submit(
-                                    executor,
+                                    executor(),
                                     () -> {
                                         try {
                                             call(

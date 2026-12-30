@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
@@ -52,6 +53,27 @@ public final class ZLinkSerialExecutionQueue {
     static {
         ZLinkSpotCloseCallAccess.registerAccess(
                 new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
+                    @Override
+                    public CompletionStage<Void> awaitWorkers(ZLinkWorkerPool pool) {
+                        return pool.awaitWorkers();
+                    }
+
+                    @Override
+                    public void collectWorkers(ZLinkWorkerPool pool, List<String> items) {
+                        pool.collectRunning(items);
+                    }
+
+                    @Override
+                    public void collectRunning(
+                            ZLinkSerialExecutionQueue queue, List<String> items, String owner) {
+                        var active = queue.active;
+                        var lifecycle = queue.suspendedLifecycle;
+                        if (active != null) active.turnOrigin().describe(items, owner);
+                        if (lifecycle != null
+                                && (active == null || active.turnOrigin() != lifecycle))
+                            lifecycle.describe(items, owner);
+                    }
+
                     public CompletionStage<Void> enqueueMessage(
                             ZLinkSerialExecutionQueue queue,
                             Object message,
@@ -179,6 +201,25 @@ public final class ZLinkSerialExecutionQueue {
                             ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> operation) {
                         return queue.enqueueClosing(operation);
+                    }
+
+                    public void closeInfrastructure(
+                            ZLinkSerialExecutionQueue infrastructure,
+                            ZLinkSerialExecutionQueue owner) {
+                        // An arrival may still be waiting to publish to the Spot's application
+                        // queue.
+                        if (relocated(owner)) {
+                            synchronized (infrastructure) {
+                                infrastructure.relocated = true;
+                            }
+                        }
+                        infrastructure.close();
+                    }
+
+                    public boolean relocated(ZLinkSerialExecutionQueue queue) {
+                        synchronized (queue) {
+                            return queue.relocated;
+                        }
                     }
 
                     public boolean relocating(ZLinkSerialExecutionQueue queue) {
@@ -772,6 +813,9 @@ public final class ZLinkSerialExecutionQueue {
             Predicate<Object> retains,
             ZLinkFrameworkErrorKind sealedKind,
             boolean rejectRelocated) {
+        // RelocationOut cleanup can also seal the queue. The old owner still owes Message Follow.
+        if (rejectRelocated && relocated)
+            return CompletableFuture.failedFuture(new RelocatedOwnerException());
         LifecycleTransition transition = lifecycleTransitionLocked();
         boolean closing = transition != null && transition.committed.getAsBoolean();
         boolean retainedMessage =
@@ -798,9 +842,7 @@ public final class ZLinkSerialExecutionQueue {
                                             ? ZLinkFrameworkErrorKind.UNAVAILABLE
                                             : sealedKind));
         }
-        return rejectRelocated && relocated
-                ? CompletableFuture.failedFuture(new RelocatedOwnerException())
-                : null;
+        return null;
     }
 
     private LifecycleTransition lifecycleTransitionLocked() {
@@ -1742,7 +1784,8 @@ public final class ZLinkSerialExecutionQueue {
                         null,
                         Lane.LIFECYCLE,
                         false,
-                        admission);
+                        admission,
+                        !(lanePolicy instanceof ZLinkExecutionLanePolicy.Session));
         incrementOutstanding();
         if (relocation != null) {
             holdRelocationEntry(entry);
@@ -1808,7 +1851,9 @@ public final class ZLinkSerialExecutionQueue {
                         ZLinkFlowContext.current(),
                         null,
                         Lane.LIFECYCLE,
-                        false);
+                        false,
+                        null,
+                        !(lanePolicy instanceof ZLinkExecutionLanePolicy.Session));
         incrementOutstanding();
         publish(entry);
         return new EnqueueResult(entry, requestDrainLocked(entry));
@@ -2635,6 +2680,7 @@ public final class ZLinkSerialExecutionQueue {
         if (entry == null) {
             return null;
         }
+        if (!entry.continuation) entry.started = System.nanoTime();
         active = entry;
         if (turnClaimedAtNanos == 0) {
             turnClaimedAtNanos = System.nanoTime();
@@ -3666,8 +3712,32 @@ public final class ZLinkSerialExecutionQueue {
 
     private static final class SerialTurnCarrier
             implements systems.zlink.framework.runtime.internal.handlers
-                    .ZLinkSuspendInvocationContext.YieldAdmission {
+                            .ZLinkSuspendInvocationContext.YieldAdmission,
+                    ZLinkSuspendInvocationContext.ShutdownSource {
         private volatile SerialTurn turn;
+
+        private ZLinkSuspendInvocationContext.ShutdownSource shutdownSource() {
+            var current = turn;
+            return current != null
+                            && current.queue.executor
+                                    instanceof ZLinkSuspendInvocationContext.ShutdownSource source
+                    ? source
+                    : null;
+        }
+
+        @Override
+        public boolean shutdownStarted() {
+            var source = shutdownSource();
+            return source != null && source.shutdownStarted();
+        }
+
+        @Override
+        public ZLinkSuspendInvocationContext.Scope onShutdown(
+                Runnable cancel,
+                java.util.function.Supplier<ZLinkSuspendInvocationContext.ShutdownSignal> signal) {
+            var source = shutdownSource();
+            return source == null ? () -> {} : source.onShutdown(cancel, signal);
+        }
 
         @Override
         public void requireYieldAllowed(String operation) {
@@ -3941,6 +4011,30 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     static final class Entry implements ZLinkHandlerTurn {
+        private long started;
+
+        private void describe(List<String> items, String owner) {
+            if (result.isDone() || started == 0) return;
+            var payload = message;
+            var callback = operation;
+            String name =
+                    payload != null
+                            ? payload.getClass().getSimpleName()
+                            : callback != null
+                                    ? callback.getClass().getName()
+                                    : Long.toString(sequence);
+            items.add(
+                    owner
+                            + " "
+                            + lane
+                            + " "
+                            + name
+                            + " "
+                            + java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                    System.nanoTime() - started)
+                            + "ms");
+        }
+
         private final long sequence;
         private volatile boolean yieldAdmitted;
         private WireRecord record;
@@ -4006,6 +4100,33 @@ public final class ZLinkSerialExecutionQueue {
                 RelocationBoundary relocationBoundary,
                 Lane lane,
                 boolean continuation,
+                CompletableFuture<Void> admission,
+                boolean transferPermit) {
+            this(
+                    sequence,
+                    record,
+                    null,
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission,
+                    transferPermit);
+        }
+
+        private Entry(
+                long sequence,
+                WireRecord record,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> result,
+                ZLinkFlowContext.State flow,
+                RelocationBoundary relocationBoundary,
+                Lane lane,
+                boolean continuation,
                 CompletableFuture<Void> admission) {
             this(
                     sequence,
@@ -4033,12 +4154,41 @@ public final class ZLinkSerialExecutionQueue {
                 Lane lane,
                 boolean continuation,
                 CompletableFuture<Void> admission) {
+            this(
+                    sequence,
+                    record,
+                    lazyRecord,
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission,
+                    true);
+        }
+
+        private Entry(
+                long sequence,
+                WireRecord record,
+                Supplier<WireRecord> lazyRecord,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> result,
+                ZLinkFlowContext.State flow,
+                RelocationBoundary relocationBoundary,
+                Lane lane,
+                boolean continuation,
+                CompletableFuture<Void> admission,
+                boolean transferPermit) {
             this.sequence = sequence;
             this.record = record;
             this.lazyRecord = lazyRecord;
             this.operation = operation;
             this.relocationRelease = relocationRelease;
-            this.applicationJobOwnership = ZLinkApplicationJobContext.transferQueuedOwnership();
+            this.applicationJobOwnership =
+                    transferPermit ? ZLinkApplicationJobContext.transferQueuedOwnership() : null;
             this.result = result == null ? acceptedResult() : result;
             this.admission = admission;
             this.flow = flow;

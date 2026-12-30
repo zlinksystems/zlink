@@ -4,6 +4,7 @@
 #include "../../framework/src/runtime/host/app_test_access.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -24,7 +25,11 @@ struct ws_shutdown_probe_t
     std::promise<zlink::framework::stream_t> entered;
     std::vector<std::string> callbacks;
     std::optional<zlink::framework::framework_error_kind_t> await_error;
-    bool destroyed = false;
+    std::promise<void> cancelling;
+    std::shared_future<void> resume;
+    std::atomic_bool returned{false};
+    std::atomic_bool retired_early{false};
+    std::atomic_bool destroyed{false};
 };
 
 struct shutdown_log_t
@@ -48,18 +53,28 @@ class ws_shutdown_session_t final : public zlink::framework::packet_stream_sessi
     {
     }
 
-    ~ws_shutdown_session_t () override { _probe->destroyed = true; }
+    ~ws_shutdown_session_t () override
+    {
+        _probe->retired_early = !_probe->returned.load ();
+        _probe->destroyed = true;
+    }
 
     zlink::framework::task_t<void> on_connected (zlink::framework::stream_t &stream) override
     {
-        _probe->entered.set_value (stream);
+        const auto probe = _probe;
+        probe->entered.set_value (stream);
         try {
-            co_await _probe->release.task ();
-            _probe->callbacks.emplace_back ("connected");
+            co_await probe->release.task ();
+            probe->callbacks.emplace_back ("connected");
         }
         catch (const zlink::framework::framework_exception_t &error) {
-            _probe->await_error = error.kind ();
+            if (probe->resume.valid ()) {
+                probe->cancelling.set_value ();
+                probe->resume.wait ();
+            }
+            probe->await_error = error.kind ();
         }
+        probe->returned = true;
     }
 
     zlink::framework::task_t<void> on_disconnected (zlink::framework::stream_t &) override
@@ -87,13 +102,16 @@ class ws_shutdown_session_t final : public zlink::framework::packet_stream_sessi
     std::shared_ptr<ws_shutdown_probe_t> _probe;
 };
 
-int ws_session_shutdown (bool force)
+int ws_session_shutdown (bool force, bool check_order = false)
 {
     using namespace zlink::framework;
     using namespace std::chrono_literals;
     // Only the forced case runs to its deadline.
     const std::chrono::milliseconds deadline = force ? 300ms : 2000ms;
     auto probe = std::make_shared<ws_shutdown_probe_t> ();
+    std::promise<void> resume;
+    if (check_order)
+        probe->resume = resume.get_future ().share ();
     auto entered = probe->entered.get_future ();
     auto app = std::make_unique<app_t> (app_t::create ());
     app->advanced ().services ().add_factory<ws_shutdown_session_t> (
@@ -181,14 +199,30 @@ int ws_session_shutdown (bool force)
         || (force && !detail::app_test_access_t::telemetry_registered (*app)))
         return fail_setup ();
 
+    std::promise<void> retired;
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (check_order)
+        detail::app_test_access_t::stream_retirement.store (&retired);
+#endif
     auto shutdown = app->shutdown (deadline);
+    bool order_ok = true;
+    if (check_order) {
+        order_ok = probe->cancelling.get_future ().wait_for (5s) == std::future_status::ready;
+        (void) client.close ();
+        order_ok = order_ok && retired.get_future ().wait_for (5s) == std::future_status::ready
+                   && !probe->destroyed && !shutdown.await_ready ();
+        resume.set_value ();
+    }
     if (!force)
         probe->release.complete (result_t<void>::success ());
-    auto result = shutdown.result_for (deadline + 500ms);
+    auto result = shutdown.result_for (deadline + 5s);
     const bool lease_released = force && !detail::app_test_access_t::telemetry_registered (*app);
     const auto retirement_observed = std::chrono::system_clock::now ();
     const bool sink_waiting = shutdown_log_delivered.wait_for (0ms) == std::future_status::timeout;
     resume_delivery.set_value ();
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    detail::app_test_access_t::stream_retirement.store (nullptr);
+#endif
     if (!result) {
         std::cerr << "WS shutdown still pending after watchdog (deadline=" << deadline.count ()
                   << " ms)\n";
@@ -222,14 +256,17 @@ int ws_session_shutdown (bool force)
     const bool send_ok = !force
                          || (late_send && !*late_send
                              && late_send->error_kind () == framework_error_kind_t::shutting_down);
-    const bool transport_ok = transport_closed.wait_for (2s) == std::future_status::ready;
+    const bool transport_ok =
+      check_order || transport_closed.wait_for (2s) == std::future_status::ready;
     if (!*result || result->value ().outcome != expected_outcome
         || result->value ().reason != expected_reason || exit != 0 || !callbacks_ok || !send_ok
-        || !transport_ok || !probe->destroyed || !source_completed) {
+        || !transport_ok || !probe->destroyed || probe->retired_early || !order_ok
+        || !source_completed) {
         std::cerr << "WS shutdown contract failed: force=" << force << " result=" << bool (*result)
                   << " exit=" << exit << " callbacks=" << probe->callbacks.size ()
                   << " await_cancelled=" << probe->await_error.has_value ()
                   << " late_send=" << send_ok << " transport_closed=" << transport_ok
+                  << " order=" << order_ok << " returned_before_close=" << !probe->retired_early
                   << " session_destroyed=" << probe->destroyed
                   << " source_completed=" << source_completed << '\n';
         return 3;
@@ -271,6 +308,10 @@ int main (int argc, char **argv)
     zlink::framework::completion_owner_t completion_owner;
     if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-force")
         return ws_session_shutdown (true);
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-order")
+        return ws_session_shutdown (true, true);
+#endif
     if (argc == 2 && std::string_view (argv[1]) == "--ws-shutdown-drain")
         return ws_session_shutdown (false);
     return 1;

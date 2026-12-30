@@ -135,6 +135,7 @@ export function committedActorOwnerFence(
     );
   }
   return ownerFence({
+    meshName: authority.allocation.descriptor.meshName,
     ownerId: authority.ownerId,
     ownerLeaseGeneration: authority.ownerLeaseGeneration,
     nodeRid: String(authority.allocation.descriptor.rid),
@@ -1224,10 +1225,6 @@ export class ZLinkActorTransferRuntime {
   }
 
   async openRoutedActorSession(_actor: ZLinkActor): Promise<void> {}
-
-  actorEntryNodeRid(actor: ZLinkActor): RoutingId | undefined {
-    return this.options.actorManager()?.getState(actor.context.actorId)?.entryNodeRid;
-  }
 
   private requireActorManager(message: string): ZLinkActorTransferRuntimeActorManager {
     const actorManager = this.options.actorManager();

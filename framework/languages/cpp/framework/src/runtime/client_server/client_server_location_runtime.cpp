@@ -847,8 +847,6 @@ bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
         for (const auto &server : live_servers ()) {
             if (handlers_ended)
                 replies_sent = server->wait_for_replies_until (deadline) && replies_sent;
-            else
-                server->finish_replies ();
         }
         return handlers_ended && replies_sent;
     }

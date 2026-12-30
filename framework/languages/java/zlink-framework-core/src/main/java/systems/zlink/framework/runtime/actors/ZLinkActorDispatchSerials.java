@@ -1782,8 +1782,7 @@ final class ZLinkActorDispatchSerials {
                             // through Message Follow (routing spec §2.5), and complete admission
                             // only after the relay accepts the frames.
                             try {
-                                if (header.relocationRedirect()
-                                        .redirect(header.message(), payload)) {
+                                if (header.tryRedirect(payload)) {
                                     admission.complete(null);
                                     closed.complete(null);
                                     return;

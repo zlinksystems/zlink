@@ -118,6 +118,38 @@ test('paused queue runs after the renewal reopens', async (t) => {
   assert.equal(ran, 1);
 });
 
+test('accepted creation waiters resume together when owner admission reopens', async (t) => {
+  const { c, runtime } = await open(t);
+  const term = runtime.captureExecutionTerm();
+  c.mono += 9000;
+  assert.equal(runtime.executionDecision(undefined), 'paused');
+
+  const first = runtime.waitForExecutionTerm(term);
+  const second = runtime.waitForExecutionTerm(term);
+  c.fail = false;
+  for (let i = 0; i < 5; i++) await tick();
+
+  await Promise.all([first, second]);
+  assert.equal(runtime.executionDecision(undefined), 'allowed');
+});
+
+test('accepted creation wait ends on cancellation and host stop', async (t) => {
+  const { c, runtime } = await open(t);
+  c.mono += 9000;
+  assert.equal(runtime.executionDecision(undefined), 'paused');
+  const cancellation = new AbortController();
+  const canceled = runtime.waitForExecutionTerm(
+    runtime.captureExecutionTerm(),
+    cancellation.signal
+  );
+  cancellation.abort();
+  await assert.rejects(canceled);
+
+  const stopped = runtime.waitForExecutionTerm(runtime.captureExecutionTerm());
+  await runtime.stop();
+  await assert.rejects(stopped);
+});
+
 test('paused queue resolves with target unavailable after execution right closes permanently', async (t) => {
   const { c, runtime, policy } = await open(t);
   const owner = {};
@@ -133,6 +165,7 @@ test('paused queue resolves with target unavailable after execution right closes
     await runtime.renewOwnerLeaseOnce();
   }
   assert.equal(runtime.executionDecision(owner), 'paused');
+  const heldCreation = runtime.waitForExecutionTerm(runtime.captureExecutionTerm());
   let ran = 0;
   const work = submit(q, () => {
     ran++;
@@ -149,6 +182,7 @@ test('paused queue resolves with target unavailable after execution right closes
     String(internal.ZLinkFrameworkErrorKind.NotFound)
   );
   assert.equal(ran, 0);
+  await assert.rejects(heldCreation);
 });
 
 test('nested execution right transition during listener notification still discards and wakes', async (t) => {

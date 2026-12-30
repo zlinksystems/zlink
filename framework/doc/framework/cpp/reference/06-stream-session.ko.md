@@ -143,12 +143,16 @@ co_await bound.relay(zlink::framework::message_t::from(room_updated_t{state}));
 `session_message_context_t`를 함께 받는 overload도 있다.
 
 **완료 결과.** `relay`는 source-local admission을 수락하면 정상 완료하는 one-way `task_t<void>`
-operation이다. `notify_disconnected`는 connection이 유지된 상태에서 논리적 단절을 알리는
-notification이며 callback terminal까지 기다린다. Physical disconnect는 Framework가 자동으로
-현재 binding 전체에 통지하므로 이 호출이 그 대체 경로는 아니다. Exact binding callback은 최대 한 번
-실행하고 terminal 뒤 tombstone을 남긴다. Rebind는 새 binding을 먼저 등록하며 이전 callback failure가 새
-binding을 제거하거나 이전 binding을 복원하지 않는다. 같은 generation의 relocation route 갱신은 rebind가
-아니므로 disconnect callback을 실행하지 않는다.
+operation이다. `notify_disconnected`는 연결을 유지한 채 논리적 단절을 알린다. 연결이 끊어지면 Framework가
+모든 current binding에 자동으로 통지한다. 같은 binding의 callback은 최대 한 번 실행한다.
+
+Actor owner는 callback이 끝나면 실패하거나 취소된 경우에도 같은 Actor turn에서 통지의 identity와
+일치하는 binding만 지운다. Session owner는 논리 통지의 callback이 끝나거나 기한이 지나면 해당 binding을
+지운다. 통지 뒤에 별도 정리 요청(38)을 보내지 않는다. 통지가 유실되면 Actor 쪽 기록은 다음 bind나
+Actor 폐기까지 남을 수 있다. Session owner는 옛 binding으로 온 push와 close를 적용하지 않는다.
+
+Rebind는 새 binding을 먼저 등록한다. 이전 callback이 실패해도 새 binding을 지우거나 이전 binding을
+복원하지 않는다. 같은 generation의 relocation route 갱신은 disconnect callback을 실행하지 않는다.
 
 **선택 기준.** Actor 쪽 코드에서 특정 bound client에 직접 전달할 때 사용한다. Request에 대한 응답은
 Session 쪽 `reply_packet`이 처리한다.

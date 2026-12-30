@@ -247,6 +247,14 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
+    public boolean hasHiddenStage(ZLinkSpotRetireControl.Fence fence) {
+        var actor = actorStages.get(fence);
+        var spot = stages.get(fence);
+        return (actor != null && !actor.staged().isPublished())
+                || (spot != null && !spot.staged().isPublished());
+    }
+
+    @Override
     public CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
         return actorJoin == null
                 ? CompletableFuture.completedFuture(null)

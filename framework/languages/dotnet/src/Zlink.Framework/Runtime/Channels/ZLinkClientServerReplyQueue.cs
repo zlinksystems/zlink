@@ -324,7 +324,7 @@ internal sealed class ZLinkClientServerReplyQueue
         var wake = false;
         lock (stripe)
         {
-            if (_closed || Expired)
+            if (_closed)
             {
                 reply = new ZLinkWaitingReply(request, message, stripe);
                 Drop(reply, ZLinkDispatchErrorReason.Shutdown, null, ref outcome);
@@ -363,7 +363,11 @@ internal sealed class ZLinkClientServerReplyQueue
                 }
                 else
                     reply = new ZLinkWaitingReply(request, message, stripe);
-                if (connection is not null)
+                // A handler may return after the deadline. It still has its immediate
+                // submit, but cannot wait for send space or bypass an earlier reply.
+                if (connection is not null && Expired)
+                    Drop(reply, ZLinkDispatchErrorReason.Shutdown, null, ref outcome);
+                else if (connection is not null)
                 {
                     try
                     {

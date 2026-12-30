@@ -13,6 +13,12 @@
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "../support/raw_stateful_dispatch_test_access.hpp"
 
+#include "../support/runtime_failure_fixture.hpp"
+#include "../support/session_disconnect_probe_spot.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/actors/actor_ref_access.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
 #include <future>
 #include <gtest/gtest.h>
 #include <ostream>
@@ -350,6 +356,155 @@ wire::relocation_prepare_t make_prepare (const rt::mesh::service_node_descriptor
                       target_lease.owner_id,
                       static_cast<std::uint64_t> (target_lease.lease_generation)};
     return prepare;
+}
+
+TEST (RelocationTargetDelivery, SessionDisconnectFollowsActorToCommittedTarget)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    constexpr auto kind = sf::object_kind_t::actor;
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    constexpr std::uint64_t source_gen = 1;
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> { co_return std::nullopt; });
+
+    const sf::object_ref_t source{kind, "unit", 3, 4, descriptor.mesh_name, "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/unit", 804};
+    auto &objects = target->objects ();
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (*target);
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "unit"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    const auto prepare = make_prepare (descriptor, *lease, source_rid, source_gen);
+    host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, staged,
+                                                          identity);
+
+
+    const auto session_owner = zlink::routing_id_t::from ("session-owner");
+    rt::messaging::envelope_header_t header;
+    header.kind = rt::messaging::message_kind_t::request;
+    header.message_name = wire::session_disconnected_packet_name;
+    auto encoded =
+      encode_actor_packet (header, zlink::message_t::from (wire::encode_session_disconnected (
+                                     {session_owner.to_bytes (), 2, 7})));
+    const wire::actor_message_header_t followed{
+      {1, 2},
+      1,
+      2,
+      {},
+      {staged.key, staged.object_generation, descriptor.node_routing_id,
+       descriptor.lifecycle_generation, staged.authority_owner_generation, 5}};
+    auto frames = fw::test::stateful_route_frames (
+      followed, wire::application_payload_t::from_parts (encoded.items ()));
+    auto original = mesh::service_mailbox_record_t::from_parts (
+      mesh::service_mailbox_t::application_owner (host::owner_kind_t::actor, staged.key),
+      mesh::service_mailbox_domain_t::application, std::move (frames), source_rid, 2, source_gen);
+    const auto slot =
+      fw::test::publish_stateful_claim (target->transport (), staged, std::move (original));
+    ASSERT_EQ (dispatch.ingest_claimed (staged, slot, std::nullopt).result ().value (),
+               sf::stateful_error_t::none);
+    EXPECT_EQ (objects.pending (staged, sf::turn_domain_t::application), 1u);
+    EXPECT_FALSE (dispatch.try_claim (staged).second);
+
+    serializer_registry_t serializers;
+    auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("target");
+    node->worker_executor = std::make_shared<runtime::offload_executor_t> (1, "disconnect-test");
+    auto spot = std::make_shared<spot_context_state_t> ();
+    spot->node = node;
+    spot->node_rid = node_rid_t::from_string ("target");
+    spot->spot_id = spot_id_t ("disconnect-spot");
+    spot->spot_name = "disconnect";
+    spot->serial_executor = node->worker_executor;
+    node->spot_contexts_by_id.emplace (spot->spot_id, spot_context_access_t::create (spot));
+    auto callbacks_counter = std::make_shared<std::atomic_int> (0);
+    const auto &callbacks = *callbacks_counter;
+    spot_actor_admission_callbacks_t admission;
+    admission.on_disconnect_actor = [callbacks_counter] (void *, void *) -> task_t<void> {
+        ++*callbacks_counter;
+        co_return;
+    };
+    test::register_session_disconnect_probe (spot, std::move (admission.on_disconnect_actor));
+    spot_node_builder_state_t::actor_factory_registration_t factory;
+    factory.actor_type = std::type_index (typeid (int));
+    factory.create_instance = [] (std::string) { return std::make_shared<int> (7); };
+    factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
+    node->actor_factories.emplace ("player", std::move (factory));
+    const auto actor =
+      actor_ref_access_t::make (node_rid_t::from_string ("target"), "player", "unit", 3);
+    node->lane
+      .run ([&] { node->set_actor_instance ("player:unit", actor, std::make_shared<int> (7)); })
+      .get ();
+    node->actor_spot_ids.emplace ("player:unit", spot->spot_id);
+    node->actor_generations.emplace ("player:unit", 3);
+    service_collection_t services;
+    services.add_singleton<actor_gateway_runtime_t> ();
+    auto provider = services.build_provider ();
+    auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
+
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, session_owner, zlink::routing_id_t::from ("session"), 2, 1, 1, 7));
+    EXPECT_EQ (callbacks, 0);
+    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+               sf::stateful_error_t::none);
+    ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
+    auto [error, delivery] = dispatch.try_claim (committed);
+    ASSERT_EQ (error, sf::stateful_error_t::none);
+    ASSERT_TRUE (delivery && delivery->request);
+    ASSERT_EQ (delivery->frozen.message_follow_hop_count, 1);
+    ASSERT_TRUE (delivery->frozen.reply_route_id);
+    int replies = 0;
+    sf::raw_stateful_dispatch_test_access_t::set_reply_sink (dispatch, *delivery,
+                                                             [&replies] (const auto &response) {
+                                                                 ++replies;
+                                                                 return response.has_value ();
+                                                             });
+    auto parts = sf::with_accepted_application (delivery->turn, [] (auto, const auto &payload) {
+        return wire::decode_application_parts (payload);
+    });
+    ASSERT_EQ (parts.size (), 2u);
+    auto received =
+      decode_actor_packet_header (parts.front (), stream_message_kind_t::request, false);
+    ASSERT_TRUE (received);
+    spot_inbound_message_t metadata;
+    write_handoff_identity (
+      metadata.values,
+      {session_owner, zlink::routing_id_t::from (source_rid),
+       handoff_identity_t::request_t{delivery->frozen.operation, *delivery->frozen.reply_route_id},
+       true});
+    const auto deliver = [&] {
+        return spot_node_runtime_t (node)
+          .relay_actor_packet (actor, gateway.actor_context (actor), stream_message_kind_t::request,
+                               received.value ().message_name, parts.back (), provider, serializers,
+                               metadata)
+          .result ();
+    };
+    auto reply = deliver ();
+    ASSERT_TRUE (reply && reply.value () && reply.value ()->is_empty ());
+    EXPECT_EQ (callbacks, 1);
+    EXPECT_FALSE (gateway.bound_session_route_async (actor).result ().value ());
+    const auto response = probe_application_payload (rt::messaging::message_kind_t::response);
+    EXPECT_EQ (dispatch.complete (*delivery, response), sf::stateful_error_t::none);
+    // Re-observing the same operation can neither invoke the callback nor settle it again.
+    ASSERT_TRUE (deliver ());
+    EXPECT_EQ (callbacks, 1);
+    EXPECT_EQ (dispatch.complete (*delivery, response), sf::stateful_error_t::conflict);
+    EXPECT_EQ (replies, 1);
+    EXPECT_FALSE (dispatch.try_claim (committed).second);
+    node->worker_executor->drain ();
 }
 
 TEST_P (RelocationTargetDelivery, DeliversForwardedRecordsAcrossAuthorityCommit)

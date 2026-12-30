@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/locations/spot_route_version.hpp"
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -24,6 +25,15 @@ inline constexpr auto creation_authority_poll_interval = std::chrono::millisecon
  * SpotId; lifecycle and relocation code may retain this exact owner snapshot. */
 struct spot_address_t
 {
+    detail::spot_route_version_t route_version () const noexcept
+    {
+        return {
+          spot_generation,
+          {authority_owner_generation,
+           owner.lease_generation > 0 ? static_cast<std::uint64_t> (owner.lease_generation) : 0,
+           node_generation}};
+    }
+
     std::string mesh_name;
     zlink::routing_id_t node_rid = zlink::routing_id_t::from (std::uint32_t{0});
     std::string spot_id;

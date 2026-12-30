@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "runtime/fanout/publish_test_probe.hpp"
+#endif
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
@@ -1042,6 +1045,10 @@ reply_submit_t raw_client_server_server_t::submit_reply (const reply_connection_
         return reply_submit_t::terminated;
     switch (_port->reply_with_outcome (connection.client, token, message, error)) {
         case raw_reply_outcome_t::delivered:
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (detail::after_server_reply_submission)
+                detail::after_server_reply_submission ();
+#endif
             return reply_submit_t::sent;
         case raw_reply_outcome_t::no_room:
             return reply_submit_t::no_room;
@@ -1315,12 +1322,18 @@ bool raw_client_server_client_t::disconnect_endpoint (std::string endpoint)
     return disconnect_endpoint_task (std::move (endpoint)).result ().value ();
 }
 
-task_t<bool> raw_client_server_client_t::disconnect_endpoint_task (std::string endpoint)
+task_t<bool> raw_client_server_client_t::disconnect_endpoint_task (std::string endpoint,
+                                                                   bool automatic_removal)
 {
     const auto normalized = transport::normalize_endpoint (endpoint);
     if (normalized.empty ())
         co_return false;
-    co_return co_await _lane.run_task ([this, normalized] {
+    co_return co_await _lane.run_task ([this, normalized, automatic_removal] {
+        if (automatic_removal) {
+            const auto observed = _peer_observations.find (normalized);
+            if (observed != _peer_observations.end () && observed->second.weight == 0)
+                return false;
+        }
         if (_connected_endpoints.erase (normalized) == 0)
             return false;
         _peer_observations.erase (normalized);

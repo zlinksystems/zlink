@@ -24,6 +24,74 @@ final class ZLinkApplicationExecutionSchedulerTest {
     private static final CompletableFuture<Void> DONE = CompletableFuture.completedFuture(null);
 
     @Test
+    void hostRelocationSection14ObservationOrder() {
+        var executor = new ManualExecutor();
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
+        var owner = scheduler.register();
+        var held = new CompletableFuture<Void>();
+        owner.enqueue(() -> DONE, null);
+        owner.enqueue(() -> DONE, null);
+        owner.enqueue(() -> held, null);
+        var first = scheduler.takeLocked();
+        first.start(System.nanoTime());
+        first.run();
+        var second = scheduler.takeLocked();
+        second.start(System.nanoTime());
+        second.run();
+        first.returned();
+        var items = new ArrayList<String>();
+        owner.collectRunning(items, "channel");
+        assertEquals(1, items.size());
+        held.complete(null);
+        items.clear();
+        owner.collectRunning(items, "channel");
+        assertTrue(items.isEmpty());
+        executor.drain();
+    }
+
+    @Test
+    void hostRelocationSection14DispatchOrder() {
+        var executor = new ManualExecutor();
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
+        var owner = scheduler.register();
+        var held = new CompletableFuture<Void>();
+        var first = owner.enqueue(() -> held, null).toCompletableFuture();
+        executor.drain();
+        var next = owner.enqueue(() -> fail("late handler"), null).toCompletableFuture();
+        owner.expire();
+        executor.drain();
+        var error = assertThrows(CompletionException.class, next::join);
+        var failure =
+                assertInstanceOf(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        error.getCause());
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failure.kind());
+        assertFalse(first.isDone());
+        held.complete(null);
+        first.join();
+    }
+
+    @Test
+    void beginningFailureReplyReleasesChannelRecordPermitExactlyOnce() {
+        try (var queue = jobs()) {
+            var permit = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertNotNull(permit);
+            permit.queued();
+            var record =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null, permit, null, null, Runnable::run, ignored -> DONE, null);
+
+            assertTrue(record.tryBeginReply());
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
+            assertFalse(record.tryBeginReply());
+            assertEquals(0, queue.snapshot().permitsInUse());
+        }
+    }
+
+    @Test
     void fifoClaimsStayUniqueAndReadyUntilLastHead() throws Exception {
         var executor = new ManualExecutor();
         var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);

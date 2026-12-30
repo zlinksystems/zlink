@@ -19,16 +19,29 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 public final class ZLinkActorManagerCalls implements ZLinkActorManager {
-    private final Supplier<ZLinkActorRuntime> access;
+    private final Function<String, ZLinkActorRuntime> access;
     private final Duration defaultTimeout;
     private final UnaryOperator<String> selectMesh;
 
     public ZLinkActorManagerCalls(
             Supplier<ZLinkActorRuntime> access,
+            Duration defaultTimeout,
+            UnaryOperator<String> selectMesh) {
+        this(ignored -> access.get(), defaultTimeout, selectMesh);
+    }
+
+    public ZLinkActorManagerCalls(
+            Function<String, ZLinkActorRuntime> access, Duration defaultTimeout) {
+        this(access, defaultTimeout, UnaryOperator.identity());
+    }
+
+    public ZLinkActorManagerCalls(
+            Function<String, ZLinkActorRuntime> access,
             Duration defaultTimeout,
             UnaryOperator<String> selectMesh) {
         this.access = access;
@@ -59,10 +72,10 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
     }
 
     private <T> CompletionStage<T> terminal(
-            java.util.function.Function<ZLinkActorRuntime, CompletionStage<T>> operation) {
+            Function<ZLinkActorRuntime, CompletionStage<T>> operation) {
         CompletionStage<T> result;
         try {
-            ZLinkActorRuntime live = access.get();
+            ZLinkActorRuntime live = access.apply(null);
             if (live == null) {
                 throw new ZLinkConfigurationException("Actor runtime is not configured");
             }
@@ -92,7 +105,7 @@ public final class ZLinkActorManagerCalls implements ZLinkActorManager {
 
         @Override
         public void run() {
-            runtime = access.get();
+            runtime = access.apply(selectedMesh);
             if (runtime != null) {
                 runtime.requireCreationAdmissionOpen(actorId);
                 runtime.locations.ensureOwnerAdmissionOpen();

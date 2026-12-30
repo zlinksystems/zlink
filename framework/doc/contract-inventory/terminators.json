@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "description": "§16 표의 기계 판본. overloadCounts에는 regular 또는 callback 한 종류가 2개 이상일 때만 그 이름을 기록한다; 생략된 종류는 1개 이하이다.",
-  "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:638-656",
+  "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:670-701",
   "scope": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:19-36",
   "languages": {
     ".NET": {
@@ -363,7 +363,7 @@
       "intentionalAbsences": [
         {
           "kind": "blocking",
-          "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:132-144"
+          "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:133-145"
         }
       ],
       "callTypeFilter": {

@@ -82,47 +82,24 @@ public sealed class SpotShutdownExecutionTests
             await releaseClose.Task.ConfigureAwait(false);
         };
 
-        var releaseStop = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         var stopping = node.ForceStopAsync(forceStop.Token).AsTask();
         try
         {
             await shutdownSnapshotReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await host
-                .Services.GetRequiredService<IZLinkSpotManager>()
-                .GetOrCreate("blocker", "seed")
-                .InMesh("forced-stop-late-spot")
-                .Async();
-            var blocker = Assert.Single(node.Spots, item => item.SpotId == "blocker");
-            var stopEntered = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            // RequestStop has taken its own snapshot. Keep publication open until the
-            // admitted creation finishes so the late Spot retains a live execution queue.
-            using var registration = blocker.StopToken.Register(() =>
-            {
-                stopEntered.TrySetResult();
-                releaseStop.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-            });
-            releaseClose.TrySetResult();
-            await stopEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Let the admitted creation become Ready after the first closing snapshot.
             probe.ReleaseInitialization.TrySetResult();
             Assert.Equal(
                 ZLinkSpotCreateState.Created,
                 (await lateCreate.WaitAsync(TimeSpan.FromSeconds(5))).State
             );
-            releaseStop.TrySetResult();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                stopping.WaitAsync(TimeSpan.FromSeconds(5))
-            );
+            releaseClose.TrySetResult();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(5));
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.ClosingCount);
+            Assert.Equal(1, probe.ClosingCount);
         }
         finally
         {
             forceStop.Cancel();
-            releaseStop.TrySetResult();
             probe.ReleaseInitialization.TrySetResult();
             releaseClose.TrySetResult();
             await host.StopAsync();
@@ -130,7 +107,7 @@ public sealed class SpotShutdownExecutionTests
     }
 
     [Fact]
-    public async Task Forced_close_skips_the_callback_when_the_deadline_expires_before_fallback()
+    public async Task Forced_close_runs_the_callback_when_the_deadline_expires_before_fallback()
     {
         var probe = new LateSpotProbe();
         using var host = new HostBuilder()
@@ -175,11 +152,12 @@ public sealed class SpotShutdownExecutionTests
         };
         try
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 node.ForceStopAsync(forceStop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5))
             );
+            Assert.Equal("Normal shutdown close failed.", failure.Message);
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.HostShutdownClosingCount);
+            Assert.Equal(1, probe.HostShutdownClosingCount);
         }
         finally
         {
@@ -277,11 +255,9 @@ public sealed class SpotShutdownExecutionTests
                 Assert.False(await explicitClose.WaitAsync(TimeSpan.FromSeconds(5)));
             });
             Assert.True(closeFailure is null or OperationCanceledException);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                stopping!.WaitAsync(TimeSpan.FromSeconds(5))
-            );
+            await stopping!.WaitAsync(TimeSpan.FromSeconds(5));
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.HostShutdownClosingCount);
+            Assert.Equal(1, probe.HostShutdownClosingCount);
         }
         finally
         {
@@ -353,7 +329,7 @@ public sealed class SpotShutdownExecutionTests
     }
 
     [Fact]
-    public async Task Forced_stop_skips_user_spot_closing_after_active_handler_is_cancelled()
+    public async Task Forced_stop_runs_user_spot_closing_after_active_handler_is_cancelled()
     {
         var probe = new Probe { WaitForCancellation = true };
         using var host = new HostBuilder()
@@ -403,7 +379,7 @@ public sealed class SpotShutdownExecutionTests
             await probe.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             continueClose.TrySetResult();
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.ClosingCount);
+            Assert.Equal(1, probe.ClosingCount);
         }
         finally
         {
@@ -418,7 +394,7 @@ public sealed class SpotShutdownExecutionTests
     }
 
     [Fact]
-    public async Task Forced_stop_skips_user_spot_closing_when_queued_lifecycle_work_is_cancelled()
+    public async Task Forced_stop_runs_user_spot_closing_when_queued_lifecycle_work_is_cancelled()
     {
         var probe = new Probe();
         using var host = new HostBuilder()
@@ -492,7 +468,7 @@ public sealed class SpotShutdownExecutionTests
                 stopping.WaitAsync(TimeSpan.FromSeconds(5))
             );
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.ClosingCount);
+            Assert.Equal(1, probe.ClosingCount);
         }
         finally
         {
@@ -531,18 +507,6 @@ public sealed class SpotShutdownExecutionTests
             .Build();
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-        var reported = new TaskCompletionSource<Exception>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        runtime.ErrorSink.UnhandledCallbackException += error =>
-        {
-            IReadOnlyList<Exception> failures = error is AggregateException aggregate
-                ? aggregate.Flatten().InnerExceptions
-                : [error];
-            foreach (var failure in failures)
-                if (failure.Message == "late closing failure")
-                    reported.TrySetResult(failure);
-        };
         var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
         var catalog = runtime.GetSpotNodeRuntime("forced-close").Catalog;
         probe.Target = (await spots.Create("target").InMesh("forced-close").Async()).Spot.SpotId;
@@ -561,13 +525,7 @@ public sealed class SpotShutdownExecutionTests
         {
             await probe.ClosingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             forceStop.Cancel();
-            var cancellation = await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                stopping.WaitAsync(TimeSpan.FromSeconds(5))
-            );
-            Assert.Equal(
-                "Framework force-stop exceeded its cleanup deadline.",
-                cancellation.Message
-            );
+            Assert.False(stopping.IsCompleted);
             Assert.False(probe.Disposed.Task.IsCompleted);
             Assert.False(probe.EntryDisposed.Task.IsCompleted);
             await Assert.ThrowsAsync<ObjectDisposedException>(() =>
@@ -583,17 +541,21 @@ public sealed class SpotShutdownExecutionTests
 
             probe.ReleaseClosing.TrySetResult();
             await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var failure = await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.IsType<InvalidOperationException>(failure);
+            var cancellation = await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                stopping.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Contains("late closing failure", cancellation.ToString());
             await probe.EntryDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, probe.EntryClosingCount);
+            Assert.Equal(1, probe.EntryClosingCount);
             Assert.Equal(1, probe.EntryDisposeCount);
         }
         finally
         {
             probe.ReleaseClosing.TrySetResult();
             if (!stopping.IsCompleted)
-                await stopping.WaitAsync(TimeSpan.FromSeconds(5));
+                await stopping
+                    .WaitAsync(TimeSpan.FromSeconds(5))
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await host.StopAsync();
         }
     }
@@ -713,7 +675,7 @@ public sealed class SpotShutdownExecutionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Shutdown_returns_while_a_spot_waits_for_a_response(bool complete)
+    public async Task Shutdown_waits_for_the_spot_handler_before_closing(bool complete)
     {
         var probe = new Probe();
         using var host = new HostBuilder()
@@ -737,7 +699,6 @@ public sealed class SpotShutdownExecutionTests
         var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         var spots = host.Services.GetRequiredService<IZLinkSpotManager>();
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
-        var returned = false;
         try
         {
             probe.Target = (await spots.Create("target").InMesh("shutdown-execution").Async())
@@ -755,37 +716,23 @@ public sealed class SpotShutdownExecutionTests
                     ? runtime.ShutdownAsync()
                     : runtime.ShutdownAsync(TimeSpan.FromMilliseconds(50))
             ).AsTask();
-            try
+            if (!complete)
             {
-                await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
-                returned = true;
+                await probe.Cancellation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(shutdown.IsCompleted);
+                Assert.Equal(new[] { "target-started" }, probe.Events.ToArray());
+                probe.Release.TrySetResult("late reply");
+                probe.Release.TrySetResult("duplicate reply");
             }
-            catch (TimeoutException) { }
-            if (returned)
-            {
-                if (!complete)
-                {
-                    Assert.Equal(new[] { "target-started" }, probe.Events.ToArray());
-                    probe.Release.TrySetResult("late reply");
-                    probe.Release.TrySetResult("duplicate reply");
-                }
-                await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                await probe.TimerCancelled!.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal(
-                    complete
-                        ? new[]
-                        {
-                            "target-started",
-                            "target-ended",
-                            "target-closing",
-                            "target-disposed",
-                        }
-                        : new[] { "target-started", "target-ended", "target-disposed" },
-                    probe.Events.ToArray()
-                );
-                Assert.Equal(complete ? 1 : 0, probe.ClosingCount);
-                Assert.Equal(1, probe.RequestTerminals);
-            }
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+            await probe.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await probe.TimerCancelled!.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                new[] { "target-started", "target-ended", "target-closing", "target-disposed" },
+                probe.Events.ToArray()
+            );
+            Assert.Equal(1, probe.ClosingCount);
+            Assert.Equal(1, probe.RequestTerminals);
         }
         finally
         {
@@ -794,7 +741,6 @@ public sealed class SpotShutdownExecutionTests
                 await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
             await host.StopAsync();
         }
-        Assert.True(returned, "Shutdown must return before the application releases its response.");
         var result = await shutdown!;
         Assert.Equal(
             complete
@@ -813,6 +759,8 @@ public sealed class SpotShutdownExecutionTests
     public sealed class Probe
     {
         public string Target = "";
+        public TaskCompletionSource Cancellation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int EntryClosingCount;
         public int EntryDisposeCount;
         public TaskCompletionSource EntryDisposed { get; } =
@@ -1010,6 +958,7 @@ public sealed class SpotShutdownExecutionTests
             CancellationToken cancellationToken
         )
         {
+            using var notice = cancellationToken.Register(() => probe.Cancellation.TrySetResult());
             probe.Events.Enqueue("target-started");
             probe.Entered.TrySetResult();
             try

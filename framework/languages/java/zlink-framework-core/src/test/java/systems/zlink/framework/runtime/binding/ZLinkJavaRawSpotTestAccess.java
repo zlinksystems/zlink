@@ -12,6 +12,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDi
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 public final class ZLinkJavaRawSpotTestAccess {
     private ZLinkJavaRawSpotTestAccess() {}
@@ -59,9 +62,41 @@ public final class ZLinkJavaRawSpotTestAccess {
     }
 
     public static AutoCloseable rejectNextRouteOnce(
+            ZLinkBackendSpot spot, Throwable rejection, AtomicBoolean fired) {
+        return interceptNextRoute(
+                spot,
+                false,
+                fired,
+                (resume, admission) -> {
+                    if (admission != null) admission.completeExceptionally(rejection);
+                    return CompletableFuture.failedFuture(rejection);
+                });
+    }
+
+    public static AutoCloseable holdNextRoute(
             ZLinkBackendSpot spot,
-            Throwable rejection,
-            java.util.concurrent.atomic.AtomicBoolean fired) {
+            boolean actor,
+            CompletableFuture<Void> selected,
+            CompletableFuture<Void> release) {
+        return interceptNextRoute(
+                spot,
+                actor,
+                new AtomicBoolean(),
+                (resume, admission) -> {
+                    selected.complete(null);
+                    return release.thenCompose(ignored -> resume.get());
+                });
+    }
+
+    private static AutoCloseable interceptNextRoute(
+            ZLinkBackendSpot spot,
+            boolean actor,
+            AtomicBoolean fired,
+            BiFunction<
+                            Supplier<CompletionStage<Void>>,
+                            CompletableFuture<Void>,
+                            CompletionStage<Void>>
+                    intercept) {
         var raw = (ZLinkJavaRawSpot) spot;
         ZLinkBackendSpotDispatchHandler original = raw.dispatchHandler;
         if (!(original instanceof ZLinkInternalAsyncSpotDispatchHandler async)) {
@@ -77,10 +112,10 @@ public final class ZLinkJavaRawSpotTestAccess {
                     @Override
                     public CompletionStage<Void> handleRoute(
                             ZLinkBackendReceived received, CompletableFuture<Void> admission) {
-                        if (fired.compareAndSet(false, true)) {
+                        if (!actor && fired.compareAndSet(false, true)) {
                             raw.onDispatchEvent(original);
-                            if (admission != null) admission.completeExceptionally(rejection);
-                            return CompletableFuture.failedFuture(rejection);
+                            return intercept.apply(
+                                    () -> async.handleRoute(received, admission), admission);
                         }
                         return async.handleRoute(received, admission);
                     }
@@ -99,6 +134,12 @@ public final class ZLinkJavaRawSpotTestAccess {
                     public CompletionStage<Void> handleActor(
                             List<ZLinkBackendActorReceived> messages,
                             CompletableFuture<Void> requestAdmission) {
+                        if (actor && fired.compareAndSet(false, true)) {
+                            raw.onDispatchEvent(original);
+                            return intercept.apply(
+                                    () -> async.handleActor(messages, requestAdmission),
+                                    requestAdmission);
+                        }
                         return async.handleActor(messages, requestAdmission);
                     }
                 });
@@ -106,9 +147,7 @@ public final class ZLinkJavaRawSpotTestAccess {
     }
 
     public static AutoCloseable throwOnNextRouteOnce(
-            ZLinkBackendSpot spot,
-            RuntimeException failure,
-            java.util.concurrent.atomic.AtomicBoolean fired) {
+            ZLinkBackendSpot spot, RuntimeException failure, AtomicBoolean fired) {
         var raw = (ZLinkJavaRawSpot) spot;
         ZLinkBackendSpotDispatchHandler original = raw.dispatchHandler;
         if (!(original instanceof ZLinkInternalAsyncSpotDispatchHandler async)) {

@@ -5,6 +5,7 @@ const {
 const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { replyFixture } = require('./helpers/relocation-reply');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
@@ -27,6 +28,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
   ZLinkFrameworkInternalErrorKind,
   ZLinkHostServiceRelocationRuntime
 } = require('../../packages/framework/dist/internal');
@@ -37,9 +39,9 @@ const wire = require('../../packages/framework/dist/runtime/foundation/service-s
 const multipart = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
-  ZLinkBackendResultError,
   RequestResult,
-  SubmitResult
+  SubmitResult,
+  ZLinkBackendResultError
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
 const readMaintenanceAck = (bytes) =>
@@ -1485,6 +1487,179 @@ test('a current requester ACK leaves an earlier lease row pending', async () => 
     await f.target.dispose();
     await completion.catch(() => {});
     f.requester.close();
+  }
+});
+
+test('terminal reply relay retries transient failures and warns only once', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const diagnostics = [];
+  const stopObserving = observeDiagnosticSubmissions((record) => diagnostics.push(record));
+  const send = f.targetNode.sendInfrastructureControlFrames;
+  const transientFailures = [
+    new ZLinkBackendResultError('submit', SubmitResult.Backpressured),
+    new ZLinkBackendResultError('submit', SubmitResult.NotConnected),
+    new ZLinkBackendResultError('submit', SubmitResult.NotFound),
+    Object.assign(new Error('request timed out'), { name: 'TimeoutError' }),
+    Object.assign(new Error('I/O failed'), { code: 'EIO' }),
+    new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'retry after backoff')
+  ];
+  let attempts = 0;
+  f.targetNode.sendInfrastructureControlFrames = async (...args) => {
+    const error = transientFailures[attempts++];
+    if (error !== undefined) throw error;
+    return send(...args);
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, transientFailures.length + 1);
+    assert.equal(diagnostics.filter(({ marker }) => marker === '[zlink.runtime.relocation.delivery_retry]').length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'terminalReceived');
+  } finally {
+    stopObserving();
+    await f.target.dispose();
+    f.requester.close();
+  }
+});
+
+test('terminal reply relay retries an indeterminate retain failure', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const retain = f.replies.store.retain.bind(f.replies.store);
+  let attempts = 0;
+  f.replies.store.retain = async (...args) => {
+    attempts++;
+    if (attempts === 1) throw new Error('Location Store operation failed');
+    return retain(...args);
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, 2);
+    assert.equal(f.relays.length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'terminalReceived');
+  } finally {
+    await f.target.dispose();
+    f.requester.close();
+  }
+});
+
+test('terminal reply relay retries an indeterminate source lease read failure', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const readOwnerLease = f.targetStore.readOwnerLease.bind(f.targetStore);
+  let attempts = 0;
+  f.targetStore.readOwnerLease = async (...args) => {
+    attempts++;
+    if (attempts === 1) throw new Error('Location Store operation failed');
+    return readOwnerLease(...args);
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, 2);
+    assert.equal(f.relays.length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'terminalReceived');
+  } finally {
+    await f.target.dispose();
+    f.requester.close();
+  }
+});
+
+test('terminal reply relay retires permanent delivery failure after one diagnostic', async () => {
+  const f = await fixture();
+  void f.pending.promise.catch(() => {});
+  const diagnostics = [];
+  const stopObserving = observeDiagnosticSubmissions((record) => diagnostics.push(record));
+  const shutdown = new AbortController();
+  f.target.options.shutdownSignal = () => shutdown.signal;
+  const stopTimer = setTimeout(() => shutdown.abort(new Error('test stopped')), 1000);
+  let attempts = 0;
+  f.targetNode.sendInfrastructureControlFrames = async () => {
+    attempts++;
+    throw new Error('permanent relay failure');
+  };
+  try {
+    await f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    assert.equal(attempts, 1);
+    assert.equal(diagnostics.filter(({ marker }) => marker === '[zlink.runtime.relocation.delivery_failed]').length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'alreadyTerminal');
+  } finally {
+    clearTimeout(stopTimer);
+    shutdown.abort(new Error('test complete'));
+    stopObserving();
+    await f.target.dispose();
+    const closed = assert.rejects(f.pending.promise);
+    f.requester.close();
+    await closed;
+  }
+});
+
+test('terminal reply relay permanent delivery failure releases sessionOrder for later replies', async () => {
+  const client = [];
+  const f = await fixture('C', false, 'A', false, client);
+  void f.pending.promise.catch(() => {});
+  const target = new ServiceStatefulRuntime(
+    {
+      setServiceIngress() {},
+      sendBoundSession: async () => SubmitResult.Ok,
+      closeBoundSession: async () => {}
+    },
+    'C',
+    11n
+  );
+  f.targetNode.sessionOrder = target.sessionOrder;
+  const binding = f.stream.binding;
+  const order = [];
+  const diagnostics = [];
+  const stopObserving = observeDiagnosticSubmissions((record) => diagnostics.push(record));
+  const shutdown = new AbortController();
+  f.target.options.shutdownSignal = () => shutdown.signal;
+  const stopTimer = setTimeout(() => shutdown.abort(new Error('test stopped')), 1000);
+  let attempts = 0;
+  f.targetNode.sendInfrastructureControlFrames = async () => {
+    attempts++;
+    throw new Error('permanent relay failure');
+  };
+  try {
+    const relay = f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+      index: 0,
+      ok: true,
+      response: { answer: 42 }
+    });
+    const followUp = target.sessionOrder.submit(binding, async () => {
+      order.push('next');
+    });
+    await Promise.all([relay, followUp]);
+    assert.equal(attempts, 1);
+    assert.equal(diagnostics.filter(({ marker }) => marker === '[zlink.runtime.relocation.delivery_failed]').length, 1);
+    assert.equal((await f.replies.rows())[0].state, 'alreadyTerminal');
+    assert.deepEqual(order, ['next']);
+    assert.equal(target.sessionOrder.retained.size, 0);
+    assert.equal(target.sessionOrder.lanes.size, 0);
+  } finally {
+    clearTimeout(stopTimer);
+    shutdown.abort(new Error('test complete'));
+    stopObserving();
+    target.close();
+    await f.target.dispose();
+    const closed = assert.rejects(f.pending.promise);
+    f.requester.close();
+    await closed;
   }
 });
 

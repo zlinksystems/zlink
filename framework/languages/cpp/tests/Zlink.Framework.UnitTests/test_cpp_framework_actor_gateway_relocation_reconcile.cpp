@@ -48,9 +48,10 @@ class fixed_reconcile_authority_store_t final
     : public zlink::framework::runtime::stateful::authority_relocation_port_t
 {
   public:
-    zlink::framework::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
-      const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
+    zlink::framework::task_t<zlink::framework::runtime::stateful::source_relocation_settlement_t>
+    settle_source_relocation (
+      zlink::framework::runtime::stateful::relocation_authority_fence_t fence,
+      std::vector<zlink::framework::runtime::stateful::object_ref_t> participants,
       bool preserve,
       zlink::framework::location_store_cancellation_t = {}) override
     {
@@ -65,7 +66,7 @@ class fixed_reconcile_authority_store_t final
                       current->target.authority_owner_generation);
             }
         }
-        return settled;
+        co_return settled;
     }
 
     std::optional<zlink::framework::runtime::stateful::authority_relocation_reference_t> record;

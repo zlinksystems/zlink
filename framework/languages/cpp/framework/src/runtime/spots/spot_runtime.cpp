@@ -41,7 +41,7 @@ using detail::is_blank;
 using detail::report_actor_dispatch_stage_trace;
 using detail::report_actor_dispatch_stage_trace_lazy;
 using detail::report_spot_dispatch_error;
-using detail::resolve_target_spot_generation;
+using detail::resolve_target_spot_version;
 
 } // namespace
 
@@ -916,37 +916,57 @@ spot_serial_executor_t::finish_preparation (detail::deferred_barrier_t::async_wo
     auto release = std::exchange (preparation->release_aliases, {});
     if (!release)
         return preparation->terminal.task ();
-    // The terminal is published after the lifecycle barrier has completed. Barrier
-    // completion releases the node and schedules the next drain on the executors, so a
-    // waiter that resumes at the terminal (the host closing its executors after a
-    // failed startup) must not run ahead of that tail.
-    auto settle = [preparation, release = std::move (release)] (
-                    result_t<void> result, const auto &complete_barrier) mutable {
+    auto release_admission = [preparation,
+                              release = std::move (release)] (result_t<void> result) mutable {
         std::atomic_store (&preparation->admission,
                            std::shared_ptr<const preparation_t::admission_t>{});
-        // The terminal publisher consumes this operation's alias chain once;
-        // every other publisher waits for the same task.
-        result = release (std::move (result));
-        try {
-            complete_barrier (result);
-        }
-        catch (...) {
-            preparation->terminal.complete (result);
-            throw;
-        }
+        return release (std::move (result));
+    };
+    const auto publish = [preparation] (const result_t<void> &result) {
         preparation->terminal.complete (result);
-        return result;
+    };
+    if (!cleanup) {
+        const auto activated = preparation->lifecycle->activate_async (
+          [self = shared_from_this (), release_admission, publish] (auto complete) mutable {
+              const auto result = release_admission (result_t<void>::success ());
+              try {
+                  complete (result);
+              }
+              catch (...) {
+                  publish (result);
+                  throw;
+              }
+              publish (result);
+          });
+        if (!activated)
+            publish (release_admission (activated));
+        return preparation->terminal.task ();
+    }
+
+    // A closed queue can settle the lifecycle without ever entering cleanup.
+    // Only the side that claims the operation releases its aliases.
+    auto claimed = std::make_shared<std::atomic_flag> ();
+    auto skipped = [claimed, release_admission, publish] (const result_t<void> &result) mutable {
+        if (!claimed->test_and_set ())
+            publish (release_admission (result));
     };
     const auto activated = preparation->lifecycle->activate_async (
-      [self = shared_from_this (), cleanup = std::move (cleanup), settle] (auto complete) {
-          auto finish = [settle, complete] (result_t<void> result) mutable {
-              (void) settle (std::move (result),
-                             [&complete] (const result_t<void> &settled) { complete (settled); });
-          };
-          if (!cleanup) {
-              finish (result_t<void>::success ());
+      [self = shared_from_this (), preparation, cleanup = std::move (cleanup), claimed,
+       release_admission, publish] (auto complete) {
+          if (claimed->test_and_set ())
               return;
-          }
+          auto finish = [preparation, release_admission, publish,
+                         complete] (result_t<void> result) mutable {
+              result = release_admission (std::move (result));
+              // discard_preparation registered the context removal first. Observe
+              // the same terminal before handing the turn back, even on this lane.
+              auto terminal = preparation->lifecycle->terminal ();
+              detail::observe_task_terminal (terminal,
+                                             [publish, result] (const result_t<void> &ended) {
+                                                 publish (result ? ended : result);
+                                             });
+              complete (result);
+          };
           try {
               self->close_preparation_admission ();
               cleanup (finish);
@@ -956,7 +976,11 @@ spot_serial_executor_t::finish_preparation (detail::deferred_barrier_t::async_wo
           }
       });
     if (!activated)
-        (void) settle (activated, [] (const result_t<void> &) {});
+        skipped (activated);
+    else if (!claimed->test ()) {
+        auto terminal = preparation->lifecycle->terminal ();
+        detail::observe_task_terminal (terminal, std::move (skipped));
+    }
     return preparation->terminal.task ();
 }
 
@@ -1259,6 +1283,17 @@ spot_serial_executor_t::actor_executor_on_lane (const std::string &actor_id)
     if (auto executor = find_actor_executor (actor_id))
         return executor;
     return _worker_executor ? replace_actor_queue_on_lane (actor_id, {}) : nullptr;
+}
+
+void spot_serial_executor_t::collect_callback_queues (
+  const std::string &owner, std::vector<std::pair<std::string, queue_ptr_t>> &queues) const
+{
+    assert_on_lane ();
+    const std::shared_lock lock (_actor_executors_mutex);
+    for (const auto &[id, executor] : _actor_executors)
+        queues.emplace_back (owner + " actor=" + id, executor->queue ());
+    for (const auto &[name, queue] : _timer_queues)
+        queues.emplace_back (owner + " timer=" + name, queue);
 }
 
 std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::actor_queues () const

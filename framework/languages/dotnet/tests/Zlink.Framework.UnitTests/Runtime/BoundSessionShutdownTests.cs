@@ -251,10 +251,15 @@ public sealed class BoundSessionShutdownTests
                     && item.Owner == "stream-node:unfinished-stream"
             );
 
-            var result = await framework
-                .ShutdownAsync(TimeSpan.FromMilliseconds(300))
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+            var forced = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var signal = runtime.ForceStopToken.Register(() => forced.TrySetResult());
+            var shutdown = framework.ShutdownAsync(TimeSpan.FromMilliseconds(300)).AsTask();
+            await forced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(shutdown.IsCompleted);
+            disconnectGate.ReleaseDisconnect.TrySetResult();
+            var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, result.Reason);

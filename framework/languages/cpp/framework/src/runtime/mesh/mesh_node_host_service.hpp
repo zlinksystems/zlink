@@ -29,6 +29,7 @@
 namespace zlink::framework::detail
 {
 class route_handler_registry_t;
+struct app_state_access_t;
 }
 
 namespace zlink::framework::runtime
@@ -51,7 +52,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       serializer_registry_t &serializers,
       dispatch_options_t dispatch_options = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
-      std::shared_ptr<application_job_queue_t> application_jobs = {});
+      std::shared_ptr<application_job_queue_t> application_jobs = {},
+      std::shared_ptr<detail::app_state_access_t> status_access = {});
     mesh_node_host_service_t (
       std::shared_ptr<runtime_failure_collector_t> failures,
       std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> registrations,
@@ -59,7 +61,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       handler_registry_t &filters,
       dispatch_options_t dispatch_options = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
-      std::shared_ptr<application_job_queue_t> application_jobs = {});
+      std::shared_ptr<application_job_queue_t> application_jobs = {},
+      std::shared_ptr<detail::app_state_access_t> status_access = {});
     ~mesh_node_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
@@ -80,6 +83,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void begin_drain (std::chrono::steady_clock::time_point deadline) noexcept override;
     void seal_application_dispatch () noexcept override;
     void force_close_sessions () noexcept override;
+    void cancel_execution_waits () noexcept override;
+    void wait_for_application_return () noexcept override;
+    std::string running_application () override;
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override;
@@ -230,6 +236,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     std::shared_ptr<offload_executor_t> _application_dispatch;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
+    std::shared_ptr<detail::app_state_access_t> _status_access;
     std::shared_ptr<actor_destroy_callback_gate_t> _actor_destroy_gate;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> _nodes;
 

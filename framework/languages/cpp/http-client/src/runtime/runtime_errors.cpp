@@ -2,6 +2,8 @@
 
 #include "runtime/runtime_errors.hpp"
 
+#include <boost/asio/error.hpp>
+
 namespace zlink::http_client::detail
 {
 
@@ -38,6 +40,23 @@ zlink::framework::result_t<raw_http_response_t> request_timeout_error (const std
 zlink::framework::result_t<raw_http_response_t> timeout_before_exchange ()
 {
     return request_timeout_error ("HTTP request timed out before the scheduler started it");
+}
+
+bool deadline_passed (std::chrono::steady_clock::time_point deadline)
+{
+    return std::chrono::steady_clock::now () >= deadline;
+}
+
+[[noreturn]] void throw_deadline_error ()
+{
+    throw boost::system::system_error (boost::asio::error::timed_out);
+}
+
+void throw_if_system_error (const boost::system::error_code &error)
+{
+    if (error) {
+        throw boost::system::system_error (error);
+    }
 }
 
 //  Transport-layer failures (socket/TLS/wire errors) are retriable; anything else is an

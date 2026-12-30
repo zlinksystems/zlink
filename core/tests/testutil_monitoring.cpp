@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <chrono>
+#include <memory>
 #include <thread>
 
 static void record_monitor_probe_event (const zlink_monitor_event_t *event_, void *userdata_);
@@ -263,58 +264,138 @@ void expect_monitor_event_v2 (void *monitor_,
     TEST_ASSERT_FALSE_MESSAGE (failed, buf);
 }
 
+struct test_monitor_probe_state_t
+{
+    test_monitor_probe_state_t () : monitor (NULL), stop (false) {}
+
+    std::mutex sync;
+    std::vector<uint64_t> events;
+    //  Full records, parallel to events, so a test can assert the payload an
+    //  operator actually receives and not only the event id.
+    std::vector<zlink_monitor_event_t> records;
+    void *monitor;
+    std::atomic<bool> stop;
+    std::thread receiver;
+};
+
+namespace
+{
+std::mutex g_active_monitor_probes_sync;
+std::vector<std::unique_ptr<test_monitor_probe_state_t> > g_active_monitor_probes;
+
+std::unique_ptr<test_monitor_probe_state_t>
+detach_active_monitor_probe (test_monitor_probe_state_t *state_, void *monitor_)
+{
+    std::lock_guard<std::mutex> lock (g_active_monitor_probes_sync);
+    for (auto it = g_active_monitor_probes.begin ();
+         it != g_active_monitor_probes.end (); ++it) {
+        if ((state_ && it->get () == state_)
+            || (!state_ && monitor_ && (*it)->monitor == monitor_)) {
+            std::unique_ptr<test_monitor_probe_state_t> owned (std::move (*it));
+            g_active_monitor_probes.erase (it);
+            return owned;
+        }
+    }
+    return std::unique_ptr<test_monitor_probe_state_t> ();
+}
+
+void stop_monitor_probe_state (test_monitor_probe_state_t *state_)
+{
+    if (!state_)
+        return;
+    state_->stop.store (true, std::memory_order_release);
+    if (state_->receiver.joinable ())
+        state_->receiver.join ();
+    state_->monitor = NULL;
+}
+}
+
 static void record_monitor_probe_event (const zlink_monitor_event_t *event_, void *userdata_)
 {
-    test_monitor_probe_t *probe = static_cast<test_monitor_probe_t *> (userdata_);
-    if (!probe || !event_)
+    test_monitor_probe_state_t *state =
+      static_cast<test_monitor_probe_state_t *> (userdata_);
+    if (!state || !event_)
         return;
 
-    std::lock_guard<std::mutex> lock (probe->sync);
-    probe->events.push_back (event_->event);
-    probe->records.push_back (*event_);
+    std::lock_guard<std::mutex> lock (state->sync);
+    state->events.push_back (event_->event);
+    state->records.push_back (*event_);
 }
 
 zlink_monitor_event_t test_monitor_probe_record_at (test_monitor_probe_t *probe_,
                                                     int index_)
 {
-    std::lock_guard<std::mutex> lock (probe_->sync);
+    TEST_ASSERT_NOT_NULL (probe_);
+    TEST_ASSERT_NOT_NULL (probe_->state);
     TEST_ASSERT_TRUE (index_ >= 0);
-    TEST_ASSERT_TRUE (index_ < static_cast<int> (probe_->records.size ()));
-    return probe_->records[static_cast<size_t> (index_)];
+    zlink_monitor_event_t record;
+    memset (&record, 0, sizeof (record));
+    bool valid = false;
+    {
+        std::lock_guard<std::mutex> lock (probe_->state->sync);
+        if (index_ < static_cast<int> (probe_->state->records.size ())) {
+            record = probe_->state->records[static_cast<size_t> (index_)];
+            valid = true;
+        }
+    }
+    TEST_ASSERT_TRUE (valid);
+    return record;
 }
 
 int test_monitor_probe_count (test_monitor_probe_t *probe_)
 {
-    std::lock_guard<std::mutex> lock (probe_->sync);
-    return static_cast<int> (probe_->events.size ());
+    TEST_ASSERT_NOT_NULL (probe_);
+    TEST_ASSERT_NOT_NULL (probe_->state);
+    std::lock_guard<std::mutex> lock (probe_->state->sync);
+    return static_cast<int> (probe_->state->events.size ());
 }
 
 uint64_t test_monitor_probe_event_at (test_monitor_probe_t *probe_, int index_)
 {
-    std::lock_guard<std::mutex> lock (probe_->sync);
+    TEST_ASSERT_NOT_NULL (probe_);
+    TEST_ASSERT_NOT_NULL (probe_->state);
     TEST_ASSERT_TRUE (index_ >= 0);
-    TEST_ASSERT_TRUE (index_ < static_cast<int> (probe_->events.size ()));
-    return probe_->events[static_cast<size_t> (index_)];
+    uint64_t event = 0;
+    bool valid = false;
+    {
+        std::lock_guard<std::mutex> lock (probe_->state->sync);
+        if (index_ < static_cast<int> (probe_->state->events.size ())) {
+            event = probe_->state->events[static_cast<size_t> (index_)];
+            valid = true;
+        }
+    }
+    TEST_ASSERT_TRUE (valid);
+    return event;
 }
 
 void *open_test_monitor_probe (void *socket_,
                                zlink_socket_monitor_event_mask_t events_,
                                test_monitor_probe_t *probe_)
 {
+    TEST_ASSERT_NOT_NULL (probe_);
     zlink_socket_monitor_open_options_t opts;
     memset (&opts, 0, sizeof (opts));
     opts.events = events_;
     void *monitor = zlink_socket_monitor_open (socket_, &opts);
     TEST_ASSERT_NOT_NULL (monitor);
-    probe_->monitor = monitor;
-    probe_->stop.store (false, std::memory_order_release);
-    probe_->receiver = std::thread ([probe_] {
-        while (!probe_->stop.load (std::memory_order_acquire)) {
+
+    std::unique_ptr<test_monitor_probe_state_t> state (
+      new test_monitor_probe_state_t ());
+    test_monitor_probe_state_t *const raw = state.get ();
+    raw->monitor = monitor;
+    raw->stop.store (false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock (g_active_monitor_probes_sync);
+        g_active_monitor_probes.push_back (std::move (state));
+    }
+    probe_->state = raw;
+    raw->receiver = std::thread ([raw] {
+        while (!raw->stop.load (std::memory_order_acquire)) {
             zlink_monitor_event_t event;
             const zlink_recv_result_t rc = zlink_socket_monitor_recv (
-              probe_->monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+              raw->monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
             if (rc == ZLINK_RECV_OK) {
-                record_monitor_probe_event (&event, probe_);
+                record_monitor_probe_event (&event, raw);
                 continue;
             }
             if (rc != ZLINK_RECV_NO_DATA)
@@ -330,17 +411,37 @@ void close_test_monitor_probe (void **monitor_p_, test_monitor_probe_t *probe_)
     if (!monitor_p_ || !*monitor_p_)
         return;
 
-    if (probe_) {
-        probe_->stop.store (true, std::memory_order_release);
-        if (probe_->receiver.joinable ())
-            probe_->receiver.join ();
-        probe_->monitor = NULL;
-    }
+    test_monitor_probe_state_t *const state_ptr = probe_ ? probe_->state : NULL;
+    if (probe_)
+        probe_->state = NULL;
+
+    std::unique_ptr<test_monitor_probe_state_t> owned =
+      detach_active_monitor_probe (state_ptr, *monitor_p_);
+    stop_monitor_probe_state (owned.get ());
 
     const int zero = 0;
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_set_option (*monitor_p_, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (monitor_p_));
+}
+
+void teardown_test_monitor_probes ()
+{
+    std::vector<std::unique_ptr<test_monitor_probe_state_t> > active;
+    {
+        std::lock_guard<std::mutex> lock (g_active_monitor_probes_sync);
+        active.swap (g_active_monitor_probes);
+    }
+    for (size_t i = 0; i < active.size (); ++i) {
+        void *monitor = active[i]->monitor;
+        stop_monitor_probe_state (active[i].get ());
+        if (monitor) {
+            const int zero = 0;
+            (void) zlink_set_option (monitor, ZLINK_OPT_LINGER, &zero,
+                                     sizeof (zero));
+            (void) zlink_monitor_close (&monitor);
+        }
+    }
 }
 
 bool test_monitor_probe_wait_count (test_monitor_probe_t *probe_, int expected_, int timeout_ms_)
@@ -372,10 +473,12 @@ bool test_monitor_probe_wait_event_after (test_monitor_probe_t *probe_,
                                           int *found_index_out_)
 {
     return zlink_test_wait_until_step (timeout_ms_, 10, [=] {
-        std::lock_guard<std::mutex> lock (probe_->sync);
-        const int count = static_cast<int> (probe_->events.size ());
+        TEST_ASSERT_NOT_NULL (probe_);
+        TEST_ASSERT_NOT_NULL (probe_->state);
+        std::lock_guard<std::mutex> lock (probe_->state->sync);
+        const int count = static_cast<int> (probe_->state->events.size ());
         for (int i = start_index_; i < count; ++i) {
-            if (probe_->events[static_cast<size_t> (i)] != expected_)
+            if (probe_->state->events[static_cast<size_t> (i)] != expected_)
                 continue;
             if (found_index_out_)
                 *found_index_out_ = i;

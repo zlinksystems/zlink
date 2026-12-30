@@ -443,6 +443,7 @@ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_s
     seal.ingress_phase = relocation_ingress_phase_t::follow_only;
     seal.frozen.clear ();
     seal.boundary_application.clear ();
+    notify_quiescence ();
 }
 
 bool stateful_object_runtime_t::message_follow_key_matches_object (

@@ -40,6 +40,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     private final ZLinkEntrySpot<?> entrySpot;
     String metricMeshName;
 
+    String meshName() {
+        return metricMeshName;
+    }
+
     EntrySpotActivation(
             ZLinkSpotRuntime host,
             ZLinkSpotHandlerInvoker spotHandlerInvoker,
@@ -467,22 +471,27 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                 () ->
                         context.enqueueLifecycle(
                                 () ->
-                                        host.runWithOutbound(
-                                                context.dispatchOutbound(),
+                                        context.workers.beforeClosing(
                                                 () ->
-                                                        ZLinkHandlerStages.fromStageSupplier(
+                                                        host.runWithOutbound(
+                                                                context.dispatchOutbound(),
                                                                 () ->
-                                                                        entrySpot.onClosing(
-                                                                                new systems.zlink
-                                                                                        .framework
-                                                                                        .spots
-                                                                                        .ZLinkSpotClosingContext(
-                                                                                        systems
-                                                                                                .zlink
-                                                                                                .framework
-                                                                                                .spots
-                                                                                                .ZLinkSpotCloseReason
-                                                                                                .HOST_SHUTDOWN,
-                                                                                        deadline))))));
+                                                                        ZLinkHandlerStages
+                                                                                .fromStageSupplier(
+                                                                                        () ->
+                                                                                                entrySpot
+                                                                                                        .onClosing(
+                                                                                                                new systems
+                                                                                                                        .zlink
+                                                                                                                        .framework
+                                                                                                                        .spots
+                                                                                                                        .ZLinkSpotClosingContext(
+                                                                                                                        systems
+                                                                                                                                .zlink
+                                                                                                                                .framework
+                                                                                                                                .spots
+                                                                                                                                .ZLinkSpotCloseReason
+                                                                                                                                .HOST_SHUTDOWN,
+                                                                                                                        deadline)))))));
     }
 }

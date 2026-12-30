@@ -12,6 +12,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -28,6 +29,209 @@ public sealed class RelocationClosingRaceTests
     private const string PerActorSpotType = "closing-race-per-actor-spot";
     private const string InstanceSpotType = "closing-race-instance-spot";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
+
+    [Theory]
+    [InlineData("generation")]
+    [InlineData("owner")]
+    public async Task Standalone_actor_closing_authority_mismatch_fails_relocation_decision(
+        string mismatch
+    )
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore);
+        var actorId = $"mismatch-actor-{Guid.NewGuid():N}";
+        _ = await source.CreateActorAsync(actorId);
+
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actorState));
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var payload)
+        );
+        var closing = found.Snapshot with
+        {
+            Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
+            ),
+        };
+        closing = mismatch switch
+        {
+            "generation" => closing with { ObjectGeneration = closing.ObjectGeneration + 1 },
+            "owner" => closing with
+            {
+                OwnerLeaseGeneration = closing.OwnerLeaseGeneration + 1,
+                Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                    payload with
+                    {
+                        State = ZLinkActorAuthorityState.Closing,
+                        OwnerLeaseGeneration = payload.OwnerLeaseGeneration + 1,
+                    }
+                ),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await actorState
+                .WaitForRelocationDecisionAsync(
+                    CancellationToken.None,
+                    new ZLinkAuthorityReadResult.Found(closing)
+                )
+                .AsTask()
+        );
+    }
+
+    [Fact]
+    public async Task Actor_closing_read_before_local_cleanup_is_skipped()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore);
+        var actorId = $"closing-cleanup-{Guid.NewGuid():N}";
+        _ = await source.CreateActorAsync(actorId);
+
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actorState));
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var payload)
+        );
+        var closing = found.Snapshot with
+        {
+            Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
+            ),
+        };
+        _ = actorState.ClearAfterDestroy();
+        Assert.Null(actorState.Context);
+        Assert.Null(actorState.NativeActorRef);
+
+        Assert.Equal(
+            ZLinkRelocationEligibility.Skip,
+            await actorState
+                .WaitForRelocationDecisionAsync(
+                    CancellationToken.None,
+                    new ZLinkAuthorityReadResult.Found(closing)
+                )
+                .AsTask()
+        );
+    }
+
+    [Fact]
+    public async Task Actor_destroyed_before_different_generation_closing_read_is_skipped()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore);
+        var actorId = $"closing-different-generation-{Guid.NewGuid():N}";
+        _ = await source.CreateActorAsync(actorId);
+
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actorState));
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            )
+        );
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var payload)
+        );
+        var closing = found.Snapshot with
+        {
+            ObjectGeneration = found.Snapshot.ObjectGeneration + 1,
+            Payload = ZLinkActorAuthorityPayloadCodec.Encode(
+                payload with
+                {
+                    State = ZLinkActorAuthorityState.Closing,
+                }
+            ),
+        };
+
+        _ = actorState.ClearAfterDestroy();
+        Assert.Null(actorState.Context);
+        Assert.Null(actorState.NativeActorRef);
+
+        Assert.Equal(
+            ZLinkRelocationEligibility.Skip,
+            await actorState
+                .WaitForRelocationDecisionAsync(
+                    CancellationToken.None,
+                    new ZLinkAuthorityReadResult.Found(closing)
+                )
+                .AsTask()
+        );
+    }
+
+    [Theory]
+    [InlineData("generation")]
+    [InlineData("owner")]
+    public async Task Spot_closing_authority_mismatch_fails_relocation_decision(string mismatch)
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore);
+        var spotId = $"mismatch-instance-{Guid.NewGuid():N}";
+        _ = await source
+            .SpotClient.RequestToSpot(spotId, new RacePing("init"))
+            .InstanceSpot(InstanceSpotType)
+            .InMesh(MeshName)
+            .Timeout(Wait)
+            .Async<RacePong>();
+
+        var activation = Assert.IsType<ZLinkInstanceSpotActivation>(
+            await source.Catalog.TryGetInstanceActivationAsync(spotId, InstanceSpotType, null)
+        );
+        var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await new ZLinkProviderLocationRepository(rawStore).ReadAuthorityAsync(
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+            )
+        );
+        Assert.True(
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                found.Snapshot.Payload.Span,
+                out var payload
+            )
+        );
+        var closing = found.Snapshot with
+        {
+            Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                payload with
+                {
+                    State = ZLinkInstanceSpotAuthorityState.Closing,
+                }
+            ),
+        };
+        closing = mismatch switch
+        {
+            "generation" => closing with { ObjectGeneration = closing.ObjectGeneration + 1 },
+            "owner" => closing with
+            {
+                OwnerLeaseGeneration = closing.OwnerLeaseGeneration + 1,
+                Payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                    payload with
+                    {
+                        State = ZLinkInstanceSpotAuthorityState.Closing,
+                        OwnerLeaseGeneration = payload.OwnerLeaseGeneration + 1,
+                    }
+                ),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await activation
+                .WaitForRelocationDecisionAsync(CancellationToken.None, closing)
+                .AsTask()
+        );
+    }
 
     public enum ObjectKind
     {
@@ -798,7 +1002,18 @@ public sealed class RelocationClosingRaceTests
     }
 
     [Fact]
-    public async Task CanonicalTargetStagingRejectsAnOmittedSpotMember()
+    public Task CanonicalTargetStagingRejectsAnOmittedSpotMember() =>
+        RunCanonicalTargetStagingAsync(null);
+
+    [Theory]
+    [InlineData("same")]
+    [InlineData("unavailable")]
+    [InlineData("missing")]
+    [InlineData("changed")]
+    public Task Spot_target_authority_follows_relocation_flow_section_nine(string reading) =>
+        RunCanonicalTargetStagingAsync(reading);
+
+    private static async Task RunCanonicalTargetStagingAsync(string? reading)
     {
         var store = new ZLinkInMemoryProviderLocationStore();
         await using var source = await RaceHost.StartAsync("source", store);
@@ -930,25 +1145,139 @@ public sealed class RelocationClosingRaceTests
             1,
             checked((ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
         );
-        var targetRuntime =
-            target.Runtime.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
+        if (reading is null)
+        {
+            var targetRuntime =
+                target.Runtime.Services.GetRequiredService<ZLinkSpotRetireTargetRuntime>();
 
-        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            targetRuntime
-                .StageCanonicalInboundAsync(
-                    prepare,
-                    rootEnvelope,
-                    source.NodeRid,
-                    CancellationToken.None
-                )
-                .AsTask()
+            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
+                targetRuntime
+                    .StageCanonicalInboundAsync(
+                        prepare,
+                        rootEnvelope,
+                        source.NodeRid,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
+            await targetRuntime.StageCanonicalInboundAsync(
+                prepare,
+                completeEnvelope,
+                source.NodeRid,
+                CancellationToken.None
+            );
+            return;
+        }
+
+        var registration = new ZLinkFrameworkRegistration
+        {
+            Locations = { _repository = repository },
+        };
+        var staging = new ZLinkSpotRetireTargetRuntime(
+            target.Runtime.Services,
+            target.Runtime,
+            registration
         );
-        await targetRuntime.StageCanonicalInboundAsync(
+        var context = await staging.ReadStageContextAsync(
             prepare,
             completeEnvelope,
-            source.NodeRid,
             CancellationToken.None
         );
+        var claim = new ZLinkTargetPreparation(prepare, [root.AuthorityKey, member.AuthorityKey]);
+        var preparations = target.Runtime.TargetPreparations;
+        Assert.Null(preparations.ClaimPreparation(claim));
+        await staging.StageCanonicalInboundAsync(
+            context,
+            completeEnvelope,
+            source.NodeRid,
+            CancellationToken.None,
+            claim
+        );
+        preparations.FinishPreparation(claim);
+        var stage = Assert.Single(staging.ActiveStages);
+        var probe = new TargetAuthorityProbe(
+            reading,
+            root.AuthorityKey,
+            spotSnapshot,
+            actorSnapshot
+        );
+        registration.Locations._repository = probe;
+        var next = new ZLinkTargetPreparation(
+            prepare with
+            {
+                RelocationId = new(7, 10),
+            },
+            claim.Keys
+        );
+        Assert.Same(claim, preparations.ClaimPreparation(next));
+        using var stop = new CancellationTokenSource();
+        var waiting = claim.WaitAsync(next, stop.Token);
+        if (reading is "same" or "unavailable")
+        {
+            await probe.MemberRead.Task.WaitAsync(Wait);
+            // Wait until the observer has interpreted the read and released publication.
+            await stage.PublishGate.WaitAsync().WaitAsync(Wait);
+            stage.PublishGate.Release();
+            Assert.False(waiting.IsCompleted);
+            Assert.False(stage.Terminal.Task.IsCompleted);
+            Assert.Same(stage, Assert.Single(staging.ActiveStages));
+            Assert.Equal(0, probe.Aborts);
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+            Assert.Same(claim, preparations.ClaimPreparation(next));
+            probe.Reading = "missing";
+            waiting = claim.WaitAsync(next, CancellationToken.None);
+        }
+        await waiting.WaitAsync(Wait);
+        Assert.Equal(1, probe.Aborts);
+        Assert.True(stage.Terminal.Task.IsCompletedSuccessfully);
+        Assert.Equal(TargetStageAbortState.Aborted, stage.AbortState);
+        Assert.Empty(staging.ActiveStages);
+        Assert.Null(preparations.ClaimPreparation(next));
+        preparations.FinishPreparation(next);
+    }
+
+    private sealed class TargetAuthorityProbe(
+        string reading,
+        ZLinkAuthorityKey root,
+        ZLinkAuthoritySnapshot spot,
+        ZLinkAuthoritySnapshot actor
+    ) : ZLinkLocationStoreTestDouble
+    {
+        internal string Reading { get; set; } = reading;
+        internal TaskCompletionSource MemberRead { get; } = Signal();
+        internal int Aborts { get; private set; }
+
+        public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+            ZLinkAuthorityKey key,
+            CancellationToken cancellationToken = default
+        )
+        {
+            // Background reconciliation only sees the unchanged source Spot. The
+            // waiting Prepare must also inspect its member before deciding.
+            if (key == root)
+                return new(new ZLinkAuthorityReadResult.Found(spot));
+            MemberRead.TrySetResult();
+            return Reading switch
+            {
+                "same" => new(new ZLinkAuthorityReadResult.Found(actor)),
+                "unavailable" => throw new IOException("Store unavailable"),
+                "missing" => new(new ZLinkAuthorityReadResult.Missing(DateTimeOffset.UtcNow)),
+                "changed" => new(
+                    new ZLinkAuthorityReadResult.Found(actor with { StoreVersion = "next" })
+                ),
+                _ => throw new InvalidOperationException(),
+            };
+        }
+
+        public override ValueTask<ZLinkAggregateAbortResult> AbortAggregateAsync(
+            ZLinkAggregateFence fence,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Aborts++;
+            return new(ZLinkAggregateAbortResult.Aborted);
+        }
     }
 
     [Fact]

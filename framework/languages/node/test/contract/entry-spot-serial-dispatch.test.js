@@ -1194,3 +1194,40 @@ function readTree(root) {
     }
   }
 }
+
+test('Entry Spot membership callbacks and Actor dispatch follow §4.1', async () => {
+  const events = [];
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  class Entry {
+    async onJoinedActor() {
+      events.push('joined');
+      await waiting;
+      events.push('returned');
+    }
+    async onLeaveActor() {
+      events.push('left');
+    }
+  }
+  const { activation } = await createEntryFixture(Entry);
+  const actor = new PlayerActor({ actorId: 'player' });
+  try {
+    await activation.configure();
+    await activation.initialize();
+    const joined = activation.notifyJoinActor(actor);
+    const left = activation.notifyLeaveActor(actor);
+    const dispatch = activation.executeActor('player', async () => events.push('dispatch'));
+    try {
+      await new Promise(setImmediate);
+      assert.deepEqual(events, ['joined']);
+    } finally {
+      release();
+    }
+    await Promise.all([joined, left, dispatch]);
+    assert.ok(events.indexOf('returned') < events.indexOf('left'));
+    assert.ok(events.indexOf('returned') < events.indexOf('dispatch'));
+  } finally {
+    release();
+    await activation.dispose();
+  }
+});

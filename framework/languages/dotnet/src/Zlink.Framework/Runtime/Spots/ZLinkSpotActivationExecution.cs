@@ -306,7 +306,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         EnsureContextOperationAllowed();
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work);
+        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     public IZLinkWorkerCall<TResult> RunIoWorker<TResult>(
@@ -315,7 +315,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         EnsureContextOperationAllowed();
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool.ShutdownToken, work);
+        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     internal async Task<ZLinkSpotRelocationSeal?> WaitForRelocationReadyTurnAsync(
@@ -1166,16 +1166,97 @@ internal abstract partial class ZLinkSpotActivation
 
     internal ZLinkRelocationDecision GetRelocationDecision(ZLinkAuthoritySnapshot? authority = null)
     {
-        if (
-            IsDisposed
-            || HasCommittedClose
-            || authority is not null && ZLinkUserSpotAuthorityPayloadCodec.IsSpotClosing(authority)
-        )
+        if (IsDisposed || HasCommittedClose)
             return new(ZLinkRelocationEligibility.Skip);
+        if (authority is not null && ZLinkUserSpotAuthorityPayloadCodec.IsSpotClosing(authority))
+        {
+            if (!IsLocalClosingAuthority(authority))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    $"Closing authority for Spot '{SpotId}' does not match local generation or owner."
+                );
+            return new(ZLinkRelocationEligibility.Skip);
+        }
         if (_serial.PendingClosingDecision is { } pending)
             return new(ZLinkRelocationEligibility.PendingClosing, pending);
         return new(ZLinkRelocationEligibility.Move);
     }
+
+    private bool IsLocalClosingAuthority(ZLinkAuthoritySnapshot snapshot)
+    {
+        var descriptor = snapshot.Allocation.Descriptor;
+        var owner = SourceOwnerToken;
+        var nodeGeneration = SourceNodeLifecycleGeneration;
+        if (
+            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var user)
+            && user.State == ZLinkUserSpotAuthorityState.Closing
+        )
+            return MatchesLocalClosingAuthority(
+                snapshot,
+                descriptor,
+                owner,
+                nodeGeneration,
+                ZLinkPlacementObjectKind.UserSpot,
+                user.SpotId,
+                user.OwnerId,
+                user.OwnerLeaseGeneration,
+                user.MeshName,
+                user.NodeRid,
+                user.NodeGeneration
+            );
+
+        if (
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                snapshot.Payload.Span,
+                out var instance
+            )
+            && instance.State == ZLinkInstanceSpotAuthorityState.Closing
+        )
+            return MatchesLocalClosingAuthority(
+                snapshot,
+                descriptor,
+                owner,
+                nodeGeneration,
+                ZLinkPlacementObjectKind.InstanceSpot,
+                instance.SpotId,
+                instance.OwnerId,
+                instance.OwnerLeaseGeneration,
+                instance.MeshName,
+                instance.NodeRid,
+                instance.NodeGeneration
+            );
+
+        return false;
+    }
+
+    private bool MatchesLocalClosingAuthority(
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkMeshNodeDescriptorKey descriptor,
+        ZLinkLocationOwnerToken owner,
+        ulong nodeGeneration,
+        ZLinkPlacementObjectKind objectKind,
+        string spotId,
+        string payloadOwnerId,
+        ulong payloadOwnerLeaseGeneration,
+        string meshName,
+        RoutingId nodeRid,
+        ulong payloadNodeGeneration
+    ) =>
+        snapshot.Allocation.ObjectKind == objectKind
+        && string.Equals(spotId, SpotId, StringComparison.Ordinal)
+        && snapshot.ObjectGeneration == ObjectGeneration
+        && owner.LeaseGeneration > 0
+        && snapshot.OwnerLeaseGeneration > 0
+        && owner.OwnerId == snapshot.OwnerId
+        && owner.LeaseGeneration == snapshot.OwnerLeaseGeneration
+        && string.Equals(payloadOwnerId, snapshot.OwnerId, StringComparison.Ordinal)
+        && payloadOwnerLeaseGeneration == (ulong)snapshot.OwnerLeaseGeneration
+        && string.Equals(meshName, MeshName, StringComparison.Ordinal)
+        && string.Equals(descriptor.MeshName, MeshName, StringComparison.Ordinal)
+        && descriptor.Rid == NodeRid
+        && snapshot.Allocation.DescriptorLifecycleGeneration == nodeGeneration
+        && nodeRid == NodeRid
+        && payloadNodeGeneration == nodeGeneration;
 
     internal async ValueTask<ZLinkRelocationEligibility> WaitForRelocationDecisionAsync(
         CancellationToken cancellationToken,
@@ -1470,8 +1551,13 @@ internal abstract partial class ZLinkSpotActivation
                 )
                 .ConfigureAwait(false);
         }
-        catch (ObjectDisposedException)
-            when (!entered && Volatile.Read(ref _finalization) is { } finalization)
+        catch (Exception error)
+            when (!entered
+                && error
+                    is ObjectDisposedException
+                        or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
+                && Volatile.Read(ref _finalization) is { } finalization
+            )
         {
             await finalization.ConfigureAwait(false);
             return true;
@@ -1527,14 +1613,20 @@ internal abstract partial class ZLinkSpotActivation
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
-    private ValueTask RunClosingAsync(
+    private async ValueTask RunClosingAsync(
         ZLinkSpotCloseReason reason,
         ZLinkSpotClosingDeadline deadline
-    ) =>
-        deadline.RunAsync(
-            RuntimeTimeProvider,
-            signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
-        );
+    )
+    {
+        if (reason == ZLinkSpotCloseReason.HostShutdown)
+            await _workers.DrainAsync().ConfigureAwait(false);
+        await deadline
+            .RunAsync(
+                RuntimeTimeProvider,
+                signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
+            )
+            .ConfigureAwait(false);
+    }
 
     protected abstract ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
@@ -1992,17 +2084,15 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         var acceptedOperation = operationAdmission.CaptureOperation();
-        return _serial.TryRunDetached(
-            "user-spot-actor-frames",
-            async ct =>
-            {
-                using (operationAdmission.Lease)
-                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
-                    await _dispatcher
-                        .DispatchActorFramesAsync(frames, _serial, ct)
-                        .ConfigureAwait(false);
-            }
-        );
+        Func<CancellationToken, ValueTask> dispatch = async ct =>
+        {
+            using (operationAdmission.Lease)
+            using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
+                await _dispatcher
+                    .DispatchActorFramesAsync(frames, _serial, ct)
+                    .ConfigureAwait(false);
+        };
+        return _serial.TryRunActorIngress(_runtime, dispatch);
     }
 
     private async ValueTask DispatchSubscriptionsAsync(CancellationToken cancellationToken)

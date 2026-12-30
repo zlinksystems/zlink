@@ -151,28 +151,21 @@ public sealed class CommittedJoinCallbackTests
             await probe.WaitForAsync("source:entry-left");
             var timeline = probe.Timeline.ToArray();
             Assert.Equal(
-                new[]
-                {
-                    "target:room-joined",
-                    "target:room-left",
-                    "target:leave-ended",
-                    "source:entry-left",
-                },
+                ["target:room-joined", "target:leave-ended", "target:room-left"],
                 timeline.Where(static item =>
-                    item
-                        is "target:room-joined"
-                            or "target:leave-ended"
-                            or "target:room-left"
-                            or "source:entry-left"
+                    item is "target:room-joined" or "target:leave-ended" or "target:room-left"
                 )
             );
-            Assert.Equal(1, probe.Count("source:entry-left"));
-            var owner = probe.Count("target:entry-joined") == 1 ? target : source;
             Assert.Equal(
-                owner == target ? "entry:target" : "entry:source",
-                await WhereAsync(owner, actor)
+                ["target:entry-joined", "target:room-left"],
+                timeline.Where(static item => item is "target:entry-joined" or "target:room-left")
             );
-            Assert.Equal(1, probe.Count("target:room-joined"));
+            Assert.Equal(1, probe.Count("source:entry-left"));
+            Assert.True(
+                Array.IndexOf(timeline, "target:leave-ended")
+                    < Array.IndexOf(timeline, "source:entry-left")
+            );
+            Assert.Equal("entry:target", await WhereAsync(target, actor));
             probe.AssertFailures(0);
         }
         finally

@@ -1415,6 +1415,10 @@ final class ZLinkRelocationMembershipAdmissionTest {
             fixture.join(fixture.source, leaving, room);
             String incoming = fixture.createOnOther(Kind.ACTOR, "incoming");
 
+            // The first scan finds no eligible target. Hold its retry so the source
+            // remains SERVING until both hosts have reported their ready peers.
+            var retry = new ZLinkRelocationPreflightWorkloadTest.Gate();
+            fixture.holdTargetScan(2, retry);
             var relocation = fixture.relocateSource(WAIT.multipliedBy(2));
             await(fixture.firstTargetScan);
             assertTrue(fixture.allSourceAdmissionsOpen());
@@ -1445,7 +1449,12 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 assertFalse(relocation.toCompletableFuture().isDone());
                 assertFalse(fixture.everClosedDuringScan.get());
 
-                fixture.startTarget();
+                try {
+                    await(retry.entered);
+                    fixture.startConnectedTarget();
+                } finally {
+                    retry.release.complete(null);
+                }
                 assertRelocated(relocation);
             }
 
@@ -1490,7 +1499,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
         for (int count : List.of(1, 10)) {
             try (var fixture = new TargetWaitFixture(false, false, MESH)) {
                 for (int i = 0; i < count; i++) fixture.createOnSource(Kind.ACTOR, "player");
-                fixture.startTarget(TARGET);
+                fixture.startConnectedTarget();
                 fixture.acceptTarget.set(true);
                 awaitCondition(() -> fixture.admitted(TARGET, true));
                 int openAuthorityReadsBeforeRelocation = fixture.openAuthorityReads.get();
@@ -1510,7 +1519,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
             fixture.createOnOther(Kind.ACTOR, "resident");
             awaitCondition(() -> fixture.admitted(OTHER_VERSION_RID, false));
             String actor = fixture.createOnSource(Kind.ACTOR, "player");
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             fixture.acceptTarget.set(true);
             var scan = new ZLinkRelocationPreflightWorkloadTest.Gate();
             awaitCondition(() -> fixture.admitted(TARGET, true));
@@ -1532,14 +1541,14 @@ final class ZLinkRelocationMembershipAdmissionTest {
             fixture.acceptTarget.set(true);
             assertRelocated(relocation);
             assertEquals(ZLinkFrameworkRuntimeState.RELOCATED, fixture.source.status().state());
-            assertEquals(TARGET, fixture.owner(Kind.ACTOR, actor));
+            assertEquals(fixture.meshRid(TARGET), fixture.owner(Kind.ACTOR, actor));
         }
     }
 
     private void verifyHostRelocation(String mesh) throws Exception {
         try (var fixture = new TargetWaitFixture(false, true, mesh)) {
             String actor = fixture.createOnSource(Kind.ACTOR, "player");
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             var relocation = fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture();
             int first = await(fixture.targetCheck);
             awaitCondition(() -> fixture.scanCount.get() > first);
@@ -1550,7 +1559,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
             assertFalse(relocation.isDone());
             fixture.acceptTarget.set(true);
             assertRelocated(relocation);
-            assertEquals(TARGET, fixture.owner(Kind.ACTOR, actor));
+            assertEquals(fixture.meshRid(TARGET), fixture.owner(Kind.ACTOR, actor));
         }
     }
 
@@ -1565,7 +1574,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                             .submit()
                             .toCompletableFuture();
             await(held.entered);
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             fixture.acceptTarget.set(true);
             var relocation = fixture.relocateSource(WAIT.multipliedBy(2)).toCompletableFuture();
             awaitCondition(() -> !fixture.allSourceAdmissionsOpen());
@@ -1786,7 +1795,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                             .toCompletableFuture();
             await(heldGate.entered);
 
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             var relocation = fixture.relocateSource(WAIT.multipliedBy(4)).toCompletableFuture();
             awaitCondition(() -> !fixture.allSourceAdmissionsOpen());
             assertFalse(fixture.relocatingPublished.get());
@@ -1839,7 +1848,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                             .toCompletableFuture();
             await(failingGate.entered);
 
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             var relocation = fixture.relocateSource(WAIT.multipliedBy(4)).toCompletableFuture();
             awaitCondition(() -> !fixture.allSourceAdmissionsOpen());
             assertFalse(fixture.relocatingPublished.get());
@@ -1910,7 +1919,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                             .submit()
                             .toCompletableFuture();
             await(heldGate.entered);
-            fixture.startTarget(TARGET);
+            fixture.startConnectedTarget();
             fixture.emptyTargetScans.set(1);
 
             var relocation = fixture.relocateSource(Duration.ofSeconds(1)).toCompletableFuture();
@@ -2042,7 +2051,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
 
         private ZLinkInternalMeshNode observeTarget(ZLinkInternalMeshNode node) {
-            if (MESH.equals(node.name())) sourceNode = node;
+            if (activeMeshName().equals(node.name())) sourceNode = node;
             return (ZLinkInternalMeshNode)
                     Proxy.newProxyInstance(
                             ZLinkInternalMeshNode.class.getClassLoader(),
@@ -2053,7 +2062,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                                     if (method.getName()
                                                     .equals("isCanonicalRelocationTargetAdmitted")
                                             && controlledMesh.equals(node.name())
-                                            && TARGET.equals(args[0])
+                                            && meshRid(TARGET).equals(args[0])
                                             && Boolean.TRUE.equals(result)
                                             && !acceptTarget.get()) {
                                         targetCheck.complete(scanCount.get());
@@ -2203,26 +2212,28 @@ final class ZLinkRelocationMembershipAdmissionTest {
             }
         }
 
-        void startTarget() throws Exception {
-            startTarget(TARGET);
-        }
-
         void startTarget(RoutingId targetRid) throws Exception {
             String sourceEndpoint =
-                    source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+                    source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, activeMeshName())
+                            .endpoint();
             target =
                     ZLinkFrameworkRuntimeTestAccess.start(
                             buildOptions(targetRid, 1L, sharedStore, sourceEndpoint, false));
             awaitReady(target);
+        }
+
+        // Once relocation starts the source can leave Ready before observation begins.
+        void startConnectedTarget() throws Exception {
+            startTarget(TARGET);
             try (var ready =
                     ZLinkRelocationObservationPublicTest.observe(
-                            source.routeMeshRuntime().observe(MESH, 8),
+                            source.routeMeshRuntime().observe(activeMeshName(), 8),
                             status -> status.isReady() && status.readyPeerCount() > 0)) {
                 await(ready.result);
             }
             try (var ready =
                     ZLinkRelocationObservationPublicTest.observe(
-                            target.routeMeshRuntime().observe(MESH, 8),
+                            target.routeMeshRuntime().observe(activeMeshName(), 8),
                             status -> status.isReady() && status.readyPeerCount() > 0)) {
                 await(ready.result);
             }
@@ -2236,7 +2247,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
             stopping.close();
             try (var alone =
                     ZLinkRelocationObservationPublicTest.observe(
-                            source.routeMeshRuntime().observe(MESH, 8),
+                            source.routeMeshRuntime().observe(activeMeshName(), 8),
                             status -> status.readyPeerCount() == 0)) {
                 await(alone.result);
             }
@@ -2292,25 +2303,35 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
 
         String createOnSource(Kind kind, String name) throws Exception {
+            RoutingId sourceMeshRid = meshRid(SOURCE);
+            RoutingId otherMeshRid = meshRid(OTHER_VERSION_RID);
             for (int attempt = 0; attempt < 64; attempt++) {
                 String id = name + "-" + nextId++;
                 create(source, kind, id);
                 RoutingId owner = owner(kind, id);
-                if (SOURCE.equals(owner)) return id;
-                if (OTHER_VERSION_RID.equals(owner)) remove(other, kind, id);
+                if (sourceMeshRid.equals(owner)) return id;
+                if (otherMeshRid.equals(owner)) remove(other, kind, id);
             }
             throw new AssertionError("no placement selected source");
         }
 
         String createOnOther(Kind kind, String name) throws Exception {
+            RoutingId sourceMeshRid = meshRid(SOURCE);
+            RoutingId otherMeshRid = meshRid(OTHER_VERSION_RID);
             for (int attempt = 0; attempt < 64; attempt++) {
                 String id = name + "-" + nextId++;
                 create(other, kind, id);
                 RoutingId owner = owner(kind, id);
-                if (OTHER_VERSION_RID.equals(owner)) return id;
-                if (SOURCE.equals(owner)) remove(source, kind, id);
+                if (otherMeshRid.equals(owner)) return id;
+                if (sourceMeshRid.equals(owner)) remove(source, kind, id);
             }
             throw new AssertionError("no placement selected other host");
+        }
+
+        private RoutingId meshRid(RoutingId nodeRid) {
+            return controlledMesh == null || MESH.equals(controlledMesh)
+                    ? nodeRid
+                    : RoutingId.from(nodeRid + "-secondary");
         }
 
         private void remove(ZLinkFrameworkRuntime host, Kind kind, String id) throws Exception {
@@ -2337,14 +2358,14 @@ final class ZLinkRelocationMembershipAdmissionTest {
 
         private void create(ZLinkFrameworkRuntime host, Kind kind, String id) throws Exception {
             switch (kind) {
-                case ACTOR ->
-                        assertInstanceOf(
-                                ZLinkActorCreateResult.Created.class,
-                                await(
-                                        host.actorManager()
-                                                .create(id, "actor")
-                                                .inMesh(MESH)
-                                                .submit()));
+                case ACTOR -> {
+                    var creation =
+                            host.actorManager()
+                                    .create(id, "actor")
+                                    .inMesh(controlledMesh != null ? controlledMesh : MESH);
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, await(creation.submit()));
+                }
                 case PER_ACTOR_SPOT ->
                         await(host.spotManager().getOrCreate(id, "per-actor").submit());
                 case SPOT_WIDE_SPOT ->
@@ -2388,7 +2409,12 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
 
         int activeActorCountOnSource() {
-            return ZLinkFrameworkRuntimeTestAccess.actors(source).activeActorCount(MESH);
+            return ZLinkFrameworkRuntimeTestAccess.actors(source)
+                    .activeActorCount(activeMeshName());
+        }
+
+        private String activeMeshName() {
+            return controlledMesh == null ? MESH : controlledMesh;
         }
 
         private boolean inClosedPreflight() {
@@ -2397,7 +2423,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
 
         boolean allSourceAdmissionsOpen() {
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(source);
-            return isOpen(spots.activationAdmission(MESH))
+            return isOpen(spots.activationAdmission(activeMeshName()))
                     && isOpen(
                             systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
                                     .instanceReincarnations(spots))
@@ -2434,14 +2460,20 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 var second =
                         options.addRouteMesh(SECOND_MESH)
                                 .listen("tcp://127.0.0.1:0")
-                                .setRoutingId(rid);
+                                .setRoutingId(RoutingId.from(rid + "-secondary"));
                 if (peer != null) {
                     second.peerConnections()
                             .connect(
                                     source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, SECOND_MESH)
                                             .endpoint());
                 }
-                second.objects().server();
+                var secondObjects = second.objects().server();
+                secondObjects.addEntrySpot(Lobby.class);
+                secondObjects.addActorFactory(
+                        "actor",
+                        Player.class,
+                        PlayerFactory.class,
+                        factory -> factory.recreateOnRelocation());
             }
             var objects = node.objects().server();
             objects.addEntrySpot(Lobby.class);

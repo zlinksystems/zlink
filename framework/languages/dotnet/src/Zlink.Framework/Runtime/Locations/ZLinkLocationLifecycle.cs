@@ -137,6 +137,11 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable, IDisposable
 
     internal void EnsureOwnerAdmissionOpen() => _runtime.EnsureOwnerAdmissionOpen();
 
+    internal long CaptureOwnerExecutionTerm() => _runtime.CaptureOwnerExecutionTerm();
+
+    internal ValueTask WaitForExecutionTermAsync(long term, CancellationToken cancellationToken) =>
+        _runtime.WaitForExecutionTermAsync(term, cancellationToken);
+
     internal void EnsureSpotAvailable(string id) =>
         _runtime.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, id);
 

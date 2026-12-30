@@ -51,6 +51,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
@@ -294,6 +295,23 @@ final class ZLinkUserSpotOperationHandler
                                             createMoving(
                                                     "User Spot owner lease ended after reserve"));
                                 }
+                                var previous =
+                                        creation.precedingLocalGeneration(
+                                                admission.reservation(), intent.deadlineUnixMs());
+                                if (previous != null)
+                                    return previous.exceptionallyCompose(
+                                                    failure ->
+                                                            abortCreation(
+                                                                            admission.reservation(),
+                                                                            creation,
+                                                                            unwrap(failure))
+                                                                    .thenApply(
+                                                                            ignored -> (Void) null))
+                                            .thenCompose(
+                                                    ignored ->
+                                                            createFromPayload(
+                                                                    request, operation, creation,
+                                                                    admission));
                             }
                             return createFromPayload(request, operation, creation, admission);
                         });
@@ -1310,124 +1328,164 @@ final class ZLinkUserSpotOperationHandler
                                                     "User Spot owner lease ended before Ready"
                                                             + " commit")));
         }
-        return ZLinkTargetReservation.settle(
-                        authorityStore,
-                        reservation,
-                        operation,
-                        () -> ownsLive(reservation, creation),
-                        creation == null ? null : creation.lostSignal(),
-                        current ->
-                                authorityStore.commit(
-                                        current,
-                                        ready,
-                                        terminalFor(terminal, current),
-                                        () -> !ownsLive(current, creation)),
-                        result ->
-                                result == ZLinkObjectCommitResult.COMMITTED
-                                        || result == ZLinkObjectCommitResult.ALREADY_COMMITTED)
-                // Whatever the Store has recorded when the terminal is found via recovery, this
-                // Spot never opens unless the stored terminal matches ours (§7, §10).
-                .thenCompose(
-                        settled -> {
-                            boolean confirmed =
-                                    settled.outcome()
-                                                    == ZLinkTargetReservation.SettleOutcome.APPLIED
-                                            || (settled.outcome()
-                                                            == ZLinkTargetReservation.SettleOutcome
-                                                                    .TERMINAL_FOUND
-                                                    && java.util.Arrays.equals(
-                                                            settled.terminalEnvelope(), envelope));
-                            if (!confirmed) {
-                                if (settled.outcome()
-                                        == ZLinkTargetReservation.SettleOutcome.TERMINAL_FOUND) {
-                                    finishReservation(reservation);
-                                }
-                                if (settled.outcome()
-                                        == ZLinkTargetReservation.SettleOutcome.LEASE_ENDED) {
-                                    return outcomeUnconfirmed(creation);
-                                }
-                                return lifecycle
-                                        .discardReserved(prepared)
-                                        .handle((ignored, cleanupFailure) -> (Void) null)
-                                        .thenCompose(
-                                                ignored ->
-                                                        settled.outcome()
-                                                                        == ZLinkTargetReservation
-                                                                                .SettleOutcome
-                                                                                .TERMINAL_FOUND
-                                                                ? replayTerminal(
+        Supplier<CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse>> publish =
+                () ->
+                        ZLinkTargetReservation.settle(
+                                        authorityStore,
+                                        reservation,
+                                        operation,
+                                        () -> ownsLive(reservation, creation),
+                                        creation == null ? null : creation.lostSignal(),
+                                        current ->
+                                                authorityStore.commit(
+                                                        current,
+                                                        ready,
+                                                        terminalFor(terminal, current),
+                                                        () -> !ownsLive(current, creation)),
+                                        result ->
+                                                result == ZLinkObjectCommitResult.COMMITTED
+                                                        || result
+                                                                == ZLinkObjectCommitResult
+                                                                        .ALREADY_COMMITTED)
+                                // Whatever the Store has recorded when the terminal is found via
+                                // recovery, this Spot never opens unless the stored terminal
+                                // matches ours (§7, §10).
+                                .thenCompose(
+                                        settled -> {
+                                            boolean confirmed =
+                                                    settled.outcome()
+                                                                    == ZLinkTargetReservation
+                                                                            .SettleOutcome.APPLIED
+                                                            || (settled.outcome()
+                                                                            == ZLinkTargetReservation
+                                                                                    .SettleOutcome
+                                                                                    .TERMINAL_FOUND
+                                                                    && java.util.Arrays.equals(
+                                                                            settled
+                                                                                    .terminalEnvelope(),
+                                                                            envelope));
+                                            if (!confirmed) {
+                                                if (settled.outcome()
+                                                        == ZLinkTargetReservation.SettleOutcome
+                                                                .TERMINAL_FOUND) {
+                                                    finishReservation(reservation);
+                                                }
+                                                if (settled.outcome()
+                                                        == ZLinkTargetReservation.SettleOutcome
+                                                                .LEASE_ENDED) {
+                                                    return outcomeUnconfirmed(creation);
+                                                }
+                                                return lifecycle
+                                                        .discardReserved(prepared)
+                                                        .handle(
+                                                                (ignored, cleanupFailure) ->
+                                                                        (Void) null)
+                                                        .thenCompose(
+                                                                ignored ->
+                                                                        settled.outcome()
+                                                                                        == ZLinkTargetReservation
+                                                                                                .SettleOutcome
+                                                                                                .TERMINAL_FOUND
+                                                                                ? replayTerminal(
+                                                                                        request,
+                                                                                        settled
+                                                                                                .terminalEnvelope())
+                                                                                : CompletableFuture
+                                                                                        .failedFuture(
+                                                                                                createMoving(
+                                                                                                        "User Spot reservation changed")));
+                                            }
+                                            finishReservation(reservation);
+                                            var readySnapshot =
+                                                    new ZLinkAuthorityStored(
+                                                                    reservation.storeVersion(),
+                                                                    ready,
+                                                                    reservation.objectGeneration(),
+                                                                    reservation
+                                                                            .authorityOwnerGeneration(),
+                                                                    reservation
+                                                                            .targetOwner()
+                                                                            .ownerId(),
+                                                                    reservation
+                                                                            .targetOwner()
+                                                                            .leaseGeneration(),
+                                                                    new ZLinkPlacementAllocation(
+                                                                            ZLinkPlacementAllocationState
+                                                                                    .ACTIVE,
+                                                                            ZLinkPlacementObjectKind
+                                                                                    .USER_SPOT,
+                                                                            request.intent()
+                                                                                    .stableType(),
+                                                                            reservation
+                                                                                    .targetDescriptor(),
+                                                                            reservation
+                                                                                    .targetDescriptorLifecycleGeneration(),
+                                                                            ZLinkPlacementCapacityBundle
+                                                                                    .spot(
+                                                                                            ZLinkPlacementObjectKind
+                                                                                                    .USER_SPOT,
+                                                                                            request.intent()
+                                                                                                    .stableType(),
+                                                                                            1)),
+                                                                    Instant.now())
+                                                            .snapshot(reservation.authorityKey());
+                                            return lifecycle
+                                                    .publishReserved(prepared, readySnapshot)
+                                                    .thenApply(
+                                                            ignored -> {
+                                                                node.rememberSpotAuthority(
+                                                                        new ZLinkInternalMeshNode
+                                                                                .SpotAuthorityRoute(
+                                                                                request.intent()
+                                                                                        .spotId(),
+                                                                                reservation
+                                                                                        .objectGeneration(),
+                                                                                node.status()
+                                                                                        .routingId(),
+                                                                                node.status()
+                                                                                        .lifecycleGeneration(),
+                                                                                reservation
+                                                                                        .authorityOwnerGeneration(),
+                                                                                reservation
+                                                                                        .targetOwner()
+                                                                                        .leaseGeneration(),
+                                                                                reservation
+                                                                                        .targetOwner()
+                                                                                        .ownerId(),
+                                                                                meshName,
+                                                                                reservation
+                                                                                        .storeVersion()));
+                                                                return response(
+                                                                        ZLinkServiceM6BWireCodec
+                                                                                .UserSpotCreateResult
+                                                                                .CREATED,
                                                                         request,
-                                                                        settled.terminalEnvelope())
-                                                                : CompletableFuture.failedFuture(
-                                                                        createMoving(
-                                                                                "User Spot"
-                                                                                        + " reservation"
-                                                                                        + " changed")));
-                            }
-                            finishReservation(reservation);
-                            var readySnapshot =
-                                    new ZLinkAuthorityStored(
-                                                    reservation.storeVersion(),
-                                                    ready,
-                                                    reservation.objectGeneration(),
-                                                    reservation.authorityOwnerGeneration(),
-                                                    reservation.targetOwner().ownerId(),
-                                                    reservation.targetOwner().leaseGeneration(),
-                                                    new ZLinkPlacementAllocation(
-                                                            ZLinkPlacementAllocationState.ACTIVE,
-                                                            ZLinkPlacementObjectKind.USER_SPOT,
-                                                            request.intent().stableType(),
-                                                            reservation.targetDescriptor(),
-                                                            reservation
-                                                                    .targetDescriptorLifecycleGeneration(),
-                                                            ZLinkPlacementCapacityBundle.spot(
-                                                                    ZLinkPlacementObjectKind
-                                                                            .USER_SPOT,
-                                                                    request.intent().stableType(),
-                                                                    1)),
-                                                    Instant.now())
-                                            .snapshot(reservation.authorityKey());
-                            return lifecycle
-                                    .publishReserved(prepared, readySnapshot)
-                                    .thenApply(
-                                            ignored -> {
-                                                node.rememberSpotAuthority(
-                                                        new ZLinkInternalMeshNode
-                                                                .SpotAuthorityRoute(
-                                                                request.intent().spotId(),
-                                                                reservation.objectGeneration(),
-                                                                node.status().routingId(),
-                                                                node.status().lifecycleGeneration(),
-                                                                reservation
-                                                                        .authorityOwnerGeneration(),
-                                                                reservation
-                                                                        .targetOwner()
-                                                                        .leaseGeneration(),
-                                                                reservation.targetOwner().ownerId(),
-                                                                meshName,
-                                                                reservation.storeVersion()));
-                                                return response(
-                                                        ZLinkServiceM6BWireCodec
-                                                                .UserSpotCreateResult.CREATED,
-                                                        request,
-                                                        reservation.objectGeneration(),
-                                                        reply);
-                                            });
-                        })
-                .exceptionallyCompose(
-                        failure -> {
-                            Throwable cause = unwrap(failure);
-                            if (creation != null
-                                    && !(cause
-                                            instanceof
-                                            ZLinkTargetReservation.OutcomeUnconfirmedException)) {
-                                creation.abandonUnconfirmedReady();
-                            }
-                            return lifecycle
-                                    .discardReserved(prepared)
-                                    .handle((ignored, cleanupFailure) -> (Void) null)
-                                    .thenCompose(ignored -> CompletableFuture.failedFuture(cause));
-                        });
+                                                                        reservation
+                                                                                .objectGeneration(),
+                                                                        reply);
+                                                            });
+                                        })
+                                .exceptionallyCompose(
+                                        failure -> {
+                                            Throwable cause = unwrap(failure);
+                                            if (creation != null
+                                                    && !(cause
+                                                            instanceof
+                                                            ZLinkTargetReservation
+                                                                    .OutcomeUnconfirmedException)) {
+                                                creation.abandonUnconfirmedReady();
+                                            }
+                                            return lifecycle
+                                                    .discardReserved(prepared)
+                                                    .handle(
+                                                            (ignored, cleanupFailure) ->
+                                                                    (Void) null)
+                                                    .thenCompose(
+                                                            ignored ->
+                                                                    CompletableFuture.failedFuture(
+                                                                            cause));
+                                        });
+        return creation == null ? publish.get() : creation.publishSpot(reservation, publish);
     }
 
     private CompletionStage<ZLinkTargetReservation.SettleResult> abort(

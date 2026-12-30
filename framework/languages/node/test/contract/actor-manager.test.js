@@ -3846,63 +3846,73 @@ test('public cross-node Entry Join reuses the Host relocation owner after admiss
       return true;
     }
   });
+  const joinCoordinator = new framework.ZLinkActorNativeJoinCoordinator({
+    node,
+    actorTransferTimeoutMs: 5000,
+    entrySpotIdProvider: () => 'node-entry',
+    completionTableProvider: () => node.completionTable,
+    spotRouteResolver: {
+      async resolve(spotId) {
+        events.push(`resolve:${String(spotId)}`);
+        return {
+          routerChannelId: 'play.route',
+          targetNodeRid: rid('node-entry'),
+          spotId,
+          spotKind: framework.ZLinkSpotKind.Entry,
+          targetSpotGeneration: 7n,
+          targetNodeGeneration: 3n,
+          authorityOwnerGeneration: 4n,
+          targetOwnerId: 'entry-owner',
+          ownerLeaseGeneration: 5n,
+          authorityStoreVersion: 'entry:7'
+        };
+      }
+    },
+    sourceTransfer: {},
+    actorJoinRelocation: {
+      async relocateActorJoin(input) {
+        assert.ok(input.operationId.high !== 0n || input.operationId.low !== 0n);
+        assert.equal(input.completionRequested, false);
+        assert.ok(input.signal instanceof AbortSignal);
+        assert.equal(input.signal.aborted, false);
+        assert.ok(input.deadlineAtMs > performance.now());
+        assert.ok(input.deadlineAtMs <= performance.now() + 5000);
+        assert.notEqual(
+          input.relocationId.replaceAll('-', ''),
+          input.operationId.high.toString(16).padStart(16, '0') +
+            input.operationId.low.toString(16).padStart(16, '0')
+        );
+        events.push(`relocate:${input.relocationId}:${input.target.spotId}`);
+        return {
+          actorRef: entryRef,
+          membershipEpoch: 8n,
+          spotGeneration: 7n
+        };
+      }
+    },
+    async remoteActorBinder(actorRef) {
+      events.push(`bind:${String(actorRef.nodeRid)}`);
+    }
+  });
   const manager = createActorManager({
     actorFactories: new Map([['player', PlayerFactory]]),
-    joinCoordinator: new framework.ZLinkActorNativeJoinCoordinator({
-      node,
-      entrySpotIdProvider: () => 'node-entry',
-      completionTableProvider: () => node.completionTable,
-      spotRouteResolver: {
-        async resolve(spotId) {
-          events.push(`resolve:${String(spotId)}`);
-          return {
-            routerChannelId: 'play.route',
-            targetNodeRid: rid('node-entry'),
-            spotId,
-            spotKind: framework.ZLinkSpotKind.Entry,
-            targetSpotGeneration: 7n,
-            targetNodeGeneration: 3n,
-            authorityOwnerGeneration: 4n,
-            targetOwnerId: 'entry-owner',
-            ownerLeaseGeneration: 5n,
-            authorityStoreVersion: 'entry:7'
-          };
-        }
-      },
-      sourceTransfer: {},
-      actorJoinRelocation: {
-        async relocateActorJoin(input) {
-          assert.ok(input.operationId.high !== 0n || input.operationId.low !== 0n);
-          assert.equal(input.completionRequested, false);
-          assert.notEqual(
-            input.relocationId.replaceAll('-', ''),
-            input.operationId.high.toString(16).padStart(16, '0') +
-              input.operationId.low.toString(16).padStart(16, '0')
-          );
-          events.push(`relocate:${input.relocationId}:${input.target.spotId}`);
-          return {
-            actorRef: entryRef,
-            membershipEpoch: 8n,
-            spotGeneration: 7n
-          };
-        }
-      },
-      async remoteActorBinder(actorRef) {
-        events.push(`bind:${String(actorRef.nodeRid)}`);
-      }
-    })
+    joinCoordinator
   });
   const actor = await manager.getOrCreateActor('alice', 'player');
   manager.getState('alice').setJoinedSpot(rid('room-1'), undefined, 3n, 6n);
   // The cached Entry owner may be stale after rolling replacement. The
-  // resolver must win over the old node passed by the lifecycle bridge.
+  // resolver must win over the cached node passed to the coordinator.
   manager.getState('alice').setEntryNodeRid(rid('stale-entry'));
 
-  const accepted = await actor.context[framework.ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
-    rid('stale-entry'),
-    encodedMessage('entry')
-  );
-  assert.equal(accepted, true);
+  const state = manager.getState('alice');
+  const request = ZLinkBufferMessage.from('entry');
+  try {
+    const result = await joinCoordinator.joinEntrySpot(actor, state, state.entryNodeRid, request);
+    result.reply?.close();
+    assert.equal(result.accepted, true);
+  } finally {
+    request.close();
+  }
   assert.deepEqual(events.slice(0, 2), [
     'resolve:node-entry',
     'joinEntry:node-entry:admission:room-1'

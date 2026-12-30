@@ -394,6 +394,7 @@ export class ZLinkActorHandoffCoordinator {
       );
     }
     const sourceOwner = ownerFence({
+      meshName: source.meshName,
       ownerId: source.ownerId,
       ownerLeaseGeneration: source.ownerLeaseGeneration,
       nodeRid: source.nodeRid,
@@ -1646,6 +1647,7 @@ export class ZLinkActorHandoffCoordinator {
       origin.target.authorityOwnerGeneration.toString() !== sourceOwner.authorityOwnerGeneration
         ? ownerFence({
             ...sourceOwner,
+            meshName: sourceOwner.meshName,
             authorityOwnerGeneration: origin.target.authorityOwnerGeneration
           })
         : sourceOwner;

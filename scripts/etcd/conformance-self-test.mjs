@@ -20,6 +20,7 @@ const { cases, inventory: providerInventory } = require(
 );
 const inventory = selectEtcdFixture(providerInventory);
 const {
+  mutations: nodeMutations,
   replaceExactly,
   packageProviderDist,
 } = require("./build-node-provider.cjs");
@@ -29,6 +30,26 @@ const {
   javaMutations,
 } = require("./build-managed-provider.cjs");
 const { cppMutations } = require("./build-cpp-provider.cjs");
+
+test("Node mutations require exactly the current provider source targets", () => {
+  const source = fs
+    .readFileSync(
+      new URL(
+        "../../framework/languages/node/packages/framework-locations-etcd/src/location-store.ts",
+        import.meta.url,
+      ),
+      "utf8",
+    )
+    .replaceAll("\r\n", "\n");
+  const reindented = source.replace(/^[ \t]+/gm, "\t");
+  assert.equal(Object.keys(nodeMutations).length, 6);
+  for (const [id, transform] of Object.entries(nodeMutations)) {
+    assert.notEqual(transform(source), source, id);
+    assert.notEqual(transform(reindented), reindented, id);
+    assert.throws(() => transform(""), /not-built/, id);
+    assert.throws(() => transform(source + reindented), /not-built/, id);
+  }
+});
 
 test("C++ mutations require exactly the current provider source targets", () => {
   const source = fs

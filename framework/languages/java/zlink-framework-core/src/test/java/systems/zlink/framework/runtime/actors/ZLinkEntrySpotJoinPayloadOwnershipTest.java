@@ -40,6 +40,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -100,7 +101,6 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
                             ZLinkActorRuntime.DefaultActorContext.class, PLAYER_CONTEXT.get());
 
             AtomicReference<String> submitted = new AtomicReference<>();
-            var actors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
             ZLinkInternalMeshNode canonical =
                     (ZLinkInternalMeshNode)
                             Proxy.newProxyInstance(
@@ -112,10 +112,7 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
                                                     proxy, method, args);
                                         }
                                         if (method.getName().equals("requestCanonicalActorJoin")) {
-                                            var join =
-                                                    (ZLinkInternalMeshNode
-                                                                    .CanonicalActorJoinRequest)
-                                                            args[0];
+                                            var join = canonicalActorJoinRequest(args);
                                             assertTrue(join.entry());
                                             assertEquals(generation, join.targetNodeGeneration());
                                             assertEquals(generation, join.targetSpotGeneration());
@@ -132,7 +129,20 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
                                         }
                                         throw new UnsupportedOperationException(method.getName());
                                     });
-            actors.setActorJoinCanonicalMeshNode(canonical);
+            var baseServices = context.spotJoinServices();
+            var joinServices =
+                    new ZLinkActorSpotJoinCall.Services(
+                            baseServices.spotNode(),
+                            baseServices.spotResolver(),
+                            baseServices.remoteAddressResolver(),
+                            baseServices.routedTransport(),
+                            baseServices.transferTransport(),
+                            canonical,
+                            baseServices.serializer(),
+                            baseServices.flow(),
+                            baseServices.actors(),
+                            baseServices.locationRenewal(),
+                            baseServices.nanoTime());
             CompletableFuture<ZLinkActorRuntime.EntrySpotTarget> target = new CompletableFuture<>();
             CompletionStage<?> outcome =
                     new ZLinkActorSpotJoinCall(
@@ -143,7 +153,7 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
                                     new ZLinkActorSpotJoinCall.Request(
                                             Message.from("entry-join-payload"), "text/plain"),
                                     Duration.ofSeconds(5),
-                                    context.spotJoinServices(),
+                                    joinServices,
                                     true)
                             .execute();
 
@@ -162,6 +172,15 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
                     Exception.class, () -> outcome.toCompletableFuture().get(5, TimeUnit.SECONDS));
             assertEquals("entry-join-payload", submitted.get());
         }
+    }
+
+    private static ZLinkInternalMeshNode.CanonicalActorJoinRequest canonicalActorJoinRequest(
+            Object[] arguments) {
+        return Arrays.stream(arguments)
+                .filter(ZLinkInternalMeshNode.CanonicalActorJoinRequest.class::isInstance)
+                .map(ZLinkInternalMeshNode.CanonicalActorJoinRequest.class::cast)
+                .findFirst()
+                .orElseThrow();
     }
 
     @Test

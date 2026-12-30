@@ -6,6 +6,8 @@
 #include "runtime/messaging/envelope_codec.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/app_internal.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -41,6 +43,10 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         creation_operation_identity_t operation)
 {
     const auto cancellation = detail::current_wait_owner ();
+    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
+        co_return result_t<actor_create_result_t>::failure (
+          *admission, "Actor creation is unavailable in the current host state");
     if (!_location_store)
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured, "Actor creation requires a Location Store");

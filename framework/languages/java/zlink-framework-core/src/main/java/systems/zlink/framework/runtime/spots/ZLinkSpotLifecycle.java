@@ -147,9 +147,7 @@ final class ZLinkSpotLifecycle {
         recordSpotCount(removed.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
         return removed.closeAsync()
-                .thenCompose(
-                        ignored ->
-                                locations.releaseUserSpotAsync(removed.context.nodeRid(), spotId))
+                .thenCompose(ignored -> locations.releaseUserSpotAsync(removed.meshName(), spotId))
                 .thenApply(ignored -> true);
     }
 
@@ -193,6 +191,7 @@ final class ZLinkSpotLifecycle {
                         backendSpot ->
                                 activationFactory
                                         .activate(
+                                                admittingMeshName,
                                                 spotType,
                                                 backendSpot,
                                                 request,
@@ -230,6 +229,7 @@ final class ZLinkSpotLifecycle {
                         backendSpot ->
                                 activationFactory
                                         .activateRelocation(
+                                                admittingMeshName,
                                                 registeredType,
                                                 backendSpot,
                                                 node.routingId(),
@@ -464,6 +464,11 @@ final class ZLinkSpotLifecycle {
         }
     }
 
+    void collectRunning(List<String> items) {
+        entrySpots.forEach(entry -> entry.context.collectRunning(items));
+        spots.values().forEach(spot -> spot.context.collectRunning(items));
+    }
+
     CompletionStage<Void> awaitApplicationTurns() {
         List<CompletableFuture<Void>> barriers = new ArrayList<>();
         for (EntrySpotActivation activation : entrySpots) {
@@ -616,7 +621,7 @@ final class ZLinkSpotLifecycle {
                             for (EntrySpotActivation entrySpot : closingEntrySpots) {
                                 cleanups.add(
                                         locations
-                                                .releaseEntrySpotAsync(entrySpot.context.nodeRid())
+                                                .releaseEntrySpotAsync(entrySpot.meshName())
                                                 .handle(
                                                         (ignored, error) -> {
                                                             recordCloseFailure(firstFailure, error);
@@ -628,8 +633,7 @@ final class ZLinkSpotLifecycle {
                                 cleanups.add(
                                         locations
                                                 .releaseUserSpotAsync(
-                                                        spot.context.nodeRid(),
-                                                        spot.backendSpot.spotId())
+                                                        spot.meshName(), spot.backendSpot.spotId())
                                                 .handle(
                                                         (ignored, error) -> {
                                                             recordCloseFailure(firstFailure, error);
@@ -720,7 +724,7 @@ final class ZLinkSpotLifecycle {
                             .thenCompose(
                                     ignored ->
                                             locations.releaseUserSpotAsync(
-                                                    activation.context.nodeRid(),
+                                                    activation.meshName(),
                                                     activation.backendSpot.spotId()))
                             .handle(
                                     (ignored, error) -> {

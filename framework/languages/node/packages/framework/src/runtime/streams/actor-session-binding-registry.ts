@@ -6,7 +6,7 @@ import {
   ZLinkFrameworkException
 } from '../../contracts/Errors/ZLinkFrameworkException';
 import { zlinkDefaultLocationOptions } from '../../contracts/Locations/Options';
-import { createAbortError, throwIfAborted } from '../abort';
+import { awaitWithAbort, createAbortError, throwIfAborted } from '../abort';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import type { RoutingId } from '../../contracts';
 import { routingIdsEqual } from '../routing-id';
@@ -46,6 +46,7 @@ export interface ZLinkActorSessionBindingActor {
 
 export interface ZLinkActorSessionBindingContext<TActor extends ZLinkActorSessionBindingActor> {
   readonly routingId?: RoutingId;
+  readonly transportClosed?: boolean;
   readonly actorSlotControls?: {
     enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
     enqueueUnbound(actorSlot: number): Promise<void>;
@@ -124,8 +125,6 @@ interface ZLinkActorSessionRelocationState {
   applyFingerprint?: string;
   applyPromise?: Promise<void>;
   readonly ready: Promise<void>;
-  readonly terminal: Promise<void>;
-  readonly resolveTerminal: () => void;
 }
 
 interface ZLinkActorSessionRelocationQueue {
@@ -515,12 +514,14 @@ export class ZLinkActorSessionBindingRegistry<
     actorId: string,
     context: TContext,
     bindingToken: string,
-    termination = ZLinkActorSessionBindingTermination.BindingEnd
+    termination = ZLinkActorSessionBindingTermination.BindingEnd,
+    signal?: AbortSignal
   ): Promise<void> {
     const { submission } = await this.lane.run(() => ({
       submission: this.unbindCore(actorId, context, bindingToken, termination)
     }));
-    await submission;
+    // Local removal is unconditional. Only the ordered slot write can outlive the deadline.
+    if (submission !== undefined) await awaitWithAbort(submission, signal);
   }
 
   /** Fixes the unbind order in the lane; the caller awaits transport completion outside it. */
@@ -885,21 +886,20 @@ export class ZLinkActorSessionBindingRegistry<
     value: ServiceSessionRelocationSeal,
     signal?: AbortSignal
   ): Promise<ZLinkPreparedSessionRelocationSeal | undefined> {
-    for (;;) {
-      const step = await this.lane.run(() => this.prepareSessionRelocationSealCore(value, signal));
-      if (step === undefined || !('predecessor' in step)) return step;
-      await waitForSessionRelocation(step.predecessor, signal);
-    }
+    return await this.lane.run(() => this.prepareSessionRelocationSealCore(value, signal));
   }
 
   private prepareSessionRelocationSealCore(
     value: ServiceSessionRelocationSeal,
     signal?: AbortSignal
-  ): ZLinkPreparedSessionRelocationSeal | { readonly predecessor: Promise<void> } | undefined {
+  ): ZLinkPreparedSessionRelocationSeal | undefined {
     const actorId = value.actor.actor.actorId;
     const key = serviceSessionRelocationIdentityKey(value);
     const fingerprint = encodeSessionRelocationSeal(value).toString('base64');
-    const route = this.routes.get(actorId);
+    // A closed transport cannot participate in a new relocation while §7
+    // retains its binding for a pending disconnect callback.
+    const current = this.routes.get(actorId);
+    const route = current?.context.transportClosed === true ? undefined : current;
     const bindingResult = route?.sessionRelocationResult;
     const recorded =
       this.absentSessionRelocationResults.get(key)?.result ??
@@ -983,7 +983,6 @@ export class ZLinkActorSessionBindingRegistry<
       expected,
       signal
     );
-    if (step.kind === 'predecessor') return { predecessor: step.wait };
     const result: SessionRelocationResult = {
       key,
       fingerprint,
@@ -1033,20 +1032,13 @@ export class ZLinkActorSessionBindingRegistry<
     expected: ZLinkActorSessionRouteFence,
     signal?: AbortSignal
   ): Promise<void> {
-    for (;;) {
-      throwIfAborted(signal);
-      const step = await this.lane.run(() => this.prepareRelocationSeal(claim, expected, signal));
-      if (step.kind === 'existing') {
-        await waitForSessionRelocation(step.wait, signal);
-        return;
-      }
-      if (step.kind === 'predecessor') {
-        await waitForSessionRelocation(step.wait, signal);
-        continue;
-      }
-      await step.wait;
+    throwIfAborted(signal);
+    const step = await this.lane.run(() => this.prepareRelocationSeal(claim, expected, signal));
+    if (step.kind === 'existing') {
+      await waitForSessionRelocation(step.wait, signal);
       return;
     }
+    await step.wait;
   }
 
   private prepareRelocationSeal(
@@ -1054,7 +1046,7 @@ export class ZLinkActorSessionBindingRegistry<
     expected: ZLinkActorSessionRouteFence,
     signal?: AbortSignal
   ):
-    | { readonly kind: 'existing' | 'predecessor'; readonly wait: Promise<void> }
+    | { readonly kind: 'existing'; readonly wait: Promise<void> }
     | { readonly kind: 'new'; readonly wait: Promise<void> } {
     const queue = this.relocations.get(claim.actorId);
     const existing = queue?.seals.get(claim.sealId);
@@ -1062,33 +1054,13 @@ export class ZLinkActorSessionBindingRegistry<
       assertRelocationClaim(existing, claim);
       return { kind: 'existing', wait: existing.ready };
     }
-    const predecessor =
-      queue?.activeSealId === undefined ? undefined : queue.seals.get(queue.activeSealId);
-    if (predecessor !== undefined && predecessor.phase !== 'terminal') {
-      if (predecessor.sessionIdentity === undefined || claim.sessionIdentity === undefined) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorLocationStale,
-          `Actor '${claim.actorId}' session ingress is sealed by another relocation.`,
-          true
-        );
-      }
-      assertSuccessorSessionIdentity(predecessor, claim);
-      return { kind: 'predecessor', wait: predecessor.terminal };
-    }
-
     this.sealCore(claim.actorId, claim.sealId, expected);
-    let resolveTerminal!: () => void;
-    const terminal = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
     const ready = this.waitForActiveFramesCore(claim.actorId, signal);
     const actorQueue = this.relocations.get(claim.actorId)!;
     const state: ZLinkActorSessionRelocationState = {
       ...claim,
       phase: 'sealed',
-      ready,
-      terminal,
-      resolveTerminal
+      ready
     };
     actorQueue.seals.set(claim.sealId, state);
     actorQueue.activeSealId = claim.sealId;
@@ -1244,7 +1216,6 @@ export class ZLinkActorSessionBindingRegistry<
     }
     state.phase = 'terminal';
     if (queue.activeSealId === sealId) queue.activeSealId = undefined;
-    state.resolveTerminal();
     this.rememberTerminalRelocation(state);
   }
 
@@ -1281,7 +1252,6 @@ export class ZLinkActorSessionBindingRegistry<
     for (const state of queue.seals.values()) {
       this.terminalRelocations.delete(state);
       state.phase = 'terminal';
-      state.resolveTerminal();
     }
   }
 
@@ -1318,7 +1288,6 @@ export class ZLinkActorSessionBindingRegistry<
     queue.seals.delete(activeSealId!);
     this.terminalRelocations.delete(activeState);
     activeState.phase = 'terminal';
-    activeState.resolveTerminal();
     this.deleteEmptyRelocationQueue(queue);
   }
 
@@ -1612,23 +1581,6 @@ function assertRelocationClaim(
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.ActorLocationStale,
       `Actor '${claim.actorId}' repeated Session seal changed its exact identity.`,
-      true
-    );
-  }
-}
-
-function assertSuccessorSessionIdentity(
-  predecessor: ZLinkActorSessionRelocationState,
-  successor: ZLinkActorSessionRelocationClaim
-): void {
-  if (
-    predecessor.actorGeneration !== successor.actorGeneration ||
-    predecessor.bindingGeneration !== successor.bindingGeneration ||
-    !routingIdsEqual(predecessor.sessionIdentity, successor.sessionIdentity)
-  ) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.ActorLocationStale,
-      `Actor '${successor.actorId}' successor Session seal changed its exact Session identity.`,
       true
     );
   }

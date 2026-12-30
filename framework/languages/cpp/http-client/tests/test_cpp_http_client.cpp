@@ -18,6 +18,14 @@
 #ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
 #include <boost/beast/ssl.hpp>
 #endif
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -384,6 +392,14 @@ http::response<http::string_body> make_response (const http::request<http::strin
         response.prepare_payload ();
         return response;
     }
+    if (target == "/case-07-1" || target == "/case-07-2") {
+        std::this_thread::sleep_for (std::chrono::milliseconds (150));
+        response.result (http::status::found);
+        response.set (http::field::location, target == "/case-07-1" ? "/case-07-2" : "/case-07-3");
+        response.body () = R"({"redirect":true})";
+        response.prepare_payload ();
+        return response;
+    }
     if (target == "/redirect-stream-303") {
         response.result (http::status::see_other);
         response.set (http::field::location, "/echo-content-type");
@@ -429,6 +445,12 @@ http::response<http::string_body> make_response (const http::request<http::strin
     } else if (target == "/slow" || target == "/flaky-slow") {
         std::this_thread::sleep_for (std::chrono::milliseconds (250));
         response.body () = R"({"method":"GET","name":"slow"})";
+    } else if (target == "/case-01") {
+        std::this_thread::sleep_for (std::chrono::milliseconds (2000));
+        response.body () = R"({"ok":true})";
+    } else if (target == "/case-07-3") {
+        std::this_thread::sleep_for (std::chrono::milliseconds (150));
+        response.body () = R"({"ok":true})";
     } else if (target == "/headers") {
         response.body () =
           nlohmann::json{{"defaultHeader", std::string (request[http::field::from])},
@@ -489,6 +511,7 @@ class loopback_http_server_t
 
     std::string base_url () const { return "http://127.0.0.1:" + std::to_string (_port); }
     int connections () const { return _connections; }
+    bool final_case_response_sent () const { return _final_case_response_sent; }
 
   private:
     void run ()
@@ -526,6 +549,9 @@ class loopback_http_server_t
 
             auto response = make_response (request);
             http::write (socket, response, ec);
+            if (!ec && request.target () == "/case-07-3") {
+                _final_case_response_sent = true;
+            }
             if (ec || !response.keep_alive () || request.need_eof ()) {
                 socket.shutdown (tcp::socket::shutdown_send, ec);
                 return;
@@ -539,6 +565,7 @@ class loopback_http_server_t
     std::atomic_bool _stop{false};
     std::atomic<int> _flaky_hits{0};
     std::atomic<int> _connections{0};
+    std::atomic_bool _final_case_response_sent{false};
     std::thread _thread;
     std::vector<std::pair<std::shared_ptr<tcp::socket>, std::thread>> _workers;
 };
@@ -717,6 +744,172 @@ class loopback_proxy_t
     std::thread _thread;
     std::vector<std::pair<std::shared_ptr<tcp::socket>, std::thread>> _workers;
 };
+
+//  Accepts a connection and stays silent for the delay, so whichever client phase speaks
+//  next (connect completion, proxy CONNECT answer, TLS handshake, request write) stalls.
+class silent_tcp_server_t
+{
+  public:
+    explicit silent_tcp_server_t (std::chrono::milliseconds delay) :
+        _delay (delay), _acceptor (_io, tcp::endpoint (asio::ip::make_address ("127.0.0.1"), 0))
+    {
+        _port = _acceptor.local_endpoint ().port ();
+        _thread = std::thread ([this] { run (); });
+    }
+
+    ~silent_tcp_server_t ()
+    {
+        _stop = true;
+        _cv.notify_all ();
+        beast::error_code ignored;
+        try {
+            tcp::socket wakeup (_io);
+            wakeup.connect (tcp::endpoint (asio::ip::make_address ("127.0.0.1"), _port), ignored);
+        }
+        catch (...) {
+        }
+        _acceptor.close (ignored);
+        if (_thread.joinable ()) {
+            _thread.join ();
+        }
+        for (auto &[socket, worker] : _workers) {
+            socket->shutdown (tcp::socket::shutdown_both, ignored);
+            socket->close (ignored);
+        }
+        for (auto &[socket, worker] : _workers) {
+            if (worker.joinable ()) {
+                worker.join ();
+            }
+        }
+    }
+
+    std::string url () const { return "http://127.0.0.1:" + std::to_string (_port); }
+    int port () const { return _port; }
+
+  private:
+    void run ()
+    {
+        while (!_stop) {
+            beast::error_code ec;
+            tcp::socket socket (_io);
+            _acceptor.accept (socket, ec);
+            if (ec) {
+                continue;
+            }
+            auto shared_socket = std::make_shared<tcp::socket> (std::move (socket));
+            _workers.emplace_back (shared_socket, std::thread ([this, shared_socket] {
+                                       {
+                                           std::unique_lock lock (_mutex);
+                                           _cv.wait_for (lock, _delay,
+                                                         [this] { return _stop.load (); });
+                                       }
+                                       beast::error_code ignored;
+                                       shared_socket->close (ignored);
+                                   }));
+        }
+    }
+
+    std::chrono::milliseconds _delay;
+    asio::io_context _io;
+    tcp::acceptor _acceptor;
+    std::uint16_t _port = 0;
+    std::atomic_bool _stop{false};
+    std::mutex _mutex;
+    std::condition_variable _cv;
+    std::thread _thread;
+    std::vector<std::pair<std::shared_ptr<tcp::socket>, std::thread>> _workers;
+};
+
+#ifdef __linux__
+class pending_connect_listener_t
+{
+  public:
+    ~pending_connect_listener_t ()
+    {
+        for (const auto socket : _connections) {
+            ::close (socket);
+        }
+        if (_listener >= 0) {
+            ::close (_listener);
+        }
+    }
+
+    bool open_with_pending_connect ()
+    {
+        _listener = ::socket (AF_INET, SOCK_STREAM, 0);
+        if (_listener < 0) {
+            return false;
+        }
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+        address.sin_port = 0;
+        if (::bind (_listener, reinterpret_cast<const sockaddr *> (&address), sizeof (address)) != 0
+            || ::listen (_listener, 0) != 0) {
+            return false;
+        }
+
+        socklen_t address_size = sizeof (address);
+        if (::getsockname (_listener, reinterpret_cast<sockaddr *> (&address), &address_size)
+            != 0) {
+            return false;
+        }
+        _port = ntohs (address.sin_port);
+
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const int socket = ::socket (AF_INET, SOCK_STREAM, 0);
+            if (socket < 0) {
+                return false;
+            }
+            const int flags = ::fcntl (socket, F_GETFL, 0);
+            if (flags < 0 || ::fcntl (socket, F_SETFL, flags | O_NONBLOCK) != 0) {
+                ::close (socket);
+                return false;
+            }
+
+            const int result =
+              ::connect (socket, reinterpret_cast<const sockaddr *> (&address), sizeof (address));
+            if (result == 0) {
+                _connections.push_back (socket);
+                continue;
+            }
+            if (errno != EINPROGRESS && errno != EALREADY) {
+                ::close (socket);
+                return false;
+            }
+
+            pollfd descriptor{socket, POLLOUT, 0};
+            const int ready = ::poll (&descriptor, 1, 100);
+            if (ready == 0) {
+                _connections.push_back (socket);
+                return ::poll (&descriptor, 1, 100) == 0;
+            }
+            if (ready < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                ::close (socket);
+                return false;
+            }
+
+            int socket_error = 0;
+            socklen_t socket_error_size = sizeof (socket_error);
+            if (::getsockopt (socket, SOL_SOCKET, SO_ERROR, &socket_error, &socket_error_size) != 0
+                || socket_error != 0) {
+                ::close (socket);
+                return false;
+            }
+            _connections.push_back (socket);
+        }
+        return false;
+    }
+
+    std::string url () const { return "http://127.0.0.1:" + std::to_string (_port); }
+
+  private:
+    int _listener = -1;
+    std::uint16_t _port = 0;
+    std::vector<int> _connections;
+};
+#endif
 
 #ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
 class loopback_https_server_t
@@ -1420,6 +1613,161 @@ TEST (ZLinkHttpClient, MapsStatusDecodeAndTimeoutFailures)
                zlink::framework::detail::boundary_error_t::timed_out);
 }
 
+template <typename TResult>
+void expect_deadline_exceeded_within (const TResult &result,
+                                      std::chrono::steady_clock::duration elapsed)
+{
+    ASSERT_FALSE (result);
+    ASSERT_NE (result.error (), nullptr);
+    EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
+    EXPECT_EQ (zlink::framework::detail::boundary_state (*result.error ()),
+               zlink::framework::detail::boundary_error_t::timed_out);
+    EXPECT_LT (elapsed, std::chrono::seconds (1));
+}
+
+TEST (ZLinkHttpClient, Case_01)
+{
+    loopback_http_server_t server;
+    auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.get ("/case-01").submit_raw ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+
+TEST (ZLinkHttpClient, Case_02)
+{
+    silent_tcp_server_t server (std::chrono::milliseconds (2000));
+    auto client = make_json_client (server.url (), std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.post ("/games")
+                          .body (std::string (32 * 1024 * 1024, 'x'), "application/octet-stream")
+                          .submit_raw ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+
+TEST (ZLinkHttpClient, Case_03)
+{
+#if defined(__linux__)
+    pending_connect_listener_t server;
+    if (!server.open_with_pending_connect ()) {
+        GTEST_SKIP () << "listen(fd, 0) did not leave a loopback connect pending";
+    }
+    auto client = make_json_client (server.url (), std::chrono::milliseconds (150));
+
+    const auto result = client.get ("/games").submit_raw ();
+
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
+#else
+    GTEST_SKIP () << "pending loopback backlog behavior is verified only on Linux";
+#endif
+}
+
+TEST (ZLinkHttpClient, Case_04)
+{
+    const auto suffix =
+      std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ());
+    auto client =
+      make_json_client ("http://case-04-" + suffix + ".invalid", std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.get ("/games").submit_raw ();
+
+    ASSERT_FALSE (result);
+    EXPECT_TRUE (result.error_kind () == zlink::framework::framework_error_kind_t::deadline_exceeded
+                 || result.error_kind () == zlink::framework::framework_error_kind_t::unavailable);
+    EXPECT_LT (std::chrono::steady_clock::now () - started, std::chrono::seconds (1));
+}
+
+#ifdef ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL
+TEST (ZLinkHttpClient, Case_05)
+{
+    silent_tcp_server_t server (std::chrono::milliseconds (2000));
+    auto client = make_json_client ("https://127.0.0.1:" + std::to_string (server.port ()),
+                                    std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.get ("/games").submit_raw ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+
+TEST (ZLinkHttpClient, Case_06)
+{
+    silent_tcp_server_t server (std::chrono::milliseconds (2000));
+    auto client = zlink::http_client::client_t::create ("https://127.0.0.1:65000")
+                    .timeout (std::chrono::milliseconds (150))
+                    .proxy (server.url ())
+                    .build ();
+
+    const auto started = std::chrono::steady_clock::now ();
+    const auto result = client.get ("/games").submit_raw ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+#endif
+
+TEST (ZLinkHttpClient, Case_07)
+{
+    loopback_http_server_t server;
+    auto client = zlink::http_client::client_t::create (server.base_url ())
+                    .timeout (std::chrono::milliseconds (200))
+                    .follow_redirects ()
+                    .build ();
+
+    const auto result = client.get ("/case-07-1").submit_raw ();
+
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), zlink::framework::framework_error_kind_t::deadline_exceeded);
+    EXPECT_FALSE (server.final_case_response_sent ());
+}
+
+TEST (ZLinkHttpClient, Case_08)
+{
+    loopback_http_server_t server;
+    auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    bool sent = false;
+    const auto result = client.post ("/echo-content-type")
+                          .body_stream (
+                            [&sent] () -> std::optional<std::string> {
+                                if (sent) {
+                                    return std::nullopt;
+                                }
+                                sent = true;
+                                std::this_thread::sleep_for (std::chrono::milliseconds (250));
+                                return std::string ("x");
+                            },
+                            "application/octet-stream")
+                          .submit_raw ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+
+TEST (ZLinkHttpClient, Case_09)
+{
+    loopback_http_server_t server;
+    auto client = make_json_client (server.base_url (), std::chrono::milliseconds (150));
+
+    const auto started = std::chrono::steady_clock::now ();
+    bool slept = false;
+    const auto result = client.get ("/big")
+                          .download ([&slept] (std::string_view) {
+                              if (!slept) {
+                                  slept = true;
+                                  std::this_thread::sleep_for (std::chrono::milliseconds (250));
+                              }
+                          })
+                          .result ();
+
+    expect_deadline_exceeded_within (result, std::chrono::steady_clock::now () - started);
+}
+
 TEST (ZLinkHttpClient, SupportsPatchHeadAndOptionsMethods)
 {
     loopback_http_server_t server;
@@ -1642,8 +1990,7 @@ TEST (ZLinkHttpClient, RetriesRetriableTransportFailures)
 
 TEST (ZLinkHttpClient, MapsConnectionRefusalToUnavailable)
 {
-    auto client =
-      zlink::http_client::client_t::create ("http://127.0.0.1:1").timeout (500ms).build ();
+    auto client = zlink::http_client::client_t::create ("http://127.0.0.1:1").timeout (5s).build ();
 
     const auto result = client.get ("/games").submit_raw ();
 
@@ -2188,8 +2535,8 @@ TEST (ZLinkHttpClient, MapsProxyConnectFailureToUnavailable)
 TEST (ZLinkHttpClient, SupportsHttpsWithExplicitTrust)
 {
     loopback_https_server_t server;
-    auto client = make_json_client (server.base_url (), std::chrono::milliseconds (500),
-                                    zlink::framework::test::tls_certificate_file ());
+    auto client =
+      make_json_client (server.base_url (), 5s, zlink::framework::test::tls_certificate_file ());
 
     auto result = client.post ("/games")
                     .body (create_game_request_t{.name = "secure"})
@@ -2203,7 +2550,7 @@ TEST (ZLinkHttpClient, SupportsHttpsWithExplicitTrust)
 TEST (ZLinkHttpClient, RejectsUntrustedHttpsCertificate)
 {
     loopback_https_server_t server;
-    auto client = make_json_client (server.base_url ());
+    auto client = make_json_client (server.base_url (), 5s);
 
     auto result = client.get ("/games").submit<create_game_reply_t> ();
 

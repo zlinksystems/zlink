@@ -6,6 +6,10 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
 {
     private readonly ZLinkSerialExecutionQueue _queue;
+
+    internal void CollectRunning(List<string> items, string id) =>
+        _queue.CollectRunning(items, id, "session");
+
     private readonly CancellationTokenSource _stopSource = new();
     private readonly ZLinkStateLane _lane = new();
     private Task? _disposeTask;
@@ -124,6 +128,14 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
     public ZLinkSerialPostAdmission ExecuteControl(Func<CancellationToken, ValueTask> work)
     {
         return _queue.TryPostNextWithAdmission(work, out _);
+    }
+
+    public ZLinkSerialPostAdmission ExecuteControl(
+        Func<CancellationToken, ValueTask> work,
+        bool transferred
+    )
+    {
+        return _queue.TryPostNextWithAdmission(work, transferred, out _);
     }
 
     public bool ExecuteFinal(Func<ValueTask> work)
