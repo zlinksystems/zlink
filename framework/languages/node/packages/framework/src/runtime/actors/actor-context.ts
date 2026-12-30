@@ -48,6 +48,7 @@ import {
 import type {
   ZLinkActorBoundSessionFactory,
   ZLinkActorJoinCoordinator,
+  ZLinkActorLeave,
   ZLinkActorJoinRuntimeResult,
   ZLinkActorManagerOptions
 } from './actor-runtime-contracts';
@@ -56,7 +57,7 @@ const DEFAULT_ACTOR_JOIN_TIMEOUT_MS = 5_000;
 
 const MAX_ACTOR_JOIN_TIMEOUT_MS = 2_147_483_647;
 
-export const ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME = Symbol('zlink.actor.join-entry-spot-runtime');
+export const ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY = Symbol('zlink.actor.return-to-local-entry');
 
 export class DefaultZLinkActorContext implements ZLinkActorContext {
   readonly boundSession: ZLinkBoundSession;
@@ -164,10 +165,23 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     );
   }
 
-  async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](
+  async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
     nodeRid: RoutingId | undefined,
     request: unknown,
-    signal?: AbortSignal
+    ensureSource: () => void
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      this.returnToEntry(nodeRid, request, { ensureSource, committed: () => resolve(true) }).then(
+        resolve,
+        reject
+      );
+    });
+  }
+
+  private async returnToEntry(
+    nodeRid: RoutingId | undefined,
+    request: unknown,
+    leave: ZLinkActorLeave
   ): Promise<boolean> {
     const requestMessage = encodeJoinRequest(
       this.state,
@@ -182,7 +196,11 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
         nodeRid,
         requestMessage,
         undefined,
-        signal
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        leave
       );
       try {
         if (result.sourceCleanup !== undefined) {

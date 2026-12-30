@@ -314,6 +314,10 @@ await entryContext.destroyActor(actor); // Entry Spot: Actor를 완전히 파기
 있다
 ([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
 
+Entry Spot으로의 membership 변경이 확정되면 `leaveActor`가 성공한다.
+Entry Spot의 `onJoinedActor`와 떠난 Spot의 `onLeaveActor`가 끝날 때까지 기다리지 않는다
+([Spot과 Actor membership §4.1](../../common/spec/server/03-spot-actor/05-spot-actor-membership.ko.md#leave-actor-completion)).
+
 **`close`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
 handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다
 ([Spot 주소 메시징 §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md#self-close-wait)).

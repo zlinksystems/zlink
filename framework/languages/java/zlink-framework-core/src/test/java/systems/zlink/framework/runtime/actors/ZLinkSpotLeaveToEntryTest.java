@@ -3,14 +3,21 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.*;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 
@@ -26,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * A User Spot leaves two same-node Actors one after the other. Each {@code leaveActor} returns the
- * Actor to the Entry Spot: the Entry Spot {@code OnJoinedActor} runs before the leave completes and
+ * Actor to the Entry Spot: the Entry Spot {@code OnJoinedActor} precedes the source callback and
  * the User Spot {@code OnLeaveActor} runs for both Actors (membership §4.1 return to Entry).
  */
 final class ZLinkSpotLeaveToEntryTest {
@@ -38,6 +45,45 @@ final class ZLinkSpotLeaveToEntryTest {
     private static volatile CountDownLatch roomLeft;
     private static volatile boolean firstLeaveYields;
     private static volatile boolean destroyOnEntryJoin;
+    private static volatile boolean leaveOnJoined;
+    private static final Map<String, ZLinkSpotContext> ROOMS = new ConcurrentHashMap<>();
+    private static volatile CountDownLatch entryLeft;
+
+    private static final class Store implements ZLinkLocationStore {
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        volatile ZLinkStoreKey refused;
+
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return inner.read(key, cancellation);
+        }
+
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            if (refused != null
+                    && request.mutations().stream()
+                            .anyMatch(
+                                    m ->
+                                            m instanceof ZLinkStorePut put
+                                                    && put.key().equals(refused))) {
+                refused = null;
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException("Store unavailable"));
+            }
+            return inner.write(request, cancellation);
+        }
+
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return inner.scan(request, cancellation);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZLinkUserSpotExecutionMode.class)
+    void lifecycleMembershipCompletion(ZLinkUserSpotExecutionMode mode) throws Exception {
+        leaveTwoActors(false, false, false, mode, true);
+    }
 
     /** The Bingo cleanup: the first OnLeaveActor yields and the Entry Spot destroys the Actor. */
     @Test
@@ -61,13 +107,32 @@ final class ZLinkSpotLeaveToEntryTest {
     private static void leaveTwoActors(
             boolean yieldFirstLeave, boolean destroyOnEntry, boolean fromActorHandler)
             throws Exception {
+        leaveTwoActors(
+                yieldFirstLeave,
+                destroyOnEntry,
+                fromActorHandler,
+                ZLinkUserSpotExecutionMode.SPOT_WIDE,
+                false);
+    }
+
+    private static void leaveTwoActors(
+            boolean yieldFirstLeave,
+            boolean destroyOnEntry,
+            boolean fromActorHandler,
+            ZLinkUserSpotExecutionMode mode,
+            boolean lifecycle)
+            throws Exception {
+        leaveOnJoined = lifecycle;
         firstLeaveYields = yieldFirstLeave;
         destroyOnEntryJoin = destroyOnEntry;
         EVENTS.clear();
         MEMBERS.clear();
+        ROOMS.clear();
+        entryLeft = lifecycle ? new CountDownLatch(2) : null;
         roomLeft = new CountDownLatch(PLAYERS.size());
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        Store store = new Store();
+        options.addLocationStore(store);
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.ERRORS);
         var node = options.addRouteMesh("game");
@@ -75,7 +140,13 @@ final class ZLinkSpotLeaveToEntryTest {
                 .setRoutingId(RoutingId.from("spot-leave-entry"));
         var objects = node.objects().server();
         objects.addEntrySpot(Entry.class);
-        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        objects.addSpotFactory(
+                "room",
+                Room.class,
+                factory -> {
+                    factory.executionMode(mode);
+                    factory.recreateOnRelocation();
+                });
         objects.addActorFactory(
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
         try (ZLinkFrameworkRuntime runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -86,11 +157,12 @@ final class ZLinkSpotLeaveToEntryTest {
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
                             .toCompletableFuture()
                             .get(3, TimeUnit.SECONDS));
-            runtime.spotManager()
-                    .getOrCreate(ROOM, "room")
-                    .submit()
-                    .toCompletableFuture()
-                    .get(3, TimeUnit.SECONDS);
+            var room =
+                    runtime.spotManager()
+                            .getOrCreate(ROOM, "room")
+                            .submit()
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
             for (String actorId : PLAYERS) {
                 assertInstanceOf(
                         ZLinkActorCreateResult.Created.class,
@@ -110,18 +182,96 @@ final class ZLinkSpotLeaveToEntryTest {
                                 .get(3, TimeUnit.SECONDS));
                 joined.get(3, TimeUnit.SECONDS);
             }
-            EVENTS.clear();
+            if (!lifecycle) EVENTS.clear();
+            if (!lifecycle && !destroyOnEntry) {
+                runtime.spotManager()
+                        .getOrCreate("other", "room")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                Player member = MEMBERS.get(PLAYERS.getFirst());
+                var wrong =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        ROOMS.get("other")
+                                                .leaveActor(member)
+                                                .toCompletableFuture()
+                                                .get(3, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.NOT_FOUND,
+                        assertInstanceOf(ZLinkFrameworkException.class, wrong.getCause()).kind());
+                store.refused =
+                        ZLinkAuthorityKeyCodec.storeKey(
+                                ZLinkAuthorityKeyCodec.actor(PLAYERS.getFirst()));
+                var failed =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        ROOMS.get(ROOM)
+                                                .leaveActor(member)
+                                                .toCompletableFuture()
+                                                .get(3, TimeUnit.SECONDS));
+                assertNull(store.refused);
+                assertInstanceOf(ZLinkFrameworkException.class, failed.getCause());
+                assertEquals(ROOM, member.context().spotId().orElseThrow());
+                assertTrue(EVENTS.isEmpty(), EVENTS.toString());
+            }
 
             String left =
-                    fromActorHandler ? leaveFromActorHandlers(runtime) : leaveFromSpot(runtime);
+                    lifecycle
+                            ? "left"
+                            : fromActorHandler
+                                    ? leaveFromActorHandlers(runtime)
+                                    : leaveFromSpot(runtime);
 
             assertEquals("left", left, EVENTS.toString());
+            if (lifecycle) {
+                joined = new CompletableFuture<>();
+                String id = PLAYERS.getLast();
+                assertEquals(
+                        "scheduled",
+                        runtime.actorClient()
+                                .requestToActor(id, new JoinRoom())
+                                .timeout(Duration.ofSeconds(3))
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                joined.get(3, TimeUnit.SECONDS);
+                assertTrue(entryLeft.await(3, TimeUnit.SECONDS), EVENTS.toString());
+                int returned = EVENTS.lastIndexOf("entry-joined:" + id);
+                assertTrue(
+                        returned >= 0 && returned < EVENTS.lastIndexOf("entry-left:" + id),
+                        EVENTS.toString());
+            }
+            if (destroyOnEntry && !fromActorHandler) {
+                assertTrue(
+                        runtime.spotManager()
+                                .close(room.spot())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                for (var id : PLAYERS) {
+                    int departure = EVENTS.indexOf("room-left:" + id);
+                    assertTrue(
+                            departure >= 0 && departure < EVENTS.indexOf("room-closing"),
+                            EVENTS.toString());
+                }
+            }
             assertTrue(roomLeft.await(3, TimeUnit.SECONDS), EVENTS.toString());
+            if (!destroyOnEntry) {
+                var snapshot = List.copyOf(EVENTS);
+                ROOMS.get(ROOM)
+                        .leaveActor(MEMBERS.get(PLAYERS.getFirst()))
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+                assertEquals(snapshot, EVENTS);
+            }
             String entryEvent = destroyOnEntry ? "entry-destroyed:" : "entry-joined:";
             for (String actorId : PLAYERS) {
                 int entry = EVENTS.indexOf(entryEvent + actorId);
                 assertTrue(entry >= 0, EVENTS.toString());
-                assertTrue(entry < EVENTS.indexOf("leave-completed:" + actorId), EVENTS.toString());
+                assertTrue(EVENTS.contains("leave-completed:" + actorId), EVENTS.toString());
+                assertTrue(entry < EVENTS.indexOf("room-left:" + actorId), EVENTS.toString());
                 assertTrue(EVENTS.contains("room-left:" + actorId), EVENTS.toString());
             }
             assertTrue(
@@ -222,6 +372,10 @@ final class ZLinkSpotLeaveToEntryTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
+            if (entryLeft != null && actor.context().actorId().equals(PLAYERS.getLast())) {
+                EVENTS.add("entry-left:" + actor.context().actorId());
+                entryLeft.countDown();
+            }
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -231,6 +385,13 @@ final class ZLinkSpotLeaveToEntryTest {
 
         public Room(ZLinkSpotContext context) {
             this.context = context;
+            ROOMS.put(context.spotId(), context);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing() {
+            EVENTS.add("room-closing");
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -253,6 +414,10 @@ final class ZLinkSpotLeaveToEntryTest {
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
             MEMBERS.put(actor.context().actorId(), actor);
+            if (leaveOnJoined && MEMBERS.size() == PLAYERS.size()) {
+                leaveOnJoined = false;
+                return leaveAll().thenApply(ignored -> null);
+            }
             return CompletableFuture.completedFuture(null);
         }
 

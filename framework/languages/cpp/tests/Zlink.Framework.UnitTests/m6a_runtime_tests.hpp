@@ -43,6 +43,7 @@ void verify_durable_attempt_waits_for_admit (protocol::service_command_t kind);
 void verify_topology_ready_is_remote_admit_on_current_route ();
 void verify_application_ingress_after_local_admit ();
 void verify_unadmitted_route (bool repeat_hello);
+void verify_route_replacement_requires_accepted_hello ();
 void verify_envelope_body_retains_native_storage ();
 void verify_application_owner_drain_transitions ();
 void verify_independent_mailbox_domains_and_claim_fence ();

@@ -317,9 +317,12 @@ manager의 `CloseAsync(spotRef)`와 같은 종료 결과를 반환하며, 결과
 
 **`LeaveActorAsync`는 부른 자리에서 바로 기다린다.** `SpotWide` Spot에서는 기다리는 동안 이 Spot의 다른 handler와 timer callback이 실행될 수
 있으므로, 결과를 받은 뒤 Spot과 다른 Actor의 상태를 다시 읽는다. 기다리지 않고 handler를 이어 가면 다음 handler와 겹쳐 실행될 수
-있다.
-Actor가 bound session의 요청을 처리하는 동안 자기 자신을 내보내면, 호출은 요청을 받은 때에 끝나고 Actor는 그 처리가 끝난 뒤에 돌아간다
+있다
 ([실행 계약 §3](../../common/spec/server/01-execution/02-handler-turn-and-execution-gate.ko.md#leave-actor-gate)).
+
+Entry Spot으로의 membership 변경이 확정되면 `LeaveActorAsync`가 성공한다.
+Entry Spot의 `OnJoinedActorAsync`와 떠난 Spot의 `OnLeaveActorAsync`가 끝날 때까지 기다리지 않는다
+([Spot과 Actor membership §4.1](../../common/spec/server/03-spot-actor/05-spot-actor-membership.ko.md#leave-actor-completion)).
 
 **`CloseAsync`는 handler 안에서 기다리지 않는다.** Spot의 종료는 이미 시작한 handler와 timer callback이 끝나야 진행한다. 자기 Spot의
 handler나 timer callback 안에서 결과를 기다리면 서로를 기다려 끝나지 않으므로, 요청만 하고 handler를 끝낸다

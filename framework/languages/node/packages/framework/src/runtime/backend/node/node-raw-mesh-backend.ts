@@ -748,12 +748,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   removePeerConnection(intentId: bigint): void {
     const intent = this.peerIntents.get(intentId);
     if (intent === undefined) return;
-    this.peerIntents.delete(intentId);
     this.runtime?.disconnectPeerEndpoint(
       intent.endpoint,
       intent.nodeRoutingId,
       intent.lifecycleGeneration
     );
+    this.peerIntents.delete(intentId);
   }
 
   disconnectPeer(peerRid: unknown, lifecycleGeneration: bigint): void {

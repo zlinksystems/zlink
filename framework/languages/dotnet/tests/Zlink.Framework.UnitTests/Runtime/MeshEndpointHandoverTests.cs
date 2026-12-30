@@ -1,12 +1,97 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
+using Zlink.Framework.Runtime.Spots;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StatefulServiceRuntimeTests
 {
+    [Theory]
+    [InlineData("manual")]
+    [InlineData("automatic")]
+    [InlineData("intent")]
+    [InlineData("conditional")]
+    [InlineData("peer")]
+    [InlineData("replace")]
+    public async Task EndpointIntentLifetime(string operation)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        var calls = 0;
+        var failure = new ZlinkConnectException(ZlinkConnectException.ErrorCode.InternalError);
+        var captured = new CapturingMeshSocketContext(context)
+        {
+            BeforeDisconnect = () =>
+            {
+                if (++calls == 1)
+                    throw failure;
+            },
+        };
+        using var remote = context.CreateRouterSocket();
+        var endpoint = $"inproc://mesh-registration-{Guid.NewGuid():N}";
+        var rid = RoutingId.From("peer");
+        remote.SetRoutingId(rid);
+        remote.Bind(endpoint);
+        await using var owner = NewNode(captured, "local");
+        await using var backend = new ZLinkBackendSpotNodeWrapper(owner);
+        var claims = new ZLinkSpotPeerConnectionSet();
+        var connector = new ZLinkSpotPeerConnector(backend, claims);
+        if (operation == "manual")
+            Assert.True(claims.TryAddPeerManual(endpoint));
+        if (operation == "automatic")
+            claims.AcquirePeerAuto(rid, endpoint);
+        var id = owner.ConnectPeer(endpoint, rid);
+        using var transport = captured.CreateRouterSocket();
+        captured.Router!.Connect(endpoint);
+        owner._socket = transport;
+        void Remove()
+        {
+            switch (operation)
+            {
+                case "manual":
+                    connector.DisconnectPeerManual(endpoint);
+                    break;
+                case "automatic":
+                    var released = connector.DisconnectPeerAuto(rid, endpoint);
+                    Assert.Equal(calls == 2, released);
+                    break;
+                case "intent":
+                    owner.RemovePeerConnection(id);
+                    break;
+                case "conditional":
+                    Assert.True(owner.RemovePeerConnectionIfNotAdmitted(id));
+                    break;
+                case "peer":
+                    owner.DisconnectPeer(rid, endpoint: endpoint);
+                    break;
+                case "replace":
+                    owner.ConnectPeer(endpoint, RoutingId.From("replacement"));
+                    break;
+            }
+        }
+
+        try
+        {
+            if (operation is "manual" or "automatic")
+                Remove();
+            else
+                Assert.Same(failure, Assert.Throws<ZlinkConnectException>(Remove));
+            Assert.Equal(1, calls);
+            Assert.Equal(id, owner.ConnectPeer(endpoint, rid));
+            Assert.Contains(owner.Peers(), peer => peer.ConnectionIntentId == id);
+            captured.Router.Disconnect(endpoint);
+            Remove();
+            Assert.Equal(2, calls);
+            Assert.DoesNotContain(owner.Peers(), peer => peer.ConnectionIntentId == id);
+        }
+        finally
+        {
+            owner._socket = null;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -256,6 +341,7 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         public IRouterSocket? Router { get; private set; }
         public Action? BeforeSend { get; set; }
+        public Action? BeforeDisconnect { get; set; }
         public ZlinkConnectException? DisconnectFailure { get; set; }
         public int DisconnectRidCalls { get; private set; }
         public IContextOptions Options => inner.Options;
@@ -264,7 +350,7 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             var router = inner.CreateRouterSocket();
             Router = router;
-            if (DisconnectFailure is null && BeforeSend is null)
+            if (DisconnectFailure is null && BeforeSend is null && BeforeDisconnect is null)
                 return router;
 
             var proxy = DispatchProxy.Create<IRouterSocket, CapturingRouterSocketProxy>();
@@ -278,7 +364,8 @@ public sealed partial class StatefulServiceRuntimeTests
                     DisconnectFailure = null;
                     throw failure;
                 },
-                () => BeforeSend?.Invoke()
+                () => BeforeSend?.Invoke(),
+                () => BeforeDisconnect?.Invoke()
             );
             return proxy;
         }
@@ -317,16 +404,19 @@ public sealed partial class StatefulServiceRuntimeTests
             internal IRouterSocket Native => _inner;
             private Action? _beforeDisconnectRid;
             private Action? _beforeSend;
+            private Action? _beforeDisconnect;
 
             public void Initialize(
                 IRouterSocket inner,
                 Action beforeDisconnectRid,
-                Action? beforeSend = null
+                Action? beforeSend = null,
+                Action? beforeDisconnect = null
             )
             {
                 _inner = inner;
                 _beforeDisconnectRid = beforeDisconnectRid;
                 _beforeSend = beforeSend;
+                _beforeDisconnect = beforeDisconnect;
             }
 
             protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
@@ -334,6 +424,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ArgumentNullException.ThrowIfNull(targetMethod);
                 if (targetMethod.Name == nameof(IRouterSocket.Send))
                     _beforeSend?.Invoke();
+                if (targetMethod.Name == nameof(IRouterSocket.Disconnect))
+                    _beforeDisconnect?.Invoke();
                 if (targetMethod.Name == nameof(IRouterSocket.DisconnectRid))
                     _beforeDisconnectRid?.Invoke();
                 try

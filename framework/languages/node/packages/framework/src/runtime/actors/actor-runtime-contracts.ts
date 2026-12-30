@@ -116,6 +116,11 @@ export type ZLinkActorBoundSessionFactory = (
   owner: ZLinkBoundSessionActorOwner
 ) => ZLinkBoundSession;
 
+export interface ZLinkActorLeave {
+  ensureSource(): void;
+  committed(): void;
+}
+
 export interface ZLinkActorJoinCoordinator {
   /**
    * The message flow tracer, when the host wired one. A deferred Join that ends
@@ -154,6 +159,7 @@ export interface ZLinkActorJoinCoordinator {
     signal: AbortSignal | undefined,
     completionOperationId?: import('../../contracts').ZLinkActorJoinOperationId,
     deadlineAtMs?: number,
-    releaseClaim?: () => void
+    releaseClaim?: () => void,
+    leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>>;
 }

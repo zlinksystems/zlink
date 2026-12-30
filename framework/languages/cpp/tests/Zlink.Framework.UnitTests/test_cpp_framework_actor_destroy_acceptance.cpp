@@ -119,6 +119,9 @@ struct shared_t
 {
     work_slot_t handler;
     work_slot_t timer;
+    work_slot_t closing;
+    std::atomic<bool> initialized_in_turn{false};
+    std::atomic<unsigned> closing_count{0};
     work_slot_t disconnect;
     work_slot_t room;
     signal_t member_disconnected;
@@ -168,11 +171,15 @@ class entry_t final : public fw::entry_spot_t<member_t>
     }
     fw::task_t<void> on_initialize () override
     {
+        _shared->initialized_in_turn =
+          static_cast<bool> (fw::detail::capture_current_serial_turn ());
         _timer = _context.add_timer<tick_handler_t> ("destroy-work", 5ms);
         co_return;
     }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
     {
+        ++_shared->closing_count;
+        co_await _shared->closing.run ();
         co_await stop_timer ();
     }
     fw::task_t<void> handle (const probe_t &) { co_await _shared->handler.run (); }
@@ -667,6 +674,54 @@ class ActorDestroyFromAThread : public ActorDestroyAcceptance,
 {
 };
 } // namespace
+
+TEST_F (ActorDestroyAcceptance, EntrySpotShutdownTurn)
+{
+    shared->closing.put ([this] () -> fw::task_t<void> {
+        EXPECT_TRUE (entry_spot->owns_current_serial_turn ());
+        entered.set ();
+        co_await finish.wait ();
+        returned.set ();
+    });
+    std::stop_source cancelled;
+    cancelled.request_stop ();
+    const auto deadline = std::chrono::system_clock::now ();
+    auto callback = node->lane.run_sync_result (
+      [this] { return std::exchange (entry_spot->lifecycle.on_closing, {}); });
+    const auto closed = entry_spot->invoke_spot_closing (
+      std::move (callback), entry_spot->spot_instance.get (),
+      fw::spot_closing_context_t{fw::spot_close_reason_t::host_shutdown, deadline},
+      cancelled.get_token ());
+    ASSERT_TRUE (entered.reached ());
+    EXPECT_FALSE (closed.await_ready ());
+    finish.set ();
+    const auto completed = closed.result_for (signal_limit);
+    ASSERT_TRUE (completed && *completed);
+    EXPECT_TRUE (returned.is_set ());
+    EXPECT_EQ (1u, shared->closing_count.load ());
+}
+
+TEST_F (ActorDestroyAcceptance, EntrySpotLifecycleTurns)
+{
+    EXPECT_TRUE (shared->initialized_in_turn.load ());
+    shared->closing.put ([this] () -> fw::task_t<void> {
+        EXPECT_TRUE (entry_spot->owns_current_serial_turn ());
+        destroyed = co_await rt::await_result (destroy (api_t::context));
+        returned.set ();
+        co_await finish.wait ();
+        EXPECT_FALSE (authority->removal_reached.is_set ());
+    });
+    host.app.request_stop ();
+    ASSERT_TRUE (returned.reached ());
+    ASSERT_TRUE (destroyed && *destroyed);
+    EXPECT_FALSE (authority->removal_reached.is_set ());
+    finish.set ();
+    ASSERT_TRUE (authority->removal_reached.reached ());
+    authority->removal_release.set ();
+    if (host.thread.joinable ())
+        host.thread.join ();
+    EXPECT_EQ (1u, shared->closing_count.load ());
+}
 
 TEST_P (ActorDestroyInEntrySpotTurn, ReturnsAtAcceptanceAndTheRemainingStepsFollow)
 {

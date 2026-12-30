@@ -373,6 +373,7 @@ export class ZLinkSpotNodeRuntimeManager {
             node.refreshTargetCandidates?.()
           )
         );
+        let deferred = reconciler.shouldDeferMissingTarget();
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
           local: capability.local,
@@ -385,7 +386,10 @@ export class ZLinkSpotNodeRuntimeManager {
               (nodeRoutingId, nodeGeneration) =>
                 node.isPeerRouteReady?.(nodeRoutingId, nodeGeneration) === true
             );
-            node.refreshTargetCandidates?.();
+            if (deferred !== reconciler.shouldDeferMissingTarget()) {
+              deferred = reconciler.shouldDeferMissingTarget();
+              node.refreshTargetCandidates?.();
+            }
           },
           shutdownSignal: this.options.shutdownSignal
         });

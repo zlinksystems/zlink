@@ -214,12 +214,12 @@ export class ZLinkActorRuntimeOptionsFactory {
         },
         localEntryJoin: this.options.notifyEntrySpotActorJoined,
         reportSourceLeaveError: this.options.reportPostCommitError,
-        localSourceLeave: async (actor, spotId, signal) => {
+        localSourceLeave: async (actor, spotId, signal, joined) => {
           if (spotId === undefined) return this.options.notifyEntrySpotActorLeft(actor, signal);
           const manager = this.options.spotManager();
           if (manager === undefined)
             throw new Error('Actor Spot membership runtime is not started.');
-          return manager.notifyActorLeftAfterTransfer(spotId, actor, signal);
+          return manager.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
         },
         postCommitErrorReporter: this.options.reportPostCommitError,
         onAcceptedJoinCompletionFailure: (actor, error) => {

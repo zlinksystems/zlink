@@ -2216,6 +2216,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private record AcceptedHandoffOperation(
             long objectGeneration, long operationHigh, long operationLow) {}
 
+    public void retainJoinedLeave(ZLinkActor actor, CompletionStage<?> move) {
+        requireContext(actor).state.retainJoinedLeave(move);
+    }
+
     public void beginLocalMove(ZLinkActor actor) {
         requireContext(actor).beginMove();
     }

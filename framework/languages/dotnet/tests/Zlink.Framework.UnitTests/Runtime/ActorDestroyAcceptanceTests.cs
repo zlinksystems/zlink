@@ -55,6 +55,7 @@ public sealed class ActorDestroyAcceptanceTests
     }
 
     [Theory]
+    [InlineData("closing")]
     [InlineData("callback")]
     [InlineData("handler")]
     [InlineData("timer")]
