@@ -576,7 +576,8 @@ bool first_publication_placement ()
                                                 {"instanceSpotFactory", false}}});
     host_t existing;
     host_t joining;
-    joining.store = existing.store;
+    auto store = std::make_shared<placement_projection_store_t> ();
+    joining.store = existing.store = store;
     const auto stop = [] (host_t *host) { stop_host (*host); };
     const std::unique_ptr<host_t, decltype (stop)> stop_existing (&existing, stop);
     const std::unique_ptr<host_t, decltype (stop)> stop_joining (&joining, stop);
@@ -591,6 +592,18 @@ bool first_publication_placement ()
     auto services = joining.app.advanced ().services ().build_provider ();
     auto &actors = services.get_required<fw::actor_manager_t> ();
     auto &spots = services.get_required<fw::spot_manager_t> ();
+    // Check the discovery snapshot before either request can run its fallback scan.
+    auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
+    const auto observed_both = [&] {
+        const auto view = reader.mesh_observation ("first-placement");
+        return view && view->listed_descriptors.size () == 2;
+    };
+    const auto deadline = std::chrono::steady_clock::now () + operation_timeout;
+    while (!observed_both () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    if (!observed_both ())
+        return false;
+    const auto scans = store->scans.load ();
     const auto start = std::chrono::steady_clock::now ();
     auto actor = actors.get_or_create (fw::actor_id_t ("initial-actor"), "placement-actor")
                    .in_mesh ("first-placement")
@@ -607,7 +620,7 @@ bool first_publication_placement ()
                    std::chrono::steady_clock::now () - start)
                    .count ()
               << "ms\n";
-    return created_actor && created_spot
+    return store->scans.load () == scans && created_actor && created_spot
            && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
            && created_spot.value ().state == fw::spot_create_state_t::created;
 }

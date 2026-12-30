@@ -454,9 +454,10 @@ class location_runtime_t
         });
     }
 
-    task_t<bool> republish_descriptors (location_write_intent_t intent,
-                                        std::stop_token cancellation,
-                                        std::chrono::steady_clock::time_point deadline);
+    task_t<std::optional<location_owner_token_t>>
+    republish_descriptors (location_write_intent_t intent,
+                           std::stop_token cancellation,
+                           std::chrono::steady_clock::time_point deadline);
 
     std::string owner_id () const { return owner_lease ()->owner_id; }
 

@@ -1,9 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/shutdown_mesh_observation.hpp"
-#include "../support/location_runtime_test_access.hpp"
-#include "runtime/host/app_test_access.hpp"
-#include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
@@ -158,9 +155,10 @@ void configure_relocation_app (
   zlink::framework::app_t &app,
   const std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> &location_store,
   const std::shared_ptr<zlink::framework::runtime::in_memory_relocation_store_t> &relocation_store,
-  std::string routing_id)
+  std::string routing_id,
+  bool isolate_callback = false)
 {
-    app.add_zlink_framework ([location_store, relocation_store,
+    app.add_zlink_framework ([location_store, relocation_store, isolate_callback,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (
@@ -171,6 +169,12 @@ void configure_relocation_app (
         options.add_location_store (location_store);
         options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
+        if (isolate_callback) {
+            // Keep renewals enabled while the accepted callback owns the shutdown wait.
+            options.configure_locations ().owner_lease_renew_interval = std::chrono::minutes (1);
+            options.configure_locations ().owner_lease_ttl = std::chrono::minutes (3);
+            options.configure_locations ().polling_interval = std::chrono::minutes (1);
+        }
         auto mesh = options.add_route_mesh (host_relocation_mesh_name);
         mesh.channel_name ("host-relocation-channel").server ();
         mesh.set_object_role (zlink::framework::object_role_t::server)
@@ -606,8 +610,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move,
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store,
-                              "aa-host-relocation-target");
+    configure_relocation_app (target, location_store, relocation_store, "aa-host-relocation-target",
+                              hold_callback);
     if (shutdown_during_move) {
         target.set_message_flow_mode (zlink::framework::message_flow_log_mode_t::normal);
         target.logging ()
@@ -684,20 +688,10 @@ bool verify_application_signaled_relocation (bool shutdown_during_move,
           && wait_until (
             [&] { return node->lane.run_sync ([&] { return staged->closed.has_value (); }); },
             ready_timeout);
-        if (hold_callback) {
-            // Join periodic Store producers before measuring the held callback alone.
-            zlink::framework::test::stop_mesh_observation (target);
-            auto services = target.advanced ().services ().build_provider ();
-            auto &locations = services.get_required<runtime::location_runtime_t> ();
-            runtime::location_runtime_test_access_t::stop_heartbeat (locations);
-            if (auto *discovery = detail::app_test_access_t::discovery (target))
-                discovery->stop ();
-            runtime::location_runtime_test_access_t::drain_repository_operations (locations)
-              .result ()
-              .value ();
-        }
         const auto started = std::chrono::steady_clock::now ();
         constexpr auto budget = std::chrono::seconds (1);
+        if (hold_callback)
+            zlink::framework::test::stop_mesh_observation (target);
         auto stopping_target = target.shutdown (hold_callback ? budget : shutdown_timeout);
         bool observed = false;
         if (staged) {

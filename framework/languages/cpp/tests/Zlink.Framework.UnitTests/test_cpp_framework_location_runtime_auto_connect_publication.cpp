@@ -68,11 +68,16 @@ class requested_peer_store_t final : public in_memory_location_repository_t
     list_mesh_nodes_core (std::string mesh, zlink::framework::location_page_request_t = {}) override
     {
         const bool include_peer = visible.load ();
-        if (++reads == 1) {
+        const auto round = ++reads;
+        if (round == 1) {
             first_read.set_value ();
             release_first_read.wait ();
         }
         zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t> page;
+        // The first two snapshots are startup and its refresh. Only the
+        // requested tick may expose the new descriptor.
+        if (round == 2)
+            visible.store (true);
         if (include_peer) {
             zlink::framework::mesh_node_descriptor_t descriptor;
             descriptor.mesh_name = std::move (mesh);
@@ -851,7 +856,6 @@ void check_discovery_reconcile_without_periodic_wait (bool request_during_initia
       });
     service.start (provider).result ().value ();
     const auto initial_read_status = first_read.wait_for (heartbeat_observation_timeout);
-    store->visible.store (true);
     if (request_during_initial_read)
         request (requested_peer_rid.to_bytes ());
     store->release_first_read.count_down ();
@@ -864,7 +868,7 @@ void check_discovery_reconcile_without_periodic_wait (bool request_during_initia
         EXPECT_EQ (std::future_status::timeout,
                    connection_observed.wait_for (admission_observation_timeout));
         EXPECT_EQ (2u, store->reads.load ());
-        EXPECT_EQ (1u, route.list_connection_targets ().size ());
+        EXPECT_TRUE (route.list_connection_targets ().empty ());
         request (requested_peer_rid.to_bytes ());
     }
     const auto observed = connection_observed.wait_for (heartbeat_observation_timeout);

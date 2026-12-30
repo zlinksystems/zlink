@@ -185,7 +185,7 @@ task_t<void> location_runtime_t::heartbeat_publish (std::shared_ptr<heartbeat_at
           auto pending =
             runtime->republish_descriptors (location_write_intent_t::renew, cancellation, deadline);
           return detail::project_task_terminal<location_write_result_t> (
-            pending, [] (const result_t<bool> &result) {
+            pending, [] (const result_t<std::optional<location_owner_token_t>> &result) {
                 if (!result && result.error ()
                     && result.error_kind () == framework_error_kind_t::not_configured)
                     return result_t<location_write_result_t>::success (
@@ -1068,14 +1068,14 @@ task_t<void> location_runtime_t::set_descriptor_publisher (descriptor_publisher_
     });
 }
 
-task_t<bool>
+task_t<std::optional<location_owner_token_t>>
 location_runtime_t::republish_descriptors (location_write_intent_t intent,
                                            std::stop_token cancellation,
                                            std::chrono::steady_clock::time_point deadline)
 {
     const auto heartbeat = std::atomic_load (&_heartbeat_state);
     if (heartbeat && heartbeat->stop.load (std::memory_order_acquire))
-        co_return false;
+        co_return std::optional<location_owner_token_t>{};
     // The lane owns registration; this copy retains only the current invocation. A publisher that
     // reads a newer token leaves that one to the next publication.
     const auto [publish, owner] = co_await _lane->run_task (
@@ -1083,11 +1083,11 @@ location_runtime_t::republish_descriptors (location_write_intent_t intent,
     if (publish) {
         const bool published = co_await publish (intent, cancellation, deadline);
         if (!published)
-            co_return false;
+            co_return std::optional<location_owner_token_t>{};
     }
     if (owner)
         co_await _lane->run_task ([this, owner] { descriptors_published_on_lane (*owner); });
-    co_return true;
+    co_return owner;
 }
 
 std::shared_ptr<const location_owner_token_t> location_runtime_t::current_owner_observation () const
