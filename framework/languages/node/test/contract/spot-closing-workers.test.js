@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setEnvironmentData } = require('node:worker_threads');
 
+const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
 const { ZLinkSpotCloseReason } = require('../../packages/framework/dist');
 const {
@@ -622,10 +623,23 @@ test(
     let closingCount = 0;
     let ctx;
 
+    let held;
+
     class ActorWorkerSpot {
       constructor(context) {
         ctx = context;
       }
+
+      async onActorJoin() {
+        return { accepted: true };
+      }
+
+      async onJoinedActor() {
+        // Submit worker while Actor is a member of this Spot.
+        held = await startHeldWorker(ctx, true, 'e16-actor-worker');
+      }
+
+      async onLeaveActor() {}
 
       async onClosing() {
         closingCount++;
@@ -639,15 +653,32 @@ test(
       workerRuntime: pool
     });
 
-    let held;
     try {
       const spot = await manager.create(MESH, ActorWorkerSpot);
-      const actor = { actorId: 'actor-worker-1' };
-      await manager.joinActor(spot.spotId, actor, undefined, MESH);
-
-      // Submit worker while Actor is a member of this Spot, then leave before closing.
-      held = await startHeldWorker(ctx, true, 'e16-actor-worker');
-      await manager.leaveActor(spot.spotId, actor, undefined, MESH);
+      const actor = {
+        actorId: 'actor-worker-1',
+        context: {
+          actorId: 'actor-worker-1',
+          [framework.ZLINK_ACTOR_LIFECYCLE_SNAPSHOT]() {
+            return {
+              actorRef: {
+                nodeRid: zlink.RoutingId.from('actor-worker-node'),
+                actorId: 'actor-worker-1',
+                generation: 1n
+              },
+              actorType: 'probe-actor',
+              membershipEpoch: 1n
+            };
+          }
+        }
+      };
+      const request = zlink.Message.from(Buffer.alloc(0));
+      try {
+        await manager.admitActorJoin(spot.spotId, actor, request, () => undefined);
+      } finally {
+        request.close();
+      }
+      await manager.commitActorLeaveAfterTransfer(spot.spotId, actor.actorId);
 
       let closed = false;
       const closePromise = closeUserSpot(manager, MESH, spot.spotId).then((r) => {

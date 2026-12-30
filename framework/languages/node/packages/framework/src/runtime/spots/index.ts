@@ -1565,14 +1565,7 @@ export class DefaultZLinkSpotManager {
           : undefined;
       const run = active.activation.serial.executeControlLifecycleOperation(
         () =>
-          this.runCloseOperation(
-            meshName,
-            spotId,
-            active,
-            signal,
-            deadline,
-            explicitCloseDeadline
-          ),
+          this.runCloseOperation(meshName, spotId, active, signal, deadline, explicitCloseDeadline),
         active.canExecuteApplication === undefined
           ? undefined
           : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
