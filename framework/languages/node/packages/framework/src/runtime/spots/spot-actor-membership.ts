@@ -174,6 +174,11 @@ export class ZLinkSpotActorMembership {
         );
       }
       const inline = activation.serial.ownsLifecycleTurn;
+      const actorId = actor.context.actorId;
+      const insideJoin =
+        inline && activation.isJoiningActor(actorId)
+          ? () => activation.isJoiningActor(actorId)
+          : undefined;
       const ensureSource = () => {
         const source = actor.context.spotId;
         if (source !== undefined && !routingIdsEqual(source, spotId)) {
@@ -189,7 +194,8 @@ export class ZLinkSpotActorMembership {
           actor,
           ensureSource,
           inline ? signal : undefined,
-          meshName
+          meshName,
+          insideJoin
         );
       };
       // A lifecycle callback owns the FIFO until it returns. Only its commit
@@ -212,7 +218,8 @@ export class ZLinkSpotActorMembership {
     actor: ZLinkActor,
     ensureSource: () => void,
     signal?: AbortSignal,
-    meshName?: string
+    meshName?: string,
+    insideJoin?: () => boolean
   ): Promise<void> {
     const entryNodeRid =
       meshName !== undefined
@@ -231,13 +238,15 @@ export class ZLinkSpotActorMembership {
         [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
           nodeRid: RoutingId | undefined,
           request: unknown,
-          ensureSource: () => void
+          ensureSource: () => void,
+          insideJoin?: () => boolean
         ): Promise<boolean>;
       };
       const joinEntry = context[ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
         entryNodeRid,
         ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(request.data())),
-        ensureSource
+        ensureSource,
+        insideJoin
       );
       // An Actor request may leave its Spot before producing its terminal
       // response.  Rejoining Entry can require control work that is queued

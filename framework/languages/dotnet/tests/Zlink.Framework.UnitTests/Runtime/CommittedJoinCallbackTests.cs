@@ -10,6 +10,7 @@ using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
@@ -174,6 +175,169 @@ public sealed class CommittedJoinCallbackTests
             await target.StopAsync();
         }
         Assert.Equal(1, probe.Count("completion"));
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task DeferredJoin_RemoteRoomLeaveRunsOnLeaveActorAfterJoinedCallback(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
+        var gatedStore = new GatedWriteLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var stores = ((IZLinkLocationStore)gatedStore, new SynchronizedRelocationStore());
+        using var source = BuildHost(probe, "source", stores, registerRoom: false);
+        await source.StartAsync();
+        probe.Observe(source);
+        var actor = await CreateActorAsync(source);
+        using var target = BuildHost(probe, "target", stores, peer: source, mode: mode);
+        await target.StartAsync();
+        probe.Observe(target);
+        var room = await CreateRoomAsync(target);
+        var entry = target
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetSpotNodeRuntime(Mesh)
+            .EntrySpotActivation!;
+        var holdGateEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        probe.BeforeRoomLeave = () =>
+        {
+            gatedStore.ArmNextWrite(holdGateEntered.Task);
+            Room(target, room)
+                ._serial.Queue(
+                    async (_, _) =>
+                    {
+                        holdGateEntered.TrySetResult();
+                        await probe.WaitForAsync("target:entry-joined");
+                        await entry._serial.ApplicationDrained.WaitAsync(Limit);
+                    }
+                );
+            return Task.CompletedTask;
+        };
+        try
+        {
+            using var ready = new CancellationTokenSource(Limit);
+            await foreach (
+                var observed in source
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(Mesh, ready.Token)
+            )
+                if (observed.Status.ReadyPeerCount >= 1)
+                    break;
+
+            await JoinRoomAsync(source, actor, room);
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            await probe.WaitForAsync("target:leave-ended");
+            await probe.WaitForAsync("target:room-left");
+            await probe.WaitForAsync("source:entry-left");
+            var timeline = probe.Timeline.ToArray();
+            Assert.Equal(
+                ["target:room-joined", "target:leave-ended", "target:room-left"],
+                timeline.Where(static item =>
+                    item is "target:room-joined" or "target:leave-ended" or "target:room-left"
+                )
+            );
+            Assert.Equal("entry:target", await WhereAsync(target, actor));
+            probe.AssertFailures(0);
+        }
+        finally
+        {
+            await source.StopAsync();
+            await target.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public async Task DeferredJoin_RemoteRoomNextActorMessageRunsAfterJoinedAndCompletion(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        var probe = new JoinProbe { JoinTimeout = Limit };
+        var stores = (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+        using var source = BuildHost(probe, "source", stores, registerRoom: false);
+        await source.StartAsync();
+        probe.Observe(source);
+        var actor = await CreateActorAsync(source);
+        using var target = BuildHost(probe, "target", stores, peer: source, mode: mode);
+        await target.StartAsync();
+        probe.Observe(target);
+        var room = await CreateRoomAsync(target);
+        var appEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseApp = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var joinedEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseJoined = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        probe.DuringRoomJoined = async () =>
+        {
+            joinedEntered.TrySetResult();
+            await releaseJoined.Task.WaitAsync(Limit);
+            probe.Record("target:room-joined-ended");
+        };
+        try
+        {
+            using var ready = new CancellationTokenSource(Limit);
+            await foreach (
+                var observed in source
+                    .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
+                    .ObserveAsync(Mesh, ready.Token)
+            )
+                if (observed.Status.ReadyPeerCount >= 1)
+                    break;
+
+            // Queue a Spot application item ahead of the Join so OnJoinedActor
+            // enters the lifecycle lane while application work is pending.
+            Room(target, room)
+                ._serial.Queue(
+                    async (_, _) =>
+                    {
+                        appEntered.TrySetResult();
+                        await releaseApp.Task.WaitAsync(Limit);
+                    }
+                );
+            await appEntered.Task.WaitAsync(Limit);
+
+            var joinTask = JoinRoomAsync(source, actor, room);
+            releaseApp.TrySetResult();
+            await joinedEntered.Task.WaitAsync(Limit);
+
+            var whereTask = WhereAsync(target, actor);
+            releaseJoined.TrySetResult();
+
+            await joinTask;
+            Assert.Equal("Accepted", await probe.NextCompletionAsync());
+            Assert.Equal("room", await whereTask);
+
+            var timeline = probe.Timeline.ToArray();
+            var joinedEnded = Array.IndexOf(timeline, "target:room-joined-ended");
+            var completion = Array.IndexOf(timeline, "completion");
+            var where = Array.IndexOf(timeline, "target:room-where");
+            Assert.True(joinedEnded >= 0, $"Missing joined end: {string.Join(", ", timeline)}");
+            Assert.True(completion >= 0, $"Missing completion: {string.Join(", ", timeline)}");
+            Assert.True(where >= 0, $"Missing actor message: {string.Join(", ", timeline)}");
+            Assert.True(
+                joinedEnded < where && completion < where,
+                $"Actor message ran too early: {string.Join(", ", timeline)}"
+            );
+            probe.AssertFailures(0);
+        }
+        finally
+        {
+            releaseApp.TrySetResult();
+            releaseJoined.TrySetResult();
+            await source.StopAsync();
+            await target.StopAsync();
+        }
     }
 
     [Fact]
@@ -346,14 +510,18 @@ public sealed class CommittedJoinCallbackTests
     private static IHost BuildHost(
         JoinProbe probe,
         string name,
-        (ZLinkInMemoryProviderLocationStore, SynchronizedRelocationStore)? stores = null,
+        (IZLinkLocationStore, SynchronizedRelocationStore)? stores = null,
         IHost? peer = null,
         bool registerRoom = true,
         ZLinkUserSpotExecutionMode mode = ZLinkUserSpotExecutionMode.SpotWide
     )
     {
         var (locations, relocations) =
-            stores ?? (new ZLinkInMemoryProviderLocationStore(), new SynchronizedRelocationStore());
+            stores
+            ?? (
+                (IZLinkLocationStore)new ZLinkInMemoryProviderLocationStore(),
+                new SynchronizedRelocationStore()
+            );
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(probe);
@@ -445,6 +613,33 @@ public sealed record JReply(string Text);
 
 public sealed record JoinHost(string Name);
 
+internal sealed class GatedWriteLocationStore(IZLinkLocationStore inner) : IZLinkLocationStore
+{
+    private Task? _nextWriteGate;
+
+    public void ArmNextWrite(Task gate) => Volatile.Write(ref _nextWriteGate, gate);
+
+    public ValueTask<ZLinkStoreReadResult> ReadAsync(
+        ZLinkStoreKey key,
+        CancellationToken cancellationToken = default
+    ) => inner.ReadAsync(key, cancellationToken);
+
+    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+        ZLinkStoreScanRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.ScanAsync(request, cancellationToken);
+
+    public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        ZLinkStoreWriteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (Interlocked.Exchange(ref _nextWriteGate, null) is { } gate)
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+}
+
 public sealed class JoinProbe : ILoggerProvider, ILogger
 {
     private readonly SemaphoreSlim _completed = new(0);
@@ -459,6 +654,7 @@ public sealed class JoinProbe : ILoggerProvider, ILogger
     public CommittedJoinCallbackTests.Joined RoomJoined { get; init; }
     public CommittedJoinCallbackTests.Joined EntryJoined { get; init; }
     public Func<Task>? DuringRoomJoined { get; set; }
+    public Func<Task>? BeforeRoomLeave { get; set; }
     public ConcurrentQueue<string> Timeline { get; } = new();
 
     /// <summary>Set when an OnJoinedActor that does not simply succeed has ended.</summary>
@@ -679,6 +875,8 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
         probe.Record(host.Name + ":room-joined");
         if (probe.RoomJoined == CommittedJoinCallbackTests.Joined.Leave)
         {
+            if (probe.BeforeRoomLeave is { } beforeLeave)
+                await beforeLeave();
             await Task.Yield();
             await Context.LeaveActorAsync(actor, ct);
             probe.Record(host.Name + ":leave-ended");
@@ -699,7 +897,8 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
     }
 }
 
-public sealed class JRoomWhereHandler : IZLinkSpotActorRequestHandler<JRoom, JActor, JWhere, JReply>
+public sealed class JRoomWhereHandler(JoinProbe probe, JoinHost host)
+    : IZLinkSpotActorRequestHandler<JRoom, JActor, JWhere, JReply>
 {
     public ValueTask<JReply> HandleAsync(
         JRoom spot,
@@ -707,7 +906,11 @@ public sealed class JRoomWhereHandler : IZLinkSpotActorRequestHandler<JRoom, JAc
         IZLinkMessageContext context,
         JWhere request,
         CancellationToken ct
-    ) => ValueTask.FromResult(new JReply("room"));
+    )
+    {
+        probe.Record(host.Name + ":room-where");
+        return ValueTask.FromResult(new JReply("room"));
+    }
 }
 
 public sealed class JRoomLeaveHandler : IZLinkSpotActorRequestHandler<JRoom, JActor, JLeave, JReply>
